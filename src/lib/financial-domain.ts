@@ -93,11 +93,11 @@ export function buildFinancialSnapshot(
   const event =
     explicitPlan === null
       ? aggregate
-      : toAmounts(
-          explicitPlan,
-          cents(aggregate.committed, "committed total"),
-          amount(aggregate.paid, "paid total"),
-        );
+      : {
+          ...aggregate,
+          planned: explicitPlan / 100,
+          variance: (explicitPlan - cents(aggregate.committed, "committed total")) / 100,
+        };
 
   return {
     event,
@@ -113,5 +113,11 @@ function combine(values: readonly FinancialAmounts[]): FinancialAmounts {
     : null;
   const committed = values.reduce((sum, value) => sum + cents(value.committed, "committed"), 0);
   const paid = sumKnown(values.map((value) => amount(value.paid, "paid")));
-  return toAmounts(planned, committed, paid);
+  const remaining = sumKnown(values.map((value) => amount(value.remaining, "remaining")));
+  const overpaid = sumKnown(values.map((value) => amount(value.overpaid, "overpaid")));
+  return {
+    ...toAmounts(planned, committed, paid),
+    remaining: remaining === null ? null : remaining / 100,
+    overpaid: overpaid === null ? null : overpaid / 100,
+  };
 }

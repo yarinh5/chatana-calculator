@@ -10,7 +10,7 @@ function formatMaybeAmount(value: number | null, emptyText = "לא זמין") {
 
 function BreakdownTable({ title, rows }: { title: string; rows: GroupRow[] }) {
   return (
-    <div className="rounded-2xl bg-card p-4 ring-1 ring-border">
+    <div className="min-w-0 rounded-2xl bg-card p-4 ring-1 ring-border">
       <h4 className="font-semibold text-foreground">{title}</h4>
       {rows.length === 0 ? (
         <p className="mt-3 text-sm text-muted-foreground">אין הוצאות להצגה.</p>
@@ -108,7 +108,7 @@ export function FinancialBreakdown({
       <div className="grid gap-3 lg:grid-cols-2">
         <BreakdownTable title="לפי קטגוריה" rows={categoryRows} />
         {vendors !== null && (
-          <div>
+          <div className="min-w-0">
             <BreakdownTable title="לפי ספק" rows={vendorRows} />
             <p className="mt-2 text-xs text-muted-foreground">
               פירוט הספקים כולל רק הוצאות שקושרו לספק; סכום האירוע כולל גם הוצאות ללא ספק.
