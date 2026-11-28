@@ -4,6 +4,7 @@ export type ScenarioInput = {
   attendanceRate: number; // 0..1
   actualGuests?: number | null; // when entered, overrides the estimate from attendanceRate
   mealPrice: number;
+  reserveGuests?: number; // saved reserve is charged at the variable meal rate
   extraCostPerAttendee: number;
   vendorCosts?: number; // fixed vendor commitments in this hypothetical scenario
   fixedCosts: number;
@@ -24,7 +25,12 @@ export type ScenarioResult = {
 export function calculateBreakEvenAttendees(
   input: Pick<
     ScenarioInput,
-    "mealPrice" | "extraCostPerAttendee" | "vendorCosts" | "fixedCosts" | "averageGift"
+    | "mealPrice"
+    | "reserveGuests"
+    | "extraCostPerAttendee"
+    | "vendorCosts"
+    | "fixedCosts"
+    | "averageGift"
   >,
 ): number | null {
   const perAttendeeCost = checkedSum(
@@ -38,6 +44,11 @@ export function calculateBreakEvenAttendees(
     [
       moneyToCents(input.fixedCosts, "fixedCosts"),
       moneyToCents(input.vendorCosts ?? 0, "vendorCosts"),
+      checkedProduct(
+        nonnegativeCount(input.reserveGuests ?? 0, "reserveGuests"),
+        moneyToCents(input.mealPrice, "mealPrice"),
+        "reserve meal cost",
+      ),
     ],
     "fixed costs",
   );
@@ -51,6 +62,13 @@ export function calculateBreakEvenAttendees(
 
 function nonnegative(value: number, field: string): number {
   if (!Number.isFinite(value) || value < 0) throw new RangeError(`${field} must be nonnegative`);
+  return value;
+}
+
+function nonnegativeCount(value: number, field: string): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`${field} must be a nonnegative integer`);
+  }
   return value;
 }
 
@@ -105,6 +123,7 @@ export function simulateScenario(input: ScenarioInput): ScenarioResult {
   ) {
     throw new RangeError("actualGuests must be a nonnegative integer");
   }
+  const reserveGuests = nonnegativeCount(input.reserveGuests ?? 0, "reserveGuests");
   const expectedAttendees =
     input.actualGuests ?? Math.round(input.invitedGuests * input.attendanceRate);
   if (!Number.isSafeInteger(expectedAttendees))
@@ -121,6 +140,11 @@ export function simulateScenario(input: ScenarioInput): ScenarioResult {
       moneyToCents(input.fixedCosts, "fixedCosts"),
       moneyToCents(input.vendorCosts ?? 0, "vendorCosts"),
       checkedProduct(expectedAttendees, perAttendee, "attendee cost"),
+      checkedProduct(
+        reserveGuests,
+        moneyToCents(input.mealPrice, "mealPrice"),
+        "reserve meal cost",
+      ),
     ],
     "scenario expenses",
   );

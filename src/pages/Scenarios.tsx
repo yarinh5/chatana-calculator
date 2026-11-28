@@ -1,8 +1,11 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { AppTopBar } from "@/components/AppTopBar";
 import { Button } from "@/components/ui/button";
+import { useAuth } from "@/hooks/use-auth";
+import { useScenarioBaseline } from "@/hooks/useScenarioBaseline";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
+import type { ScenarioBaseline } from "@/lib/scenario-baseline";
 import {
   calculateBreakEvenAttendees,
   compareScenarios,
@@ -27,6 +30,7 @@ const EMPTY_DRAFT: Draft = {
   attendanceRate: "",
   actualGuests: "",
   mealPrice: "",
+  reserveGuests: "",
   extraCostPerAttendee: "",
   vendorCosts: "",
   fixedCosts: "",
@@ -38,17 +42,37 @@ const FIELDS: { key: keyof Draft; label: string; suffix: string; step: string }[
   { key: "invitedGuests", label: "מספר מוזמנים", suffix: "אנשים", step: "1" },
   { key: "attendanceRate", label: "שיעור הגעה צפוי", suffix: "%", step: "0.1" },
   { key: "actualGuests", label: "אורחים בפועל (אם ידוע)", suffix: "אנשים", step: "1" },
-  { key: "mealPrice", label: "מחיר מנה", suffix: "₪", step: "0.01" },
+  { key: "mealPrice", label: "עלות משתנה למגיע (כולל מנה)", suffix: "₪", step: "0.01" },
+  { key: "reserveGuests", label: "שמורת מקומות לעלות לפי אורח", suffix: "אנשים", step: "1" },
   { key: "extraCostPerAttendee", label: "עלות נוספת למגיע", suffix: "₪", step: "0.01" },
-  { key: "vendorCosts", label: "עלויות ספקים", suffix: "₪", step: "0.01" },
-  { key: "fixedCosts", label: "עלויות קבועות אחרות", suffix: "₪", step: "0.01" },
+  { key: "vendorCosts", label: "הוצאות קבועות מקושרות לספק", suffix: "₪", step: "0.01" },
+  { key: "fixedCosts", label: "יתר העלויות הקבועות", suffix: "₪", step: "0.01" },
   { key: "averageGift", label: "מתנה ממוצעת למגיע", suffix: "₪", step: "0.01" },
   { key: "budget", label: "מסגרת תקציב להשוואה", suffix: "₪", step: "0.01" },
+];
+
+const REQUIRED_FIELDS: (keyof Draft)[] = [
+  "invitedGuests",
+  "attendanceRate",
+  "mealPrice",
+  "reserveGuests",
+  "extraCostPerAttendee",
+  "vendorCosts",
+  "fixedCosts",
+  "averageGift",
 ];
 
 function calculate(draft: Draft): Calculation {
   if (!Object.values(draft).some((value) => value.trim() !== "")) {
     return { result: null, breakEvenAttendees: null, error: null };
+  }
+  const missing = REQUIRED_FIELDS.filter((key) => draft[key].trim() === "");
+  if (missing.length) {
+    return {
+      result: null,
+      breakEvenAttendees: null,
+      error: `חסרים נתונים לחישוב: ${missing.map((key) => FIELDS.find((field) => field.key === key)?.label).join(", ")}.`,
+    };
   }
   const values = Object.fromEntries(
     FIELDS.map(({ key }) => [key, draft[key].trim() === "" ? 0 : Number(draft[key])]),
@@ -62,8 +86,12 @@ function calculate(draft: Draft): Calculation {
       };
     }
   }
-  if (!Number.isSafeInteger(values.invitedGuests)) {
-    return { result: null, breakEvenAttendees: null, error: "מספר המוזמנים צריך להיות מספר שלם." };
+  if (!Number.isSafeInteger(values.invitedGuests) || !Number.isSafeInteger(values.reserveGuests)) {
+    return {
+      result: null,
+      breakEvenAttendees: null,
+      error: "מספר המוזמנים ושמורת המקומות צריכים להיות מספרים שלמים.",
+    };
   }
   if (draft.actualGuests.trim() !== "" && !Number.isSafeInteger(values.actualGuests)) {
     return {
@@ -85,6 +113,7 @@ function calculate(draft: Draft): Calculation {
       attendanceRate: values.attendanceRate / 100,
       actualGuests: draft.actualGuests.trim() === "" ? null : values.actualGuests,
       mealPrice: values.mealPrice,
+      reserveGuests: values.reserveGuests,
       extraCostPerAttendee: values.extraCostPerAttendee,
       vendorCosts: values.vendorCosts,
       fixedCosts: values.fixedCosts,
@@ -110,11 +139,15 @@ function ScenarioForm({
   draft,
   onChange,
   actions,
+  baseline,
+  overrides,
 }: {
   title: string;
   draft: Draft;
-  onChange: (next: Draft) => void;
+  onChange: (key: keyof Draft, value: string) => void;
   actions?: ReactNode;
+  baseline?: ScenarioBaseline;
+  overrides?: Partial<Draft>;
 }) {
   return (
     <fieldset className="rounded-2xl bg-card p-4 ring-1 ring-border sm:p-5">
@@ -131,11 +164,20 @@ function ScenarioForm({
                 step={field.step}
                 inputMode="decimal"
                 value={draft[field.key]}
-                onChange={(event) => onChange({ ...draft, [field.key]: event.target.value })}
+                onChange={(event) => onChange(field.key, event.target.value)}
                 className="w-full bg-transparent outline-none"
               />
               <span className="shrink-0 text-xs text-muted-foreground">{field.suffix}</span>
             </span>
+            {baseline && (
+              <span className="mt-1 block text-xs text-muted-foreground">
+                {Object.hasOwn(overrides ?? {}, field.key)
+                  ? "הוזן ידנית לתרחיש זה · אינו משנה את האירוע"
+                  : baseline[field.key].value === null
+                    ? `לא ידוע · ${baseline[field.key].reason}`
+                    : `מקור: ${baseline[field.key].source}`}
+              </span>
+            )}
           </label>
         ))}
       </div>
@@ -221,11 +263,35 @@ function ResultCard({
   );
 }
 
-function ScenarioEditor() {
-  const [base, setBase] = useState<Draft>({ ...EMPTY_DRAFT });
+function ScenarioEditor({
+  baseline,
+  loading,
+  error,
+  refreshing,
+  onRefresh,
+}: {
+  baseline: ScenarioBaseline;
+  loading: boolean;
+  error: boolean;
+  refreshing: boolean;
+  onRefresh: () => Promise<void>;
+}) {
+  const [baseOverrides, setBaseOverrides] = useState<Partial<Draft>>({});
   const [alternatives, setAlternatives] = useState<{ id: string; draft: Draft }[]>([
     { id: "first", draft: { ...EMPTY_DRAFT } },
   ]);
+  const base = useMemo(
+    () => ({
+      ...(Object.fromEntries(
+        FIELDS.map(({ key }) => [
+          key,
+          baseline[key].value === null ? "" : String(baseline[key].value),
+        ]),
+      ) as Draft),
+      ...baseOverrides,
+    }),
+    [baseline, baseOverrides],
+  );
   const baseCalculation = useMemo(() => calculate(base), [base]);
   const calculations = useMemo(
     () => alternatives.map((alternative) => calculate(alternative.draft)),
@@ -242,12 +308,39 @@ function ScenarioEditor() {
   return (
     <div className="space-y-5">
       <p role="note" className="rounded-2xl bg-gold/10 p-4 text-sm text-foreground">
-        אלה תרחישים היפותטיים בלבד. גם ״התרחיש הקיים״ מוזן כאן ידנית; נתוני האירוע אינם נטענים או
-        משתנים. הטיוטה אינה נשמרת, ורענון או מעבר לאירוע אחר ימחקו אותה. שדות ריקים מחושבים כאפס,
-        מלבד ״אורחים בפועל״: שדה ריק משתמש בכמות הנגזרת משיעור ההגעה.
+        בסיס התרחיש נבנה מנתונים שמורים בהרשאות שלך. שדה חסר נשאר לא ידוע עד להזנה ידנית; מסגרת
+        תקציב כוללת והגעה בפועל אינן שמורות במודל הזה. השינויים כאן היפותטיים בלבד ואינם נשמרים או
+        משנים את האירוע. מעבר לאירוע אחר יתחיל טיוטה חדשה.
       </p>
+      {loading && (
+        <p role="status" className="text-sm text-muted-foreground">
+          טוענים נתוני אירוע שמורים…
+        </p>
+      )}
+      {refreshing && (
+        <p role="status" className="text-sm text-muted-foreground">
+          מרעננים נתוני אירוע…
+        </p>
+      )}
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          <span>חלק ממקורות הנתונים לא נטענו. שדות אלה נשארו לא ידועים.</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void onRefresh()}>
+            נסה שוב
+          </Button>
+        </div>
+      )}
       <div className="grid gap-4 lg:grid-cols-2">
-        <ScenarioForm title="תרחיש קיים · הזנה ידנית" draft={base} onChange={setBase} />
+        <ScenarioForm
+          title="תרחיש בסיס · נתוני האירוע"
+          draft={base}
+          onChange={(key, value) => setBaseOverrides((current) => ({ ...current, [key]: value }))}
+          baseline={baseline}
+          overrides={baseOverrides}
+        />
         <ResultCard
           title="תוצאת התרחיש הקיים"
           calculation={baseCalculation}
@@ -283,7 +376,9 @@ function ScenarioEditor() {
               <ScenarioForm
                 title={`חלופה ${index + 1}`}
                 draft={alternative.draft}
-                onChange={(draft) => updateAlternative(alternative.id, draft)}
+                onChange={(key, value) =>
+                  updateAlternative(alternative.id, { ...alternative.draft, [key]: value })
+                }
                 actions={
                   <>
                     <Button
@@ -369,10 +464,17 @@ function ScenarioEditor() {
 }
 
 export default function Scenarios() {
+  const { user } = useAuth();
   const workspace = useWorkspace();
   const eventId = workspace.activeEventId;
   const subscription = useSubscription(eventId, { includeExpenseCount: false });
   const canView = !!workspace.activeWorkspace && workspace.can("budget_view");
+  const baseline = useScenarioBaseline(user?.id ?? null, canView ? eventId : null, {
+    budgetView: canView,
+    expensesView: canView && workspace.can("expenses_view"),
+    guestsView: canView && workspace.can("guests_view"),
+    vendorsView: canView && workspace.can("vendors_view"),
+  });
 
   return (
     <div dir="rtl" className="min-h-screen bg-background">
@@ -403,7 +505,14 @@ export default function Scenarios() {
                 המנוי הסתיים. אפשר לחשב תרחישים מקומיים לצפייה בלבד; הם אינם משנים נתונים קיימים.
               </p>
             )}
-            <ScenarioEditor key={eventId} />
+            <ScenarioEditor
+              key={`${user?.id ?? ""}:${eventId}`}
+              baseline={baseline.baseline}
+              loading={baseline.loading}
+              refreshing={baseline.refreshing}
+              error={baseline.error}
+              onRefresh={baseline.refresh}
+            />
           </>
         )}
       </main>

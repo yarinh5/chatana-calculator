@@ -1,0 +1,144 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
+import { allOverviewRows } from "@/lib/dashboard-overview";
+import {
+  buildScenarioBaseline,
+  type ScenarioExpense,
+  type ScenarioGroup,
+  type ScenarioSettings,
+  type ScenarioSource,
+} from "@/lib/scenario-baseline";
+
+type Permissions = {
+  budgetView: boolean;
+  expensesView: boolean;
+  guestsView: boolean;
+  vendorsView: boolean;
+};
+
+function source<T>(
+  enabled: boolean,
+  query: { data: T | undefined; isPending: boolean; error: Error | null },
+): ScenarioSource<T> {
+  if (!enabled) return { status: "unavailable", reason: "אין הרשאת צפייה במקור הזה" };
+  if (query.error) return { status: "unavailable", reason: "טעינת המקור נכשלה" };
+  if (query.isPending || query.data === undefined)
+    return { status: "unavailable", reason: "המקור עדיין נטען" };
+  return { status: "ready", data: query.data };
+}
+
+/** Data is isolated by user, event and capability. Query keys prevent cross-workspace responses. */
+export function useScenarioBaseline(
+  userId: string | null,
+  eventId: string | null,
+  permissions: Permissions,
+) {
+  const queryClient = useQueryClient();
+  const prefix = ["scenario-baseline", userId, eventId] as const;
+  const canLoad = !!userId && !!eventId && permissions.budgetView;
+  const settingsEnabled = canLoad;
+  const expensesEnabled = canLoad && permissions.expensesView;
+  const groupsEnabled = canLoad && permissions.guestsView;
+
+  const settings = useQuery<ScenarioSettings | null, Error>({
+    queryKey: [...prefix, "settings"],
+    enabled: settingsEnabled,
+    refetchOnWindowFocus: true,
+    queryFn: async () => {
+      if (!eventId) throw new Error("Missing event");
+      const { data, error } = await supabase
+        .from("guest_settings")
+        .select("total_invited,attendance_rate,reserve,avg_envelope_price")
+        .eq("event_id", eventId)
+        .maybeSingle();
+      if (error) throw error;
+      return data;
+    },
+  });
+
+  const expenses = useQuery<ScenarioExpense[], Error>({
+    queryKey: [
+      ...prefix,
+      "expenses",
+      permissions.vendorsView ? "with-vendor-links" : "without-vendor-links",
+    ],
+    enabled: expensesEnabled,
+    refetchOnWindowFocus: true,
+    queryFn: async () => {
+      if (!eventId) throw new Error("Missing event");
+      return allOverviewRows<ScenarioExpense>(async (from, to) => {
+        const result = permissions.vendorsView
+          ? await supabase
+              .from("expenses")
+              .select("id,price,meal_price,vendor_id", { count: "exact" })
+              .eq("event_id", eventId)
+              .order("id")
+              .range(from, to)
+          : await supabase
+              .from("expenses")
+              .select("id,price,meal_price", { count: "exact" })
+              .eq("event_id", eventId)
+              .order("id")
+              .range(from, to);
+        return {
+          count: result.count,
+          error: result.error,
+          data:
+            result.data?.map((row) => ({
+              id: row.id,
+              price: row.price,
+              meal_price: row.meal_price,
+              ...(permissions.vendorsView && "vendor_id" in row
+                ? {
+                    vendor_id:
+                      typeof row.vendor_id === "string" || row.vendor_id === null
+                        ? row.vendor_id
+                        : undefined,
+                  }
+                : {}),
+            })) ?? null,
+        };
+      });
+    },
+  });
+
+  const groups = useQuery<ScenarioGroup[], Error>({
+    queryKey: [...prefix, "groups"],
+    enabled: groupsEnabled,
+    refetchOnWindowFocus: true,
+    queryFn: async () => {
+      if (!eventId) throw new Error("Missing event");
+      return allOverviewRows<ScenarioGroup>((from, to) =>
+        supabase
+          .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
+          .select("id,group_size")
+          .order("id")
+          .range(from, to),
+      );
+    },
+  });
+
+  const baseline = buildScenarioBaseline({
+    settings: source(settingsEnabled, settings),
+    expenses: source(expensesEnabled, expenses),
+    groups: source(groupsEnabled, groups),
+  });
+  const loading = [
+    settingsEnabled && settings.isPending,
+    expensesEnabled && expenses.isPending,
+    groupsEnabled && groups.isPending,
+  ].some(Boolean);
+  const refreshing =
+    [settings.isFetching, expenses.isFetching, groups.isFetching].some(Boolean) && !loading;
+  const errors = [
+    settingsEnabled && settings.error,
+    expensesEnabled && expenses.error,
+    groupsEnabled && groups.error,
+  ].filter(Boolean);
+  const refresh = async () => {
+    if (!canLoad) return;
+    await queryClient.invalidateQueries({ queryKey: prefix });
+  };
+
+  return { baseline, loading, refreshing, error: errors.length > 0, refresh };
+}
