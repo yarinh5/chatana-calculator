@@ -1,12 +1,15 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bell, CheckCheck } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
+import { useAuth } from "@/hooks/use-auth";
+import { usePaymentNoticeSource } from "@/hooks/usePaymentNoticeSource";
 import { useRsvp } from "@/hooks/useRsvp";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
+import { israelToday } from "@/lib/dashboard-overview";
 import { createNotices, type NoticeCategory } from "@/lib/notifications";
-import { todayISO } from "@/lib/payments";
+import { derivePaymentDueItems } from "@/lib/payment-notices";
 
 const CATEGORY_LABELS: Record<NoticeCategory, string> = {
   payment: "תשלומים",
@@ -18,11 +21,24 @@ const CATEGORY_LABELS: Record<NoticeCategory, string> = {
 };
 
 export default function Notifications() {
+  const { session } = useAuth();
   const workspace = useWorkspace();
   const eventId = workspace.activeEventId;
   const canViewRsvp = !!workspace.activeWorkspace && workspace.can("rsvp_view");
   const rsvp = useRsvp(canViewRsvp ? eventId : null);
   const subscription = useSubscription(eventId, { includeExpenseCount: false });
+  const canViewPaymentNotices =
+    !!workspace.activeWorkspace &&
+    workspace.can("expenses_view") &&
+    workspace.can("payments_view") &&
+    subscription.plan === "premium" &&
+    !subscription.loading &&
+    !subscription.error;
+  const paymentSource = usePaymentNoticeSource(
+    eventId,
+    session?.user.id ?? null,
+    canViewPaymentNotices,
+  );
 
   if (workspace.loading) return <State title="טוענים סביבת עבודה" />;
   if (workspace.error) return <State title="לא הצלחנו לטעון את סביבת העבודה" />;
@@ -37,6 +53,8 @@ export default function Notifications() {
         subscription={subscription}
         rsvp={rsvp}
         canViewRsvp={canViewRsvp}
+        paymentSource={paymentSource}
+        canViewPaymentNotices={canViewPaymentNotices}
       />
     </div>
   );
@@ -58,19 +76,40 @@ function NotificationList({
   subscription,
   rsvp,
   canViewRsvp,
+  paymentSource,
+  canViewPaymentNotices,
 }: {
   weddingDate: string | null;
   subscription: ReturnType<typeof useSubscription>;
   rsvp: ReturnType<typeof useRsvp>;
   canViewRsvp: boolean;
+  paymentSource: ReturnType<typeof usePaymentNoticeSource>;
+  canViewPaymentNotices: boolean;
 }) {
   const [readIds, setReadIds] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState<NoticeCategory | "all">("all");
   const [showRead, setShowRead] = useState(true);
+  const [today, setToday] = useState(israelToday);
+  useEffect(() => {
+    const timer = window.setInterval(() => setToday(israelToday()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const paymentProjection = useMemo(() => {
+    if (!canViewPaymentNotices || paymentSource.error || !paymentSource.data)
+      return { items: null, excludedVariableCount: 0, invalidExpenseCount: 0, error: false };
+    try {
+      return {
+        ...derivePaymentDueItems(paymentSource.data.expenses, paymentSource.data.payments, today),
+        error: false,
+      };
+    } catch {
+      return { items: null, excludedVariableCount: 0, invalidExpenseCount: 0, error: true };
+    }
+  }, [canViewPaymentNotices, paymentSource.data, paymentSource.error, today]);
   const notices = useMemo(() => {
     const rsvpGroups = canViewRsvp && !rsvp.loading && !rsvp.error ? rsvp.rows : null;
     return createNotices({
-      today: todayISO(),
+      today,
       weddingDate,
       subscription: subscription.subscription
         ? { status: subscription.status, expiresAt: subscription.expiresAt }
@@ -83,15 +122,27 @@ function NotificationList({
             ).length,
           }
         : null,
+      payments: paymentProjection.items,
     });
-  }, [canViewRsvp, rsvp.error, rsvp.loading, rsvp.rows, subscription, weddingDate]);
+  }, [
+    canViewRsvp,
+    paymentProjection.items,
+    rsvp.error,
+    rsvp.loading,
+    rsvp.rows,
+    subscription,
+    today,
+    weddingDate,
+  ]);
   const visible = notices.filter(
     (notice) =>
       (filter === "all" || notice.category === filter) && (showRead || !readIds.has(notice.id)),
   );
   const unreadCount = notices.filter((notice) => !readIds.has(notice.id)).length;
   const loadingSources =
-    (subscription.loading && !subscription.subscription) || (canViewRsvp && rsvp.loading);
+    (subscription.loading && !subscription.subscription) ||
+    (canViewRsvp && rsvp.loading) ||
+    (canViewPaymentNotices && paymentSource.isLoading);
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-8 md:px-6">
@@ -116,13 +167,28 @@ function NotificationList({
         </button>
       </div>
       <p role="status" className="mb-5 rounded-xl border border-gold/40 bg-gold/10 p-4 text-sm">
-        ההתראות כאן מחושבות מתוך תאריך החתונה, מצב המנוי ואישורי הגעה רק אם יש הרשאת צפייה. סימון
-        כנקרא והעדפות תצוגה הם זמניים ויתאפסו ברענון. לא נשלחות הודעות Push, דוא״ל או WhatsApp.
-        התראות תשלומים, משימות ומסמכים יחוברו לאחר חיבור מקורות הנתונים והרשאותיהם.
+        ההתראות מחושבות ממידע שמור ובהתאם להרשאות הצפייה. תזכורות תשלום מוצגות ל־Premium רק עבור
+        הוצאות במחיר קבוע עם מועדי תשלום ויתרה פתוחה. סימון כנקרא והעדפות תצוגה הם זמניים ויתאפסו
+        ברענון. לא נשלחות הודעות Push, דוא״ל או WhatsApp. משימות ומסמכים יחוברו לאחר חיבור מקורות
+        הנתונים והרשאותיהם.
       </p>
-      {(subscription.error || (canViewRsvp && rsvp.error)) && (
+      {(subscription.error ||
+        (canViewRsvp && rsvp.error) ||
+        (canViewPaymentNotices && (paymentSource.error || paymentProjection.error))) && (
         <p role="alert" className="mb-4 rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
           חלק ממקורות הנתונים אינם זמינים כרגע; מוצגות רק התראות שניתן לאמת.
+        </p>
+      )}
+      {canViewPaymentNotices && paymentProjection.excludedVariableCount > 0 && (
+        <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm">
+          {paymentProjection.excludedVariableCount} הוצאות במחיר לפי אורח אינן נכללות בהתראות
+          התשלום, כי סכומן תלוי בחישוב מספר האורחים.
+        </p>
+      )}
+      {canViewPaymentNotices && paymentProjection.invalidExpenseCount > 0 && (
+        <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm">
+          {paymentProjection.invalidExpenseCount} הוצאות עם נתוני מחיר או מקדמה לא תקינים לא נכללו
+          בהתראות התשלום.
         </p>
       )}
       <div className="mb-5 flex flex-wrap items-center gap-3">
@@ -134,7 +200,7 @@ function NotificationList({
             className="mr-2 rounded-lg border border-border bg-card px-3 py-2"
           >
             <option value="all">הכול</option>
-            {(["subscription", "rsvp", "wedding"] as const).map((category) => (
+            {(["subscription", "payment", "rsvp", "wedding"] as const).map((category) => (
               <option key={category} value={category}>
                 {CATEGORY_LABELS[category]}
               </option>
@@ -152,7 +218,7 @@ function NotificationList({
       </div>
       {!visible.length ? (
         <div className="rounded-2xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-          אין התראות מאומתות לתצוגה הזו.
+          {loadingSources ? "טוענים התראות ממקורות זמינים..." : "אין התראות מאומתות לתצוגה הזו."}
         </div>
       ) : (
         <ul className="space-y-3">
@@ -176,7 +242,7 @@ function NotificationList({
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-4 text-sm">
                 <Link to={notice.path} className="font-medium underline">
-                  מעבר למסך
+                  {notice.category === "payment" ? "לתקציב ולתשלומים" : "מעבר למסך"}
                 </Link>
                 <button
                   type="button"
