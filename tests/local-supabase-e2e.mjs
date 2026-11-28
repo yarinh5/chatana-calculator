@@ -608,13 +608,63 @@ try {
       .single(),
     "premium deposit update",
   );
-  expectSuccess(
+  const premiumPayment = expectSuccess(
     await owner.client
       .from("expense_payments")
       .insert({ expense_id: expenseIds[0], amount: 5 })
       .select("id")
       .single(),
     "premium payment",
+  );
+  const paymentQueryOutsider = await makeUser("payment-query-outsider");
+  const ownerExpenseSource = await owner.client
+    .from("expenses")
+    .select("id,name,price,meal_price,requires_deposit,deposit_percent,deposit_date,balance_date", {
+      count: "exact",
+    })
+    .eq("event_id", owner.eventId)
+    .order("id")
+    .range(0, 499);
+  expectSuccess(ownerExpenseSource, "notification expense source for owner");
+  assert.equal(ownerExpenseSource.count, 6);
+  assert.ok(ownerExpenseSource.data.some((row) => row.id === expenseIds[0]));
+  const ownerPaymentSource = await owner.client
+    .from("expense_payments")
+    .select(
+      "id,expense_id,amount,payment_date,payment_type,payment_method,note,expenses!inner(event_id)",
+      { count: "exact" },
+    )
+    .eq("expenses.event_id", owner.eventId)
+    .order("id")
+    .range(0, 499);
+  expectSuccess(ownerPaymentSource, "notification payment source for owner");
+  assert.equal(ownerPaymentSource.count, 1);
+  assert.equal(ownerPaymentSource.data[0].id, premiumPayment.id);
+  assert.equal(ownerPaymentSource.data[0].expense_id, expenseIds[0]);
+  assert.equal(ownerPaymentSource.data[0].expenses.event_id, owner.eventId);
+  expectBlocked(
+    await paymentQueryOutsider.client
+      .from("expenses")
+      .select(
+        "id,name,price,meal_price,requires_deposit,deposit_percent,deposit_date,balance_date",
+        { count: "exact" },
+      )
+      .eq("event_id", owner.eventId)
+      .order("id")
+      .range(0, 499),
+    "ordinary nonmember cannot read notification expense source",
+  );
+  expectBlocked(
+    await paymentQueryOutsider.client
+      .from("expense_payments")
+      .select(
+        "id,expense_id,amount,payment_date,payment_type,payment_method,note,expenses!inner(event_id)",
+        { count: "exact" },
+      )
+      .eq("expenses.event_id", owner.eventId)
+      .order("id")
+      .range(0, 499),
+    "ordinary nonmember cannot read notification payment source",
   );
   expectSuccess(
     await owner.client.rpc("update_workspace_guest_attendance", {
