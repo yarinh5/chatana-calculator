@@ -435,12 +435,10 @@ export function WeddingCalculator({
   const financialBreakdown = useMemo(() => {
     if (
       !canViewExpenses ||
-      !canViewPayments ||
       loading ||
       expensesLoadError ||
       expensesDataEventId !== eventId ||
-      !paymentsLoaded ||
-      paymentsError
+      (canOpenPayments && (!paymentsLoaded || paymentsError))
     )
       return { snapshot: null, error: false };
     try {
@@ -452,7 +450,9 @@ export function WeddingCalculator({
             vendorId: canViewVendors ? expense.vendorId : null,
             plannedCost: null,
             committedCost: getEffectivePrice(expense, totalGuestsForCost),
-            payments: (byExpense.get(expense.id) ?? []).map((payment) => payment.amount),
+            payments: canOpenPayments
+              ? (byExpense.get(expense.id) ?? []).map((payment) => payment.amount)
+              : null,
           })),
         ),
         error: false,
@@ -462,8 +462,8 @@ export function WeddingCalculator({
     }
   }, [
     byExpense,
+    canOpenPayments,
     canViewExpenses,
-    canViewPayments,
     canViewVendors,
     eventId,
     expenses,

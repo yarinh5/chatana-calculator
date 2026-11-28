@@ -72,6 +72,11 @@ export function FinancialBreakdown({
             amounts,
           }))
           .sort((a, b) => b.amounts.committed - a.amounts.committed);
+  const totalCommitted = snapshot.event.committed;
+  const remaining = snapshot.event.remaining;
+  const covered = remaining === null ? 0 : Math.max(0, totalCommitted - remaining);
+  const coveredPercent =
+    remaining !== null && totalCommitted > 0 ? Math.min(100, (covered / totalCommitted) * 100) : 0;
 
   return (
     <section dir="rtl" className="mt-6 space-y-3" aria-label="פירוט כספי לקריאה בלבד">
@@ -105,6 +110,62 @@ export function FinancialBreakdown({
           </p>
         )}
       </div>
+      {remaining !== null && totalCommitted > 0 && (
+        <div className="rounded-2xl bg-card p-4 ring-1 ring-border" aria-label="כיסוי התחייבויות">
+          <h4 className="font-semibold text-foreground">כיסוי התחייבויות</h4>
+          <p className="mt-1 text-xs text-muted-foreground">
+            סכום ששולם מעבר להתחייבות של הוצאה מוצג בנפרד ואינו מקזז יתרה של הוצאה אחרת.
+          </p>
+          <div
+            role="progressbar"
+            aria-label="חלק ההתחייבויות שכוסה בתשלומים"
+            aria-valuemin={0}
+            aria-valuemax={totalCommitted}
+            aria-valuenow={covered}
+            className="mt-3 h-3 overflow-hidden rounded-full bg-gold/25"
+          >
+            <div
+              className="h-full rounded-full bg-emerald-500"
+              style={{ width: `${coveredPercent}%` }}
+            />
+          </div>
+          <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs">
+            <span>כוסה מההתחייבויות: {formatILS(covered)}</span>
+            <span>יתרה פתוחה: {formatILS(remaining)}</span>
+          </div>
+        </div>
+      )}
+      {totalCommitted > 0 && categoryRows.length > 0 && (
+        <div className="rounded-2xl bg-card p-4 ring-1 ring-border" aria-label="הוצאות לפי קטגוריה">
+          <h4 className="font-semibold text-foreground">הוצאות לפי קטגוריה</h4>
+          <div className="mt-3 space-y-3">
+            {categoryRows.map((row) => {
+              const percent = Math.max(
+                0,
+                Math.min(100, (row.amounts.committed / totalCommitted) * 100),
+              );
+              return (
+                <div key={row.key}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span>{row.label}</span>
+                    <span className="tabular-nums">{formatILS(row.amounts.committed)}</span>
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-label={`חלק ${row.label} מסך ההוצאות`}
+                    aria-valuemin={0}
+                    aria-valuemax={totalCommitted}
+                    aria-valuenow={row.amounts.committed}
+                    className="mt-1 h-2 overflow-hidden rounded-full bg-secondary"
+                  >
+                    <div className="h-full rounded-full bg-gold" style={{ width: `${percent}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <div className="grid gap-3 lg:grid-cols-2">
         <BreakdownTable title="לפי קטגוריה" rows={categoryRows} />
         {vendors !== null && (
