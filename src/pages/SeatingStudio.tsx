@@ -48,6 +48,9 @@ type History = { past: SeatingPlan[]; present: SeatingPlan; future: SeatingPlan[
 type LayoutDraft = { id: string; name: string; history: History };
 type LayoutState = { drafts: LayoutDraft[]; selectedId: string; activeId: string };
 type Viewport = { x: number; y: number; width: number; height: number };
+type PrintPaper = "A4" | "A3";
+type PrintOrientation = "portrait" | "landscape";
+type PrintContent = "map" | "both" | "list";
 type BackgroundPreview = {
   url: string;
   name: string;
@@ -79,6 +82,24 @@ const INITIAL_VIEW = fitViewport(DEFAULT_HALL);
 const EMPTY_PLAN: SeatingPlan = { tables: [], objects: [], assignments: [], hall: DEFAULT_HALL };
 const ALLOWED_BACKGROUND_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const MAX_BACKGROUND_BYTES = 15 * 1024 * 1024;
+
+function formatPrintWeddingDate(value: string | null | undefined): string | null {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  )
+    return null;
+  return new Intl.DateTimeFormat("he-IL", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(date);
+}
 const SHAPES: { value: SeatingTable["shape"]; label: string }[] = [
   { value: "round", label: "עגול" },
   { value: "square", label: "מרובע" },
@@ -118,6 +139,7 @@ export default function SeatingStudio() {
       <Studio
         key={workspace.activeEventId}
         eventName={workspace.activeWorkspace.event_name}
+        weddingDate={workspace.activeWorkspace.wedding_date}
         eventId={workspace.activeWorkspace.event_id}
         canEdit={canEdit}
         canViewGuests={canViewGuests}
@@ -276,6 +298,7 @@ function HallSettingsEditor({
 
 function Studio({
   eventName,
+  weddingDate,
   eventId,
   canEdit,
   canViewGuests,
@@ -283,6 +306,7 @@ function Studio({
   permissionError,
 }: {
   eventName: string;
+  weddingDate: string | null;
   eventId: string;
   canEdit: boolean;
   canViewGuests: boolean;
@@ -313,6 +337,9 @@ function Studio({
   const [newObjectKind, setNewObjectKind] = useState<HallObject["kind"]>("dance_floor");
   const [viewport, setViewport] = useState<Viewport>(INITIAL_VIEW);
   const [snapEnabled, setSnapEnabled] = useState(false);
+  const [printPaper, setPrintPaper] = useState<PrintPaper>("A4");
+  const [printOrientation, setPrintOrientation] = useState<PrintOrientation>("landscape");
+  const [printContent, setPrintContent] = useState<PrintContent>("both");
   const [previewPosition, setPreviewPosition] = useState<{
     targetId: string;
     x: number;
@@ -1135,16 +1162,66 @@ function Studio({
         </p>
       )}
       <div className="mb-4 flex flex-wrap items-center gap-2 print:hidden">
+        <label className="text-sm">
+          גודל דף{" "}
+          <select
+            aria-label="גודל דף לייצוא PDF"
+            value={printPaper}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value === "A4" || value === "A3") setPrintPaper(value);
+            }}
+            className="rounded-full border border-border bg-card px-3 py-2"
+          >
+            <option value="A4">A4</option>
+            <option value="A3">A3</option>
+          </select>
+        </label>
+        <label className="text-sm">
+          כיוון{" "}
+          <select
+            aria-label="כיוון דף לייצוא PDF"
+            value={printOrientation}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value === "portrait" || value === "landscape") setPrintOrientation(value);
+            }}
+            className="rounded-full border border-border bg-card px-3 py-2"
+          >
+            <option value="landscape">לרוחב</option>
+            <option value="portrait">לאורך</option>
+          </select>
+        </label>
+        <label className="text-sm">
+          תוכן{" "}
+          <select
+            aria-label="תוכן לייצוא PDF"
+            value={printContent}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value === "map" || value === "both" || value === "list") setPrintContent(value);
+            }}
+            className="rounded-full border border-border bg-card px-3 py-2"
+          >
+            <option value="map">סקיצה בלבד</option>
+            <option value="both">סקיצה ורשימות</option>
+            <option value="list">רשימת שולחנות בלבד</option>
+          </select>
+        </label>
         <button
           type="button"
           onClick={() => window.print()}
-          disabled={printUnavailable}
-          title={printUnavailable ? "לא ניתן להדפיס לפני שנתוני השיבוצים והשמות נטענו" : undefined}
+          disabled={printContent !== "map" && printUnavailable}
+          title={
+            printContent !== "map" && printUnavailable
+              ? "לא ניתן להדפיס רשימות לפני שנתוני השיבוצים והשמות נטענו"
+              : undefined
+          }
           className="inline-flex items-center gap-1 rounded-full border border-border px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Printer size={15} /> הדפסה / שמירה כ־PDF בדפדפן
         </button>
-        {printUnavailable && (
+        {printContent !== "map" && printUnavailable && (
           <span role="status" className="text-sm text-destructive">
             נתוני המוזמנים בשיבוצים חסרים. טענו אותם מחדש לפני יצוא PDF.
           </span>
@@ -2085,11 +2162,15 @@ function Studio({
       )}
       <SeatingPrintSheet
         eventName={eventName}
+        weddingDate={weddingDate}
         layoutName={currentDraft.name}
         plan={plan}
         guestNames={guestNames}
         memberNames={memberNames}
         background={background}
+        paper={printPaper}
+        orientation={printOrientation}
+        content={printContent}
       />
     </main>
   );
@@ -2098,18 +2179,26 @@ function Studio({
 /** The same print sheet is used by the live page and by the local PDF verification fixture. */
 export function SeatingPrintSheet({
   eventName,
+  weddingDate = null,
   layoutName,
   plan,
   guestNames,
   memberNames,
   background = null,
+  paper = "A4",
+  orientation = "landscape",
+  content = "both",
 }: {
   eventName: string;
+  weddingDate?: string | null;
   layoutName: string;
   plan: SeatingPlan;
   guestNames: Readonly<Record<string, string>>;
   memberNames: Readonly<Record<string, string>>;
   background?: BackgroundPreview | null;
+  paper?: PrintPaper;
+  orientation?: PrintOrientation;
+  content?: PrintContent;
 }) {
   const printClipId = useId().replace(/:/g, "");
   const hall = hallForPlan(plan);
@@ -2130,23 +2219,37 @@ export function SeatingPrintSheet({
   const totalOccupied = plan.assignments.reduce((sum, assignment) => sum + assignment.count, 0);
   const shortLabel = (value: string, length = 13) =>
     value.length > length ? `${value.slice(0, length - 1)}…` : value;
+  const formattedWeddingDate = formatPrintWeddingDate(weddingDate);
+  const paperSides = paper === "A3" ? { short: 297, long: 420 } : { short: 210, long: 297 };
+  const pageWidth = orientation === "landscape" ? paperSides.long : paperSides.short;
+  const pageHeight = orientation === "landscape" ? paperSides.short : paperSides.long;
+  const boardHeight = Math.min(
+    pageHeight - 20 - 44,
+    ((pageWidth - 20) * (hallSize.height + 140)) / (hallSize.width + 140),
+  );
+  const listColumns =
+    paper === "A4" && orientation === "portrait"
+      ? 1
+      : paper === "A3" && orientation === "landscape"
+        ? 3
+        : 2;
 
   return (
     <section className="seating-print-sheet" dir="rtl" aria-label="סקיצת אולם להדפסה">
       <style>{`
         @media screen { .seating-print-sheet { display: none !important; } }
         @media print {
-          @page { size: A4 landscape; margin: 10mm; }
+          @page { size: ${paper} ${orientation}; margin: 10mm; }
           html, body, #root { background: white !important; color: #17232a !important; }
           .seating-print-sheet { display: block !important; color: #17232a; font: 12pt Arial, sans-serif; }
           .seating-print-sheet * { box-sizing: border-box; }
-          .seating-print-map-page { break-after: page; page-break-after: always; }
-          .seating-print-board { display: block; width: 100%; height: 140mm; margin: 4mm auto 0; }
+          .seating-print-map-followed { break-after: page; page-break-after: always; }
+          .seating-print-board { display: block; width: 100%; height: ${boardHeight}mm; margin: 4mm auto 0; }
           .seating-print-title { margin: 0 0 2mm; font-size: 22pt; font-weight: 700; }
           .seating-print-meta { margin: 0 0 2mm; font-size: 11pt; }
           .seating-print-note { margin: 0; font-size: 9pt; color: #475569; }
           .seating-print-list-title { margin: 0 0 4mm; font-size: 18pt; font-weight: 700; }
-          .seating-print-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4mm; }
+          .seating-print-grid { display: grid; grid-template-columns: repeat(${listColumns}, minmax(0, 1fr)); gap: 4mm; }
           .seating-print-table { border: 1px solid #94a3b8; border-radius: 3mm; padding: 3mm; break-inside: avoid; page-break-inside: avoid; }
           .seating-print-table h3 { margin: 0 0 1mm; font-size: 12pt; }
           .seating-print-table ul { margin: 0; padding-inline-start: 6mm; }
@@ -2154,180 +2257,198 @@ export function SeatingPrintSheet({
           .seating-print-objects { margin-top: 5mm; break-inside: avoid; }
         }
       `}</style>
-      <div className="seating-print-map-page">
-        <h1 className="seating-print-title">סקיצת אולם · {eventName}</h1>
-        <p className="seating-print-meta">
-          {layoutName} · {plan.tables.length} שולחנות ·{" "}
-          {plan.tables.reduce((sum, table) => sum + table.capacity, 0)} מקומות · {totalOccupied}{" "}
-          משובצים · {hallDisplayLength(hall.widthMeters, hall.unit)} ×{" "}
-          {hallDisplayLength(hall.lengthMeters, hall.unit)} {hall.unit === "m" ? "מטרים" : "רגל"} ·{" "}
-          {hall.shape === "rectangle" ? "מלבן" : "אליפסה"}
-        </p>
-        <p className="seating-print-note">
-          טיוטה מקומית בלבד. הסקיצה אינה תוכנית הנדסית מאושרת. פרטי קשר ומתנות אינם נכללים.
-        </p>
-        <svg
-          className="seating-print-board"
-          viewBox={`-70 -70 ${hallSize.width + 140} ${hallSize.height + 140}`}
-          preserveAspectRatio="xMidYMid meet"
-          role="img"
-          aria-label="מפת שולחנות ואובייקטים בסקיצה"
+      {content !== "list" && (
+        <div
+          className={
+            content === "both"
+              ? "seating-print-map-page seating-print-map-followed"
+              : "seating-print-map-page"
+          }
         >
-          <defs>
-            <clipPath id={printClipId}>
-              {hall.shape === "rectangle" ? (
-                <rect x="0" y="0" width={hallSize.width} height={hallSize.height} />
-              ) : (
-                <ellipse
-                  cx={hallSize.width / 2}
-                  cy={hallSize.height / 2}
-                  rx={hallSize.width / 2}
-                  ry={hallSize.height / 2}
-                />
-              )}
-            </clipPath>
-          </defs>
-          {background && backgroundRect && (
-            <image
-              href={background.url}
-              x={backgroundRect.x}
-              y={backgroundRect.y}
-              width={backgroundRect.width}
-              height={backgroundRect.height}
-              opacity={background.opacity}
-              preserveAspectRatio="none"
-              clipPath={`url(#${printClipId})`}
-            />
-          )}
-          {hall.shape === "rectangle" ? (
-            <rect
-              x="0"
-              y="0"
-              width={hallSize.width}
-              height={hallSize.height}
-              fill={background ? "none" : "white"}
-              stroke="#34475a"
-              strokeWidth="3"
-            />
-          ) : (
-            <ellipse
-              cx={hallSize.width / 2}
-              cy={hallSize.height / 2}
-              rx={hallSize.width / 2}
-              ry={hallSize.height / 2}
-              fill={background ? "none" : "white"}
-              stroke="#34475a"
-              strokeWidth="3"
-            />
-          )}
-          {plan.objects.map((object) => (
-            <g
-              key={object.id}
-              transform={`translate(${object.x} ${object.y}) rotate(${object.rotation} ${object.width / 2} ${object.height / 2})`}
-            >
+          <h1 className="seating-print-title">סקיצת אולם · {eventName}</h1>
+          <p className="seating-print-meta">
+            {layoutName}
+            {formattedWeddingDate ? ` · ${formattedWeddingDate}` : ""} · {plan.tables.length}{" "}
+            שולחנות · {plan.tables.reduce((sum, table) => sum + table.capacity, 0)} מקומות ·{" "}
+            {totalOccupied} משובצים · {hallDisplayLength(hall.widthMeters, hall.unit)} ×{" "}
+            {hallDisplayLength(hall.lengthMeters, hall.unit)} {hall.unit === "m" ? "מטרים" : "רגל"}{" "}
+            · {hall.shape === "rectangle" ? "מלבן" : "אליפסה"}
+          </p>
+          <p className="seating-print-note">
+            טיוטה מקומית בלבד. הסקיצה אינה תוכנית הנדסית מאושרת. פרטי קשר ומתנות אינם נכללים.
+          </p>
+          <svg
+            className="seating-print-board"
+            viewBox={`-70 -70 ${hallSize.width + 140} ${hallSize.height + 140}`}
+            preserveAspectRatio="xMidYMid meet"
+            role="img"
+            aria-label="מפת שולחנות ואובייקטים בסקיצה"
+          >
+            <defs>
+              <clipPath id={printClipId}>
+                {hall.shape === "rectangle" ? (
+                  <rect x="0" y="0" width={hallSize.width} height={hallSize.height} />
+                ) : (
+                  <ellipse
+                    cx={hallSize.width / 2}
+                    cy={hallSize.height / 2}
+                    rx={hallSize.width / 2}
+                    ry={hallSize.height / 2}
+                  />
+                )}
+              </clipPath>
+            </defs>
+            {background && backgroundRect && (
+              <image
+                href={background.url}
+                x={backgroundRect.x}
+                y={backgroundRect.y}
+                width={backgroundRect.width}
+                height={backgroundRect.height}
+                opacity={background.opacity}
+                preserveAspectRatio="none"
+                clipPath={`url(#${printClipId})`}
+              />
+            )}
+            {hall.shape === "rectangle" ? (
               <rect
-                width={object.width}
-                height={object.height}
-                rx="8"
-                fill={object.kind === "zone" ? "#fff1d6" : "#e0eeed"}
-                stroke="#326e6a"
+                x="0"
+                y="0"
+                width={hallSize.width}
+                height={hallSize.height}
+                fill={background ? "none" : "white"}
+                stroke="#34475a"
                 strokeWidth="3"
               />
-              <text
-                x={object.width / 2}
-                y={object.height / 2}
-                dominantBaseline="middle"
-                textAnchor="middle"
-                direction="rtl"
-                fontSize="16"
-                fill="#173c39"
-                fontFamily="Arial, sans-serif"
+            ) : (
+              <ellipse
+                cx={hallSize.width / 2}
+                cy={hallSize.height / 2}
+                rx={hallSize.width / 2}
+                ry={hallSize.height / 2}
+                fill={background ? "none" : "white"}
+                stroke="#34475a"
+                strokeWidth="3"
+              />
+            )}
+            {plan.objects.map((object) => (
+              <g
+                key={object.id}
+                transform={`translate(${object.x} ${object.y}) rotate(${object.rotation} ${object.width / 2} ${object.height / 2})`}
               >
-                {shortLabel(object.label)}
-              </text>
-            </g>
-          ))}
-          {plan.tables.map((table, index) => (
-            <g
-              key={table.id}
-              transform={`translate(${table.x} ${table.y}) rotate(${table.rotation})`}
-            >
-              {table.shape === "round" ? (
-                <circle r="48" fill="#fff4df" stroke="#826638" strokeWidth="3" />
-              ) : (
                 <rect
-                  x={table.shape === "rectangle" ? -65 : -48}
-                  y="-42"
-                  width={table.shape === "rectangle" ? 130 : 96}
-                  height="84"
-                  rx="12"
-                  fill="#fff4df"
-                  stroke="#826638"
+                  width={object.width}
+                  height={object.height}
+                  rx="8"
+                  fill={object.kind === "zone" ? "#fff1d6" : "#e0eeed"}
+                  stroke="#326e6a"
                   strokeWidth="3"
                 />
-              )}
-              <text
-                y="-4"
-                textAnchor="middle"
-                direction="rtl"
-                fontSize="16"
-                fill="#2e2b25"
-                fontFamily="Arial, sans-serif"
+                <text
+                  x={object.width / 2}
+                  y={object.height / 2}
+                  dominantBaseline="middle"
+                  textAnchor="middle"
+                  direction="rtl"
+                  fontSize="16"
+                  fill="#173c39"
+                  fontFamily="Arial, sans-serif"
+                >
+                  {shortLabel(object.label)}
+                </text>
+              </g>
+            ))}
+            {plan.tables.map((table, index) => (
+              <g
+                key={table.id}
+                transform={`translate(${table.x} ${table.y}) rotate(${table.rotation})`}
               >
-                {`שולחן ${index + 1}`}
-              </text>
-              <text
-                y="20"
-                textAnchor="middle"
-                fontSize="14"
-                fill="#2e2b25"
-                fontFamily="Arial, sans-serif"
-              >
-                {occupied(table.id)}/{table.capacity}
-              </text>
-            </g>
-          ))}
-        </svg>
-      </div>
-      <div className="seating-print-list-page">
-        <h2 className="seating-print-list-title">רשימת שולחנות ושיבוצים · {layoutName}</h2>
-        <div className="seating-print-grid">
-          {plan.tables.map((table, index) => (
-            <article key={table.id} className="seating-print-table">
-              <h3>
-                {index + 1} · {table.name} · {occupied(table.id)}/{table.capacity}
-              </h3>
-              {plan.assignments.some((assignment) => assignment.tableId === table.id) ? (
-                <ul>
-                  {plan.assignments
-                    .filter((assignment) => assignment.tableId === table.id)
-                    .map((assignment) => {
-                      const label = assignment.memberId
-                        ? memberNames[assignment.memberId] ||
-                          guestNames[assignment.guestId] ||
-                          "שם חסר"
-                        : guestNames[assignment.guestId] || "שם חסר";
-                      return (
-                        <li key={assignment.id}>
-                          {label} · {assignment.count} {assignment.count === 1 ? "מקום" : "מקומות"}
-                          {assignment.seatNumber ? ` · מושב ${assignment.seatNumber}` : ""}
-                        </li>
-                      );
-                    })}
-                </ul>
-              ) : (
-                <p>אין שיבוצים לשולחן זה</p>
-              )}
-            </article>
-          ))}
-        </div>
-        {plan.objects.length > 0 && (
-          <p className="seating-print-objects">
-            אזורי האולם: {plan.objects.map((object) => object.label).join(" · ")}
+                {table.shape === "round" ? (
+                  <circle r="48" fill="#fff4df" stroke="#826638" strokeWidth="3" />
+                ) : (
+                  <rect
+                    x={table.shape === "rectangle" ? -65 : -48}
+                    y="-42"
+                    width={table.shape === "rectangle" ? 130 : 96}
+                    height="84"
+                    rx="12"
+                    fill="#fff4df"
+                    stroke="#826638"
+                    strokeWidth="3"
+                  />
+                )}
+                <text
+                  y="-4"
+                  textAnchor="middle"
+                  direction="rtl"
+                  fontSize="16"
+                  fill="#2e2b25"
+                  fontFamily="Arial, sans-serif"
+                >
+                  {`שולחן ${index + 1}`}
+                </text>
+                <text
+                  y="20"
+                  textAnchor="middle"
+                  fontSize="14"
+                  fill="#2e2b25"
+                  fontFamily="Arial, sans-serif"
+                >
+                  {occupied(table.id)}/{table.capacity}
+                </text>
+              </g>
+            ))}
+          </svg>
+          <p className="seating-print-note">
+            מקרא: עיגול / ריבוע / מלבן = צורת שולחן · 8/10 = 8 משובצים מתוך 10 מקומות.
           </p>
-        )}
-        <p className="seating-print-note">טיוטה מקומית · השינויים לא נשמרו בענן</p>
-      </div>
+        </div>
+      )}
+      {content !== "map" && (
+        <div className="seating-print-list-page">
+          <h2 className="seating-print-list-title">
+            רשימת שולחנות ושיבוצים · {layoutName}
+            {formattedWeddingDate ? ` · ${formattedWeddingDate}` : ""}
+          </h2>
+          <div className="seating-print-grid">
+            {plan.tables.map((table, index) => (
+              <article key={table.id} className="seating-print-table">
+                <h3>
+                  {index + 1} · {table.name} · {occupied(table.id)}/{table.capacity}
+                </h3>
+                {plan.assignments.some((assignment) => assignment.tableId === table.id) ? (
+                  <ul>
+                    {plan.assignments
+                      .filter((assignment) => assignment.tableId === table.id)
+                      .map((assignment) => {
+                        const label = assignment.memberId
+                          ? memberNames[assignment.memberId] ||
+                            guestNames[assignment.guestId] ||
+                            "שם חסר"
+                          : guestNames[assignment.guestId] || "שם חסר";
+                        return (
+                          <li key={assignment.id}>
+                            {label} · {assignment.count}{" "}
+                            {assignment.count === 1 ? "מקום" : "מקומות"}
+                            {assignment.seatNumber ? ` · מושב ${assignment.seatNumber}` : ""}
+                          </li>
+                        );
+                      })}
+                  </ul>
+                ) : (
+                  <p>אין שיבוצים לשולחן זה</p>
+                )}
+              </article>
+            ))}
+          </div>
+          {plan.objects.length > 0 && (
+            <p className="seating-print-objects">
+              אזורי האולם: {plan.objects.map((object) => object.label).join(" · ")}
+            </p>
+          )}
+          <p className="seating-print-note">טיוטה מקומית · השינויים לא נשמרו בענן</p>
+        </div>
+      )}
     </section>
   );
 }
