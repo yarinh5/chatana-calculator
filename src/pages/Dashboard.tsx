@@ -28,10 +28,10 @@ export default function Dashboard() {
   const subscription = useSubscription(eventId, { includeExpenseCount: can("expenses_view") });
   const canShowOverview = can("budget_view");
   const overview = useDashboardOverview(eventId, user?.id ?? null, {
-    guests: canShowOverview && can("guests_view"),
-    rsvp: canShowOverview && can("rsvp_view"),
-    vendors: canShowOverview && can("vendors_view"),
-    gifts: canShowOverview && can("guests_view") && can("gifts_view"),
+    guests: can("guests_view"),
+    rsvp: can("rsvp_view"),
+    vendors: can("vendors_view"),
+    gifts: can("guests_view") && can("gifts_view"),
   });
   const daysLeft = daysUntilWedding(activeWorkspace?.wedding_date ?? null, today);
   const paymentHealthEnabled =
