@@ -49,6 +49,7 @@ export default function Notifications() {
       <AppTopBar subscription={subscription} />
       <NotificationList
         key={eventId}
+        eventId={eventId}
         weddingDate={workspace.activeWorkspace.wedding_date}
         subscription={subscription}
         rsvp={rsvp}
@@ -72,6 +73,7 @@ function State({ title }: { title: string }) {
 }
 
 function NotificationList({
+  eventId,
   weddingDate,
   subscription,
   rsvp,
@@ -79,6 +81,7 @@ function NotificationList({
   paymentSource,
   canViewPaymentNotices,
 }: {
+  eventId: string;
   weddingDate: string | null;
   subscription: ReturnType<typeof useSubscription>;
   rsvp: ReturnType<typeof useRsvp>;
@@ -241,7 +244,15 @@ function NotificationList({
                 </span>
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-4 text-sm">
-                <Link to={notice.path} className="font-medium underline">
+                <Link
+                  to={notice.path}
+                  state={
+                    notice.category === "payment" && notice.expenseId
+                      ? { paymentNotice: { eventId, expenseId: notice.expenseId } }
+                      : undefined
+                  }
+                  className="font-medium underline"
+                >
                   {notice.category === "payment" ? "לתקציב ולתשלומים" : "מעבר למסך"}
                 </Link>
                 <button

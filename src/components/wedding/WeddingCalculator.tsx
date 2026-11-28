@@ -57,7 +57,7 @@ type Expense = {
   id: string;
   name: string;
   price: number;
-  category: CategoryKey;
+  category: string;
   /** אם מוגדר — המחיר הוא לאורח/למנה ומוכפל במספר האורחים לחישוב */
   mealPrice?: number;
   requiresDeposit: boolean;
@@ -86,6 +86,12 @@ export const isMealName = (name: string) => MEAL_KEYWORDS.test(name);
 export const getEffectivePrice = (e: Expense, guestCount: number) =>
   e.mealPrice != null ? e.mealPrice * guestCount : Number(e.price || 0);
 
+function displayExpenseCategory(category: string) {
+  return Object.hasOwn(CATEGORIES, category)
+    ? CATEGORIES[category as CategoryKey]
+    : { label: category.trim() || "קטגוריה לא מוכרת", emoji: "📋", tint: "bg-cat-misc" };
+}
+
 type NewExpense = Pick<Expense, "name" | "price" | "category" | "mealPrice">;
 
 type ExpenseRowDB = {
@@ -111,7 +117,7 @@ function rowToExpense(r: ExpenseRowDB): Expense {
     id: r.id,
     name: r.name,
     price: Number(r.price ?? 0),
-    category: r.category as CategoryKey,
+    category: r.category,
     mealPrice: r.meal_price != null ? Number(r.meal_price) : undefined,
     requiresDeposit: !!r.requires_deposit,
     depositPercent: r.deposit_percent ?? 30,
@@ -134,6 +140,8 @@ function useMountedRef() {
 
 type Props = {
   eventId: string;
+  paymentNoticeTarget?: { expenseId: string; requestKey: string } | null;
+  onClearPaymentNoticeTarget?: () => void;
   readOnly?: boolean;
   permissions?: {
     canViewBudget?: boolean;
@@ -154,6 +162,8 @@ type Props = {
 
 export function WeddingCalculator({
   eventId,
+  paymentNoticeTarget,
+  onClearPaymentNoticeTarget,
   readOnly = false,
   permissions,
   topBar,
@@ -343,15 +353,61 @@ export function WeddingCalculator({
     deletePayment,
   } = useExpensePayments(canViewPayments ? eventId : null);
   const [openExpenseId, setOpenExpenseId] = useState<string | null>(null);
+  const [paymentNoticeUnavailable, setPaymentNoticeUnavailable] = useState(false);
+  const handledPaymentNoticeRef = useRef<string | null>(null);
 
   useEffect(() => {
     setShowMarket(false);
     setConfirmReset(false);
     setUpgradeReason(null);
     setOpenExpenseId(null);
+    setPaymentNoticeUnavailable(false);
+    handledPaymentNoticeRef.current = null;
     guestsDirty.current = false;
     if (saveTimer.current) clearTimeout(saveTimer.current);
   }, [eventId]);
+
+  useEffect(() => {
+    if (!paymentNoticeTarget || handledPaymentNoticeRef.current === paymentNoticeTarget.requestKey)
+      return;
+    if (loading || subscriptionBlocked || expensesDataEventId !== eventId) {
+      if (!expensesLoadError) return;
+    }
+    if (paymentsLoading || (!paymentsLoaded && !paymentsError)) return;
+    handledPaymentNoticeRef.current = paymentNoticeTarget.requestKey;
+    if (
+      !canViewExpenses ||
+      !canViewPayments ||
+      expensesLoadError ||
+      !paymentsLoaded ||
+      !expenses.some((expense) => expense.id === paymentNoticeTarget.expenseId)
+    ) {
+      setPaymentNoticeUnavailable(true);
+    } else if (!canOpenPayments) {
+      setUpgradeReason(subscription?.isExpired ? expiredReason : "payments");
+    } else {
+      setPaymentNoticeUnavailable(false);
+      setOpenExpenseId(paymentNoticeTarget.expenseId);
+    }
+    onClearPaymentNoticeTarget?.();
+  }, [
+    canOpenPayments,
+    canViewExpenses,
+    canViewPayments,
+    eventId,
+    expenses,
+    expensesDataEventId,
+    expensesLoadError,
+    expiredReason,
+    loading,
+    onClearPaymentNoticeTarget,
+    paymentNoticeTarget,
+    paymentsError,
+    paymentsLoaded,
+    paymentsLoading,
+    subscription?.isExpired,
+    subscriptionBlocked,
+  ]);
 
   const financeById = useMemo(() => {
     const today = todayISO();
@@ -722,6 +778,20 @@ export function WeddingCalculator({
     <div className="min-h-screen bg-background text-foreground">
       {topBar}
       {banner}
+      {paymentNoticeUnavailable && (
+        <div role="alert" dir="rtl" className="mx-auto max-w-6xl px-4 pt-4 text-sm md:px-6">
+          <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4">
+            קישור התשלום אינו זמין בסביבת העבודה הפעילה.
+            <button
+              type="button"
+              onClick={() => setPaymentNoticeUnavailable(false)}
+              className="mr-3 font-semibold underline"
+            >
+              סגור
+            </button>
+          </div>
+        </div>
+      )}
       {subscription?.error && (
         <SubscriptionErrorBanner onRetry={() => void subscription.refresh()} />
       )}
@@ -901,7 +971,7 @@ export function WeddingCalculator({
         />
       )}
 
-      {openExpense && paymentsLoaded && (
+      {openExpense && paymentsLoaded && canOpenPayments && (
         <ExpensePaymentDialog
           expense={{
             id: openExpense.id,
@@ -1669,7 +1739,7 @@ function ExpenseCard({
   const [saving, setSaving] = useState(false);
   const mountedRef = useMountedRef();
   useEffect(() => setDraft(expense), [expense]);
-  const cat = CATEGORIES[expense.category];
+  const cat = displayExpenseCategory(expense.category);
   const isPerGuest = expense.mealPrice != null;
 
   async function save() {
@@ -1706,6 +1776,11 @@ function ExpenseCard({
           onChange={(e) => setDraft({ ...draft, category: e.target.value as CategoryKey })}
           className="mt-2 w-full rounded-md border border-input bg-background px-2 py-2 text-sm"
         >
+          {!Object.hasOwn(CATEGORIES, draft.category) && (
+            <option value={draft.category}>
+              📋 {displayExpenseCategory(draft.category).label}
+            </option>
+          )}
           {Object.entries(CATEGORIES).map(([k, v]) => (
             <option key={k} value={k}>
               {v.emoji} {v.label}
@@ -1897,7 +1972,7 @@ function ExpenseRow({
 
   useEffect(() => setDraft(expense), [expense]);
 
-  const cat = CATEGORIES[expense.category];
+  const cat = displayExpenseCategory(expense.category);
   const isPerGuest = expense.mealPrice != null;
 
   async function save() {
@@ -1938,6 +2013,11 @@ function ExpenseRow({
             onChange={(e) => setDraft({ ...draft, category: e.target.value as CategoryKey })}
             className="w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm"
           >
+            {!Object.hasOwn(CATEGORIES, draft.category) && (
+              <option value={draft.category}>
+                📋 {displayExpenseCategory(draft.category).label}
+              </option>
+            )}
             {Object.entries(CATEGORIES).map(([k, v]) => (
               <option key={k} value={k}>
                 {v.emoji} {v.label}

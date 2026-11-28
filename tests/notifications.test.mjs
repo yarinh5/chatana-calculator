@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createNotices } from "../src/lib/notifications.ts";
+import { createNotices, resolvePaymentNoticeTarget } from "../src/lib/notifications.ts";
 
 test("only known sources create notices and duplicate source IDs collapse", () => {
   const notices = createNotices({
@@ -13,9 +13,42 @@ test("only known sources create notices and duplicate source IDs collapse", () =
     ],
   });
   assert.equal(notices.filter((item) => item.category === "payment").length, 1);
+  assert.equal(notices.find((item) => item.category === "payment").expenseId, "p1");
   assert.ok(notices.some((item) => item.category === "rsvp"));
   assert.ok(notices.some((item) => item.category === "wedding"));
   assert.equal(notices[0].severity, "urgent");
+});
+
+test("payment notice target is scoped to the active workspace and viewing capabilities", () => {
+  const eventId = "11111111-1111-4111-8111-111111111111";
+  const expenseId = "22222222-2222-4222-8222-222222222222";
+  const state = { paymentNotice: { eventId, expenseId } };
+  assert.deepEqual(resolvePaymentNoticeTarget(state, eventId, true), {
+    requested: true,
+    expenseId,
+  });
+  assert.deepEqual(
+    resolvePaymentNoticeTarget(state, "33333333-3333-4333-8333-333333333333", true),
+    {
+      requested: true,
+      expenseId: null,
+    },
+  );
+  assert.deepEqual(resolvePaymentNoticeTarget(state, eventId, false), {
+    requested: true,
+    expenseId: null,
+  });
+  assert.deepEqual(
+    resolvePaymentNoticeTarget({ paymentNotice: { eventId, expenseId: "bad" } }, eventId, true),
+    {
+      requested: true,
+      expenseId: null,
+    },
+  );
+  assert.deepEqual(resolvePaymentNoticeTarget(null, eventId, true), {
+    requested: false,
+    expenseId: null,
+  });
 });
 
 test("unknown, invalid or future data does not become an alert", () => {

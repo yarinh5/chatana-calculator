@@ -7,7 +7,35 @@ export type Notice = {
   title: string;
   detail: string;
   path: string;
+  expenseId?: string;
 };
+
+/** Route state is only a navigation request. The destination checks its own access and data. */
+export function resolvePaymentNoticeTarget(
+  state: unknown,
+  activeEventId: string | null,
+  canViewExpensePayments: boolean,
+): { requested: boolean; expenseId: string | null } {
+  if (!state || typeof state !== "object" || !("paymentNotice" in state)) {
+    return { requested: false, expenseId: null };
+  }
+  const target = state.paymentNotice;
+  if (!target || typeof target !== "object") return { requested: true, expenseId: null };
+  const eventId = "eventId" in target ? target.eventId : null;
+  const expenseId = "expenseId" in target ? target.expenseId : null;
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+  if (
+    !canViewExpensePayments ||
+    typeof eventId !== "string" ||
+    eventId !== activeEventId ||
+    !uuid.test(eventId) ||
+    typeof expenseId !== "string" ||
+    !uuid.test(expenseId)
+  ) {
+    return { requested: true, expenseId: null };
+  }
+  return { requested: true, expenseId };
+}
 
 export type NoticeInput = {
   today: string;
@@ -88,6 +116,7 @@ export function createNotices(input: NoticeInput): Notice[] {
       title: days < 0 ? "תשלום באיחור" : "תשלום קרוב",
       detail: `${payment.name} · ${payment.dueDate}`,
       path: "/dashboard",
+      expenseId: payment.id,
     });
   }
 

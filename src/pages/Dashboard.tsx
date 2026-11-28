@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Loader2, RefreshCw } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useWorkspace } from "@/hooks/useWorkspace";
@@ -8,8 +8,11 @@ import { WeddingCalculator } from "@/components/wedding/WeddingCalculator";
 import { AppTopBar } from "@/components/AppTopBar";
 import { AdvisorComposer } from "@/components/advisor/AdvisorComposer";
 import { daysUntilWedding, israelToday } from "@/lib/dashboard-overview";
+import { resolvePaymentNoticeTarget } from "@/lib/notifications";
 
 export default function Dashboard() {
+  const location = useLocation();
+  const navigate = useNavigate();
   const { profile, user } = useAuth();
   const { activeEventId: eventId, activeWorkspace, loading, error, can, refresh } = useWorkspace();
   const subscription = useSubscription(eventId, { includeExpenseCount: can("expenses_view") });
@@ -20,6 +23,12 @@ export default function Dashboard() {
     vendors: canShowOverview && can("vendors_view"),
   });
   const daysLeft = daysUntilWedding(activeWorkspace?.wedding_date ?? null, israelToday());
+  const paymentNotice = resolvePaymentNoticeTarget(
+    location.state,
+    eventId,
+    can("expenses_view") && can("payments_view"),
+  );
+  const clearPaymentNotice = () => navigate(location.pathname, { replace: true, state: null });
 
   if (loading) {
     return (
@@ -96,6 +105,28 @@ export default function Dashboard() {
     <WeddingCalculator
       key={eventId}
       eventId={eventId}
+      paymentNoticeTarget={
+        paymentNotice.expenseId
+          ? { expenseId: paymentNotice.expenseId, requestKey: location.key }
+          : null
+      }
+      onClearPaymentNoticeTarget={clearPaymentNotice}
+      banner={
+        paymentNotice.requested && !paymentNotice.expenseId ? (
+          <div role="alert" dir="rtl" className="mx-auto max-w-6xl px-4 pt-4 text-sm md:px-6">
+            <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4">
+              קישור התשלום אינו זמין בסביבת העבודה הפעילה.
+              <button
+                type="button"
+                onClick={clearPaymentNotice}
+                className="mr-3 font-semibold underline"
+              >
+                סגור
+              </button>
+            </div>
+          </div>
+        ) : null
+      }
       subscription={subscription}
       permissions={{
         canViewBudget: can("budget_view"),
