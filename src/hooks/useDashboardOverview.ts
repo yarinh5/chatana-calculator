@@ -6,8 +6,9 @@ import {
   summarizeVendorCounts,
 } from "@/lib/dashboard-overview";
 import { calculateRsvpStats } from "@/lib/rsvp";
+import { summarizeGifts } from "@/lib/gifts";
 
-type OverviewPermissions = { guests: boolean; rsvp: boolean; vendors: boolean };
+type OverviewPermissions = { guests: boolean; rsvp: boolean; vendors: boolean; gifts: boolean };
 
 export function useDashboardOverview(
   eventId: string | null,
@@ -73,5 +74,23 @@ export function useDashboardOverview(
     },
   });
 
-  return { guests, rsvp, vendors };
+  const gifts = useQuery({
+    queryKey: ["dashboard-overview", userId, eventId, "gifts"],
+    enabled: !!eventId && !!userId && permissions.gifts,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
+    queryFn: async () => {
+      if (!eventId) throw new Error("Missing event");
+      const rows = await allOverviewRows((from, to) =>
+        supabase
+          .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
+          .select("id,gift_amount,group_size,side,payment_method")
+          .order("id")
+          .range(from, to),
+      );
+      return summarizeGifts(rows);
+    },
+  });
+
+  return { guests, rsvp, vendors, gifts };
 }

@@ -8,6 +8,7 @@ import { useDashboardOverview } from "@/hooks/useDashboardOverview";
 import { usePaymentNoticeSource } from "@/hooks/usePaymentNoticeSource";
 import { WeddingCalculator } from "@/components/wedding/WeddingCalculator";
 import { HealthScorePanel } from "@/components/dashboard/HealthScorePanel";
+import { GiftChart } from "@/components/dashboard/GiftChart";
 import { AppTopBar } from "@/components/AppTopBar";
 import { AdvisorComposer } from "@/components/advisor/AdvisorComposer";
 import { daysUntilWedding, israelToday } from "@/lib/dashboard-overview";
@@ -30,6 +31,7 @@ export default function Dashboard() {
     guests: canShowOverview && can("guests_view"),
     rsvp: canShowOverview && can("rsvp_view"),
     vendors: canShowOverview && can("vendors_view"),
+    gifts: canShowOverview && can("guests_view") && can("gifts_view"),
   });
   const daysLeft = daysUntilWedding(activeWorkspace?.wedding_date ?? null, today);
   const paymentHealthEnabled =
@@ -369,6 +371,14 @@ export default function Dashboard() {
                       )}
                     </section>
                   )}
+                {can("guests_view") && can("gifts_view") && (
+                  <GiftChart
+                    summary={overview.gifts.data}
+                    loading={overview.gifts.isPending}
+                    error={!!overview.gifts.error}
+                    refreshing={overview.gifts.isFetching}
+                  />
+                )}
               </div>
               <HealthScorePanel
                 evidence={healthEvidence}
