@@ -34,6 +34,9 @@ import {
   hallForPlan,
   hallMetersFromDisplay,
   pinchSeatingViewport,
+  SEATING_GRID_STEP,
+  snapHallPoint,
+  snapTablePosition,
   type HallObject,
   type BackgroundFit,
   type SeatingHall,
@@ -309,6 +312,7 @@ function Studio({
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
   const [newObjectKind, setNewObjectKind] = useState<HallObject["kind"]>("dance_floor");
   const [viewport, setViewport] = useState<Viewport>(INITIAL_VIEW);
+  const [snapEnabled, setSnapEnabled] = useState(false);
   const [previewPosition, setPreviewPosition] = useState<{
     targetId: string;
     x: number;
@@ -453,6 +457,20 @@ function Studio({
     });
   }
 
+  function placeTable(table: SeatingTable, x: number, y: number) {
+    return snapEnabled
+      ? snapTablePosition(table, x, y, hall)
+      : clampTablePosition(table, x, y, hall);
+  }
+
+  function placeObject(x: number, y: number) {
+    const point = snapEnabled ? snapHallPoint(x, y) : { x, y };
+    return {
+      x: Math.max(0, Math.min(hallSize.width, point.x)),
+      y: Math.max(0, Math.min(hallSize.height, point.y)),
+    };
+  }
+
   function addTable(shape: SeatingTable["shape"]) {
     if (!canEdit) return;
     const id = crypto.randomUUID();
@@ -468,7 +486,7 @@ function Studio({
       locked: false,
     };
     try {
-      const position = clampTablePosition(table, table.x, table.y, hall);
+      const position = placeTable(table, table.x, table.y);
       commit({ ...plan, tables: [...plan.tables, { ...table, ...position }] });
       setSelectedId(id);
       setSelectedObjectId(null);
@@ -480,7 +498,7 @@ function Studio({
   function moveSelected(dx: number, dy: number) {
     if (!selected || selected.locked) return;
     try {
-      editSelected(clampTablePosition(selected, selected.x + dx, selected.y + dy, hall));
+      editSelected(placeTable(selected, selected.x + dx, selected.y + dy));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "לא ניתן להזיז את השולחן");
     }
@@ -563,11 +581,8 @@ function Studio({
       let position;
       try {
         position = table
-          ? clampTablePosition(table, drag.x + dx, drag.y + dy, hall)
-          : {
-              x: Math.max(0, Math.min(hallSize.width, drag.x + dx)),
-              y: Math.max(0, Math.min(hallSize.height, drag.y + dy)),
-            };
+          ? placeTable(table, drag.x + dx, drag.y + dy)
+          : placeObject(drag.x + dx, drag.y + dy);
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : "לא ניתן להזיז את השולחן");
         return;
@@ -641,8 +656,7 @@ function Studio({
       id,
       kind,
       label,
-      x: Math.max(0, viewport.x + viewport.width / 2 - 55),
-      y: Math.max(0, viewport.y + viewport.height / 2 - 35),
+      ...placeObject(viewport.x + viewport.width / 2 - 55, viewport.y + viewport.height / 2 - 35),
       width: 110,
       height: 70,
       rotation: 0,
@@ -670,6 +684,11 @@ function Studio({
         item.id === selectedObject.id ? { ...item, ...patch } : item,
       ),
     });
+  }
+
+  function moveSelectedObject(dx: number, dy: number) {
+    if (!selectedObject || selectedObject.locked || !canEdit) return;
+    editObject(placeObject(selectedObject.x + dx, selectedObject.y + dy));
   }
 
   function createLayout(copyCurrent: boolean) {
@@ -1193,6 +1212,16 @@ function Studio({
         </button>
         <button
           type="button"
+          aria-pressed={snapEnabled}
+          disabled={!canEdit}
+          onClick={() => setSnapEnabled((current) => !current)}
+          className="rounded-full border border-border px-3 py-2 text-sm disabled:opacity-40"
+        >
+          הצמדה לרשת · {hallDisplayLength(SEATING_GRID_STEP / 50, hall.unit)}{" "}
+          {hall.unit === "m" ? "מ׳" : "רגל"}: {snapEnabled ? "פעילה" : "כבויה"}
+        </button>
+        <button
+          type="button"
           onClick={() => zoom(0.8)}
           className="rounded-full border border-border p-2"
           aria-label="התקרב"
@@ -1249,12 +1278,23 @@ function Studio({
             className="w-full touch-none select-none"
             style={{
               aspectRatio: `${hallSize.width} / ${hallSize.height}`,
-              backgroundImage:
-                "linear-gradient(#dde4e7 1px, transparent 1px), linear-gradient(90deg, #dde4e7 1px, transparent 1px)",
-              backgroundSize: "30px 30px",
             }}
           >
             <defs>
+              <pattern
+                id={`${canvasClipId}-grid`}
+                width={SEATING_GRID_STEP}
+                height={SEATING_GRID_STEP}
+                patternUnits="userSpaceOnUse"
+              >
+                <path
+                  d={`M ${SEATING_GRID_STEP} 0 L 0 0 0 ${SEATING_GRID_STEP}`}
+                  fill="none"
+                  stroke="#80939b"
+                  strokeOpacity="0.32"
+                  strokeWidth="1"
+                />
+              </pattern>
               <clipPath id={canvasClipId}>
                 {hall.shape === "rectangle" ? (
                   <rect x="0" y="0" width={hallSize.width} height={hallSize.height} />
@@ -1281,6 +1321,15 @@ function Studio({
                 pointerEvents="none"
               />
             )}
+            <rect
+              x="0"
+              y="0"
+              width={hallSize.width}
+              height={hallSize.height}
+              fill={`url(#${canvasClipId}-grid)`}
+              clipPath={`url(#${canvasClipId})`}
+              pointerEvents="none"
+            />
             {hall.shape === "rectangle" ? (
               <rect
                 x="0"
@@ -1482,7 +1531,7 @@ function Studio({
                     type="button"
                     aria-label="הזז אובייקט למעלה"
                     disabled={!canEdit || selectedObject.locked}
-                    onClick={() => editObject({ y: selectedObject.y - 10 })}
+                    onClick={() => moveSelectedObject(0, snapEnabled ? -SEATING_GRID_STEP : -10)}
                     className="rounded border border-border p-2 disabled:opacity-40"
                   >
                     <ArrowUp size={16} />
@@ -1491,7 +1540,7 @@ function Studio({
                     type="button"
                     aria-label="הזז אובייקט למטה"
                     disabled={!canEdit || selectedObject.locked}
-                    onClick={() => editObject({ y: selectedObject.y + 10 })}
+                    onClick={() => moveSelectedObject(0, snapEnabled ? SEATING_GRID_STEP : 10)}
                     className="rounded border border-border p-2 disabled:opacity-40"
                   >
                     <ArrowDown size={16} />
@@ -1500,7 +1549,7 @@ function Studio({
                     type="button"
                     aria-label="הזז אובייקט שמאלה"
                     disabled={!canEdit || selectedObject.locked}
-                    onClick={() => editObject({ x: selectedObject.x - 10 })}
+                    onClick={() => moveSelectedObject(snapEnabled ? -SEATING_GRID_STEP : -10, 0)}
                     className="rounded border border-border p-2 disabled:opacity-40"
                   >
                     <ArrowLeft size={16} />
@@ -1509,7 +1558,7 @@ function Studio({
                     type="button"
                     aria-label="הזז אובייקט ימינה"
                     disabled={!canEdit || selectedObject.locked}
-                    onClick={() => editObject({ x: selectedObject.x + 10 })}
+                    onClick={() => moveSelectedObject(snapEnabled ? SEATING_GRID_STEP : 10, 0)}
                     className="rounded border border-border p-2 disabled:opacity-40"
                   >
                     <ArrowRight size={16} />
@@ -1556,8 +1605,7 @@ function Studio({
                           ...selectedObject,
                           id,
                           label: `${selectedObject.label} עותק`,
-                          x: selectedObject.x + 30,
-                          y: selectedObject.y + 30,
+                          ...placeObject(selectedObject.x + 30, selectedObject.y + 30),
                           locked: false,
                         },
                       ],
@@ -1637,7 +1685,7 @@ function Studio({
                 <div className="flex flex-wrap gap-2">
                   <button
                     disabled={!canEdit || selected.locked}
-                    onClick={() => moveSelected(0, -10)}
+                    onClick={() => moveSelected(0, snapEnabled ? -SEATING_GRID_STEP : -10)}
                     aria-label="הזז למעלה"
                     className="rounded border border-border p-2 disabled:opacity-40"
                   >
@@ -1645,7 +1693,7 @@ function Studio({
                   </button>
                   <button
                     disabled={!canEdit || selected.locked}
-                    onClick={() => moveSelected(0, 10)}
+                    onClick={() => moveSelected(0, snapEnabled ? SEATING_GRID_STEP : 10)}
                     aria-label="הזז למטה"
                     className="rounded border border-border p-2 disabled:opacity-40"
                   >
@@ -1653,7 +1701,7 @@ function Studio({
                   </button>
                   <button
                     disabled={!canEdit || selected.locked}
-                    onClick={() => moveSelected(-10, 0)}
+                    onClick={() => moveSelected(snapEnabled ? -SEATING_GRID_STEP : -10, 0)}
                     aria-label="הזז שמאלה"
                     className="rounded border border-border p-2 disabled:opacity-40"
                   >
@@ -1661,7 +1709,7 @@ function Studio({
                   </button>
                   <button
                     disabled={!canEdit || selected.locked}
-                    onClick={() => moveSelected(10, 0)}
+                    onClick={() => moveSelected(snapEnabled ? SEATING_GRID_STEP : 10, 0)}
                     aria-label="הזז ימינה"
                     className="rounded border border-border p-2 disabled:opacity-40"
                   >
@@ -1985,12 +2033,7 @@ function Studio({
                       locked: false,
                     };
                     try {
-                      const position = clampTablePosition(
-                        duplicate,
-                        duplicate.x,
-                        duplicate.y,
-                        hall,
-                      );
+                      const position = placeTable(duplicate, duplicate.x, duplicate.y);
                       commit({ ...plan, tables: [...plan.tables, { ...duplicate, ...position }] });
                       setSelectedId(id);
                     } catch (reason) {

@@ -13,6 +13,9 @@ import {
   hallMetersFromDisplay,
   isTableInsideHall,
   pinchSeatingViewport,
+  SEATING_GRID_STEP,
+  snapHallPoint,
+  snapTablePosition,
 } from "../src/lib/seating-domain.ts";
 
 test("two-finger zoom keeps the hall point under the gesture center", () => {
@@ -98,6 +101,47 @@ test("two-finger pan moves the viewport without changing zoom, with safe gesture
       DEFAULT_HALL,
     ),
     view,
+  );
+});
+
+test("snap uses hall coordinates independent of the current viewport", () => {
+  assert.equal(SEATING_GRID_STEP, 25);
+  assert.deepEqual(snapHallPoint(61, 89), { x: 50, y: 100 });
+  assert.deepEqual(snapHallPoint(61, 89, 10), { x: 60, y: 90 });
+  assert.throws(() => snapHallPoint(Number.NaN, 89), /אינו תקין/);
+  assert.throws(() => snapHallPoint(61, 89, 0), /אינו תקין/);
+});
+
+test("new table snaps when it fits and never crosses rectangular or oval hall bounds", () => {
+  const desired = {
+    id: "snap-table",
+    name: "שולחן",
+    shape: "round",
+    capacity: 8,
+    x: 73,
+    y: 111,
+    rotation: 0,
+    locked: false,
+  };
+  const snapped = snapTablePosition(desired, desired.x, desired.y);
+  assert.deepEqual(snapped, { x: 75, y: 100 });
+  assert.equal(isTableInsideHall({ ...desired, ...snapped }), true);
+
+  const rectangleEdge = snapTablePosition(desired, 999, 650);
+  assert.deepEqual(rectangleEdge, { x: 950, y: 600 });
+  assert.equal(isTableInsideHall({ ...desired, ...rectangleEdge }), true);
+
+  const oval = { ...DEFAULT_HALL, shape: "oval" };
+  const ovalEdge = snapTablePosition(desired, 999, 325, oval);
+  assert.equal(isTableInsideHall({ ...desired, ...ovalEdge }, oval), true);
+  assert.ok(ovalEdge.x <= 950);
+  assert.equal(
+    isTableInsideHall({ ...desired, ...snapHallPoint(ovalEdge.x, ovalEdge.y) }, oval),
+    false,
+  );
+  assert.throws(
+    () => snapTablePosition(desired, 25, 25, { ...oval, widthMeters: 1, lengthMeters: 1 }),
+    /אינו נכנס למידות האולם/,
   );
 });
 

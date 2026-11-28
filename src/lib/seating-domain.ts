@@ -75,6 +75,15 @@ export function hallCanvasSize(hall: SeatingHall) {
   return { width: hall.widthMeters * 50, height: hall.lengthMeters * 50 };
 }
 
+/** Hall coordinates: 50 SVG units represent one metre. */
+export const SEATING_GRID_STEP = 25;
+
+export function snapHallPoint(x: number, y: number, step = SEATING_GRID_STEP) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(step) || step <= 0)
+    throw new Error("מיקום הרשת אינו תקין");
+  return { x: Math.round(x / step) * step, y: Math.round(y / step) * step };
+}
+
 export type SeatingViewport = { x: number; y: number; width: number; height: number };
 export type PointerPosition = { x: number; y: number };
 
@@ -286,6 +295,19 @@ export function clampTablePosition(
     x: centre.x + (bounded.x - centre.x) * inside,
     y: centre.y + (bounded.y - centre.y) * inside,
   };
+}
+
+/** Snap when possible; hall bounds take priority near rectangular or oval edges. */
+export function snapTablePosition(
+  table: SeatingTable,
+  x: number,
+  y: number,
+  hall: SeatingHall = DEFAULT_HALL,
+  step = SEATING_GRID_STEP,
+) {
+  const bounded = clampTablePosition(table, x, y, hall);
+  const snapped = snapHallPoint(bounded.x, bounded.y, step);
+  return isTableInsideHall({ ...table, ...snapped }, hall) ? snapped : bounded;
 }
 
 function isObjectInsideHall(object: HallObject, hall: SeatingHall): boolean {
