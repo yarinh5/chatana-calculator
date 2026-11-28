@@ -7,6 +7,7 @@ import {
   buildInvitedContactDraft,
   classifyContactSwipe,
   fromPickedContacts,
+  getContactReviewWindow,
   normalizeDraftCategoryName,
   normalizePhone,
   parseContactCsv,
@@ -67,6 +68,7 @@ const STATUS_LABEL: Record<ContactPreviewStatus, string> = {
 };
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const REVIEW_PAGE_SIZE = 50;
 const DECISION_LABELS: Record<ContactDecision, string> = {
   invite: "מוזמן",
   decline: "לא מוזמן",
@@ -109,6 +111,7 @@ export function ContactImportDialog({
   const [history, setHistory] = useState<ContactDecisionHistoryEntry[]>([]);
   const [cardTransition, setCardTransition] = useState<CardTransition>("undo");
   const [saved, setSaved] = useState<number[]>([]);
+  const [reviewPage, setReviewPage] = useState(0);
   const [fileName, setFileName] = useState("");
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
@@ -175,6 +178,7 @@ export function ContactImportDialog({
   );
   const pending = invited.filter((index) => !saved.includes(index));
   const current = currentIndex >= 0 ? rows?.[currentIndex] : null;
+  const reviewWindow = getContactReviewWindow(rows?.length ?? 0, reviewPage, REVIEW_PAGE_SIZE);
 
   const choose = (index: number, choice: ContactDecision) => {
     if (!rows || rows[index]?.status !== "ready" || saved.includes(index) || saving || readOnly)
@@ -349,6 +353,7 @@ export function ContactImportDialog({
     categorySequence.current = 0;
     setHistory([]);
     setSaved([]);
+    setReviewPage(0);
     setError("");
     setFileName(file.name);
     const extension = file.name.toLowerCase().split(".").pop();
@@ -1015,7 +1020,8 @@ export function ContactImportDialog({
               className="max-h-64 space-y-2 overflow-y-auto rounded-xl border border-border p-2 text-sm"
               aria-label="סקירת החלטות אנשי קשר"
             >
-              {rows.map((row, index) => {
+              {rows.slice(reviewWindow.start, reviewWindow.end).map((row, offset) => {
+                const index = reviewWindow.start + offset;
                 const isSaved = saved.includes(index);
                 return (
                   <div key={`${index}-${row.fullName}`} className="rounded-lg bg-secondary/50 p-2">
@@ -1119,6 +1125,58 @@ export function ContactImportDialog({
                 );
               })}
             </div>
+            {reviewWindow.pages > 1 && (
+              <nav
+                aria-label="עמודי סקירת אנשי קשר"
+                className="flex flex-wrap items-center justify-center gap-2 text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => setReviewPage((page) => Math.max(0, page - 1))}
+                  disabled={reviewWindow.page === 0}
+                  className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-40"
+                >
+                  הקודם
+                </button>
+                <label className="flex items-center gap-2">
+                  עמוד
+                  <input
+                    key={reviewWindow.page}
+                    type="number"
+                    min={1}
+                    max={reviewWindow.pages}
+                    step={1}
+                    defaultValue={reviewWindow.page + 1}
+                    onBlur={(event) => {
+                      const requested = Number(event.currentTarget.value);
+                      if (Number.isSafeInteger(requested) && requested >= 1) {
+                        const next = Math.min(requested, reviewWindow.pages);
+                        setReviewPage(next - 1);
+                        event.currentTarget.value = String(next);
+                      } else {
+                        event.currentTarget.value = String(reviewWindow.page + 1);
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") event.currentTarget.blur();
+                    }}
+                    aria-label="מעבר לעמוד סקירת אנשי קשר"
+                    className="min-h-10 w-16 rounded-lg border border-border bg-card px-2 text-center"
+                  />
+                  מתוך {reviewWindow.pages}
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReviewPage((page) => Math.min(reviewWindow.pages - 1, page + 1))
+                  }
+                  disabled={reviewWindow.page === reviewWindow.pages - 1}
+                  className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-40"
+                >
+                  הבא
+                </button>
+              </nav>
+            )}
 
             <footer className="flex flex-wrap items-center justify-between gap-2">
               <button

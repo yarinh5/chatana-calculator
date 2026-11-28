@@ -5,6 +5,7 @@ import {
   buildInvitedContactDraft,
   classifyContactSwipe,
   fromPickedContacts,
+  getContactReviewWindow,
   normalizeDraftCategoryName,
   normalizePhone,
   parseContactCsv,
@@ -14,6 +15,26 @@ import {
   summarizeContactDecisions,
   summarizeInvitedByCategory,
 } from "./contact-import.ts";
+
+test("contact review reaches every row while rendering one bounded page", () => {
+  const windows = Array.from({ length: 40 }, (_, page) => getContactReviewWindow(2_000, page, 50));
+  assert.equal(windows[0].start, 0);
+  assert.equal(windows.at(-1).end, 2_000);
+  assert.ok(windows.every((window) => window.end - window.start <= 50));
+  assert.ok(windows.slice(1).every((window, index) => window.start === windows[index].end));
+  assert.deepEqual(getContactReviewWindow(51, 99, 50), {
+    page: 1,
+    pages: 2,
+    start: 50,
+    end: 51,
+  });
+  assert.deepEqual(getContactReviewWindow(0, 0, 50), {
+    page: 0,
+    pages: 1,
+    start: 0,
+    end: 0,
+  });
+});
 
 test("normalizes Israeli and international phone numbers without inventing missing digits", () => {
   assert.equal(normalizePhone("050-123-4567"), "+972501234567");

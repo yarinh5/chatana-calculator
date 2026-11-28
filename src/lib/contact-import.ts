@@ -37,6 +37,13 @@ export type ContactDecisionHistoryEntry = {
   previous: ContactDecision | undefined;
 };
 
+export function getContactReviewWindow(total: number, requestedPage: number, pageSize: number) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(Math.max(0, Math.trunc(requestedPage)), pages - 1);
+  const start = page * pageSize;
+  return { page, pages, start, end: Math.min(total, start + pageSize) };
+}
+
 export function rewindContactDecision(
   choices: Readonly<Record<number, ContactDecision>>,
   history: readonly ContactDecisionHistoryEntry[],
