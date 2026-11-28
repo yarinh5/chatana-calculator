@@ -318,7 +318,11 @@ function Studio({
   const [selectedGuestId, setSelectedGuestId] = useState("");
   const [guestCount, setGuestCount] = useState(1);
   const [selectedMemberId, setSelectedMemberId] = useState("");
-  const [selectedSeatNumber, setSelectedSeatNumber] = useState("");
+  const [seatChoice, setSeatChoice] = useState<{
+    tableId: string;
+    capacity: number;
+    number: string;
+  } | null>(null);
   const [background, setBackground] = useState<BackgroundPreview | null>(null);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [backgroundLoading, setBackgroundLoading] = useState(false);
@@ -356,6 +360,18 @@ function Studio({
     setViewport({ x: 0, y: 0, width: hallSize.width, height: hallSize.height });
   }, [hallSize.width, hallSize.height]);
   const selected = plan.tables.find((table) => table.id === selectedId) ?? null;
+  const selectedSeatNumber =
+    selected &&
+    seatChoice?.tableId === selected.id &&
+    seatChoice.capacity === selected.capacity &&
+    Number.isSafeInteger(Number(seatChoice.number)) &&
+    Number(seatChoice.number) >= 1 &&
+    Number(seatChoice.number) <= selected.capacity
+      ? seatChoice.number
+      : "";
+  useEffect(() => {
+    setSeatChoice(null);
+  }, [selectedId, selected?.capacity]);
   const selectedObject = plan.objects.find((object) => object.id === selectedObjectId) ?? null;
   const seated = useMemo(
     () =>
@@ -748,7 +764,7 @@ function Studio({
       });
       commit(next);
       setSelectedMemberId("");
-      setSelectedSeatNumber("");
+      setSeatChoice(null);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "שיבוץ המשתתף נכשל");
     }
@@ -1783,7 +1799,13 @@ function Studio({
                             מושב מסוים (לא חובה)
                             <select
                               value={selectedSeatNumber}
-                              onChange={(event) => setSelectedSeatNumber(event.target.value)}
+                              onChange={(event) =>
+                                setSeatChoice({
+                                  tableId: selected.id,
+                                  capacity: selected.capacity,
+                                  number: event.target.value,
+                                })
+                              }
                               className="mt-1 w-full rounded-lg border border-border bg-background px-2 py-2"
                             >
                               <option value="">שיבוץ לשולחן בלבד</option>
