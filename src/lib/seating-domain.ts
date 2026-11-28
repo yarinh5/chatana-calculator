@@ -205,6 +205,7 @@ export type SeatingWarning =
   | { kind: "group_over_assigned"; guestId: string; excess: number }
   | { kind: "duplicate_member"; memberId: string }
   | { kind: "duplicate_seat"; tableId: string; seatNumber: number }
+  | { kind: "invalid_seat"; tableId: string; seatNumber: number }
   | { kind: "unknown_member"; memberId: string }
   | { kind: "object_out_of_bounds"; objectId: string };
 
@@ -317,6 +318,7 @@ export function assessSeating(
   const warnings: SeatingWarning[] = [];
   const hall = hallForPlan(plan);
   const guestSizes = new Map(guests.map((guest) => [guest.id, guest.groupSize]));
+  const tableById = new Map(plan.tables.map((table) => [table.id, table]));
   const tableTotals = new Map<string, number>();
   const groupTotals = new Map<string, number>();
   const memberIds = new Set<string>();
@@ -336,6 +338,17 @@ export function assessSeating(
       memberIds.add(assignment.memberId);
     }
     if (assignment.seatNumber !== null) {
+      const assignedTable = tableById.get(assignment.tableId);
+      if (
+        assignedTable &&
+        (!positiveInteger(assignment.seatNumber) || assignment.seatNumber > assignedTable.capacity)
+      ) {
+        warnings.push({
+          kind: "invalid_seat",
+          tableId: assignment.tableId,
+          seatNumber: assignment.seatNumber,
+        });
+      }
       const key = `${assignment.tableId}:${assignment.seatNumber}`;
       if (seats.has(key))
         warnings.push({

@@ -156,6 +156,21 @@ test("capacity reduction preserves assignments and exposes a repair warning", ()
   ]);
 });
 
+test("capacity reduction flags a seat number outside the new capacity even without overbooking", () => {
+  const assigned = addSeatingAssignment(empty, guests, slot("a", "g1", 1, "m1", 3));
+  const reduced = changeTableCapacity(assigned, "t1", 2);
+  assert.equal(reduced.assignments[0].seatNumber, 3);
+  assert.deepEqual(assessSeating(reduced, guests), [
+    { kind: "invalid_seat", tableId: "t1", seatNumber: 3 },
+  ]);
+  const withoutInvalidSeat = {
+    ...reduced,
+    assignments: reduced.assignments.filter((item) => item.id !== "a"),
+  };
+  const fixed = addSeatingAssignment(withoutInvalidSeat, guests, slot("a", "g1", 1, "m1", 2));
+  assert.deepEqual(assessSeating(fixed, guests), []);
+});
+
 test("rejects invalid count, locked table, and invalid seat number", () => {
   assert.throws(() => addSeatingAssignment(empty, guests, slot("a", "g1", 0)), /חיובי/);
   assert.throws(

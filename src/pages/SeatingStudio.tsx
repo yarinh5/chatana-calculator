@@ -1846,6 +1846,14 @@ function Studio({
                                       className="rounded border border-border bg-background px-2 py-1"
                                     >
                                       <option value="">ללא מושב מסוים</option>
+                                      {assignment.seatNumber !== null &&
+                                        (!Number.isSafeInteger(assignment.seatNumber) ||
+                                          assignment.seatNumber < 1 ||
+                                          assignment.seatNumber > selected.capacity) && (
+                                          <option value={assignment.seatNumber} disabled>
+                                            מושב {assignment.seatNumber} · מחוץ לקיבולת
+                                          </option>
+                                        )}
                                       {Array.from(
                                         { length: selected.capacity },
                                         (_, index) => index + 1,
@@ -1904,6 +1912,14 @@ function Studio({
               ) && (
                 <p role="alert" className="text-destructive">
                   השולחן חורג מהקיבולת. השיבוצים נשמרו לטיפול.
+                </p>
+              )}
+              {warnings.some(
+                (warning) => warning.kind === "invalid_seat" && warning.tableId === selected.id,
+              ) && (
+                <p role="alert" className="text-destructive">
+                  קיימים שיבוצים למספרי מושבים שחורגים מקיבולת השולחן המעודכנת. השיבוצים נשמרו; בחרו
+                  מושב תקין או הסירו מספר מושב.
                 </p>
               )}
               {outOfBoundsTables.some((warning) => warning.tableId === selected.id) && (
