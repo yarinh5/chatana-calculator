@@ -412,7 +412,7 @@ export function WeddingCalculator({
   const financeById = useMemo(() => {
     const today = todayISO();
     const map = new Map<string, ExpenseFinance>();
-    if (!canViewPayments || !paymentsLoaded) return map;
+    if (!canOpenPayments || !paymentsLoaded) return map;
     for (const e of expenses) {
       map.set(
         e.id,
@@ -430,7 +430,7 @@ export function WeddingCalculator({
       );
     }
     return map;
-  }, [expenses, byExpense, totalGuestsForCost, canViewPayments, paymentsLoaded]);
+  }, [expenses, byExpense, totalGuestsForCost, canOpenPayments, paymentsLoaded]);
 
   const financialBreakdown = useMemo(() => {
     if (
@@ -806,10 +806,10 @@ export function WeddingCalculator({
           profit={profit}
         />
 
-        {canViewPayments && paymentsLoading && (
+        {canOpenPayments && paymentsLoading && (
           <p className="mt-6 text-sm text-muted-foreground">טוענים את נתוני התשלומים...</p>
         )}
-        {canViewPayments && paymentsError && (
+        {canOpenPayments && paymentsError && (
           <div
             role="alert"
             className="mt-6 flex flex-wrap items-center gap-3 rounded-2xl bg-destructive/10 p-4 text-sm text-destructive"
@@ -831,7 +831,7 @@ export function WeddingCalculator({
             </button>
           </div>
         )}
-        {canViewPayments && paymentsLoaded && (
+        {canOpenPayments && paymentsLoaded && (
           <PaymentKpis
             kpis={paymentKpis}
             onOpenExpense={(id) => {
