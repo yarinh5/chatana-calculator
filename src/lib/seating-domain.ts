@@ -9,6 +9,43 @@ export type SeatingTable = {
   locked: boolean;
 };
 
+/** Rendering threshold only; table capacity and seat numbers are not limited by this value. */
+export const SEATING_SEAT_VISUAL_LIMIT = 100;
+
+/** Position of a one-based seat number in a table detail diagram. */
+export function seatDiagramPosition(
+  shape: SeatingTable["shape"],
+  seatNumber: number,
+  capacity: number,
+): { x: number; y: number } {
+  if (
+    !["round", "square", "rectangle"].includes(shape) ||
+    !Number.isSafeInteger(capacity) ||
+    capacity < 1 ||
+    !Number.isSafeInteger(seatNumber) ||
+    seatNumber < 1 ||
+    seatNumber > capacity
+  ) {
+    throw new Error("מספר מושב או צורת שולחן אינם תקינים");
+  }
+  const fraction = (seatNumber - 1) / capacity;
+  if (shape === "round") {
+    const angle = -Math.PI / 2 + fraction * 2 * Math.PI;
+    return { x: 96 * Math.cos(angle), y: 96 * Math.sin(angle) };
+  }
+  const halfWidth = shape === "rectangle" ? 105 : 85;
+  const halfHeight = shape === "rectangle" ? 65 : 85;
+  const width = halfWidth * 2;
+  const height = halfHeight * 2;
+  const perimeter = 2 * (width + height);
+  const distance = (fraction * perimeter + halfWidth) % perimeter;
+  if (distance <= width) return { x: -halfWidth + distance, y: -halfHeight };
+  if (distance <= width + height) return { x: halfWidth, y: -halfHeight + distance - width };
+  if (distance <= 2 * width + height)
+    return { x: halfWidth - (distance - width - height), y: halfHeight };
+  return { x: -halfWidth, y: halfHeight - (distance - 2 * width - height) };
+}
+
 export type HallObject = {
   id: string;
   kind:

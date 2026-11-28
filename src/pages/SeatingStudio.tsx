@@ -17,6 +17,8 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
+import { SeatDiagram } from "@/components/seating/SeatDiagram";
+import { LargeTableSeatEditor } from "@/components/seating/LargeTableSeatEditor";
 import { useGuests } from "@/hooks/useGuests";
 import { useGuestMembers } from "@/hooks/useGuestMembers";
 import { useSubscription } from "@/hooks/useSubscription";
@@ -34,6 +36,7 @@ import {
   hallForPlan,
   hallMetersFromDisplay,
   pinchSeatingViewport,
+  SEATING_SEAT_VISUAL_LIMIT,
   SEATING_GRID_STEP,
   snapHallPoint,
   snapTablePosition,
@@ -391,14 +394,17 @@ function Studio({
     setViewport({ x: 0, y: 0, width: hallSize.width, height: hallSize.height });
   }, [hallSize.width, hallSize.height]);
   const selected = plan.tables.find((table) => table.id === selectedId) ?? null;
+  const seatDraft =
+    selected && seatChoice?.tableId === selected.id && seatChoice.capacity === selected.capacity
+      ? seatChoice.number
+      : "";
   const selectedSeatNumber =
     selected &&
-    seatChoice?.tableId === selected.id &&
-    seatChoice.capacity === selected.capacity &&
-    Number.isSafeInteger(Number(seatChoice.number)) &&
-    Number(seatChoice.number) >= 1 &&
-    Number(seatChoice.number) <= selected.capacity
-      ? seatChoice.number
+    seatDraft !== "" &&
+    Number.isSafeInteger(Number(seatDraft)) &&
+    Number(seatDraft) >= 1 &&
+    Number(seatDraft) <= selected.capacity
+      ? seatDraft
       : "";
   useEffect(() => {
     setSeatChoice(null);
@@ -797,6 +803,10 @@ function Studio({
     const member = memberSource.members.find((item) => item.id === selectedMemberId);
     if (!member || !guestSource.allGuests.some((guest) => guest.id === member.guest_id)) {
       setError("בחרו משתתף מקבוצת הזמנה קיימת");
+      return;
+    }
+    if (seatDraft !== "" && selectedSeatNumber === "") {
+      setError("מספר המושב חייב להיות מספר שלם בין 1 לקיבולת השולחן");
       return;
     }
     try {
@@ -1730,7 +1740,6 @@ function Studio({
                 <input
                   type="number"
                   min="1"
-                  max="100"
                   value={selected.capacity}
                   disabled={!canEdit || selected.locked}
                   onChange={(event) => {
@@ -1798,6 +1807,14 @@ function Studio({
                 תפוסה: {seated.get(selected.id) ?? 0} מתוך {selected.capacity}. פנויים:{" "}
                 {Math.max(0, selected.capacity - (seated.get(selected.id) ?? 0))}.
               </p>
+              {canViewGuests && !guestSource.loading && !guestSource.error && (
+                <SeatDiagram
+                  table={selected}
+                  assignments={selectedAssignments}
+                  guestNames={guestNames}
+                  memberNames={memberSource.error ? {} : memberNames}
+                />
+              )}
               <div className="space-y-2 border-t border-border pt-3">
                 <h3 className="font-semibold">שיבוץ קבוצות הזמנה</h3>
                 {!canViewGuests ? (
@@ -1922,33 +1939,53 @@ function Studio({
                           </label>
                           <label className="block">
                             מושב מסוים (לא חובה)
-                            <select
-                              value={selectedSeatNumber}
-                              onChange={(event) =>
-                                setSeatChoice({
-                                  tableId: selected.id,
-                                  capacity: selected.capacity,
-                                  number: event.target.value,
-                                })
-                              }
-                              className="mt-1 w-full rounded-lg border border-border bg-background px-2 py-2"
-                            >
-                              <option value="">שיבוץ לשולחן בלבד</option>
-                              {Array.from({ length: selected.capacity }, (_, index) => index + 1)
-                                .filter(
-                                  (seat) =>
-                                    !plan.assignments.some(
-                                      (assignment) =>
-                                        assignment.tableId === selected.id &&
-                                        assignment.seatNumber === seat,
-                                    ),
-                                )
-                                .map((seat) => (
-                                  <option key={seat} value={seat}>
-                                    מושב {seat}
-                                  </option>
-                                ))}
-                            </select>
+                            {selected.capacity > SEATING_SEAT_VISUAL_LIMIT ? (
+                              <input
+                                type="number"
+                                inputMode="numeric"
+                                min="1"
+                                max={selected.capacity}
+                                step="1"
+                                value={seatDraft}
+                                onChange={(event) =>
+                                  setSeatChoice({
+                                    tableId: selected.id,
+                                    capacity: selected.capacity,
+                                    number: event.target.value,
+                                  })
+                                }
+                                placeholder="שיבוץ לשולחן בלבד"
+                                className="mt-1 w-full rounded-lg border border-border bg-background px-2 py-2"
+                              />
+                            ) : (
+                              <select
+                                value={selectedSeatNumber}
+                                onChange={(event) =>
+                                  setSeatChoice({
+                                    tableId: selected.id,
+                                    capacity: selected.capacity,
+                                    number: event.target.value,
+                                  })
+                                }
+                                className="mt-1 w-full rounded-lg border border-border bg-background px-2 py-2"
+                              >
+                                <option value="">שיבוץ לשולחן בלבד</option>
+                                {Array.from({ length: selected.capacity }, (_, index) => index + 1)
+                                  .filter(
+                                    (seat) =>
+                                      !plan.assignments.some(
+                                        (assignment) =>
+                                          assignment.tableId === selected.id &&
+                                          assignment.seatNumber === seat,
+                                      ),
+                                  )
+                                  .map((seat) => (
+                                    <option key={seat} value={seat}>
+                                      מושב {seat}
+                                    </option>
+                                  ))}
+                              </select>
+                            )}
                           </label>
                           <button
                             type="button"
@@ -1983,7 +2020,16 @@ function Studio({
                               <div className="mt-2 flex flex-wrap gap-2">
                                 {assignment.memberId &&
                                   !memberSource.loading &&
-                                  !memberSource.error && (
+                                  !memberSource.error &&
+                                  (selected.capacity > SEATING_SEAT_VISUAL_LIMIT ? (
+                                    <LargeTableSeatEditor
+                                      key={`${selected.id}:${assignment.id}:${assignment.seatNumber}:${selected.capacity}`}
+                                      capacity={selected.capacity}
+                                      name={member?.full_name?.trim() || "משתתף"}
+                                      seatNumber={assignment.seatNumber}
+                                      onSave={(seat) => changeSeat(assignment.id, seat)}
+                                    />
+                                  ) : (
                                     <select
                                       aria-label={`מושב עבור ${member?.full_name?.trim() || "משתתף"}`}
                                       value={assignment.seatNumber ?? ""}
@@ -2020,7 +2066,7 @@ function Studio({
                                           </option>
                                         ))}
                                     </select>
-                                  )}
+                                  ))}
                                 <select
                                   aria-label={`העבר את ${guest?.full_name ?? "הקבוצה"} לשולחן`}
                                   value={selected.id}

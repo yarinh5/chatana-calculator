@@ -13,10 +13,74 @@ import {
   hallMetersFromDisplay,
   isTableInsideHall,
   pinchSeatingViewport,
+  seatDiagramPosition,
   SEATING_GRID_STEP,
   snapHallPoint,
   snapTablePosition,
 } from "../src/lib/seating-domain.ts";
+
+test("seat positions follow round, square and rectangular table edges", () => {
+  const round = [1, 2, 3, 4].map((seat) => seatDiagramPosition("round", seat, 4));
+  for (const [point, expected] of round.map((point, index) => [
+    point,
+    [
+      [0, -96],
+      [96, 0],
+      [0, 96],
+      [-96, 0],
+    ][index],
+  ])) {
+    assert.ok(Math.abs(point.x - expected[0]) < 1e-10);
+    assert.ok(Math.abs(point.y - expected[1]) < 1e-10);
+  }
+  assert.deepEqual(seatDiagramPosition("square", 1, 4), { x: 0, y: -85 });
+  assert.deepEqual(seatDiagramPosition("square", 2, 4), { x: 85, y: 0 });
+  assert.deepEqual(seatDiagramPosition("rectangle", 1, 4), { x: 0, y: -65 });
+  assert.deepEqual(seatDiagramPosition("rectangle", 2, 4), { x: 105, y: 0 });
+  assert.notDeepEqual(
+    seatDiagramPosition("rectangle", 2, 8),
+    seatDiagramPosition("rectangle", 3, 8),
+  );
+  assert.throws(() => seatDiagramPosition("round", 0, 8), /אינם תקינים/);
+  assert.throws(() => seatDiagramPosition("square", 9, 8), /אינם תקינים/);
+  assert.throws(() => seatDiagramPosition("rectangle", 1, 0), /אינם תקינים/);
+});
+
+test("large table retains exact numbered seats without enumerating capacity in the domain", () => {
+  const largeTable = {
+    id: "large-table",
+    name: "אולם גדול",
+    shape: "round",
+    capacity: 100000,
+    x: 100,
+    y: 100,
+    rotation: 0,
+    locked: false,
+  };
+  const plan = { tables: [largeTable], objects: [], assignments: [] };
+  const guests = [{ id: "group-large", groupSize: 1, memberIds: ["member-large"] }];
+  const assigned = addSeatingAssignment(plan, guests, {
+    id: "assignment-large",
+    tableId: largeTable.id,
+    guestId: "group-large",
+    memberId: "member-large",
+    count: 1,
+    seatNumber: 99999,
+  });
+  assert.equal(assigned.assignments[0].seatNumber, 99999);
+  assert.equal(
+    assessSeating(assigned, guests).some((warning) => warning.kind === "invalid_seat"),
+    false,
+  );
+  assert.throws(
+    () =>
+      addSeatingAssignment(plan, guests, {
+        ...assigned.assignments[0],
+        seatNumber: 100001,
+      }),
+    /מספר מושב לא תקין/,
+  );
+});
 
 test("two-finger zoom keeps the hall point under the gesture center", () => {
   const view = { x: 0, y: 0, width: 1000, height: 650 };
