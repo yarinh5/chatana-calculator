@@ -140,7 +140,8 @@ export function computeFinance(
     .filter((candidate) => candidate.amount > 0)
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))[0];
   const nextDueDate = nextDue?.date ?? null;
-  const nextDueAmount = nextDue?.amount ?? 0;
+  // Payment type labels do not increase the total still owed on the expense.
+  const nextDueAmount = Math.min(remaining, nextDue?.amount ?? 0);
 
   let overdueAmount = 0;
   let overdueDays = 0;
@@ -156,6 +157,7 @@ export function computeFinance(
   };
   checkOverdue(deposit.depositDate, depositAmount, depositPaid);
   checkOverdue(deposit.balanceDate, balanceAmount, balancePaid);
+  overdueAmount = Math.min(remaining, overdueAmount);
 
   let status: PaymentStatus;
   if (total > 0 && totalPaid >= total - 0.01) status = "שולם במלואו";

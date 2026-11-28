@@ -62,3 +62,31 @@ test("a fully paid expense has no next due payment even when payments have anoth
   assert.equal(finance.nextDueDate, null);
   assert.equal(finance.nextDueAmount, 0);
 });
+
+test("due and overdue amounts cannot exceed the actual outstanding balance", () => {
+  const finance = computeFinance(
+    1000,
+    [
+      {
+        id: "payment-1",
+        expenseId: "expense-1",
+        amount: 600,
+        paymentDate: "2026-11-20",
+        paymentType: "מקדמה",
+        paymentMethod: "מזומן",
+        note: null,
+      },
+    ],
+    {
+      requiresDeposit: true,
+      depositPercent: 30,
+      depositDate: "2026-11-20",
+      balanceDate: "2026-11-28",
+    },
+    "2026-11-29",
+  );
+  assert.equal(finance.remaining, 400);
+  assert.equal(finance.nextDueDate, "2026-11-28");
+  assert.equal(finance.nextDueAmount, 400);
+  assert.equal(finance.overdueAmount, 400);
+});
