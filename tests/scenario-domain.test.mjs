@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compareScenarios, simulateScenario } from "../src/lib/scenario-domain.ts";
+import {
+  calculateBreakEvenAttendees,
+  compareScenarios,
+  simulateScenario,
+} from "../src/lib/scenario-domain.ts";
 
 const current = {
   invitedGuests: 100,
@@ -21,6 +25,7 @@ test("calculates hypothetical attendance, costs, gifts and break-even", () => {
     budgetVariance: 4400,
     breakEvenGift: 445,
   });
+  assert.equal(calculateBreakEvenAttendees(current), 56);
 });
 
 test("compares alternatives without mutating the actual scenario", () => {
@@ -57,6 +62,7 @@ test("actual guest count overrides the estimate and vendor costs add to expenses
     budgetVariance: 9000,
     breakEvenGift: 620,
   });
+  assert.equal(calculateBreakEvenAttendees({ ...current, vendorCosts: 5000 }), 84);
   assert.equal(simulateScenario({ ...current, actualGuests: 0 }).expectedAttendees, 0);
   assert.equal(simulateScenario({ ...current, actualGuests: null }).expectedAttendees, 80);
 });
@@ -66,6 +72,26 @@ test("saving in expenses is separate from profit when income also changes", () =
   const comparison = compareScenarios(simulateScenario(current), alternative);
   assert.equal(comparison.potentialSavings, 2560);
   assert.equal(comparison.profitDifference, -1440);
+});
+
+test("attendance break-even requires a positive contribution after each guest's costs", () => {
+  assert.equal(calculateBreakEvenAttendees({ ...current, averageGift: 320 }), null);
+  assert.equal(calculateBreakEvenAttendees({ ...current, averageGift: 300 }), null);
+  assert.equal(
+    calculateBreakEvenAttendees({ ...current, averageGift: 320, fixedCosts: 0, vendorCosts: 0 }),
+    0,
+  );
+  assert.equal(
+    calculateBreakEvenAttendees({ ...current, averageGift: 300, fixedCosts: 0, vendorCosts: 0 }),
+    null,
+  );
+  assert.equal(
+    calculateBreakEvenAttendees({ ...current, averageGift: 320.01, fixedCosts: 1, vendorCosts: 0 }),
+    100,
+  );
+  assert.equal(calculateBreakEvenAttendees({ ...current, vendorCosts: 20000 }), 167);
+  assert.throws(() => calculateBreakEvenAttendees({ ...current, fixedCosts: -1 }), /fixedCosts/);
+  assert.throws(() => calculateBreakEvenAttendees({ ...current, mealPrice: 1.234 }), /mealPrice/);
 });
 
 test("rejects invalid rates, counts and money", () => {

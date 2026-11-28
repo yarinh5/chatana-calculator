@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import {
+  calculateBreakEvenAttendees,
   compareScenarios,
   simulateScenario,
   type ScenarioInput,
@@ -15,7 +16,11 @@ const formatAmount = (value: number) =>
 const formatDelta = (value: number) => `${value > 0 ? "+" : ""}${formatAmount(value)}`;
 
 type Draft = Record<keyof ScenarioInput, string>;
-type Calculation = { result: ScenarioResult | null; error: string | null };
+type Calculation = {
+  result: ScenarioResult | null;
+  breakEvenAttendees: number | null;
+  error: string | null;
+};
 
 const EMPTY_DRAFT: Draft = {
   invitedGuests: "",
@@ -43,42 +48,60 @@ const FIELDS: { key: keyof Draft; label: string; suffix: string; step: string }[
 
 function calculate(draft: Draft): Calculation {
   if (!Object.values(draft).some((value) => value.trim() !== "")) {
-    return { result: null, error: null };
+    return { result: null, breakEvenAttendees: null, error: null };
   }
   const values = Object.fromEntries(
     FIELDS.map(({ key }) => [key, draft[key].trim() === "" ? 0 : Number(draft[key])]),
   ) as Record<keyof Draft, number>;
   for (const field of FIELDS) {
     if (!Number.isFinite(values[field.key]) || values[field.key] < 0) {
-      return { result: null, error: `יש להזין ערך תקין שאינו שלילי בשדה ${field.label}.` };
+      return {
+        result: null,
+        breakEvenAttendees: null,
+        error: `יש להזין ערך תקין שאינו שלילי בשדה ${field.label}.`,
+      };
     }
   }
   if (!Number.isSafeInteger(values.invitedGuests)) {
-    return { result: null, error: "מספר המוזמנים צריך להיות מספר שלם." };
+    return { result: null, breakEvenAttendees: null, error: "מספר המוזמנים צריך להיות מספר שלם." };
   }
   if (draft.actualGuests.trim() !== "" && !Number.isSafeInteger(values.actualGuests)) {
-    return { result: null, error: "מספר האורחים בפועל צריך להיות מספר שלם." };
+    return {
+      result: null,
+      breakEvenAttendees: null,
+      error: "מספר האורחים בפועל צריך להיות מספר שלם.",
+    };
   }
   if (values.attendanceRate > 100) {
-    return { result: null, error: "שיעור ההגעה צריך להיות בין 0 ל־100 אחוזים." };
+    return {
+      result: null,
+      breakEvenAttendees: null,
+      error: "שיעור ההגעה צריך להיות בין 0 ל־100 אחוזים.",
+    };
   }
   try {
+    const input: ScenarioInput = {
+      invitedGuests: values.invitedGuests,
+      attendanceRate: values.attendanceRate / 100,
+      actualGuests: draft.actualGuests.trim() === "" ? null : values.actualGuests,
+      mealPrice: values.mealPrice,
+      extraCostPerAttendee: values.extraCostPerAttendee,
+      vendorCosts: values.vendorCosts,
+      fixedCosts: values.fixedCosts,
+      averageGift: values.averageGift,
+      budget: values.budget,
+    };
     return {
-      result: simulateScenario({
-        invitedGuests: values.invitedGuests,
-        attendanceRate: values.attendanceRate / 100,
-        actualGuests: draft.actualGuests.trim() === "" ? null : values.actualGuests,
-        mealPrice: values.mealPrice,
-        extraCostPerAttendee: values.extraCostPerAttendee,
-        vendorCosts: values.vendorCosts,
-        fixedCosts: values.fixedCosts,
-        averageGift: values.averageGift,
-        budget: values.budget,
-      }),
+      result: simulateScenario(input),
+      breakEvenAttendees: calculateBreakEvenAttendees(input),
       error: null,
     };
   } catch {
-    return { result: null, error: "הערכים גדולים מדי לחישוב. בדקו את המספרים שהוזנו." };
+    return {
+      result: null,
+      breakEvenAttendees: null,
+      error: "הערכים גדולים מדי לחישוב. בדקו את המספרים שהוזנו.",
+    };
   }
 }
 
@@ -125,11 +148,13 @@ function ResultCard({
   calculation,
   budgetEntered,
   actualGuestsEntered,
+  invitedGuests,
 }: {
   title: string;
   calculation: Calculation;
   budgetEntered: boolean;
   actualGuestsEntered: boolean;
+  invitedGuests: number | null;
 }) {
   const result = calculation.result;
   return (
@@ -177,6 +202,19 @@ function ResultCard({
                 : formatAmount(result.breakEvenGift)}
             </dd>
           </div>
+          <div>
+            <dt className="text-muted-foreground">מגיעים הדרושים לאיזון</dt>
+            <dd className="font-semibold tabular-nums">
+              {calculation.breakEvenAttendees === null
+                ? "אין סף איזון כשהעלות למגיע אינה נמוכה מהמתנה"
+                : `${calculation.breakEvenAttendees.toLocaleString("he-IL")} מגיעים`}
+            </dd>
+            {calculation.breakEvenAttendees !== null &&
+              invitedGuests !== null &&
+              calculation.breakEvenAttendees > invitedGuests && (
+                <p className="text-xs text-muted-foreground">מעל מספר המוזמנים שהוזן</p>
+              )}
+          </div>
         </dl>
       )}
     </section>
@@ -215,6 +253,7 @@ function ScenarioEditor() {
           calculation={baseCalculation}
           budgetEntered={base.budget.trim() !== ""}
           actualGuestsEntered={base.actualGuests.trim() !== ""}
+          invitedGuests={base.invitedGuests.trim() === "" ? null : Number(base.invitedGuests)}
         />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -275,6 +314,11 @@ function ScenarioEditor() {
                 calculation={calculation}
                 budgetEntered={alternative.draft.budget.trim() !== ""}
                 actualGuestsEntered={alternative.draft.actualGuests.trim() !== ""}
+                invitedGuests={
+                  alternative.draft.invitedGuests.trim() === ""
+                    ? null
+                    : Number(alternative.draft.invitedGuests)
+                }
               />
             </div>
             <div className="rounded-2xl bg-card p-4 ring-1 ring-border sm:p-5">

@@ -20,6 +20,35 @@ export type ScenarioResult = {
   breakEvenGift: number | null;
 };
 
+/** Minimum attendees needed to cover fixed costs when each attendee contributes a positive margin. */
+export function calculateBreakEvenAttendees(
+  input: Pick<
+    ScenarioInput,
+    "mealPrice" | "extraCostPerAttendee" | "vendorCosts" | "fixedCosts" | "averageGift"
+  >,
+): number | null {
+  const perAttendeeCost = checkedSum(
+    [
+      moneyToCents(input.mealPrice, "mealPrice"),
+      moneyToCents(input.extraCostPerAttendee, "extraCostPerAttendee"),
+    ],
+    "per-attendee cost",
+  );
+  const fixedCosts = checkedSum(
+    [
+      moneyToCents(input.fixedCosts, "fixedCosts"),
+      moneyToCents(input.vendorCosts ?? 0, "vendorCosts"),
+    ],
+    "fixed costs",
+  );
+  const contribution = checkedSum(
+    [moneyToCents(input.averageGift, "averageGift"), -perAttendeeCost],
+    "per-attendee contribution",
+  );
+  if (contribution < 0 || (contribution === 0 && fixedCosts > 0)) return null;
+  return fixedCosts === 0 ? 0 : Math.ceil(fixedCosts / contribution);
+}
+
 function nonnegative(value: number, field: string): number {
   if (!Number.isFinite(value) || value < 0) throw new RangeError(`${field} must be nonnegative`);
   return value;
