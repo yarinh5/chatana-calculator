@@ -1,0 +1,192 @@
+import type { ExpenseFinance, Payment } from "./payments.ts";
+
+export type PaymentTimelineExpense = {
+  id: string;
+  finance: ExpenseFinance;
+  depositDate: string | null;
+  balanceDate: string | null;
+};
+
+export type OpenPaymentDue = {
+  expenseId: string;
+  part: "deposit" | "balance";
+  dueDate: string;
+  amount: number;
+};
+
+export type PaymentTimelineMonth = {
+  month: string;
+  paid: number;
+  paidCount: number;
+  openDue: number;
+  openDueCount: number;
+};
+
+export type PaymentTimeline = {
+  months: PaymentTimelineMonth[];
+  dueItems: OpenPaymentDue[];
+  totalPaid: number;
+  totalRemaining: number;
+  totalScheduled: number;
+  undatedRemaining: number;
+  totalOverpaid: number;
+};
+
+function cents(value: number, label: string, exact = false): number {
+  if (!Number.isFinite(value) || value < 0) throw new RangeError(`${label} must be nonnegative`);
+  const scaled = value * 100;
+  const rounded = Math.round(scaled);
+  if (!Number.isSafeInteger(rounded)) throw new RangeError(`${label} is too large`);
+  if (exact && Math.abs(scaled - rounded) > 1e-7) {
+    throw new RangeError(`${label} must use whole agorot`);
+  }
+  return rounded;
+}
+
+function add(a: number, b: number): number {
+  const sum = a + b;
+  if (!Number.isSafeInteger(sum)) throw new RangeError("Payment timeline total is too large");
+  return sum;
+}
+
+function validDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function checkDate(value: string | null, label: string): void {
+  if (value !== null && !validDate(value)) throw new RangeError(`${label} is not a valid date`);
+}
+
+type MonthCents = {
+  paid: number;
+  paidCount: number;
+  openDue: number;
+  openDueCount: number;
+};
+
+/** A read-only projection from loaded payments and the calculator's effective expense finance. */
+export function buildPaymentTimeline(
+  expenses: readonly PaymentTimelineExpense[],
+  payments: readonly Payment[],
+): PaymentTimeline {
+  const expenseIds = new Set<string>();
+  const paymentIds = new Set<string>();
+  const paidByExpense = new Map<string, number>();
+  const monthCents = new Map<string, MonthCents>();
+  const dueItems: OpenPaymentDue[] = [];
+  let totalPaid = 0;
+  let totalRemaining = 0;
+  let totalScheduled = 0;
+  let totalOverpaid = 0;
+
+  const month = (key: string): MonthCents => {
+    const existing = monthCents.get(key);
+    if (existing) return existing;
+    const created = { paid: 0, paidCount: 0, openDue: 0, openDueCount: 0 };
+    monthCents.set(key, created);
+    return created;
+  };
+
+  for (const expense of expenses) {
+    if (!expense.id || expenseIds.has(expense.id)) throw new Error("Duplicate or empty expense ID");
+    expenseIds.add(expense.id);
+    checkDate(expense.depositDate, `deposit date ${expense.id}`);
+    checkDate(expense.balanceDate, `balance date ${expense.id}`);
+  }
+
+  for (const payment of payments) {
+    if (!payment.id || paymentIds.has(payment.id)) throw new Error("Duplicate or empty payment ID");
+    paymentIds.add(payment.id);
+    if (!expenseIds.has(payment.expenseId)) throw new Error("Payment has no matching expense");
+    checkDate(payment.paymentDate, `payment date ${payment.id}`);
+    const paid = cents(payment.amount, `payment ${payment.id}`, true);
+    if (paid === 0) throw new RangeError(`payment ${payment.id} must be positive`);
+    paidByExpense.set(payment.expenseId, add(paidByExpense.get(payment.expenseId) ?? 0, paid));
+    totalPaid = add(totalPaid, paid);
+    const bucket = month(payment.paymentDate.slice(0, 7));
+    bucket.paid = add(bucket.paid, paid);
+    bucket.paidCount += 1;
+  }
+
+  for (const expense of expenses) {
+    const { finance } = expense;
+    const price = cents(finance.price, `price ${expense.id}`);
+    const paid = cents(finance.totalPaid, `total paid ${expense.id}`);
+    const remaining = cents(finance.remaining, `remaining ${expense.id}`);
+    const overpaid = cents(finance.overpaid, `overpaid ${expense.id}`);
+    const depositAmount = cents(finance.depositAmount, `deposit ${expense.id}`);
+    const balanceAmount = cents(finance.balanceAmount, `balance ${expense.id}`);
+    const depositPaid = cents(finance.depositPaid, `deposit paid ${expense.id}`);
+    const balancePaid = cents(finance.balancePaid, `balance paid ${expense.id}`);
+    if (
+      paid !== (paidByExpense.get(expense.id) ?? 0) ||
+      Math.abs(add(depositAmount, balanceAmount) - price) > 1 ||
+      Math.abs(add(depositPaid, balancePaid) - paid) > 1 ||
+      Math.abs(remaining - Math.max(0, price - paid)) > 1 ||
+      Math.abs(overpaid - Math.max(0, paid - price)) > 1
+    ) {
+      throw new Error(`Inconsistent finance for expense ${expense.id}`);
+    }
+    totalRemaining = add(totalRemaining, remaining);
+    totalOverpaid = add(totalOverpaid, overpaid);
+
+    const candidates = [
+      {
+        part: "deposit" as const,
+        date: expense.depositDate,
+        amount: Math.max(0, depositAmount - depositPaid),
+      },
+      {
+        part: "balance" as const,
+        date: expense.balanceDate,
+        amount: Math.max(0, balanceAmount - balancePaid),
+      },
+    ].filter((candidate) => candidate.date !== null && candidate.amount > 0);
+    candidates.sort((a, b) => a.date!.localeCompare(b.date!));
+
+    let open = remaining;
+    for (const candidate of candidates) {
+      const allocated = Math.min(open, candidate.amount);
+      if (allocated <= 0) break;
+      const dueDate = candidate.date!;
+      const bucket = month(dueDate.slice(0, 7));
+      bucket.openDue = add(bucket.openDue, allocated);
+      bucket.openDueCount += 1;
+      dueItems.push({
+        expenseId: expense.id,
+        part: candidate.part,
+        dueDate,
+        amount: allocated / 100,
+      });
+      totalScheduled = add(totalScheduled, allocated);
+      open -= allocated;
+    }
+  }
+
+  dueItems.sort(
+    (a, b) =>
+      a.dueDate.localeCompare(b.dueDate) ||
+      a.expenseId.localeCompare(b.expenseId) ||
+      a.part.localeCompare(b.part),
+  );
+  const months = [...monthCents]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, bucket]) => ({
+      month: key,
+      paid: bucket.paid / 100,
+      paidCount: bucket.paidCount,
+      openDue: bucket.openDue / 100,
+      openDueCount: bucket.openDueCount,
+    }));
+  return {
+    months,
+    dueItems,
+    totalPaid: totalPaid / 100,
+    totalRemaining: totalRemaining / 100,
+    totalScheduled: totalScheduled / 100,
+    undatedRemaining: (totalRemaining - totalScheduled) / 100,
+    totalOverpaid: totalOverpaid / 100,
+  };
+}

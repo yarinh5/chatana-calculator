@@ -34,6 +34,7 @@ import { useGuests } from "@/hooks/useGuests";
 import { useExpensePayments } from "@/hooks/useExpensePayments";
 import { useVendors } from "@/hooks/useVendors";
 import { FinancialBreakdown } from "@/components/wedding/FinancialBreakdown";
+import { PaymentTimeline } from "@/components/wedding/PaymentTimeline";
 import type { SubscriptionState } from "@/hooks/useSubscription";
 import {
   ExpensePaymentDialog,
@@ -51,6 +52,7 @@ import {
 } from "@/lib/payments";
 import { PLAN_CONFIG, upgradeReasonFromError, type UpgradeReason } from "@/lib/subscription";
 import { buildFinancialSnapshot } from "@/lib/financial-domain";
+import { buildPaymentTimeline } from "@/lib/payment-timeline";
 import type { VendorRow } from "@/lib/vendors";
 
 type Expense = {
@@ -343,6 +345,7 @@ export function WeddingCalculator({
 
   /* ===== ניהול תשלומים ===== */
   const {
+    payments,
     byExpense,
     loading: paymentsLoading,
     error: paymentsError,
@@ -507,6 +510,49 @@ export function WeddingCalculator({
     upcoming.sort((a, b) => a.date.localeCompare(b.date));
     return { paid, remaining, next30, overdueCount, overdueAmount, upcoming: upcoming.slice(0, 5) };
   }, [expenses, financeById]);
+
+  const paymentTimeline = useMemo(() => {
+    if (
+      !canOpenPayments ||
+      !paymentsLoaded ||
+      paymentsError ||
+      loading ||
+      expensesLoadError ||
+      expensesDataEventId !== eventId
+    )
+      return { timeline: null, error: false };
+    try {
+      return {
+        timeline: buildPaymentTimeline(
+          expenses.map((expense) => {
+            const finance = financeById.get(expense.id);
+            if (!finance) throw new Error(`Missing payment finance for ${expense.id}`);
+            return {
+              id: expense.id,
+              finance,
+              depositDate: expense.depositDate,
+              balanceDate: expense.balanceDate,
+            };
+          }),
+          payments,
+        ),
+        error: false,
+      };
+    } catch {
+      return { timeline: null, error: true };
+    }
+  }, [
+    canOpenPayments,
+    eventId,
+    expenses,
+    expensesDataEventId,
+    expensesLoadError,
+    financeById,
+    loading,
+    payments,
+    paymentsError,
+    paymentsLoaded,
+  ]);
 
   const openExpense = openExpenseId ? (expenses.find((e) => e.id === openExpenseId) ?? null) : null;
 
@@ -842,6 +888,13 @@ export function WeddingCalculator({
               if (!paymentsLoaded) return;
               setOpenExpenseId(id);
             }}
+          />
+        )}
+        {canOpenPayments && (
+          <PaymentTimeline
+            timeline={paymentTimeline.timeline}
+            loading={loading || paymentsLoading || !paymentsLoaded}
+            error={!!paymentsError || !!expensesLoadError || paymentTimeline.error}
           />
         )}
         {financialBreakdown.error && (
