@@ -1,16 +1,25 @@
+import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Loader2, RefreshCw } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useDashboardOverview } from "@/hooks/useDashboardOverview";
+import { usePaymentNoticeSource } from "@/hooks/usePaymentNoticeSource";
 import { WeddingCalculator } from "@/components/wedding/WeddingCalculator";
+import { HealthScorePanel } from "@/components/dashboard/HealthScorePanel";
 import { AppTopBar } from "@/components/AppTopBar";
 import { AdvisorComposer } from "@/components/advisor/AdvisorComposer";
 import { daysUntilWedding, israelToday } from "@/lib/dashboard-overview";
+import { buildHealthScoreEvidence, type Evidence } from "@/lib/health-score-evidence";
 import { resolvePaymentNoticeTarget } from "@/lib/notifications";
 
 export default function Dashboard() {
+  const [today, setToday] = useState(israelToday);
+  useEffect(() => {
+    const timer = window.setInterval(() => setToday(israelToday()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const location = useLocation();
   const navigate = useNavigate();
   const { profile, user } = useAuth();
@@ -22,7 +31,68 @@ export default function Dashboard() {
     rsvp: canShowOverview && can("rsvp_view"),
     vendors: canShowOverview && can("vendors_view"),
   });
-  const daysLeft = daysUntilWedding(activeWorkspace?.wedding_date ?? null, israelToday());
+  const daysLeft = daysUntilWedding(activeWorkspace?.wedding_date ?? null, today);
+  const paymentHealthEnabled =
+    canShowOverview &&
+    can("expenses_view") &&
+    can("payments_view") &&
+    subscription.plan === "premium" &&
+    !subscription.loading &&
+    !subscription.error;
+  const paymentSource = usePaymentNoticeSource(eventId, user?.id ?? null, paymentHealthEnabled);
+  const healthEvidence = useMemo(() => {
+    const source = <T,>(
+      permitted: boolean,
+      data: T | undefined,
+      error: Error | null,
+      unavailableReason: string,
+    ): Evidence<T> => {
+      if (!permitted) return { status: "unavailable", reason: unavailableReason };
+      if (error) return { status: "unavailable", reason: "טעינת הנתון השמור נכשלה" };
+      if (data === undefined) return { status: "unavailable", reason: "טוענים נתון שמור" };
+      return { status: "ready", data };
+    };
+    return buildHealthScoreEvidence({
+      daysUntilWedding: daysLeft,
+      today,
+      rsvp: source(
+        canShowOverview && can("rsvp_view"),
+        overview.rsvp.data,
+        overview.rsvp.error,
+        "אין הרשאה לצפייה באישורי הגעה",
+      ),
+      vendors: source(
+        canShowOverview && can("vendors_view"),
+        overview.vendors.data,
+        overview.vendors.error,
+        "אין הרשאה לצפייה בספקים",
+      ),
+      payments: source(
+        paymentHealthEnabled,
+        paymentSource.data,
+        paymentSource.error,
+        subscription.loading
+          ? "טוענים את מצב המנוי"
+          : subscription.plan !== "premium"
+            ? "תשלומי ספקים זמינים במסלול Premium"
+            : "אין הרשאה לצפייה בהוצאות ובתשלומים",
+      ),
+    });
+  }, [
+    can,
+    canShowOverview,
+    daysLeft,
+    overview.rsvp.data,
+    overview.rsvp.error,
+    overview.vendors.data,
+    overview.vendors.error,
+    paymentHealthEnabled,
+    paymentSource.data,
+    paymentSource.error,
+    subscription.loading,
+    subscription.plan,
+    today,
+  ]);
   const paymentNotice = resolvePaymentNoticeTarget(
     location.state,
     eventId,
@@ -300,6 +370,19 @@ export default function Dashboard() {
                     </section>
                   )}
               </div>
+              <HealthScorePanel
+                evidence={healthEvidence}
+                loading={
+                  (can("rsvp_view") && overview.rsvp.isPending) ||
+                  (can("vendors_view") && overview.vendors.isPending) ||
+                  (paymentHealthEnabled && paymentSource.isPending)
+                }
+                refreshing={
+                  overview.rsvp.isFetching ||
+                  overview.vendors.isFetching ||
+                  paymentSource.isFetching
+                }
+              />
             </div>
           </section>
           <AdvisorComposer />

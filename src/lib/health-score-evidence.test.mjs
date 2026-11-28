@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { buildHealthScoreEvidence } from "./health-score-evidence.ts";
+
+const ready = (data) => ({ status: "ready", data });
+const missing = (reason = "אין הרשאה") => ({ status: "unavailable", reason });
+const expense = {
+  id: "expense-1",
+  name: "אולם",
+  price: 1000,
+  meal_price: null,
+  requires_deposit: false,
+  deposit_percent: 30,
+  deposit_date: null,
+  balance_date: "2026-11-28",
+};
+
+test("uses persisted RSVP and payment signals without treating vendor alternatives as required", () => {
+  const view = buildHealthScoreEvidence({
+    daysUntilWedding: 5,
+    today: "2026-11-29",
+    rsvp: ready({ groups: 10, respondedGroups: 7 }),
+    vendors: ready({ total: 5, booked: 3, cancelled: 1 }),
+    payments: ready({ expenses: [expense], payments: [] }),
+  });
+  assert.equal(view.result.score, null);
+  assert.equal(view.result.coverage.availableAreas, 2);
+  assert.equal(view.result.coverage.weightedPercent, 30);
+  assert.ok(view.result.areas.rsvp.score < 100);
+  assert.equal(view.result.areas.vendors, null);
+  assert.match(view.details.vendors.missingReason, /אין סימון ספקים נדרשים/);
+  assert.ok(view.result.areas.payments.score < 100);
+  assert.match(view.details.rsvp.summary, /7 מתוך 10/);
+  assert.match(view.details.payments.summary, /1 באיחור/);
+  assert.equal(view.result.areas.tasks, null);
+});
+
+test("adding an alternative vendor does not reduce readiness", () => {
+  const base = {
+    daysUntilWedding: 5,
+    today: "2026-11-29",
+    rsvp: missing(),
+    payments: missing(),
+  };
+  const booked = buildHealthScoreEvidence({
+    ...base,
+    vendors: ready({ total: 1, booked: 1, cancelled: 0 }),
+  });
+  const withAlternative = buildHealthScoreEvidence({
+    ...base,
+    vendors: ready({ total: 2, booked: 1, cancelled: 0 }),
+  });
+  assert.equal(booked.result.areas.vendors, null);
+  assert.equal(withAlternative.result.areas.vendors, null);
+  assert.equal(
+    booked.result.coverage.weightedPercent,
+    withAlternative.result.coverage.weightedPercent,
+  );
+  assert.match(withAlternative.details.vendors.missingReason, /1 מתוך 2/);
+});
+
+test("permissions and source failures do not become a healthy zero", () => {
+  const view = buildHealthScoreEvidence({
+    daysUntilWedding: 5,
+    today: "2026-11-29",
+    rsvp: missing(),
+    vendors: missing("טעינה נכשלה"),
+    payments: missing(),
+  });
+  assert.equal(view.result.score, null);
+  assert.equal(view.result.coverage.availableAreas, 0);
+  assert.equal(view.details.rsvp.missingReason, "אין הרשאה");
+  assert.equal(view.details.vendors.missingReason, "טעינה נכשלה");
+});
+
+test("missing date and empty collections cannot claim preparedness", () => {
+  const view = buildHealthScoreEvidence({
+    daysUntilWedding: null,
+    today: "2026-11-29",
+    rsvp: ready({ groups: 2, respondedGroups: 2 }),
+    vendors: ready({ total: 0, booked: 0, cancelled: 0 }),
+    payments: ready({ expenses: [], payments: [] }),
+  });
+  assert.equal(view.result.areas.rsvp, null);
+  assert.equal(view.result.areas.vendors, null);
+  assert.equal(view.result.areas.payments, null);
+  assert.match(view.details.rsvp.missingReason, /תאריך חתונה/);
+});
+
+test("variable expenses and undated unpaid expenses make payment area unknown", () => {
+  const base = {
+    daysUntilWedding: 5,
+    today: "2026-11-29",
+    rsvp: missing(),
+    vendors: missing(),
+  };
+  const variable = buildHealthScoreEvidence({
+    ...base,
+    payments: ready({ expenses: [{ ...expense, meal_price: 300 }], payments: [] }),
+  });
+  assert.equal(variable.result.areas.payments, null);
+  const undated = buildHealthScoreEvidence({
+    ...base,
+    payments: ready({ expenses: [{ ...expense, balance_date: null }], payments: [] }),
+  });
+  assert.equal(undated.result.areas.payments, null);
+  assert.match(undated.details.payments.missingReason, /מועדי תשלום/);
+});
+
+test("fully paid fixed expense is verified as no overdue obligations", () => {
+  const view = buildHealthScoreEvidence({
+    daysUntilWedding: 5,
+    today: "2026-11-29",
+    rsvp: missing(),
+    vendors: missing(),
+    payments: ready({
+      expenses: [expense],
+      payments: [
+        {
+          id: "payment-1",
+          expenseId: expense.id,
+          amount: 1000,
+          paymentDate: "2026-11-27",
+          paymentType: "יתרה",
+          paymentMethod: "מזומן",
+          note: null,
+        },
+      ],
+    }),
+  });
+  assert.equal(view.result.areas.payments.score, 100);
+  assert.match(view.details.payments.summary, /0 באיחור/);
+});
+
+test("overpayment and zero-value placeholders do not count as healthy payment evidence", () => {
+  const base = {
+    daysUntilWedding: 5,
+    today: "2026-11-29",
+    rsvp: missing(),
+    vendors: missing(),
+  };
+  const overpaid = buildHealthScoreEvidence({
+    ...base,
+    payments: ready({
+      expenses: [expense],
+      payments: [
+        {
+          id: "payment-2",
+          expenseId: expense.id,
+          amount: 1200,
+          paymentDate: "2026-11-27",
+          paymentType: "יתרה",
+          paymentMethod: "מזומן",
+          note: null,
+        },
+      ],
+    }),
+  });
+  assert.equal(overpaid.result.areas.payments, null);
+  assert.match(overpaid.details.payments.missingReason, /ביתר/);
+  const placeholder = buildHealthScoreEvidence({
+    ...base,
+    payments: ready({ expenses: [{ ...expense, price: 0 }], payments: [] }),
+  });
+  assert.equal(placeholder.result.areas.payments, null);
+  const mixed = buildHealthScoreEvidence({
+    ...base,
+    payments: ready({
+      expenses: [expense, { ...expense, id: "unfinished", price: 0 }],
+      payments: [
+        {
+          id: "payment-3",
+          expenseId: expense.id,
+          amount: 1000,
+          paymentDate: "2026-11-27",
+          paymentType: "יתרה",
+          paymentMethod: "מזומן",
+          note: null,
+        },
+      ],
+    }),
+  });
+  assert.equal(mixed.result.areas.payments, null);
+});
