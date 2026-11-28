@@ -101,3 +101,23 @@ test("overdue fixed expense creates an urgent notice and invalid payment data fa
     ),
   );
 });
+
+test("earlier overdue balance is not hidden by a later unpaid deposit", () => {
+  const expense = fixedExpense({
+    deposit_date: "2026-12-20",
+    balance_date: "2026-11-28",
+  });
+  const result = derivePaymentDueItems([expense], [], "2026-11-29");
+  assert.deepEqual(result.items, [
+    { id: "expense-1", name: "צלם", dueDate: "2026-11-28", dueAmount: 700 },
+  ]);
+  const notices = createNotices({ today: "2026-11-29", payments: result.items });
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].title, "תשלום באיחור");
+  assert.equal(notices[0].severity, "urgent");
+
+  const ordinary = derivePaymentDueItems([fixedExpense()], [], "2026-11-29");
+  assert.deepEqual(ordinary.items, [
+    { id: "expense-1", name: "צלם", dueDate: "2026-11-30", dueAmount: 300 },
+  ]);
+});

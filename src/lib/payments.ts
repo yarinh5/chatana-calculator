@@ -122,16 +122,25 @@ export function computeFinance(
   const depositStatus = partStatus(depositAmount, depositPaid);
   const balanceStatus = partStatus(balanceAmount, balancePaid);
 
-  // Next due payment
-  let nextDueDate: string | null = null;
-  let nextDueAmount = 0;
-  if (deposit.requiresDeposit && depositStatus !== "שולם במלואו" && deposit.depositDate) {
-    nextDueDate = deposit.depositDate;
-    nextDueAmount = round2(Math.max(0, depositAmount - depositPaid));
-  } else if (balanceStatus !== "שולם במלואו" && deposit.balanceDate) {
-    nextDueDate = deposit.balanceDate;
-    nextDueAmount = round2(Math.max(0, balanceAmount - balancePaid));
+  // The next due payment is the earliest dated, still-open part of the expense.
+  const dueCandidates: { date: string; amount: number }[] = [];
+  if (remaining > 0 && deposit.requiresDeposit && deposit.depositDate) {
+    dueCandidates.push({
+      date: deposit.depositDate,
+      amount: round2(Math.max(0, depositAmount - depositPaid)),
+    });
   }
+  if (remaining > 0 && deposit.balanceDate) {
+    dueCandidates.push({
+      date: deposit.balanceDate,
+      amount: round2(Math.max(0, balanceAmount - balancePaid)),
+    });
+  }
+  const nextDue = dueCandidates
+    .filter((candidate) => candidate.amount > 0)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))[0];
+  const nextDueDate = nextDue?.date ?? null;
+  const nextDueAmount = nextDue?.amount ?? 0;
 
   let overdueAmount = 0;
   let overdueDays = 0;

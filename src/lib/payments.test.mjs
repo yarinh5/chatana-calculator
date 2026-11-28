@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parsePaymentAmount } from "./payments.ts";
+import { computeFinance, parsePaymentAmount } from "./payments.ts";
 
 test("accepts positive payment amounts in whole agorot", () => {
   assert.equal(parsePaymentAmount("12"), 12);
@@ -13,4 +13,52 @@ test("rejects fractions of an agora and unsafe or ambiguous amounts", () => {
   for (const value of ["0", "0.001", "12.345", "1e3", "12,34", "", "-1", "90071992547410"]) {
     assert.equal(parsePaymentAmount(value), null, value);
   }
+});
+
+test("next due payment follows the earliest open date", () => {
+  const schedule = {
+    requiresDeposit: true,
+    depositPercent: 30,
+    depositDate: "2026-12-20",
+    balanceDate: "2026-11-28",
+  };
+  const earlierBalance = computeFinance(1000, [], schedule, "2026-11-29");
+  assert.equal(earlierBalance.nextDueDate, "2026-11-28");
+  assert.equal(earlierBalance.nextDueAmount, 700);
+  assert.equal(earlierBalance.overdueAmount, 700);
+
+  const ordinary = computeFinance(
+    1000,
+    [],
+    { ...schedule, depositDate: "2026-11-30", balanceDate: "2026-12-20" },
+    "2026-11-29",
+  );
+  assert.equal(ordinary.nextDueDate, "2026-11-30");
+  assert.equal(ordinary.nextDueAmount, 300);
+});
+
+test("a fully paid expense has no next due payment even when payments have another type", () => {
+  const payment = {
+    id: "payment-1",
+    expenseId: "expense-1",
+    amount: 1000,
+    paymentDate: "2026-11-20",
+    paymentType: "יתרה",
+    paymentMethod: "מזומן",
+    note: null,
+  };
+  const finance = computeFinance(
+    1000,
+    [payment],
+    {
+      requiresDeposit: true,
+      depositPercent: 30,
+      depositDate: "2026-11-30",
+      balanceDate: "2026-12-20",
+    },
+    "2026-11-29",
+  );
+  assert.equal(finance.remaining, 0);
+  assert.equal(finance.nextDueDate, null);
+  assert.equal(finance.nextDueAmount, 0);
 });
