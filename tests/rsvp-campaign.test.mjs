@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchesCurrentRsvpLink, prepareCampaignPreview } from "../src/lib/rsvp-campaign.ts";
+import {
+  matchesCurrentRsvpLink,
+  prepareCampaignPreview,
+  reconcileCampaignDate,
+} from "../src/lib/rsvp-campaign.ts";
 
 const candidate = (overrides = {}) => ({
   guestId: "g1",
@@ -14,6 +18,12 @@ const candidate = (overrides = {}) => ({
   ...overrides,
 });
 const variables = { coupleNames: "דנה ואורי", weddingDate: "12/06/2027", venueName: "גן האירועים" };
+
+test("workspace date refresh updates untouched campaign date and preserves a manual date", () => {
+  assert.equal(reconcileCampaignDate("2027-06-12", "2027-06-12", "2027-06-13"), "2027-06-13");
+  assert.equal(reconcileCampaignDate("2027-06-20", "2027-06-12", "2027-06-13"), "2027-06-20");
+  assert.equal(reconcileCampaignDate("", null, "2027-06-13"), "2027-06-13");
+});
 
 test("renders every supported placeholder for a real recipient preview", () => {
   const [row] = prepareCampaignPreview(

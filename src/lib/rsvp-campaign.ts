@@ -36,6 +36,15 @@ export type RecipientPreview = {
   )[];
 };
 
+/** Keep a manually edited campaign date when workspace metadata refreshes. */
+export function reconcileCampaignDate(
+  current: string,
+  previousWorkspaceDate: string | null,
+  nextWorkspaceDate: string | null,
+): string {
+  return current === (previousWorkspaceDate ?? "") ? (nextWorkspaceDate ?? "") : current;
+}
+
 /** A token held in a draft remains usable only while the server reports that issue as active. */
 export function matchesCurrentRsvpLink(
   issued: { expiresAt: string } | null | undefined,

@@ -5,6 +5,7 @@ import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
   matchesCurrentRsvpLink,
   prepareCampaignPreview,
+  reconcileCampaignDate,
   type CampaignCandidate,
   type CampaignSelection,
 } from "@/lib/rsvp-campaign";
@@ -59,6 +60,8 @@ export function RsvpCampaignDraft({
   const issuingRef = useRef(false);
   const lifecycleRef = useRef(0);
   const [senderSource, setSenderSource] = useState<"central" | "couple">("central");
+  const previousEventIdRef = useRef(eventId);
+  const previousWeddingDateRef = useRef(weddingDate);
   const [metadataState, setMetadataState] = useState<{
     eventId: string;
     values: Record<string, GuestMetadata>;
@@ -67,15 +70,24 @@ export function RsvpCampaignDraft({
   }>({ eventId, values: {}, loading: canViewGuests, error: false });
 
   useEffect(() => {
-    setSelectionKind("all");
-    setCategory("");
-    setManualIds(new Set());
-    setTemplate(DEFAULT_TEMPLATE);
-    setCoupleNames("");
-    setVenueName("");
-    setDate(weddingDate ?? "");
-    setLinks({});
-    setSenderSource("central");
+    const eventChanged = previousEventIdRef.current !== eventId;
+    const previousDate = previousWeddingDateRef.current;
+    previousEventIdRef.current = eventId;
+    previousWeddingDateRef.current = weddingDate;
+    if (eventChanged) {
+      setSelectionKind("all");
+      setCategory("");
+      setSide("משותף");
+      setManualIds(new Set());
+      setTemplate(DEFAULT_TEMPLATE);
+      setCoupleNames("");
+      setVenueName("");
+      setDate(weddingDate ?? "");
+      setLinks({});
+      setSenderSource("central");
+    } else if (previousDate !== weddingDate) {
+      setDate((current) => reconcileCampaignDate(current, previousDate, weddingDate));
+    }
   }, [eventId, weddingDate]);
 
   useEffect(() => {
