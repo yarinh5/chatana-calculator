@@ -930,7 +930,7 @@ function Studio({
     }
   }
 
-  function onPointerEnd(event: React.PointerEvent<SVGSVGElement>) {
+  function onPointerEnd(event: React.PointerEvent<SVGSVGElement>, cancelled = false) {
     if (event.pointerType === "touch") {
       touchPointersRef.current.delete(event.pointerId);
       if (pinchingRef.current) {
@@ -942,6 +942,14 @@ function Studio({
     }
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
+    if (cancelled) {
+      dragRef.current = null;
+      setPreviewPosition(null);
+      setGroupPreview(null);
+      if (svgRef.current?.hasPointerCapture(event.pointerId))
+        svgRef.current.releasePointerCapture(event.pointerId);
+      return;
+    }
     if (drag.kind === "group") {
       if (drag.nextPlan && drag.nextPlan !== plan) commit(drag.nextPlan);
       else if (!drag.moved) selectItem(drag.targetKey);
@@ -1771,7 +1779,7 @@ function Studio({
             }}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerEnd}
-            onPointerCancel={onPointerEnd}
+            onPointerCancel={(event) => onPointerEnd(event, true)}
             className="w-full touch-none select-none"
             style={{
               aspectRatio: `${hallSize.width} / ${hallSize.height}`,
