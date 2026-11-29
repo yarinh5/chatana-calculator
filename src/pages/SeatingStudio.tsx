@@ -30,6 +30,7 @@ import {
   backgroundPlacement,
   changeHallSettings,
   changeTableCapacity,
+  changeTableDimensions,
   clampTablePosition,
   DEFAULT_HALL,
   hallCanvasSize,
@@ -41,6 +42,7 @@ import {
   SEATING_GRID_STEP,
   snapHallPoint,
   snapTablePosition,
+  tableDimensions,
   translateSeatingItems,
   type HallObject,
   type BackgroundFit,
@@ -413,6 +415,21 @@ function Studio({
     setViewport({ x: 0, y: 0, width: hallSize.width, height: hallSize.height });
   }, [hallSize.width, hallSize.height]);
   const selected = plan.tables.find((table) => table.id === selectedId) ?? null;
+  const selectedDimensions = selected ? tableDimensions(selected) : null;
+  const selectedWidth = selectedDimensions?.width ?? null;
+  const selectedDepth = selectedDimensions?.height ?? null;
+  const [dimensionDraft, setDimensionDraft] = useState({ width: "", depth: "" });
+  useEffect(() => {
+    if (selectedWidth === null || selectedDepth === null) {
+      setDimensionDraft({ width: "", depth: "" });
+      return;
+    }
+    const display = (canvasUnits: number) => String(hallDisplayLength(canvasUnits / 50, hall.unit));
+    setDimensionDraft({
+      width: display(selectedWidth),
+      depth: display(selectedDepth),
+    });
+  }, [selectedId, selectedWidth, selectedDepth, hall.unit]);
   const seatDraft =
     selected && seatChoice?.tableId === selected.id && seatChoice.capacity === selected.capacity
       ? seatChoice.number
@@ -546,6 +563,34 @@ function Studio({
     });
   }
 
+  function saveTableDimension(field: "width" | "depth") {
+    if (!selected || selected.locked || !canEdit) return;
+    const displayValue = Number(dimensionDraft[field]);
+    const dimensions = tableDimensions(selected);
+    const storedDisplay = hallDisplayLength(
+      (field === "width" ? dimensions.width : dimensions.height) / 50,
+      hall.unit,
+    );
+    if (dimensionDraft[field].trim() !== "" && displayValue === storedDisplay) return;
+    const widthMeters =
+      field === "width" ? hallMetersFromDisplay(displayValue, hall.unit) : dimensions.width / 50;
+    const depthMeters =
+      field === "depth"
+        ? hallMetersFromDisplay(displayValue, hall.unit)
+        : selected.shape === "rectangle"
+          ? dimensions.height / 50
+          : widthMeters;
+    try {
+      commit(changeTableDimensions(plan, selected.id, widthMeters, depthMeters));
+      setError(null);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "מידות שולחן לא תקינות");
+      const display = (canvasUnits: number) =>
+        String(hallDisplayLength(canvasUnits / 50, hall.unit));
+      setDimensionDraft({ width: display(dimensions.width), depth: display(dimensions.height) });
+    }
+  }
+
   function placeTable(table: SeatingTable, x: number, y: number) {
     return snapEnabled
       ? snapTablePosition(table, x, y, hall)
@@ -573,6 +618,8 @@ function Studio({
       y: viewport.y + viewport.height / 2,
       rotation: 0,
       locked: false,
+      widthMeters: shape === "rectangle" ? 2.6 : 1.92,
+      depthMeters: shape === "rectangle" ? 1.68 : 1.92,
     };
     try {
       const position = placeTable(table, table.x, table.y);
@@ -1701,6 +1748,7 @@ function Studio({
               );
             })}
             {plan.tables.map((table) => {
+              const dimensions = tableDimensions(table);
               const position =
                 groupPreview?.[`table:${table.id}`] ??
                 (previewPosition?.targetId === table.id ? previewPosition : table);
@@ -1724,17 +1772,17 @@ function Studio({
                 >
                   {table.shape === "round" ? (
                     <circle
-                      r="48"
+                      r={dimensions.width / 2}
                       fill={active ? "#f6dba7" : "#fff7e7"}
                       stroke={outOfBounds ? "#b42318" : active ? "#ab6b20" : "#9f8c75"}
                       strokeWidth="3"
                     />
                   ) : (
                     <rect
-                      x={table.shape === "rectangle" ? -65 : -48}
-                      y="-42"
-                      width={table.shape === "rectangle" ? 130 : 96}
-                      height="84"
+                      x={-dimensions.width / 2}
+                      y={-dimensions.height / 2}
+                      width={dimensions.width}
+                      height={dimensions.height}
                       rx="12"
                       fill={active ? "#f6dba7" : "#fff7e7"}
                       stroke={outOfBounds ? "#b42318" : active ? "#ab6b20" : "#9f8c75"}
@@ -1966,6 +2014,56 @@ function Studio({
                   className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2"
                 />
               </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  {selected.shape === "round"
+                    ? "קוטר"
+                    : selected.shape === "square"
+                      ? "צלע"
+                      : "רוחב"}{" "}
+                  ({hall.unit === "m" ? "מ׳" : "רגל"})
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    inputMode="decimal"
+                    value={dimensionDraft.width}
+                    disabled={!canEdit || selected.locked}
+                    onChange={(event) =>
+                      setDimensionDraft((current) => ({ ...current, width: event.target.value }))
+                    }
+                    onBlur={() => saveTableDimension("width")}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") event.currentTarget.blur();
+                    }}
+                    className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 disabled:opacity-50"
+                  />
+                </label>
+                {selected.shape === "rectangle" && (
+                  <label className="block">
+                    עומק ({hall.unit === "m" ? "מ׳" : "רגל"})
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      inputMode="decimal"
+                      value={dimensionDraft.depth}
+                      disabled={!canEdit || selected.locked}
+                      onChange={(event) =>
+                        setDimensionDraft((current) => ({ ...current, depth: event.target.value }))
+                      }
+                      onBlur={() => saveTableDimension("depth")}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") event.currentTarget.blur();
+                      }}
+                      className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 disabled:opacity-50"
+                    />
+                  </label>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                שינוי מידות אינו מזיז את השולחן או את השיבוצים. חריגה מגבולות האולם תסומן בסקיצה.
+              </p>
               <label className="block">
                 זווית סיבוב
                 <input
@@ -2618,46 +2716,54 @@ export function SeatingPrintSheet({
                 </text>
               </g>
             ))}
-            {plan.tables.map((table, index) => (
-              <g
-                key={table.id}
-                transform={`translate(${table.x} ${table.y}) rotate(${table.rotation})`}
-              >
-                {table.shape === "round" ? (
-                  <circle r="48" fill="#fff4df" stroke="#826638" strokeWidth="3" />
-                ) : (
-                  <rect
-                    x={table.shape === "rectangle" ? -65 : -48}
-                    y="-42"
-                    width={table.shape === "rectangle" ? 130 : 96}
-                    height="84"
-                    rx="12"
-                    fill="#fff4df"
-                    stroke="#826638"
-                    strokeWidth="3"
-                  />
-                )}
-                <text
-                  y="-4"
-                  textAnchor="middle"
-                  direction="rtl"
-                  fontSize="16"
-                  fill="#2e2b25"
-                  fontFamily="Arial, sans-serif"
+            {plan.tables.map((table, index) => {
+              const dimensions = tableDimensions(table);
+              return (
+                <g
+                  key={table.id}
+                  transform={`translate(${table.x} ${table.y}) rotate(${table.rotation})`}
                 >
-                  {`שולחן ${index + 1}`}
-                </text>
-                <text
-                  y="20"
-                  textAnchor="middle"
-                  fontSize="14"
-                  fill="#2e2b25"
-                  fontFamily="Arial, sans-serif"
-                >
-                  {occupied(table.id)}/{table.capacity}
-                </text>
-              </g>
-            ))}
+                  {table.shape === "round" ? (
+                    <circle
+                      r={dimensions.width / 2}
+                      fill="#fff4df"
+                      stroke="#826638"
+                      strokeWidth="3"
+                    />
+                  ) : (
+                    <rect
+                      x={-dimensions.width / 2}
+                      y={-dimensions.height / 2}
+                      width={dimensions.width}
+                      height={dimensions.height}
+                      rx="12"
+                      fill="#fff4df"
+                      stroke="#826638"
+                      strokeWidth="3"
+                    />
+                  )}
+                  <text
+                    y="-4"
+                    textAnchor="middle"
+                    direction="rtl"
+                    fontSize="16"
+                    fill="#2e2b25"
+                    fontFamily="Arial, sans-serif"
+                  >
+                    {`שולחן ${index + 1}`}
+                  </text>
+                  <text
+                    y="20"
+                    textAnchor="middle"
+                    fontSize="14"
+                    fill="#2e2b25"
+                    fontFamily="Arial, sans-serif"
+                  >
+                    {occupied(table.id)}/{table.capacity}
+                  </text>
+                </g>
+              );
+            })}
           </svg>
           <p className="seating-print-note">
             מקרא: עיגול / ריבוע / מלבן = צורת שולחן · 8/10 = 8 משובצים מתוך 10 מקומות.

@@ -7,6 +7,7 @@ import {
   backgroundPlacement,
   changeHallSettings,
   changeTableCapacity,
+  changeTableDimensions,
   clampTablePosition,
   DEFAULT_HALL,
   hallCanvasSize,
@@ -18,8 +19,100 @@ import {
   SEATING_GRID_STEP,
   snapHallPoint,
   snapTablePosition,
+  tableDimensions,
   translateSeatingItems,
 } from "../src/lib/seating-domain.ts";
+
+test("legacy table dimensions and drawing bounds remain unchanged", () => {
+  const base = { id: "t", name: "ישן", capacity: 8, x: 100, y: 100, rotation: 0, locked: false };
+  assert.deepEqual(tableDimensions({ ...base, shape: "round" }), { width: 96, height: 96 });
+  assert.deepEqual(tableDimensions({ ...base, shape: "square" }), { width: 96, height: 84 });
+  assert.deepEqual(tableDimensions({ ...base, shape: "rectangle" }), { width: 130, height: 84 });
+  assert.deepEqual(tableDimensions({ ...base, shape: "square", widthMeters: 2, depthMeters: 3 }), {
+    width: 100,
+    height: 100,
+  });
+  assert.deepEqual(tableDimensions({ ...base, shape: "round", widthMeters: 2, depthMeters: 3 }), {
+    width: 100,
+    height: 100,
+  });
+});
+
+test("feet display rounds identically before unchanged blur comparison", () => {
+  const table = {
+    id: "t",
+    name: "עגול",
+    shape: "round",
+    capacity: 8,
+    x: 100,
+    y: 100,
+    rotation: 0,
+    locked: false,
+  };
+  const storedDisplay = hallDisplayLength(tableDimensions(table).width / 50, "ft");
+  const initialDraft = String(storedDisplay);
+  assert.equal(storedDisplay, 6.3);
+  assert.equal(Number(initialDraft), storedDisplay);
+  assert.notEqual(hallMetersFromDisplay(Number(initialDraft), "ft"), 1.92);
+});
+
+test("editing dimensions respects shape, preserves assignments, and validates inputs", () => {
+  const base = { id: "t", name: "שולחן", capacity: 8, x: 150, y: 150, rotation: 0, locked: false };
+  const assignment = {
+    id: "a",
+    tableId: "t",
+    guestId: "g",
+    memberId: null,
+    count: 2,
+    seatNumber: null,
+  };
+  for (const shape of ["round", "square", "rectangle"]) {
+    const plan = { tables: [{ ...base, shape }], objects: [], assignments: [assignment] };
+    const resized = changeTableDimensions(plan, "t", 2.4, 1.2);
+    assert.deepEqual(tableDimensions(resized.tables[0]), {
+      width: 120,
+      height: shape === "rectangle" ? 60 : 120,
+    });
+    assert.equal(resized.tables[0].x, 150);
+    assert.equal(resized.assignments, plan.assignments);
+    assert.equal(plan.tables[0].widthMeters, undefined);
+  }
+  const plan = { tables: [{ ...base, shape: "round" }], objects: [], assignments: [] };
+  assert.throws(() => changeTableDimensions(plan, "t", 0), /חיוביים/);
+  assert.throws(() => changeTableDimensions(plan, "t", Infinity), /חיוביים/);
+  assert.throws(() => changeTableDimensions(plan, "missing", 2), /לא נמצא/);
+  assert.throws(
+    () => changeTableDimensions({ ...plan, tables: [{ ...plan.tables[0], locked: true }] }, "t", 2),
+    /נעול/,
+  );
+});
+
+test("resized table bounds account for size and rotation without moving assignments", () => {
+  const hall = { widthMeters: 6, lengthMeters: 6, unit: "m", shape: "rectangle" };
+  const table = {
+    id: "t",
+    name: "ארוך",
+    shape: "rectangle",
+    capacity: 10,
+    x: 150,
+    y: 250,
+    rotation: 0,
+    locked: false,
+  };
+  const plan = { tables: [table], objects: [], assignments: [], hall };
+  const resized = changeTableDimensions(plan, "t", 2.5, 0.5);
+  assert.equal(isTableInsideHall(resized.tables[0], hall), true);
+  const rotated = { ...resized.tables[0], rotation: 45 };
+  assert.equal(isTableInsideHall(rotated, hall), false);
+  assert.ok(
+    assessSeating({ ...resized, tables: [rotated] }, []).some(
+      (warning) => warning.kind === "table_out_of_bounds",
+    ),
+  );
+  const oversized = changeTableDimensions(plan, "t", 8, 2);
+  assert.equal(isTableInsideHall(oversized.tables[0], hall), false);
+  assert.equal(plan.tables[0].widthMeters, undefined);
+});
 
 test("alignment uses visible bounds across tables and objects while keeping locks fixed", () => {
   const table = (id, x, y, locked = false) => ({

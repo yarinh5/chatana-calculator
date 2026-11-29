@@ -7,6 +7,9 @@ export type SeatingTable = {
   y: number;
   rotation: number;
   locked: boolean;
+  /** Optional physical dimensions; absent fields retain legacy drawing size. */
+  widthMeters?: number;
+  depthMeters?: number;
 };
 
 /** Rendering threshold only; table capacity and seat numbers are not limited by this value. */
@@ -277,11 +280,33 @@ function boxInsideHall(hall: SeatingHall, x: number, y: number, halfX: number, h
   );
 }
 
+/** Physical SVG dimensions. Legacy drafts without dimensions keep their original appearance. */
+export function tableDimensions(table: SeatingTable): { width: number; height: number } {
+  const width =
+    table.widthMeters === undefined
+      ? table.shape === "rectangle"
+        ? 130
+        : 96
+      : table.widthMeters * 50;
+  const height =
+    table.shape === "round"
+      ? width
+      : table.shape === "square"
+        ? table.widthMeters === undefined
+          ? 84
+          : width
+        : table.depthMeters === undefined
+          ? 84
+          : table.depthMeters * 50;
+  return { width, height };
+}
+
 /** Bounds include the SVG stroke and rotation around each table's centre. */
 export function tableHalfExtents(table: SeatingTable): { x: number; y: number } {
-  if (table.shape === "round") return { x: 50, y: 50 };
-  const halfWidth = table.shape === "rectangle" ? 67 : 50;
-  const halfHeight = 44;
+  const { width, height } = tableDimensions(table);
+  if (table.shape === "round") return { x: width / 2 + 2, y: width / 2 + 2 };
+  const halfWidth = width / 2 + 2;
+  const halfHeight = height / 2 + 2;
   const radians = (table.rotation * Math.PI) / 180;
   const cosine = Math.abs(Math.cos(radians));
   const sine = Math.abs(Math.sin(radians));
@@ -292,8 +317,41 @@ export function tableHalfExtents(table: SeatingTable): { x: number; y: number } 
 }
 
 export function isTableInsideHall(table: SeatingTable, hall: SeatingHall = DEFAULT_HALL): boolean {
+  if (
+    (table.widthMeters !== undefined &&
+      (!Number.isFinite(table.widthMeters) || table.widthMeters <= 0)) ||
+    (table.depthMeters !== undefined &&
+      (!Number.isFinite(table.depthMeters) || table.depthMeters <= 0))
+  )
+    return false;
   const half = tableHalfExtents(table);
   return Number.isFinite(table.rotation) && boxInsideHall(hall, table.x, table.y, half.x, half.y);
+}
+
+/** Resize without moving the table or touching assignments; boundary warnings remain visible. */
+export function changeTableDimensions(
+  plan: SeatingPlan,
+  tableId: string,
+  widthMeters: number,
+  depthMeters = widthMeters,
+): SeatingPlan {
+  const table = plan.tables.find((item) => item.id === tableId);
+  if (!table) throw new Error("השולחן לא נמצא");
+  if (table.locked) throw new Error("השולחן נעול לעריכה");
+  if (
+    !Number.isFinite(widthMeters) ||
+    widthMeters <= 0 ||
+    !Number.isFinite(depthMeters) ||
+    depthMeters <= 0
+  )
+    throw new Error("מידות השולחן חייבות להיות מספרים חיוביים");
+  const next = {
+    ...table,
+    widthMeters,
+    depthMeters: table.shape === "rectangle" ? depthMeters : widthMeters,
+  };
+  if (table.widthMeters === next.widthMeters && table.depthMeters === next.depthMeters) return plan;
+  return { ...plan, tables: plan.tables.map((item) => (item.id === tableId ? next : item)) };
 }
 
 export function clampTablePosition(
