@@ -1,3 +1,5 @@
+import { israelToday } from "./dashboard-overview.ts";
+
 export const PAYMENT_TYPES = ["מקדמה", "יתרה", "תשלום אחר"] as const;
 export type PaymentType = (typeof PAYMENT_TYPES)[number];
 
@@ -50,9 +52,8 @@ export type ExpenseFinance = {
   nextDueAmount: number;
 };
 
-export function todayISO() {
-  const d = new Date();
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+export function todayISO(now = new Date()) {
+  return israelToday(now);
 }
 
 export function daysBetween(fromISO: string, toISO: string) {

@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { computeFinance, parsePaymentAmount } from "./payments.ts";
+import { computeFinance, parsePaymentAmount, todayISO } from "./payments.ts";
+
+test("payment dates and due status follow the calendar day in Israel", () => {
+  const beforeMidnight = todayISO(new Date("2026-06-01T20:30:00Z"));
+  const afterMidnight = todayISO(new Date("2026-06-01T22:30:00Z"));
+  assert.equal(beforeMidnight, "2026-06-01");
+  assert.equal(afterMidnight, "2026-06-02");
+
+  const schedule = {
+    requiresDeposit: false,
+    depositPercent: 0,
+    depositDate: null,
+    balanceDate: "2026-06-01",
+  };
+  assert.equal(computeFinance(100, [], schedule, beforeMidnight).status, "לא שולם");
+  assert.equal(computeFinance(100, [], schedule, afterMidnight).status, "באיחור");
+});
 
 test("accepts positive payment amounts in whole agorot", () => {
   assert.equal(parsePaymentAmount("12"), 12);

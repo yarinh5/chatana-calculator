@@ -17,6 +17,7 @@ import {
   type AdminUser,
 } from "@/lib/admin-api";
 import { WeddingCalculator } from "@/components/wedding/WeddingCalculator";
+import { useIsraelToday } from "@/hooks/useIsraelToday";
 import GuestList from "@/pages/GuestList";
 import {
   currentExpiry,
@@ -40,6 +41,7 @@ function errorMessage(error: unknown) {
 }
 
 export default function Admin() {
+  const today = useIsraelToday();
   const [params] = useSearchParams();
   const view = params.get("view") ?? "";
   const viewSection = params.get("section") === "guests" ? "guests" : "budget";
@@ -260,6 +262,7 @@ export default function Admin() {
     return (
       <WeddingCalculator
         eventId={viewEventId}
+        today={today}
         readOnly
         topBar={<AppTopBar />}
         title={viewTitle}

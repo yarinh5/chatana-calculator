@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Loader2, RefreshCw } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { useSubscription } from "@/hooks/useSubscription";
+import { useIsraelToday } from "@/hooks/useIsraelToday";
 import { useDashboardOverview } from "@/hooks/useDashboardOverview";
 import { usePaymentNoticeSource } from "@/hooks/usePaymentNoticeSource";
 import { WeddingCalculator } from "@/components/wedding/WeddingCalculator";
@@ -11,16 +12,12 @@ import { HealthScorePanel } from "@/components/dashboard/HealthScorePanel";
 import { GiftChart } from "@/components/dashboard/GiftChart";
 import { AppTopBar } from "@/components/AppTopBar";
 import { AdvisorComposer } from "@/components/advisor/AdvisorComposer";
-import { daysUntilWedding, israelToday } from "@/lib/dashboard-overview";
+import { daysUntilWedding } from "@/lib/dashboard-overview";
 import { buildHealthScoreEvidence, type Evidence } from "@/lib/health-score-evidence";
 import { resolvePaymentNoticeTarget } from "@/lib/notifications";
 
 export default function Dashboard() {
-  const [today, setToday] = useState(israelToday);
-  useEffect(() => {
-    const timer = window.setInterval(() => setToday(israelToday()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const today = useIsraelToday();
   const location = useLocation();
   const navigate = useNavigate();
   const { profile, user } = useAuth();
@@ -177,6 +174,7 @@ export default function Dashboard() {
     <WeddingCalculator
       key={eventId}
       eventId={eventId}
+      today={today}
       paymentNoticeTarget={
         paymentNotice.expenseId
           ? { expenseId: paymentNotice.expenseId, requestKey: location.key }

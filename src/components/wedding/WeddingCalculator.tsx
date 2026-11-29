@@ -46,7 +46,6 @@ import {
   computeFinance,
   daysBetween,
   formatDate,
-  todayISO,
   type ExpenseFinance,
   type Payment,
 } from "@/lib/payments";
@@ -159,6 +158,7 @@ function useMountedRef() {
 
 type Props = {
   eventId: string;
+  today: string;
   paymentNoticeTarget?: { expenseId: string; requestKey: string } | null;
   onClearPaymentNoticeTarget?: () => void;
   readOnly?: boolean;
@@ -183,6 +183,7 @@ type Props = {
 
 export function WeddingCalculator({
   eventId,
+  today,
   paymentNoticeTarget,
   onClearPaymentNoticeTarget,
   readOnly = false,
@@ -465,7 +466,6 @@ export function WeddingCalculator({
   ]);
 
   const financeById = useMemo(() => {
-    const today = todayISO();
     const map = new Map<string, ExpenseFinance>();
     if (!canOpenPayments || !paymentsLoaded) return map;
     for (const e of expenses) {
@@ -485,10 +485,9 @@ export function WeddingCalculator({
       );
     }
     return map;
-  }, [expenses, byExpense, totalGuestsForCost, canOpenPayments, paymentsLoaded]);
+  }, [expenses, byExpense, totalGuestsForCost, canOpenPayments, paymentsLoaded, today]);
 
   const paymentKpis = useMemo(() => {
-    const today = todayISO();
     let paid = 0;
     let remaining = 0;
     let next30 = 0;
@@ -518,7 +517,7 @@ export function WeddingCalculator({
     }
     upcoming.sort((a, b) => a.date.localeCompare(b.date));
     return { paid, remaining, next30, overdueCount, overdueAmount, upcoming: upcoming.slice(0, 5) };
-  }, [expenses, financeById]);
+  }, [expenses, financeById, today]);
 
   const paymentTimeline = useMemo(() => {
     if (
