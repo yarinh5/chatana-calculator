@@ -332,8 +332,7 @@ export function WeddingCalculator({
     }
   }, [canViewGifts, guestListError, guestListLoading, guestListRows]);
   const recordedGiftTotal = recordedGifts?.total ?? null;
-  const recordedAverageGift = recordedGifts?.averagePerGiftedGroup ?? null;
-  const hasGuestList = listStats.totalInvited > 0;
+  const hasGuestList = !guestListLoading && !guestListError && listStats.totalInvited > 0;
   const [linkList, setLinkList] = useState(() => localStorage.getItem("wb-link-guests") !== "0");
   useEffect(() => {
     localStorage.setItem("wb-link-guests", linkList ? "1" : "0");
@@ -341,14 +340,8 @@ export function WeddingCalculator({
   const linked = linkList && hasGuestList;
 
   const effInvited = linked ? listStats.totalInvited : guests.totalInvited;
-  const effAttendance =
-    linked && listStats.arrivedCount > 0
-      ? Math.min(100, Math.round((listStats.arrivedCount / listStats.totalInvited) * 100))
-      : guests.attendanceRate;
-  const effAvgEnvelope =
-    linked && recordedAverageGift !== null && recordedAverageGift > 0
-      ? Math.round(recordedAverageGift)
-      : guests.avgEnvelopePrice;
+  const effAttendance = guests.attendanceRate;
+  const effAvgEnvelope = guests.avgEnvelopePrice;
 
   const expectedGuests = Math.round(effInvited * (effAttendance / 100));
   const totalGuestsForCost = expectedGuests + guests.reserve;
@@ -358,10 +351,7 @@ export function WeddingCalculator({
   );
   const costPerGuest = expectedGuests > 0 ? totalExpenses / expectedGuests : 0;
   const envelopeCoverPerGuest = costPerGuest;
-  const expectedIncome =
-    linked && recordedGiftTotal !== null && recordedGiftTotal > 0
-      ? recordedGiftTotal
-      : effAvgEnvelope * expectedGuests;
+  const expectedIncome = effAvgEnvelope * expectedGuests;
   const profit = expectedIncome - totalExpenses;
 
   /* ===== ניהול תשלומים ===== */
@@ -951,7 +941,6 @@ export function WeddingCalculator({
             totalInvited: listStats.totalInvited,
             arrivedCount: listStats.arrivedCount,
             totalGifts: recordedGiftTotal,
-            avgGift: recordedAverageGift,
           }}
         />
 
@@ -1351,7 +1340,6 @@ function GuestSettingsPanel({
     totalInvited: number;
     arrivedCount: number;
     totalGifts: number | null;
-    avgGift: number | null;
   };
 }) {
   const set = <K extends keyof GuestSettings>(k: K, v: GuestSettings[K]) =>
@@ -1384,6 +1372,9 @@ function GuestSettingsPanel({
           {listStats.totalGifts !== null && listStats.totalGifts > 0
             ? ` · ${formatILS(listStats.totalGifts)} מתנות שהתקבלו`
             : ""}
+          <span className="block">
+            תחזית ההגעה והמעטפה נשארת לפי ההגדרות שלכם; נתונים שנרשמו בפועל מוצגים בנפרד.
+          </span>
         </p>
       )}
       <div className="mt-5 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
@@ -1405,7 +1396,7 @@ function GuestSettingsPanel({
             min={50}
             max={100}
             value={guests.attendanceRate}
-            disabled={disabled || (linked && (listStats?.arrivedCount ?? 0) > 0)}
+            disabled={disabled}
             onChange={(e) => set("attendanceRate", Number(e.target.value))}
             className="w-full accent-[color:var(--rose)] disabled:cursor-not-allowed disabled:opacity-60"
           />
@@ -1420,7 +1411,7 @@ function GuestSettingsPanel({
             value={guests.avgEnvelopePrice}
             onChange={(v) => set("avgEnvelopePrice", v)}
             min={0}
-            disabled={disabled || (linked && (listStats?.avgGift ?? 0) > 0)}
+            disabled={disabled}
           />
         </Field>
       </div>
