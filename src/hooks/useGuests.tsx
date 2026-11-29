@@ -54,14 +54,14 @@ export function useGuests(
     };
   }, [eventId]);
 
-  const loadGuests = useCallback(async () => {
+  const loadGuests = useCallback(async (): Promise<boolean> => {
     const requestId = ++loadSeq.current;
     const version = contextVersion.current;
     if (!eventId) {
       setGuests([]);
       setError(null);
       setLoading(false);
-      return;
+      return false;
     }
     try {
       const rows = await loadCompleteGuestRows<WorkspaceGuestRow>((from, to) => {
@@ -73,13 +73,15 @@ export function useGuests(
           .order("id")
           .range(from, to);
       });
-      if (requestId !== loadSeq.current || version !== contextVersion.current) return;
+      if (requestId !== loadSeq.current || version !== contextVersion.current) return false;
       setGuests(rows.map(rowToGuest));
       setError(null);
+      return true;
     } catch {
-      if (requestId !== loadSeq.current || version !== contextVersion.current) return;
+      if (requestId !== loadSeq.current || version !== contextVersion.current) return false;
       toast.error("שגיאה בטעינת רשימת המוזמנים");
       setError("שגיאה בטעינת רשימת המוזמנים");
+      return false;
     } finally {
       if (requestId === loadSeq.current && version === contextVersion.current) {
         setLoading(false);

@@ -483,6 +483,7 @@ export default function GuestList({
             guests={allGuests}
             stats={dayStats}
             onUpdate={handleUpdateGuest}
+            onRefresh={reloadGuests}
             readOnly={guestListReadOnly}
             attendanceLocked={attendanceLocked}
             onAttendanceBlocked={() => openBlocked("attendance")}
