@@ -10,6 +10,8 @@ export type SeatingTable = {
   /** Optional physical dimensions; absent fields retain legacy drawing size. */
   widthMeters?: number;
   depthMeters?: number;
+  zone?: string;
+  notes?: string;
 };
 
 /** Rendering threshold only; table capacity and seat numbers are not limited by this value. */
@@ -352,6 +354,26 @@ export function changeTableDimensions(
   };
   if (table.widthMeters === next.widthMeters && table.depthMeters === next.depthMeters) return plan;
   return { ...plan, tables: plan.tables.map((item) => (item.id === tableId ? next : item)) };
+}
+
+/** Optional draft details never alter geometry, capacity, or assignments. */
+export function changeTableMetadata(
+  plan: SeatingPlan,
+  tableId: string,
+  details: { zone: string; notes: string },
+): SeatingPlan {
+  const table = plan.tables.find((item) => item.id === tableId);
+  if (!table) throw new Error("השולחן לא נמצא");
+  if (table.locked) throw new Error("השולחן נעול לעריכה");
+  if (typeof details.zone !== "string" || typeof details.notes !== "string")
+    throw new Error("פרטי השולחן אינם תקינים");
+  const zone = details.zone.trim() || undefined;
+  const notes = details.notes.trim() || undefined;
+  if (table.zone === zone && table.notes === notes) return plan;
+  return {
+    ...plan,
+    tables: plan.tables.map((item) => (item.id === tableId ? { ...item, zone, notes } : item)),
+  };
 }
 
 export function clampTablePosition(

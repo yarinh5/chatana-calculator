@@ -8,6 +8,7 @@ import {
   changeHallSettings,
   changeTableCapacity,
   changeTableDimensions,
+  changeTableMetadata,
   clampTablePosition,
   DEFAULT_HALL,
   hallCanvasSize,
@@ -22,6 +23,62 @@ import {
   tableDimensions,
   translateSeatingItems,
 } from "../src/lib/seating-domain.ts";
+
+test("optional table zone and notes preserve geometry and assignments", () => {
+  const table = {
+    id: "t",
+    name: "שולחן 1",
+    shape: "round",
+    capacity: 8,
+    x: 160,
+    y: 120,
+    rotation: 30,
+    locked: false,
+  };
+  const assignment = {
+    id: "a",
+    tableId: "t",
+    guestId: "g",
+    memberId: null,
+    count: 2,
+    seatNumber: null,
+  };
+  const plan = { tables: [table], objects: [], assignments: [assignment] };
+  const updated = changeTableMetadata(plan, "t", {
+    zone: "  משפחת הכלה  ",
+    notes: "  ליד הכניסה  ",
+  });
+  assert.equal(updated.tables[0].zone, "משפחת הכלה");
+  assert.equal(updated.tables[0].notes, "ליד הכניסה");
+  assert.equal(updated.tables[0].x, table.x);
+  assert.equal(updated.tables[0].rotation, table.rotation);
+  assert.equal(updated.assignments, plan.assignments);
+  assert.equal(plan.tables[0].zone, undefined);
+  assert.equal(
+    changeTableMetadata(updated, "t", { zone: "משפחת הכלה", notes: "ליד הכניסה" }),
+    updated,
+  );
+  const cleared = changeTableMetadata(updated, "t", { zone: " ", notes: "" });
+  assert.equal(cleared.tables[0].zone, undefined);
+  assert.equal(cleared.tables[0].notes, undefined);
+});
+
+test("locked or missing table cannot change local metadata", () => {
+  const table = {
+    id: "t",
+    name: "נעול",
+    shape: "round",
+    capacity: 8,
+    x: 100,
+    y: 100,
+    rotation: 0,
+    locked: true,
+  };
+  const plan = { tables: [table], objects: [], assignments: [] };
+  assert.throws(() => changeTableMetadata(plan, "t", { zone: "א", notes: "ב" }), /נעול/);
+  assert.throws(() => changeTableMetadata(plan, "missing", { zone: "א", notes: "ב" }), /לא נמצא/);
+  assert.equal(plan.tables[0].zone, undefined);
+});
 
 test("legacy table dimensions and drawing bounds remain unchanged", () => {
   const base = { id: "t", name: "ישן", capacity: 8, x: 100, y: 100, rotation: 0, locked: false };

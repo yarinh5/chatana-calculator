@@ -31,6 +31,7 @@ import {
   changeHallSettings,
   changeTableCapacity,
   changeTableDimensions,
+  changeTableMetadata,
   clampTablePosition,
   DEFAULT_HALL,
   hallCanvasSize,
@@ -415,6 +416,12 @@ function Studio({
     setViewport({ x: 0, y: 0, width: hallSize.width, height: hallSize.height });
   }, [hallSize.width, hallSize.height]);
   const selected = plan.tables.find((table) => table.id === selectedId) ?? null;
+  const selectedZone = selected?.zone ?? "";
+  const selectedNotes = selected?.notes ?? "";
+  const [metadataDraft, setMetadataDraft] = useState({ zone: "", notes: "" });
+  useEffect(() => {
+    setMetadataDraft({ zone: selectedZone, notes: selectedNotes });
+  }, [selectedId, selectedZone, selectedNotes]);
   const selectedDimensions = selected ? tableDimensions(selected) : null;
   const selectedWidth = selectedDimensions?.width ?? null;
   const selectedDepth = selectedDimensions?.height ?? null;
@@ -588,6 +595,16 @@ function Studio({
       const display = (canvasUnits: number) =>
         String(hallDisplayLength(canvasUnits / 50, hall.unit));
       setDimensionDraft({ width: display(dimensions.width), depth: display(dimensions.height) });
+    }
+  }
+
+  function saveTableMetadata() {
+    if (!selected || selected.locked || !canEdit) return;
+    try {
+      commit(changeTableMetadata(plan, selected.id, metadataDraft));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "פרטי שולחן לא תקינים");
+      setMetadataDraft({ zone: selectedZone, notes: selectedNotes });
     }
   }
 
@@ -1749,6 +1766,8 @@ function Studio({
             })}
             {plan.tables.map((table) => {
               const dimensions = tableDimensions(table);
+              const zoneLabel =
+                table.zone && table.zone.length > 16 ? `${table.zone.slice(0, 15)}…` : table.zone;
               const position =
                 groupPreview?.[`table:${table.id}`] ??
                 (previewPosition?.targetId === table.id ? previewPosition : table);
@@ -1767,7 +1786,7 @@ function Studio({
                   }}
                   tabIndex={0}
                   role="button"
-                  aria-label={`${table.name}, ${seated.get(table.id) ?? 0} מתוך ${table.capacity} מקומות${outOfBounds ? ", חורג מגבולות האולם" : ""}`}
+                  aria-label={`${table.name}${table.zone ? `, אזור ${table.zone}` : ""}, ${seated.get(table.id) ?? 0} מתוך ${table.capacity} מקומות${outOfBounds ? ", חורג מגבולות האולם" : ""}`}
                   className="cursor-pointer outline-none"
                 >
                   {table.shape === "round" ? (
@@ -1810,6 +1829,18 @@ function Studio({
                   {table.locked && (
                     <text y="40" textAnchor="middle" fontSize="13" fill="#594537">
                       נעול
+                    </text>
+                  )}
+                  {zoneLabel && (
+                    <text
+                      y={dimensions.height / 2 + 17}
+                      textAnchor="middle"
+                      direction="rtl"
+                      fontSize="12"
+                      fill="#3c4a4a"
+                      transform={`rotate(${-table.rotation})`}
+                    >
+                      {zoneLabel}
                     </text>
                   )}
                 </g>
@@ -2064,6 +2095,36 @@ function Studio({
               <p className="text-xs text-muted-foreground">
                 שינוי מידות אינו מזיז את השולחן או את השיבוצים. חריגה מגבולות האולם תסומן בסקיצה.
               </p>
+              <label className="block">
+                אזור באולם (לא חובה)
+                <input
+                  value={metadataDraft.zone}
+                  disabled={!canEdit || selected.locked}
+                  onChange={(event) =>
+                    setMetadataDraft((current) => ({ ...current, zone: event.target.value }))
+                  }
+                  onBlur={saveTableMetadata}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                  }}
+                  placeholder="למשל: משפחת הכלה"
+                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 disabled:opacity-50"
+                />
+              </label>
+              <label className="block">
+                הערות לשולחן (לא חובה)
+                <textarea
+                  value={metadataDraft.notes}
+                  disabled={!canEdit || selected.locked}
+                  onChange={(event) =>
+                    setMetadataDraft((current) => ({ ...current, notes: event.target.value }))
+                  }
+                  onBlur={saveTableMetadata}
+                  rows={3}
+                  placeholder="מידע פנימי לתכנון ההושבה"
+                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 disabled:opacity-50"
+                />
+              </label>
               <label className="block">
                 זווית סיבוב
                 <input
@@ -2718,6 +2779,8 @@ export function SeatingPrintSheet({
             ))}
             {plan.tables.map((table, index) => {
               const dimensions = tableDimensions(table);
+              const zoneLabel =
+                table.zone && table.zone.length > 16 ? `${table.zone.slice(0, 15)}…` : table.zone;
               return (
                 <g
                   key={table.id}
@@ -2761,6 +2824,19 @@ export function SeatingPrintSheet({
                   >
                     {occupied(table.id)}/{table.capacity}
                   </text>
+                  {zoneLabel && (
+                    <text
+                      y={dimensions.height / 2 + 17}
+                      textAnchor="middle"
+                      direction="rtl"
+                      fontSize="12"
+                      fill="#34475a"
+                      fontFamily="Arial, sans-serif"
+                      transform={`rotate(${-table.rotation})`}
+                    >
+                      {zoneLabel}
+                    </text>
+                  )}
                 </g>
               );
             })}
@@ -2782,6 +2858,7 @@ export function SeatingPrintSheet({
                 <h3>
                   {index + 1} · {table.name} · {occupied(table.id)}/{table.capacity}
                 </h3>
+                {table.zone && <p>אזור: {table.zone}</p>}
                 {plan.assignments.some((assignment) => assignment.tableId === table.id) ? (
                   <ul>
                     {plan.assignments
