@@ -333,7 +333,8 @@ export function GuestTable({
   let giftTotal: number | null = null;
   if (canViewGifts) {
     try {
-      giftTotal = summarizeGifts(guests).total;
+      const summary = summarizeGifts(guests);
+      giftTotal = summary.invalidGiftRows === 0 ? summary.total : null;
     } catch {
       giftTotal = null;
     }
