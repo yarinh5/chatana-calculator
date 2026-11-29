@@ -56,6 +56,7 @@ import {
   type SeatingTable,
 } from "@/lib/seating-domain";
 import {
+  addSeatingCandidateGroups,
   assertSeatingCandidateCount,
   filterSeatingCandidates,
   remainingSeatingCandidateCount,
@@ -389,6 +390,7 @@ function Studio({
   );
   const [error, setError] = useState<string | null>(null);
   const [selectedGuestId, setSelectedGuestId] = useState("");
+  const [selectedBulkGuestIds, setSelectedBulkGuestIds] = useState<string[]>([]);
   const [candidateMode, setCandidateMode] = useState<SeatingCandidateMode>("all");
   const [candidateCategory, setCandidateCategory] = useState("");
   const [candidateSide, setCandidateSide] = useState("");
@@ -623,6 +625,31 @@ function Studio({
     );
   }, [candidateGuests, dragSearch, assignedByGroup, candidateMode, requiresRsvp, rsvpSource.rows]);
   const selectedCandidateId = candidateIds.has(selectedGuestId) ? selectedGuestId : "";
+  const bulkCandidates = candidateGuests.filter(
+    (guest) =>
+      remainingSeatingCandidateCount(
+        guest,
+        assignedByGroup.get(guest.id) ?? 0,
+        candidateMode,
+        requiresRsvp ? rsvpSource.rows : undefined,
+      ) > 0,
+  );
+  const bulkCandidateIds = new Set(bulkCandidates.map((guest) => guest.id));
+  const selectedBulkGuestIdSet = new Set(selectedBulkGuestIds);
+  const bulkSelectionStale = selectedBulkGuestIds.some((id) => !bulkCandidateIds.has(id));
+  const bulkPeopleCount = bulkCandidates
+    .filter((guest) => selectedBulkGuestIdSet.has(guest.id))
+    .reduce(
+      (sum, guest) =>
+        sum +
+        remainingSeatingCandidateCount(
+          guest,
+          assignedByGroup.get(guest.id) ?? 0,
+          candidateMode,
+          requiresRsvp ? rsvpSource.rows : undefined,
+        ),
+      0,
+    );
   const selectedCandidate = candidateGuests.find((guest) => guest.id === selectedCandidateId);
   const candidateRemaining = selectedCandidate
     ? remainingSeatingCandidateCount(
@@ -727,6 +754,7 @@ function Studio({
     setSelectedObjectId(null);
     setMobileSheetOpen(false);
     setGroupPreview(null);
+    setSelectedBulkGuestIds([]);
   }
 
   function onMobileSheetKeyDown(event: React.KeyboardEvent<HTMLElement>) {
@@ -1369,6 +1397,33 @@ function Studio({
       setGuestCount(1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "השיבוץ נכשל");
+    }
+  }
+
+  function assignSelectedGroups() {
+    if (
+      !canEdit ||
+      !guestDataReady ||
+      !selected ||
+      selected.locked ||
+      selectedBulkGuestIds.length === 0
+    )
+      return;
+    try {
+      const next = addSeatingCandidateGroups(
+        plan,
+        guestSource.allGuests,
+        selectedBulkGuestIds,
+        selected.id,
+        candidateMode,
+        candidateValue,
+        requiresRsvp ? (rsvpReady ? rsvpSource.rows : undefined) : undefined,
+        () => crypto.randomUUID(),
+      );
+      commit(next);
+      setSelectedBulkGuestIds([]);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "שיבוץ הקבוצות נכשל");
     }
   }
 
@@ -2810,6 +2865,7 @@ function Studio({
                             const mode = event.target.value as SeatingCandidateMode;
                             setCandidateMode(mode);
                             setSelectedGuestId("");
+                            setSelectedBulkGuestIds([]);
                             setSelectedMemberId("");
                             setGuestCount(1);
                             if (mode === "category") setCandidateCategory(categoryOptions[0] ?? "");
@@ -2841,6 +2897,7 @@ function Studio({
                             onChange={(event) => {
                               setCandidateCategory(event.target.value);
                               setSelectedGuestId("");
+                              setSelectedBulkGuestIds([]);
                               setSelectedMemberId("");
                               setGuestCount(1);
                             }}
@@ -2862,6 +2919,7 @@ function Studio({
                             onChange={(event) => {
                               setCandidateSide(event.target.value);
                               setSelectedGuestId("");
+                              setSelectedBulkGuestIds([]);
                               setSelectedMemberId("");
                               setGuestCount(1);
                             }}
@@ -2984,6 +3042,87 @@ function Studio({
                         >
                           שבצו לשולחן
                         </button>
+                        <fieldset className="space-y-2 rounded-lg border border-border bg-background p-3">
+                          <legend className="px-1 font-semibold">שיבוץ כמה קבוצות יחד</legend>
+                          <p className="text-xs text-muted-foreground">
+                            כל קבוצה שנבחרה תשובץ עם כל המקומות שעדיין זמינים לה במסנן הנוכחי.
+                          </p>
+                          <div className="max-h-44 space-y-1 overflow-y-auto">
+                            {bulkCandidates.map((guest) => {
+                              const remaining = remainingSeatingCandidateCount(
+                                guest,
+                                assignedByGroup.get(guest.id) ?? 0,
+                                candidateMode,
+                                requiresRsvp ? rsvpSource.rows : undefined,
+                              );
+                              return (
+                                <label
+                                  key={guest.id}
+                                  className="flex items-center gap-2 rounded px-1 py-1 text-sm hover:bg-secondary"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedBulkGuestIdSet.has(guest.id)}
+                                    onChange={(event) =>
+                                      setSelectedBulkGuestIds((current) =>
+                                        event.target.checked
+                                          ? [...current, guest.id]
+                                          : current.filter((id) => id !== guest.id),
+                                      )
+                                    }
+                                  />
+                                  <span>
+                                    {guest.full_name} · {remaining} מקומות זמינים
+                                  </span>
+                                </label>
+                              );
+                            })}
+                            {bulkCandidates.length === 0 && (
+                              <p className="text-xs text-muted-foreground">
+                                אין קבוצות פנויות במסנן הנוכחי.
+                              </p>
+                            )}
+                          </div>
+                          {selectedBulkGuestIds.length > 0 && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <span>
+                                {selectedBulkGuestIds.length} קבוצות · {bulkPeopleCount} אנשים
+                                לשיבוץ
+                              </span>
+                              <button
+                                type="button"
+                                className="underline"
+                                onClick={() => setSelectedBulkGuestIds([])}
+                              >
+                                נקו בחירה
+                              </button>
+                            </div>
+                          )}
+                          {bulkSelectionStale && (
+                            <p role="alert" className="text-xs text-destructive">
+                              הבחירה כוללת קבוצה שכבר אינה זמינה במסנן. נקו את הבחירה ונסו שוב.
+                            </p>
+                          )}
+                          {selected &&
+                            bulkPeopleCount >
+                              selected.capacity - (seated.get(selected.id) ?? 0) && (
+                              <p role="alert" className="text-xs text-destructive">
+                                אין מספיק מקומות פנויים בשולחן לכל הקבוצות שנבחרו.
+                              </p>
+                            )}
+                          <button
+                            type="button"
+                            onClick={assignSelectedGroups}
+                            disabled={
+                              selectedBulkGuestIds.length === 0 ||
+                              bulkSelectionStale ||
+                              bulkPeopleCount > selected.capacity - (seated.get(selected.id) ?? 0)
+                            }
+                            className="rounded-lg bg-gold/20 px-3 py-2 font-semibold ring-1 ring-gold/40 disabled:opacity-40"
+                          >
+                            שבצו את הקבוצות שנבחרו
+                          </button>
+                        </fieldset>
                       </div>
                     )}
                     {memberSource.loading ? (

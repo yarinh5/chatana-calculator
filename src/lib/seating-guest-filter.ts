@@ -1,3 +1,5 @@
+import { addSeatingAssignment, type SeatingPlan } from "./seating-domain.ts";
+
 export type SeatingCandidateMode =
   "all" | "confirmed" | "awaiting" | "unassigned" | "category" | "side";
 
@@ -93,4 +95,46 @@ export function filterSeatingCandidates<T extends SeatingCandidateGuest>(
       );
     return false;
   });
+}
+/** Seat each eligible group's remaining allotment as one local plan transition. */
+export function addSeatingCandidateGroups<T extends SeatingCandidateGuest>(
+  plan: SeatingPlan,
+  guests: readonly T[],
+  selectedIds: readonly string[],
+  tableId: string,
+  mode: SeatingCandidateMode,
+  value: string,
+  rsvpRows: readonly SeatingCandidateRsvp[] | undefined,
+  createId: () => string,
+): SeatingPlan {
+  if (selectedIds.length === 0) throw new Error("בחרו קבוצות הזמנה לשיבוץ");
+  if (new Set(selectedIds).size !== selectedIds.length)
+    throw new Error("קבוצת הזמנה נבחרה יותר מפעם אחת");
+
+  const eligible = new Map(
+    filterSeatingCandidates(guests, plan.assignments, mode, value, rsvpRows).map((guest) => [
+      guest.id,
+      guest,
+    ]),
+  );
+  const seatingGuests = guests.map((guest) => ({ id: guest.id, groupSize: guest.group_size }));
+  let next = plan;
+  for (const id of selectedIds) {
+    const guest = eligible.get(id);
+    if (!guest) throw new Error("קבוצת הזמנה כבר אינה זמינה במסנן הנוכחי");
+    const assignedCount = next.assignments
+      .filter((item) => item.guestId === id)
+      .reduce((sum, item) => sum + item.count, 0);
+    const count = remainingSeatingCandidateCount(guest, assignedCount, mode, rsvpRows);
+    assertSeatingCandidateCount(guest, assignedCount, count, mode, rsvpRows);
+    next = addSeatingAssignment(next, seatingGuests, {
+      id: createId(),
+      tableId,
+      guestId: id,
+      memberId: null,
+      count,
+      seatNumber: null,
+    });
+  }
+  return next;
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  addSeatingCandidateGroups,
   assertSeatingCandidateCount,
   filterSeatingCandidates,
   remainingSeatingCandidateCount,
@@ -37,6 +38,166 @@ test("default and local filters use guest fields without requiring RSVP access",
     "d",
   ]);
   assert.deepEqual(ids(filterSeatingCandidates(guests, assignments, "side", "חתן")), ["b"]);
+});
+
+test("seats two eligible groups with their remaining allotments in one plan", () => {
+  const plan = {
+    tables: [
+      {
+        id: "t",
+        name: "שולחן",
+        shape: "round",
+        capacity: 5,
+        x: 100,
+        y: 100,
+        rotation: 0,
+        locked: false,
+      },
+    ],
+    objects: [],
+    assignments: [
+      { id: "old", tableId: "other", guestId: "a", memberId: null, count: 1, seatNumber: null },
+    ],
+  };
+  let serial = 0;
+  const next = addSeatingCandidateGroups(
+    plan,
+    guests,
+    ["a", "b"],
+    "t",
+    "all",
+    "",
+    undefined,
+    () => `new-${++serial}`,
+  );
+  assert.deepEqual(
+    next.assignments.slice(1).map(({ guestId, count }) => [guestId, count]),
+    [
+      ["a", 3],
+      ["b", 2],
+    ],
+  );
+  assert.equal(plan.assignments.length, 1);
+  assert.equal(serial, 2);
+});
+
+test("combined overcapacity rejects the whole batch and preserves the draft", () => {
+  const plan = {
+    tables: [
+      {
+        id: "t",
+        name: "שולחן",
+        shape: "round",
+        capacity: 5,
+        x: 100,
+        y: 100,
+        rotation: 0,
+        locked: false,
+      },
+    ],
+    objects: [],
+    assignments: [],
+  };
+  const before = structuredClone(plan);
+  assert.throws(
+    () =>
+      addSeatingCandidateGroups(plan, guests, ["a", "b"], "t", "all", "", undefined, () =>
+        crypto.randomUUID(),
+      ),
+    /מספיק מקומות/,
+  );
+  assert.deepEqual(plan, before);
+});
+
+test("confirmed batch respects partial RSVP and previously seated count", () => {
+  const plan = {
+    tables: [
+      {
+        id: "t",
+        name: "שולחן",
+        shape: "round",
+        capacity: 3,
+        x: 100,
+        y: 100,
+        rotation: 0,
+        locked: false,
+      },
+    ],
+    objects: [],
+    assignments: [
+      { id: "old", tableId: "other", guestId: "a", memberId: null, count: 1, seatNumber: null },
+    ],
+  };
+  const next = addSeatingCandidateGroups(
+    plan,
+    guests,
+    ["a", "b"],
+    "t",
+    "confirmed",
+    "",
+    rsvps,
+    () => crypto.randomUUID(),
+  );
+  assert.deepEqual(
+    next.assignments.slice(1).map(({ guestId, count }) => [guestId, count]),
+    [
+      ["a", 1],
+      ["b", 2],
+    ],
+  );
+});
+
+test("stale or filter-ineligible group rejects the entire batch", () => {
+  const plan = {
+    tables: [
+      {
+        id: "t",
+        name: "שולחן",
+        shape: "round",
+        capacity: 10,
+        x: 100,
+        y: 100,
+        rotation: 0,
+        locked: false,
+      },
+    ],
+    objects: [],
+    assignments: [],
+  };
+  const createId = () => crypto.randomUUID();
+  assert.throws(
+    () =>
+      addSeatingCandidateGroups(
+        plan,
+        guests,
+        ["a", "b"],
+        "t",
+        "category",
+        "משפחה",
+        undefined,
+        createId,
+      ),
+    /אינה זמינה/,
+  );
+  assert.throws(
+    () =>
+      addSeatingCandidateGroups(
+        plan,
+        guests,
+        ["a", "missing"],
+        "t",
+        "all",
+        "",
+        undefined,
+        createId,
+      ),
+    /אינה זמינה/,
+  );
+  assert.throws(
+    () => addSeatingCandidateGroups(plan, guests, ["a", "a"], "t", "all", "", undefined, createId),
+    /יותר מפעם אחת/,
+  );
+  assert.equal(plan.assignments.length, 0);
 });
 
 test("RSVP filters require actual rows and never classify a missing guest row", () => {
