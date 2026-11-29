@@ -27,7 +27,10 @@ test("recorded deposit reduces the next due amount and creates a near-term notic
   };
   const result = derivePaymentDueItems([fixedExpense()], [payment], "2026-11-27");
   assert.deepEqual(result, {
-    items: [{ id: "expense-1", name: "צלם", dueDate: "2026-11-30", dueAmount: 200 }],
+    items: [
+      { id: "expense-1", name: "צלם", part: "deposit", dueDate: "2026-11-30", dueAmount: 200 },
+      { id: "expense-1", name: "צלם", part: "balance", dueDate: "2026-12-20", dueAmount: 700 },
+    ],
     excludedVariableCount: 0,
     invalidExpenseCount: 0,
   });
@@ -109,7 +112,8 @@ test("earlier overdue balance is not hidden by a later unpaid deposit", () => {
   });
   const result = derivePaymentDueItems([expense], [], "2026-11-29");
   assert.deepEqual(result.items, [
-    { id: "expense-1", name: "צלם", dueDate: "2026-11-28", dueAmount: 700 },
+    { id: "expense-1", name: "צלם", part: "balance", dueDate: "2026-11-28", dueAmount: 700 },
+    { id: "expense-1", name: "צלם", part: "deposit", dueDate: "2026-12-20", dueAmount: 300 },
   ]);
   const notices = createNotices({ today: "2026-11-29", payments: result.items });
   assert.equal(notices.length, 1);
@@ -118,6 +122,27 @@ test("earlier overdue balance is not hidden by a later unpaid deposit", () => {
 
   const ordinary = derivePaymentDueItems([fixedExpense()], [], "2026-11-29");
   assert.deepEqual(ordinary.items, [
-    { id: "expense-1", name: "צלם", dueDate: "2026-11-30", dueAmount: 300 },
+    { id: "expense-1", name: "צלם", part: "deposit", dueDate: "2026-11-30", dueAmount: 300 },
+    { id: "expense-1", name: "צלם", part: "balance", dueDate: "2026-12-20", dueAmount: 700 },
   ]);
+});
+
+test("both open parts create distinct notices even when due on the same day", () => {
+  const result = derivePaymentDueItems(
+    [fixedExpense({ deposit_date: "2026-11-30", balance_date: "2026-11-30" })],
+    [],
+    "2026-11-27",
+  );
+  assert.deepEqual(
+    result.items.map((item) => [item.part, item.dueAmount]).sort((a, b) => a[1] - b[1]),
+    [
+      ["deposit", 300],
+      ["balance", 700],
+    ],
+  );
+  const notices = createNotices({ today: "2026-11-27", payments: result.items });
+  assert.equal(notices.length, 2);
+  assert.equal(new Set(notices.map((item) => item.id)).size, 2);
+  assert.ok(notices.some((item) => item.detail.includes("מקדמה")));
+  assert.ok(notices.some((item) => item.detail.includes("יתרה")));
 });

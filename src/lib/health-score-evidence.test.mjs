@@ -35,6 +35,29 @@ test("uses persisted RSVP and payment signals without treating vendor alternativ
   assert.equal(view.result.areas.tasks, null);
 });
 
+test("two due parts from one expense count as one payment health obligation", () => {
+  const view = buildHealthScoreEvidence({
+    daysUntilWedding: 5,
+    today: "2026-11-29",
+    rsvp: missing(),
+    vendors: missing(),
+    payments: ready({
+      expenses: [
+        {
+          ...expense,
+          requires_deposit: true,
+          deposit_percent: 30,
+          deposit_date: "2026-11-28",
+          balance_date: "2026-12-01",
+        },
+      ],
+      payments: [],
+    }),
+  });
+  assert.match(view.details.payments.summary, /1 הוצאות עם יתרה מתוזמנת · 1 באיחור/);
+  assert.equal(view.result.areas.payments.score, 30);
+});
+
 test("adding an alternative vendor does not reduce readiness", () => {
   const base = {
     daysUntilWedding: 5,

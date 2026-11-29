@@ -51,6 +51,7 @@ export type NoticeInput = {
     | readonly {
         id: string;
         name: string;
+        part?: "deposit" | "balance";
         dueDate: string;
         dueAmount: number;
       }[]
@@ -125,11 +126,11 @@ export function createNotices(input: NoticeInput): Notice[] {
     if (days === null || !Number.isFinite(payment.dueAmount) || payment.dueAmount <= 0 || days > 7)
       continue;
     notices.push({
-      id: `payment:${payment.id}:${payment.dueDate}`,
+      id: `payment:${payment.id}:${payment.part ?? "expense"}:${payment.dueDate}`,
       category: "payment",
       severity: days < 0 ? "urgent" : "soon",
       title: days < 0 ? "תשלום באיחור" : "תשלום קרוב",
-      detail: `${payment.name} · ${payment.dueDate}`,
+      detail: `${payment.name}${payment.part ? ` · ${payment.part === "deposit" ? "מקדמה" : "יתרה"}` : ""} · ${payment.dueDate}`,
       path: "/dashboard",
       expenseId: payment.id,
     });

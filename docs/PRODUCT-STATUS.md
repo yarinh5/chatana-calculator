@@ -58,4 +58,6 @@
 
 עדכון חבילה 53: אפשרויות שיוך פיננסיות וסיכום התחייבויות מול מתנות משתמשים כעת באותה בדיקת שלמות עמודים ומזהים של שאר מקורות ה־Finance. זה מונע הצגת אפשרויות כפולות או סכום שגוי במקרה של עמודים חופפים שזוהו; שינוי מקביל ללא חפיפה מזוהה עדיין מחייב snapshot בצד השרת.
 
+עדכון חבילה 54: מרכז ההתראות מציג מקדמה ויתרה פתוחות כשתי התראות נפרדות, גם אם הן חלות באותו יום, מתוך ציר התשלומים הקיים. מדד מצב החתונה ממשיך לספור הוצאה אחת פעם אחת ושומר על חיווי מפורש לנתוני תשלום לא תקינים. לא בוצעה שליחה, שינוי DB או בדיקה מול Wedding Production.
+
 ה־Goal פעיל. העבודה בענף `codex/wedding-os-offline`; אין חיבור ניהולי מאומת ל־Wedding ולכן אין migrations/Storage/Auth/Edge deploy או QA מחובר מול Production. פרטי המשך ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md), [EXTERNAL-INTEGRATIONS-PENDING.md](EXTERNAL-INTEGRATIONS-PENDING.md) ו־[QA-REPORT.md](QA-REPORT.md).

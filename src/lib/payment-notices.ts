@@ -1,4 +1,5 @@
 import { computeFinance, type Payment } from "./payments.ts";
+import { buildPaymentTimeline, type PaymentTimelineExpense } from "./payment-timeline.ts";
 
 export type ExpensePaymentNoticeSource = {
   id: string;
@@ -14,6 +15,7 @@ export type ExpensePaymentNoticeSource = {
 export type PaymentDueItem = {
   id: string;
   name: string;
+  part: "deposit" | "balance";
   dueDate: string;
   dueAmount: number;
 };
@@ -33,7 +35,8 @@ export function derivePaymentDueItems(
     current.push(payment);
     byExpense.set(payment.expenseId, current);
   }
-  const items: PaymentDueItem[] = [];
+  const timelineExpenses: PaymentTimelineExpense[] = [];
+  const names = new Map<string, string>();
   let excludedVariableCount = 0;
   let invalidExpenseCount = 0;
   for (const expense of expenses) {
@@ -64,13 +67,25 @@ export function derivePaymentDueItems(
       },
       today,
     );
-    if (!finance.nextDueDate || finance.remaining <= 0 || finance.nextDueAmount <= 0) continue;
-    items.push({
+    timelineExpenses.push({
       id: expense.id,
-      name: expense.name,
-      dueDate: finance.nextDueDate,
-      dueAmount: Math.min(finance.remaining, finance.nextDueAmount),
+      finance,
+      depositDate: expense.deposit_date,
+      balanceDate: expense.balance_date,
     });
+    names.set(expense.id, expense.name);
   }
+  const includedIds = new Set(timelineExpenses.map((expense) => expense.id));
+  const dueItems = buildPaymentTimeline(
+    timelineExpenses,
+    payments.filter((payment) => includedIds.has(payment.expenseId)),
+  ).dueItems;
+  const items: PaymentDueItem[] = dueItems.map((item) => ({
+    id: item.expenseId,
+    name: names.get(item.expenseId) ?? "הוצאה",
+    part: item.part,
+    dueDate: item.dueDate,
+    dueAmount: item.amount,
+  }));
   return { items, excludedVariableCount, invalidExpenseCount };
 }

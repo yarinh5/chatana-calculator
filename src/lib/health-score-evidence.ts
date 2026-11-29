@@ -42,6 +42,9 @@ function paymentSignal(source: Evidence<PaymentRows>, today: string) {
     return { value: null, detail: unavailable("נתוני התשלומים אינם עקביים") };
   }
   try {
+    if (payments.some((payment) => wholeAgorot(payment.amount) === null)) {
+      return { value: null, detail: unavailable("סכומי תשלום לא תקינים") };
+    }
     const projection = derivePaymentDueItems(expenses, payments, today);
     if (projection.excludedVariableCount || projection.invalidExpenseCount) {
       return {
@@ -84,12 +87,13 @@ function paymentSignal(source: Evidence<PaymentRows>, today: string) {
     if (projection.items.some((item) => !validDate(item.dueDate))) {
       return { value: null, detail: unavailable("מועד תשלום שמור אינו תקין") };
     }
-    const overdueCount = projection.items.filter((item) => item.dueDate < today).length;
+    const dueCount = new Set(projection.items.map((item) => item.id)).size;
+    const overdueCount = new Set(
+      projection.items.filter((item) => item.dueDate < today).map((item) => item.id),
+    ).size;
     return {
-      value: { dueCount: projection.items.length, overdueCount },
-      detail: available(
-        `${projection.items.length} הוצאות עם יתרה מתוזמנת · ${overdueCount} באיחור`,
-      ),
+      value: { dueCount, overdueCount },
+      detail: available(`${dueCount} הוצאות עם יתרה מתוזמנת · ${overdueCount} באיחור`),
     };
   } catch {
     return { value: null, detail: unavailable("לא ניתן לאמת את נתוני התשלומים") };
