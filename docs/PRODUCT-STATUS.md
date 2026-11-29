@@ -54,4 +54,6 @@
 
 עדכון חבילה 51: סיכומי מוזמנים, RSVP ומתנות בדשבורד דוחים עמודים חופפים או מזהים כפולים לפני הצגת מספרים. במחשבון, "לתשלום ב־30 יום" סוכם כל מקדמה ויתרה פתוחות בחלון, ורשימת התשלומים הקרובים מציגה אותן בנפרד. נבדקו מקרי ריבוי עמודים וחלונות תשלום בבדיקות מקומיות; אין snapshot טרנזקציוני לדפדוף offset ואין QA מחובר מול Wedding Production.
 
+עדכון חבילה 52: מקור ההתראות ואות התשלומים במדד מצב החתונה דוחים עמודי הוצאות או תשלומים חופפים לפי מזהים, במקום לחשב מנתונים שעשויים להיות כפולים. הבדיקה מקומית; דפדוף offset עדיין אינו מבטיח snapshot טרנזקציוני ו־Wedding Production עדיין אינו נגיש במחבר.
+
 ה־Goal פעיל. העבודה בענף `codex/wedding-os-offline`; אין חיבור ניהולי מאומת ל־Wedding ולכן אין migrations/Storage/Auth/Edge deploy או QA מחובר מול Production. פרטי המשך ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md), [EXTERNAL-INTEGRATIONS-PENDING.md](EXTERNAL-INTEGRATIONS-PENDING.md) ו־[QA-REPORT.md](QA-REPORT.md).

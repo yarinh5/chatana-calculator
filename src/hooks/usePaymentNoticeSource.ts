@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { allOverviewRows } from "@/lib/dashboard-overview";
+import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 import type { Payment } from "@/lib/payments";
 import type { ExpensePaymentNoticeSource } from "@/lib/payment-notices";
 
@@ -17,7 +17,7 @@ export function usePaymentNoticeSource(
     queryFn: async () => {
       if (!eventId) throw new Error("Missing event");
       const [expenseRows, paymentRows] = await Promise.all([
-        allOverviewRows((from, to) =>
+        loadCompleteFinanceRows((from, to) =>
           supabase
             .from("expenses")
             .select(
@@ -28,7 +28,7 @@ export function usePaymentNoticeSource(
             .order("id")
             .range(from, to),
         ),
-        allOverviewRows((from, to) =>
+        loadCompleteFinanceRows((from, to) =>
           supabase
             .from("expense_payments")
             .select(
