@@ -182,3 +182,87 @@ test("overpayment and zero-value placeholders do not count as healthy payment ev
   });
   assert.equal(mixed.result.areas.payments, null);
 });
+
+test("one agora overpayment makes payment evidence unknown", () => {
+  const view = buildHealthScoreEvidence({
+    daysUntilWedding: 5,
+    today: "2026-11-29",
+    rsvp: missing(),
+    vendors: missing(),
+    payments: ready({
+      expenses: [{ ...expense, price: 100 }],
+      payments: [
+        {
+          id: "payment-one-agora-over",
+          expenseId: expense.id,
+          amount: 100.01,
+          paymentDate: "2026-11-27",
+          paymentType: "יתרה",
+          paymentMethod: "מזומן",
+          note: null,
+        },
+      ],
+    }),
+  });
+  assert.equal(view.result.areas.payments, null);
+  assert.match(view.details.payments.missingReason, /ביתר/);
+});
+
+test("one open agora requires a due date and counts when scheduled", () => {
+  const payment = {
+    id: "payment-one-agora-open",
+    expenseId: expense.id,
+    amount: 99.99,
+    paymentDate: "2026-11-27",
+    paymentType: "יתרה",
+    paymentMethod: "מזומן",
+    note: null,
+  };
+  const base = {
+    daysUntilWedding: 5,
+    today: "2026-11-29",
+    rsvp: missing(),
+    vendors: missing(),
+  };
+  const undated = buildHealthScoreEvidence({
+    ...base,
+    payments: ready({
+      expenses: [{ ...expense, price: 100, balance_date: null }],
+      payments: [payment],
+    }),
+  });
+  assert.equal(undated.result.areas.payments, null);
+  assert.match(undated.details.payments.missingReason, /מועדי תשלום/);
+
+  const scheduled = buildHealthScoreEvidence({
+    ...base,
+    payments: ready({ expenses: [{ ...expense, price: 100 }], payments: [payment] }),
+  });
+  assert.equal(scheduled.result.areas.payments.score, 30);
+  assert.match(scheduled.details.payments.summary, /1 באיחור/);
+});
+
+test("fractional-agora payment cannot become health evidence", () => {
+  const view = buildHealthScoreEvidence({
+    daysUntilWedding: 5,
+    today: "2026-11-29",
+    rsvp: missing(),
+    vendors: missing(),
+    payments: ready({
+      expenses: [{ ...expense, price: 100 }],
+      payments: [
+        {
+          id: "payment-fractional-agora",
+          expenseId: expense.id,
+          amount: 99.999,
+          paymentDate: "2026-11-27",
+          paymentType: "יתרה",
+          paymentMethod: "מזומן",
+          note: null,
+        },
+      ],
+    }),
+  });
+  assert.equal(view.result.areas.payments, null);
+  assert.match(view.details.payments.missingReason, /סכומי תשלום/);
+});

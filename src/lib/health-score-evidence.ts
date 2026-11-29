@@ -20,6 +20,13 @@ const validDate = (value: string) => {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 };
 
+const wholeAgorot = (value: number): number | null => {
+  if (!Number.isFinite(value) || value < 0) return null;
+  const scaled = value * 100;
+  const rounded = Math.round(scaled);
+  return Number.isSafeInteger(rounded) && Math.abs(scaled - rounded) <= 1e-7 ? rounded : null;
+};
+
 function paymentSignal(source: Evidence<PaymentRows>, today: string) {
   if (source.status === "unavailable") return { value: null, detail: unavailable(source.reason) };
   if (!validDate(today)) return { value: null, detail: unavailable("תאריך היום אינו תקין") };
@@ -46,17 +53,22 @@ function paymentSignal(source: Evidence<PaymentRows>, today: string) {
       return { value: null, detail: unavailable("יש הוצאה ללא התחייבות כספית מוגדרת") };
     }
     for (const expense of expenses) {
+      const amount = wholeAgorot(Number(expense.price));
       const recorded = payments
         .filter((payment) => payment.expenseId === expense.id)
-        .reduce((sum, payment) => sum + payment.amount, 0);
-      const amount = Number(expense.price);
-      if (!Number.isFinite(recorded) || !Number.isFinite(amount) || recorded < 0 || amount < 0) {
+        .reduce<number | null>((sum, payment) => {
+          const paymentAmount = wholeAgorot(payment.amount);
+          if (sum === null || paymentAmount === null) return null;
+          const total = sum + paymentAmount;
+          return Number.isSafeInteger(total) ? total : null;
+        }, 0);
+      if (recorded === null || amount === null) {
         return { value: null, detail: unavailable("סכומי תשלום לא תקינים") };
       }
-      if (recorded > amount + 0.01) {
+      if (recorded > amount) {
         return { value: null, detail: unavailable("קיימת הוצאה ששולמה ביתר") };
       }
-      if (recorded < amount - 0.01) {
+      if (recorded < amount) {
         if (
           !expense.balance_date ||
           !validDate(expense.balance_date) ||
