@@ -66,4 +66,6 @@
 
 עדכון חבילה 57: בטיוטת קמפיין RSVP קישור שהופק בזיכרון נבדק מחדש במועד התפוגה המוקדם ביותר ובחזרה ללשונית. תצוגה מקדימה של הודעה לא נשארת ״מוכנה״ אחרי שפג תוקף הקישור בזמן שהמסך פתוח. התזמון ובדיקת תפוגה נבדקו בדומיין; פקיעה של קישור חי בזמן דפדפן פתוח לא נבדקה מול Production. אין שינוי DB או שליחה.
 
+עדכון חבילה 58: ייבוא אנשי קשר נבדק בדפדפן מקומי מחובר ב־viewport של ‎390×844. כש־Contact Picker לא זמין מוצג fallback; איש קשר פיקטיבי הוזן, נבחר להזמנה, וההתקדמות עודכנה ל־1/1 ללא overflow אופקי. הטיוטה הושלכה ללא שמירה. זו בדיקת כפתור במידות מובייל, לא בדיקת מחוות מגע במכשיר אמיתי או Contact Picker נתמך.
+
 ה־Goal פעיל. העבודה בענף `codex/wedding-os-offline`; אין חיבור ניהולי מאומת ל־Wedding ולכן אין migrations/Storage/Auth/Edge deploy או QA מחובר מול Production. פרטי המשך ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md), [EXTERNAL-INTEGRATIONS-PENDING.md](EXTERNAL-INTEGRATIONS-PENDING.md) ו־[QA-REPORT.md](QA-REPORT.md).
