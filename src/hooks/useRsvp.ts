@@ -11,6 +11,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { calculateRsvpStats, type RsvpRow, type RsvpStatus } from "@/lib/rsvp";
+import { loadCompleteRsvpRows } from "@/lib/rsvp-pagination";
 
 type RsvpSettings = {
   rsvp_collect_dietary: boolean;
@@ -32,9 +33,12 @@ export function useRsvp(eventId: string | null | undefined) {
     refetchInterval: 60_000,
     queryFn: async () => {
       if (!eventId) return [];
-      const { data, error } = await supabase.rpc("list_workspace_rsvps", { _event_id: eventId });
-      if (error) throw error;
-      return (data ?? []) as RsvpRow[];
+      return loadCompleteRsvpRows<RsvpRow>((from, to) =>
+        supabase
+          .rpc("list_workspace_rsvps", { _event_id: eventId }, { count: "exact" })
+          .order("guest_id", { ascending: true })
+          .range(from, to),
+      );
     },
   });
 
@@ -192,6 +196,7 @@ export function useRsvp(eventId: string | null | undefined) {
       refreshing:
         (rowsQuery.isFetching && hasRowsData) || (settingsQuery.isFetching && hasSettingsData),
       error: fatalError,
+      rowsRefreshError: rowsQuery.error,
       refresh,
       setState,
       markContact,
@@ -214,6 +219,7 @@ export function useRsvp(eventId: string | null | undefined) {
       rows,
       rowsQuery.isFetching,
       rowsQuery.isLoading,
+      rowsQuery.error,
       setState,
       settingsQuery.data,
       settingsQuery.isFetching,
