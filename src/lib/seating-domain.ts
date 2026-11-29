@@ -373,6 +373,55 @@ function isObjectInsideHall(object: HallObject, hall: SeatingHall): boolean {
 export type SeatingItemKey = `table:${string}` | `object:${string}`;
 export type SeatingAlignment = "left" | "center" | "right" | "top" | "middle" | "bottom";
 
+/** Moves a selection as one unit, preserving its internal spacing and existing locks. */
+export function translateSeatingItems(
+  plan: SeatingPlan,
+  keys: readonly SeatingItemKey[],
+  dx: number,
+  dy: number,
+  snap = false,
+): SeatingPlan {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) throw new Error("מרחק ההזזה אינו תקין");
+  if (dx === 0 && dy === 0) return plan;
+  const selected = new Set(keys);
+  const tablesToMove = plan.tables.filter(
+    (item) => selected.has(`table:${item.id}`) && !item.locked,
+  );
+  const objectsToMove = plan.objects.filter(
+    (item) => selected.has(`object:${item.id}`) && !item.locked,
+  );
+  const anchor = tablesToMove[0] ?? objectsToMove[0];
+  if (!anchor) throw new Error("אין פריטים שאפשר להזיז בבחירה");
+  if (snap) {
+    const snapped = snapHallPoint(anchor.x + dx, anchor.y + dy);
+    dx = dx === 0 ? 0 : snapped.x - anchor.x;
+    dy = dy === 0 ? 0 : snapped.y - anchor.y;
+  }
+  if (dx === 0 && dy === 0) return plan;
+  const tables = plan.tables.map((item) =>
+    selected.has(`table:${item.id}`) && !item.locked
+      ? { ...item, x: item.x + dx, y: item.y + dy }
+      : item,
+  );
+  const objects = plan.objects.map((item) =>
+    selected.has(`object:${item.id}`) && !item.locked
+      ? { ...item, x: item.x + dx, y: item.y + dy }
+      : item,
+  );
+  const hall = hallForPlan(plan);
+  if (
+    tables.some(
+      (item) => selected.has(`table:${item.id}`) && !item.locked && !isTableInsideHall(item, hall),
+    ) ||
+    objects.some(
+      (item) =>
+        selected.has(`object:${item.id}`) && !item.locked && !isObjectInsideHall(item, hall),
+    )
+  )
+    throw new Error("אי אפשר להזיז את הבחירה מחוץ לגבולות האולם. המיקומים לא השתנו");
+  return { ...plan, tables, objects };
+}
+
 /** Aligns visible bounds in one atomic change. Locked items are excluded. */
 export function alignSeatingItems(
   plan: SeatingPlan,

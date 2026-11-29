@@ -18,6 +18,7 @@ import {
   SEATING_GRID_STEP,
   snapHallPoint,
   snapTablePosition,
+  translateSeatingItems,
 } from "../src/lib/seating-domain.ts";
 
 test("alignment uses visible bounds across tables and objects while keeping locks fixed", () => {
@@ -101,6 +102,91 @@ test("optional grid snaps the common alignment line rather than separating diffe
   assert.equal(aligned.tables[0].x, 250);
   assert.equal(aligned.tables[1].x, 250);
   assert.equal(aligned.tables[0].y, 100);
+});
+
+test("group translation preserves relative spacing and locks in one immutable plan", () => {
+  const table = (id, x, locked = false) => ({
+    id,
+    name: id,
+    shape: "round",
+    capacity: 8,
+    x,
+    y: 150,
+    rotation: 0,
+    locked,
+  });
+  const object = {
+    id: "bar",
+    kind: "bar",
+    label: "בר",
+    x: 300,
+    y: 160,
+    width: 100,
+    height: 60,
+    rotation: 0,
+    locked: false,
+  };
+  const plan = {
+    tables: [table("a", 100), table("locked", 200, true)],
+    objects: [object],
+    assignments: [
+      { id: "one", tableId: "a", guestId: "g", memberId: null, count: 1, seatNumber: null },
+    ],
+  };
+  const moved = translateSeatingItems(plan, ["table:a", "table:locked", "object:bar"], 20, 15);
+  assert.equal(moved.tables[0].x, 120);
+  assert.equal(moved.tables[0].y, 165);
+  assert.equal(moved.tables[1], plan.tables[1]);
+  assert.equal(moved.objects[0].x, 320);
+  assert.equal(moved.objects[0].y, 175);
+  assert.equal(moved.assignments, plan.assignments);
+  assert.equal(plan.tables[0].x, 100);
+});
+
+test("group translation rejects boundary failures without moving any item", () => {
+  const table = (id, x) => ({
+    id,
+    name: id,
+    shape: "round",
+    capacity: 8,
+    x,
+    y: 100,
+    rotation: 0,
+    locked: false,
+  });
+  const plan = { tables: [table("a", 100), table("b", 930)], objects: [], assignments: [] };
+  assert.throws(() => translateSeatingItems(plan, ["table:a", "table:b"], 30, 0), /לא השתנו/);
+  assert.deepEqual(
+    plan.tables.map((item) => item.x),
+    [100, 930],
+  );
+  assert.throws(() => translateSeatingItems(plan, ["table:a"], Number.NaN, 0), /אינו תקין/);
+});
+
+test("group snap applies one delta to every item", () => {
+  const table = (id, x) => ({
+    id,
+    name: id,
+    shape: "round",
+    capacity: 8,
+    x,
+    y: 100,
+    rotation: 0,
+    locked: false,
+  });
+  const plan = { tables: [table("a", 112), table("b", 209)], objects: [], assignments: [] };
+  const moved = translateSeatingItems(plan, ["table:a", "table:b"], 11, 0, true);
+  assert.deepEqual(
+    moved.tables.map((item) => item.x),
+    [125, 222],
+  );
+  assert.equal(moved.tables[1].x - moved.tables[0].x, 97);
+  const vertical = translateSeatingItems(plan, ["table:a", "table:b"], 0, 10, true);
+  assert.deepEqual(
+    vertical.tables.map((item) => item.x),
+    [112, 209],
+  );
+  assert.equal(translateSeatingItems(plan, ["table:a"], 0, 0, true), plan);
 });
 
 test("seat positions follow round, square and rectangular table edges", () => {

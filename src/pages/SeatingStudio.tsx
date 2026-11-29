@@ -41,6 +41,7 @@ import {
   SEATING_GRID_STEP,
   snapHallPoint,
   snapTablePosition,
+  translateSeatingItems,
   type HallObject,
   type BackgroundFit,
   type SeatingHall,
@@ -78,6 +79,17 @@ type Drag =
       currentX: number;
       currentY: number;
       view: Viewport;
+    }
+  | {
+      kind: "group";
+      pointerId: number;
+      targetKey: SeatingItemKey;
+      keys: SeatingItemKey[];
+      startX: number;
+      startY: number;
+      view: Viewport;
+      moved: boolean;
+      nextPlan: SeatingPlan | null;
     }
   | { kind: "pan"; pointerId: number; startX: number; startY: number; view: Viewport };
 
@@ -352,6 +364,9 @@ function Studio({
     x: number;
     y: number;
   } | null>(null);
+  const [groupPreview, setGroupPreview] = useState<Record<string, { x: number; y: number }> | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [selectedGuestId, setSelectedGuestId] = useState("");
   const [guestCount, setGuestCount] = useState(1);
@@ -500,6 +515,7 @@ function Studio({
     setSelectedKeys([]);
     setSelectedId(null);
     setSelectedObjectId(null);
+    setGroupPreview(null);
   }
 
   function alignSelection(mode: SeatingAlignment) {
@@ -508,6 +524,15 @@ function Studio({
       commit(alignSeatingItems(plan, selectedKeys, mode, snapEnabled));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "לא ניתן ליישר את הבחירה");
+    }
+  }
+
+  function moveSelection(dx: number, dy: number) {
+    if (!canEdit) return;
+    try {
+      commit(translateSeatingItems(plan, selectedKeys, dx, dy, snapEnabled));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "לא ניתן להזיז את הבחירה");
     }
   }
 
@@ -570,7 +595,30 @@ function Studio({
   function onPointerDownTable(event: React.PointerEvent<SVGGElement>, table: SeatingTable) {
     event.stopPropagation();
     if (pinchingRef.current) return;
-    selectItem(`table:${table.id}`, event.ctrlKey || event.metaKey);
+    const key = `table:${table.id}` as const;
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      canEdit &&
+      !table.locked &&
+      selectedKeys.length > 1 &&
+      selectedKeys.includes(key)
+    ) {
+      dragRef.current = {
+        kind: "group",
+        pointerId: event.pointerId,
+        targetKey: key,
+        keys: selectedKeys,
+        startX: event.clientX,
+        startY: event.clientY,
+        view: viewport,
+        moved: false,
+        nextPlan: null,
+      };
+      svgRef.current?.setPointerCapture(event.pointerId);
+      return;
+    }
+    selectItem(key, event.ctrlKey || event.metaKey);
     if (event.ctrlKey || event.metaKey) return;
     if (!canEdit || table.locked) return;
     try {
@@ -597,7 +645,30 @@ function Studio({
   function onPointerDownObject(event: React.PointerEvent<SVGGElement>, object: HallObject) {
     event.stopPropagation();
     if (pinchingRef.current) return;
-    selectItem(`object:${object.id}`, event.ctrlKey || event.metaKey);
+    const key = `object:${object.id}` as const;
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      canEdit &&
+      !object.locked &&
+      selectedKeys.length > 1 &&
+      selectedKeys.includes(key)
+    ) {
+      dragRef.current = {
+        kind: "group",
+        pointerId: event.pointerId,
+        targetKey: key,
+        keys: selectedKeys,
+        startX: event.clientX,
+        startY: event.clientY,
+        view: viewport,
+        moved: false,
+        nextPlan: null,
+      };
+      svgRef.current?.setPointerCapture(event.pointerId);
+      return;
+    }
+    selectItem(key, event.ctrlKey || event.metaKey);
     if (event.ctrlKey || event.metaKey) return;
     if (!canEdit || object.locked) return;
     dragRef.current = {
@@ -637,7 +708,26 @@ function Studio({
     const dy = ((event.clientY - drag.startY) / rect.height) * drag.view.height;
     if (drag.kind === "pan")
       setViewport({ ...drag.view, x: drag.view.x - dx, y: drag.view.y - dy });
-    else {
+    else if (drag.kind === "group") {
+      if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 3)
+        return;
+      drag.moved = true;
+      try {
+        const next = translateSeatingItems(plan, drag.keys, dx, dy, snapEnabled);
+        drag.nextPlan = next;
+        setGroupPreview(
+          Object.fromEntries([
+            ...next.tables.map((item) => [`table:${item.id}`, { x: item.x, y: item.y }]),
+            ...next.objects.map((item) => [`object:${item.id}`, { x: item.x, y: item.y }]),
+          ]),
+        );
+        setError(null);
+      } catch (reason) {
+        drag.nextPlan = null;
+        setGroupPreview(null);
+        setError(reason instanceof Error ? reason.message : "לא ניתן להזיז את הבחירה");
+      }
+    } else {
       const table =
         drag.kind === "table" ? plan.tables.find((item) => item.id === drag.targetId) : null;
       if (drag.kind === "table" && !table) return;
@@ -668,7 +758,10 @@ function Studio({
     }
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    if (drag.kind === "table") {
+    if (drag.kind === "group") {
+      if (drag.nextPlan && drag.nextPlan !== plan) commit(drag.nextPlan);
+      else if (!drag.moved) selectItem(drag.targetKey);
+    } else if (drag.kind === "table") {
       const table = plan.tables.find((item) => item.id === drag.targetId);
       if (table && (table.x !== drag.currentX || table.y !== drag.currentY)) {
         commit({
@@ -691,6 +784,7 @@ function Studio({
     }
     dragRef.current = null;
     setPreviewPosition(null);
+    setGroupPreview(null);
     if (svgRef.current?.hasPointerCapture(event.pointerId))
       svgRef.current.releasePointerCapture(event.pointerId);
   }
@@ -1414,6 +1508,37 @@ function Studio({
               </button>
             ))}
           </div>
+          <div
+            className="mt-3 flex flex-wrap items-center gap-2"
+            role="group"
+            aria-label="הזזת בחירה מרובה"
+          >
+            <span className="text-sm">הזיזו יחד:</span>
+            {(
+              [
+                ["למעלה", 0, -1, ArrowUp],
+                ["למטה", 0, 1, ArrowDown],
+                ["שמאלה", -1, 0, ArrowLeft],
+                ["ימינה", 1, 0, ArrowRight],
+              ] as const
+            ).map(([label, x, y, Icon]) => (
+              <button
+                key={label}
+                type="button"
+                aria-label={`הזז בחירה ${label}`}
+                disabled={!canEdit || selectedKeys.length < 2}
+                onClick={() =>
+                  moveSelection(
+                    x * (snapEnabled ? SEATING_GRID_STEP : 10),
+                    y * (snapEnabled ? SEATING_GRID_STEP : 10),
+                  )
+                }
+                className="rounded-lg border border-border p-2 disabled:opacity-40"
+              >
+                <Icon size={16} />
+              </button>
+            ))}
+          </div>
         </details>
       )}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem] print:hidden">
@@ -1431,6 +1556,7 @@ function Studio({
                 pinchingRef.current = true;
                 dragRef.current = null;
                 setPreviewPosition(null);
+                setGroupPreview(null);
               }
             }}
             onPointerDown={(event) => {
@@ -1524,7 +1650,9 @@ function Studio({
               />
             )}
             {plan.objects.map((object) => {
-              const position = previewPosition?.targetId === object.id ? previewPosition : object;
+              const position =
+                groupPreview?.[`object:${object.id}`] ??
+                (previewPosition?.targetId === object.id ? previewPosition : object);
               const active = selectedKeys.includes(`object:${object.id}`);
               return (
                 <g
@@ -1573,7 +1701,9 @@ function Studio({
               );
             })}
             {plan.tables.map((table) => {
-              const position = previewPosition?.targetId === table.id ? previewPosition : table;
+              const position =
+                groupPreview?.[`table:${table.id}`] ??
+                (previewPosition?.targetId === table.id ? previewPosition : table);
               const active = selectedKeys.includes(`table:${table.id}`);
               const outOfBounds = outOfBoundsTables.some((warning) => warning.tableId === table.id);
               return (
