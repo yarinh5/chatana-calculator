@@ -2,6 +2,8 @@
 
 יעד יחיד: `Wedding / ehafotldengktjwzjkch`. חיבור ניהולי למסד אינו מאומת כרגע. אין להשתמש בפרויקט `Character`, להחיל migration, לשנות RLS/Auth/Storage או לייצר types מרחוק עד אימות ה־ref.
 
+בדיקת `list_projects` במחבר Supabase ב־2026-11-29 החזירה רק את הפרויקטים `character` ו־`character-load-v3-2`; ה־ref של Wedding לא הופיע. לא בוצעה קריאת SQL או פעולת שינוי מול אף אחד מהם.
+
 | מזהה  | צורך                                             | בדיקת Production לפני כתיבה                                                                                                | המשך אחרי חיבור                                                                      |
 | ----- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | DB-01 | Phase 4A.1: `expense_payments` ומקדמות           | schema מלא, defaults, checks, triggers, policies, grants, rows חריגים, payment values, orphan/overpayment, migration drift | דוח ראיות ו־data mapping; ללא SQL עיוור                                              |
