@@ -310,7 +310,7 @@ export default function GuestList({
   const handleImportGuests = async (...args: Parameters<typeof importGuests>) => {
     if (effectiveReadOnly) {
       openBlocked(subscription.isExpired ? expiredReason : "generic");
-      return false;
+      return { status: "denied" as const, savedCount: 0 };
     }
     return await importGuests(...args);
   };
@@ -672,6 +672,7 @@ export default function GuestList({
 
       <AddGuestModal open={showAdd} onClose={() => setShowAdd(false)} onAdd={handleAddGuest} />
       <ImportGuestModal
+        key={guestEventId ?? "no-event"}
         open={showImport}
         onClose={() => setShowImport(false)}
         onImport={handleImportGuests}

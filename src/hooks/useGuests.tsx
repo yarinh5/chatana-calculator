@@ -28,6 +28,10 @@ export type NewGuest = Omit<GuestInsert, "event_id" | "id" | "created_at" | "upd
 };
 
 export type GuestFilter = "all" | "arrived" | "not_arrived" | "pending" | GuestSide;
+export type GuestImportResult = {
+  status: "complete" | "incomplete" | "stale" | "busy" | "denied";
+  savedCount: number;
+};
 
 export function useGuests(
   eventId: string | null,
@@ -41,6 +45,7 @@ export function useGuests(
   const [filter, setFilter] = useState<GuestFilter>("all");
   const loadSeq = useRef(0);
   const contextVersion = useRef(0);
+  const importPendingVersion = useRef<number | null>(null);
 
   useLayoutEffect(() => {
     contextVersion.current += 1;
@@ -280,42 +285,70 @@ export function useGuests(
     return true;
   };
 
-  const importGuests = async (list: NewGuest[]): Promise<boolean> => {
-    if (!eventId || guard() || list.length === 0) return false;
+  const importGuests = async (list: NewGuest[]): Promise<GuestImportResult> => {
+    if (!eventId || guard()) return { status: "denied", savedCount: 0 };
+    if (list.length === 0) return { status: "incomplete", savedCount: 0 };
     const version = contextVersion.current;
+    if (importPendingVersion.current === version) return { status: "busy", savedCount: 0 };
+    importPendingVersion.current = version;
     const created: Guest[] = [];
-    for (const guest of list) {
-      if (version !== contextVersion.current) return false;
-      const { data, error } = await supabase.rpc("create_workspace_guest", {
-        _email: guest.email ?? undefined,
-        _event_id: eventId,
-        _full_name: guest.full_name,
-        _group_category: guest.group_category ?? undefined,
-        _group_size: guest.group_size ?? 1,
-        _needs_transport: guest.needs_transport ?? false,
-        _notes: guest.notes ?? undefined,
-        _phone: guest.phone ?? undefined,
-        _pickup_location: guest.pickup_location ?? undefined,
-        _relationship: guest.relationship ?? undefined,
-        _side: guest.side ?? undefined,
+    const publishConfirmed = () => {
+      if (version !== contextVersion.current || created.length === 0) return;
+      loadSeq.current += 1;
+      setGuests((previous) => {
+        if (version !== contextVersion.current) return previous;
+        const confirmedIds = new Set(created.map((row) => row.id));
+        return [...previous.filter((row) => !confirmedIds.has(row.id)), ...created];
       });
-      if (version !== contextVersion.current) return false;
-      if (error) {
-        toast.error("הייבוא נכשל");
-        await loadGuests();
-        return false;
+      setError(null);
+      setLoading(false);
+    };
+    try {
+      for (const guest of list) {
+        if (version !== contextVersion.current)
+          return { status: "stale", savedCount: created.length };
+        try {
+          const { data, error } = await supabase.rpc("create_workspace_guest", {
+            _email: guest.email ?? undefined,
+            _event_id: eventId,
+            _full_name: guest.full_name,
+            _group_category: guest.group_category ?? undefined,
+            _group_size: guest.group_size ?? 1,
+            _needs_transport: guest.needs_transport ?? false,
+            _notes: guest.notes ?? undefined,
+            _phone: guest.phone ?? undefined,
+            _pickup_location: guest.pickup_location ?? undefined,
+            _relationship: guest.relationship ?? undefined,
+            _side: guest.side ?? undefined,
+          });
+          if (version !== contextVersion.current)
+            return { status: "stale", savedCount: created.length };
+          if (error || data?.length !== 1)
+            throw error ?? new Error("Guest RPC did not return one row");
+          created.push(rowToGuest(data[0]));
+        } catch {
+          if (version !== contextVersion.current)
+            return { status: "stale", savedCount: created.length };
+          toast.error(
+            created.length
+              ? `${created.length} קבוצות נשמרו; הייבוא נעצר לפני השלמת הרשימה`
+              : "הייבוא נכשל לפני שאושרה שמירת קבוצה",
+          );
+          publishConfirmed();
+          await loadGuests();
+          if (version !== contextVersion.current)
+            return { status: "stale", savedCount: created.length };
+          return { status: "incomplete", savedCount: created.length };
+        }
       }
-      created.push(...(data ?? []).map(rowToGuest));
+      if (version !== contextVersion.current)
+        return { status: "stale", savedCount: created.length };
+      publishConfirmed();
+      toast.success(`יובאו ${created.length} קבוצות מוזמנים`);
+      return { status: "complete", savedCount: created.length };
+    } finally {
+      if (importPendingVersion.current === version) importPendingVersion.current = null;
     }
-    if (version !== contextVersion.current) return false;
-    if (created.length === 0) {
-      toast.error("הייבוא נכשל");
-      await loadGuests();
-      return false;
-    }
-    setGuests((prev) => (version === contextVersion.current ? [...prev, ...created] : prev));
-    toast.success(`יובאו ${created.length} אורחים`);
-    return true;
   };
 
   return {

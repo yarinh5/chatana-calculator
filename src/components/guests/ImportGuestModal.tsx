@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { X, Upload, Loader2, AlertTriangle, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { SIDES, type GuestSide, type NewGuest } from "@/hooks/useGuests";
+import { SIDES, type GuestImportResult, type GuestSide, type NewGuest } from "@/hooks/useGuests";
 import { MAX_EXCEL_FILE_BYTES, readGuestSpreadsheetText } from "@/lib/excel-files";
 
 type ParsedGuest = {
@@ -35,7 +35,7 @@ export function ImportGuestModal({
 }: {
   open: boolean;
   onClose: () => void;
-  onImport: (list: NewGuest[]) => boolean | void | Promise<boolean | void>;
+  onImport: (list: NewGuest[]) => Promise<GuestImportResult>;
 }) {
   const [text, setText] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
@@ -44,18 +44,39 @@ export function ImportGuestModal({
   const [rows, setRows] = useState<ParsedGuest[] | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [validationError, setValidationError] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [reviewRequired, setReviewRequired] = useState(false);
+  const [reviewed, setReviewed] = useState(false);
+  const [sourceLocked, setSourceLocked] = useState(false);
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const fileVersion = useRef(0);
+  const importVersion = useRef(0);
+  const importPendingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      importVersion.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) {
       fileVersion.current += 1;
+      importVersion.current += 1;
+      importPendingRef.current = false;
       setText("");
       setFileName(null);
       setRows(null);
       setWarnings([]);
       setValidationError("");
+      setImporting(false);
+      setReviewRequired(false);
+      setReviewed(false);
+      setSourceLocked(false);
       setReadingFile(false);
       setLoading(false);
     }
@@ -65,11 +86,16 @@ export function ImportGuestModal({
 
   const reset = () => {
     fileVersion.current += 1;
+    importVersion.current += 1;
     setText("");
     setFileName(null);
     setRows(null);
     setWarnings([]);
     setValidationError("");
+    setImporting(false);
+    setReviewRequired(false);
+    setReviewed(false);
+    setSourceLocked(false);
     setLoading(false);
     setReadingFile(false);
   };
@@ -117,6 +143,10 @@ export function ImportGuestModal({
       }
       setRows(clean);
       setWarnings(data?.warnings ?? []);
+      setReviewRequired(false);
+      setReviewed(false);
+      setSourceLocked(false);
+      setValidationError("");
     } catch (e) {
       if (version !== fileVersion.current) return;
       console.error(e);
@@ -127,7 +157,9 @@ export function ImportGuestModal({
   };
 
   const update = (i: number, patch: Partial<ParsedGuest>) => {
+    if (importPendingRef.current) return;
     setValidationError("");
+    if (reviewRequired && i === 0) setReviewed(false);
     setRows((prev) => (prev ? prev.map((r, idx) => (idx === i ? { ...r, ...patch } : r)) : prev));
   };
 
@@ -141,6 +173,61 @@ export function ImportGuestModal({
     return "";
   };
 
+  const submitImport = async () => {
+    if (importPendingRef.current || (reviewRequired && !reviewed)) return;
+    const nextValidationError = validateRows();
+    if (nextValidationError || !rows) {
+      setValidationError(nextValidationError);
+      return;
+    }
+    const submitted = rows.filter((row) => row.full_name.trim());
+    const version = ++importVersion.current;
+    importPendingRef.current = true;
+    setImporting(true);
+    setValidationError("");
+    try {
+      const result = await onImport(submitted);
+      if (!mountedRef.current || version !== importVersion.current || result.status === "stale")
+        return;
+      if (result.status === "complete") {
+        importPendingRef.current = false;
+        reset();
+        onClose();
+        return;
+      }
+      if (result.status === "busy") {
+        setValidationError("ייבוא אחר כבר מתבצע. נסו שוב לאחר שיסתיים.");
+        return;
+      }
+      if (result.status === "denied") {
+        setValidationError("אין הרשאה לייבא מוזמנים בסביבת העבודה הנוכחית.");
+        return;
+      }
+      const savedCount = Math.min(submitted.length, Math.max(0, result.savedCount));
+      if (savedCount > 0) setRows((current) => current?.slice(savedCount) ?? null);
+      setValidationError(
+        savedCount > 0
+          ? `${savedCount} קבוצות נשמרו ואומתו. נותרו ${submitted.length - savedCount} קבוצות בטיוטה.`
+          : "לא אומתה שמירה של קבוצת מוזמנים. הטיוטה נשמרה.",
+      );
+      setReviewRequired(true);
+      setReviewed(false);
+      setSourceLocked(true);
+    } catch {
+      if (mountedRef.current && version === importVersion.current) {
+        setValidationError("תוצאת הייבוא אינה ידועה. בדקו את הרשימה לפני ניסיון נוסף.");
+        setReviewRequired(true);
+        setReviewed(false);
+        setSourceLocked(true);
+      }
+    } finally {
+      if (mountedRef.current && version === importVersion.current) {
+        importPendingRef.current = false;
+        setImporting(false);
+      }
+    }
+  };
+
   const field = "min-h-9 w-full rounded-lg border border-border bg-background px-2 text-sm";
 
   return (
@@ -150,11 +237,13 @@ export function ImportGuestModal({
           <h3 className="font-display text-lg text-foreground">ייבא רשימת מוזמנים</h3>
           <button
             onClick={() => {
+              if (importPendingRef.current) return;
               reset();
               onClose();
             }}
+            disabled={importing}
             aria-label="סגור"
-            className="rounded-full p-2 hover:bg-secondary"
+            className="rounded-full p-2 hover:bg-secondary disabled:opacity-40"
           >
             <X size={18} />
           </button>
@@ -253,18 +342,21 @@ export function ImportGuestModal({
                 >
                   <input
                     className={`${field} col-span-12 sm:col-span-4`}
+                    disabled={importing}
                     value={r.full_name}
                     onChange={(e) => update(i, { full_name: e.target.value })}
                   />
                   <input
                     type="number"
                     min={1}
+                    disabled={importing}
                     className={`${field} col-span-3 sm:col-span-2`}
                     value={r.group_size}
                     onChange={(e) => update(i, { group_size: Number(e.target.value) })}
                   />
                   <select
                     className={`${field} col-span-4 sm:col-span-2`}
+                    disabled={importing}
                     value={r.side}
                     onChange={(e) => update(i, { side: e.target.value as GuestSide })}
                   >
@@ -277,13 +369,22 @@ export function ImportGuestModal({
                   <input
                     placeholder="הערות"
                     className={`${field} col-span-4 sm:col-span-3`}
+                    disabled={importing}
                     value={r.notes ?? ""}
                     onChange={(e) => update(i, { notes: e.target.value || null })}
                   />
                   <button
-                    onClick={() => setRows((prev) => prev!.filter((_, idx) => idx !== i))}
+                    disabled={importing}
+                    onClick={() => {
+                      setRows((prev) => prev!.filter((_, idx) => idx !== i));
+                      setValidationError("");
+                      if (reviewRequired && i === 0) {
+                        setReviewRequired(false);
+                        setReviewed(false);
+                      }
+                    }}
                     aria-label="הסר"
-                    className="col-span-1 flex justify-center rounded-lg p-2 text-destructive hover:bg-destructive/10"
+                    className="col-span-1 flex justify-center rounded-lg p-2 text-destructive hover:bg-destructive/10 disabled:opacity-40"
                   >
                     <Trash2 size={16} />
                   </button>
@@ -293,31 +394,59 @@ export function ImportGuestModal({
 
             <div className="flex flex-wrap justify-end gap-2">
               {validationError && (
-                <div className="w-full rounded-lg bg-destructive/10 p-2 text-sm text-destructive">
+                <div
+                  role="alert"
+                  className="w-full rounded-lg bg-destructive/10 p-2 text-sm text-destructive"
+                >
                   {validationError}
                 </div>
               )}
+              {reviewRequired && (
+                <div className="w-full rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                  <p>
+                    תוצאת השורה הראשונה שנותרה אינה ודאית אם התקשורת נקטעה אחרי שמירה. בדקו אם היא
+                    כבר מופיעה ברשימת המוזמנים לפני ניסיון נוסף; אם כן, הסירו אותה מהטיוטה.
+                  </p>
+                  <a
+                    href="/guests"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-1 inline-block underline"
+                  >
+                    פתחו את רשימת המוזמנים בלשונית חדשה
+                  </a>
+                  <label className="mt-2 flex items-start gap-2">
+                    <input
+                      type="checkbox"
+                      checked={reviewed}
+                      onChange={(event) => setReviewed(event.target.checked)}
+                    />
+                    בדקתי את הקבוצה הראשונה שנותרה לפני ניסיון חוזר
+                  </label>
+                </div>
+              )}
+              {sourceLocked && (
+                <p role="status" className="w-full text-xs text-muted-foreground">
+                  לאחר ניסיון שמירה אפשר להמשיך רק עם השורות שנותרו. חזרה לסריקת המקור חסומה כדי לא
+                  להחזיר לטיוטה קבוצות שכבר נשמרו. סגירת החלון מוחקת את יתרת הטיוטה; ייבוא חוזר של
+                  המקור המקורי עלול ליצור כפילויות.
+                </p>
+              )}
               <button
-                onClick={() => setRows(null)}
-                className="min-h-11 rounded-xl border border-border px-4 text-sm hover:bg-secondary"
+                onClick={() => {
+                  if (!importPendingRef.current && !sourceLocked) setRows(null);
+                }}
+                disabled={importing || sourceLocked}
+                className="min-h-11 rounded-xl border border-border px-4 text-sm hover:bg-secondary disabled:opacity-40"
               >
                 חזרה
               </button>
               <button
-                onClick={async () => {
-                  const nextValidationError = validateRows();
-                  if (nextValidationError) {
-                    setValidationError(nextValidationError);
-                    return;
-                  }
-                  const ok = await onImport(rows.filter((r) => r.full_name.trim()));
-                  if (ok === false) return;
-                  reset();
-                  onClose();
-                }}
-                className="min-h-11 rounded-xl bg-rose px-4 text-sm font-medium text-white"
+                onClick={() => void submitImport()}
+                disabled={importing || (reviewRequired && !reviewed)}
+                className="min-h-11 rounded-xl bg-rose px-4 text-sm font-medium text-white disabled:opacity-40"
               >
-                ייבא הכל ✓
+                {importing ? "שומרים קבוצות..." : "ייבא הכל ✓"}
               </button>
             </div>
           </div>
