@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bus, Plus, Trash2 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
@@ -70,6 +70,7 @@ function Planner({
 }) {
   const guests = useGuests(eventId, true);
   const [plan, setPlan] = useState<TransportPlan>(EMPTY_PLAN);
+  const planRef = useRef<TransportPlan>(EMPTY_PLAN);
   const [vehicleName, setVehicleName] = useState("");
   const [vehicleCapacity, setVehicleCapacity] = useState(20);
   const [selectedByRoute, setSelectedByRoute] = useState<Record<string, string>>({});
@@ -91,6 +92,14 @@ function Planner({
   const assignedPeople =
     transportPeople - summary.unassigned.reduce((sum, guest) => sum + guest.groupSize, 0);
 
+  // Apply transitions synchronously so rapid actions see the latest draft and validation throws
+  // in the event handler, not later inside React's state updater.
+  function updatePlan(transition: (current: TransportPlan) => TransportPlan) {
+    const next = transition(planRef.current);
+    planRef.current = next;
+    setPlan(next);
+  }
+
   function addVehicle() {
     if (!canEdit) return;
     const capacity = Number(vehicleCapacity);
@@ -98,7 +107,7 @@ function Planner({
       setError("יש להזין שם רכב וקיבולת חיובית ושלמה");
       return;
     }
-    setPlan((current) => ({
+    updatePlan((current) => ({
       ...current,
       vehicles: [
         ...current.vehicles,
@@ -112,19 +121,19 @@ function Planner({
 
   function addPickupRoutes() {
     if (!canEdit || guests.loading || guests.error) return;
-    const additions = routesForPickupLocations(transportGuests, plan.routes);
+    const additions = routesForPickupLocations(transportGuests, planRef.current.routes);
     if (!additions.length) {
       setError("כבר קיימים מסלולים לכל נקודות האיסוף שהוגדרו.");
       return;
     }
-    setPlan((current) => addPickupRoutesToPlan(current, transportGuests));
+    updatePlan((current) => addPickupRoutesToPlan(current, transportGuests));
     setError(null);
   }
 
   function changeVehicle(routeId: string, vehicleId: string) {
     if (!canEdit) return;
     try {
-      setPlan((current) => setRouteVehicle(current, routeId, vehicleId || null));
+      updatePlan((current) => setRouteVehicle(current, routeId, vehicleId || null));
       setError(null);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "שיוך הרכב נכשל");
@@ -134,8 +143,9 @@ function Planner({
   function addGroup(routeId: string) {
     if (!canEdit || guests.loading || guests.error) return;
     try {
-      const next = assignTransportGroup(plan, transportGuests, selectedByRoute[routeId], routeId);
-      setPlan(next);
+      updatePlan((current) =>
+        assignTransportGroup(current, transportGuests, selectedByRoute[routeId], routeId),
+      );
       setSelectedByRoute((current) => ({ ...current, [routeId]: "" }));
       setError(null);
     } catch (reason) {
@@ -279,7 +289,7 @@ function Planner({
                               setError("קיבולת חייבת להיות חיובית ושלמה");
                               return;
                             }
-                            setPlan((current) => ({
+                            updatePlan((current) => ({
                               ...current,
                               vehicles: current.vehicles.map((item) =>
                                 item.id === vehicle.id ? { ...item, capacity } : item,
@@ -297,7 +307,7 @@ function Planner({
                           !canEdit || plan.routes.some((route) => route.vehicleId === vehicle.id)
                         }
                         onClick={() =>
-                          setPlan((current) => ({
+                          updatePlan((current) => ({
                             ...current,
                             vehicles: current.vehicles.filter((item) => item.id !== vehicle.id),
                           }))
@@ -356,7 +366,7 @@ function Planner({
                         aria-label={`מחק מסלול ${route.label}`}
                         disabled={!canEdit || routeAssignments.length > 0}
                         onClick={() =>
-                          setPlan((current) => ({
+                          updatePlan((current) => ({
                             ...current,
                             routes: current.routes.filter((item) => item.id !== route.id),
                           }))
@@ -458,7 +468,7 @@ function Planner({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setPlan((current) => ({
+                                    updatePlan((current) => ({
                                       ...current,
                                       assignments: current.assignments.filter(
                                         (item) => item.guestId !== assignment.guestId,
