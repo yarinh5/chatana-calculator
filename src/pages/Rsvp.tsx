@@ -140,6 +140,8 @@ export default function Rsvp() {
                   key={eventId}
                   eventId={eventId}
                   rows={rsvp.rows}
+                  rowsSourceReady={!rsvp.rowsRefreshError}
+                  onRetryRows={() => void rsvp.refresh()}
                   canViewGuests={workspace.can("guests_view")}
                   weddingDate={workspace.activeWorkspace?.wedding_date ?? null}
                   linkMutationVersion={linkMutationVersion}

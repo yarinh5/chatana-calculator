@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
+  matchesCurrentRsvpLink,
   prepareCampaignPreview,
   type CampaignCandidate,
   type CampaignSelection,
@@ -25,6 +26,8 @@ const PROBLEM_LABELS = {
 export function RsvpCampaignDraft({
   eventId,
   rows,
+  rowsSourceReady,
+  onRetryRows,
   canViewGuests,
   weddingDate,
   linkMutationVersion,
@@ -33,6 +36,8 @@ export function RsvpCampaignDraft({
 }: {
   eventId: string;
   rows: RsvpRow[];
+  rowsSourceReady: boolean;
+  onRetryRows: () => void;
   canViewGuests: boolean;
   weddingDate: string | null;
   linkMutationVersion: number;
@@ -47,9 +52,9 @@ export function RsvpCampaignDraft({
   const [coupleNames, setCoupleNames] = useState("");
   const [venueName, setVenueName] = useState("");
   const [date, setDate] = useState(weddingDate ?? "");
-  const [links, setLinks] = useState<Record<string, NonNullable<CampaignCandidate["rsvpLink"]>>>(
-    {},
-  );
+  const [links, setLinks] = useState<
+    Record<string, NonNullable<CampaignCandidate["rsvpLink"]> & { expiresAt: string }>
+  >({});
   const [issuingGuestId, setIssuingGuestId] = useState<string | null>(null);
   const issuingRef = useRef(false);
   const lifecycleRef = useRef(0);
@@ -85,6 +90,10 @@ export function RsvpCampaignDraft({
   }, [eventId]);
 
   const issueLinkForPreview = async (guestId: string, hasActiveLink: boolean) => {
+    if (!rowsSourceReady) {
+      toast.error("רשימת אישורי ההגעה אינה מעודכנת. נסו לרענן לפני הפקת קישור.");
+      return;
+    }
     if (issuingRef.current) return;
     if (hasActiveLink && !window.confirm("יצירת קישור חדש תבטל את הקישור הפעיל הקיים. להמשיך?"))
       return;
@@ -106,6 +115,7 @@ export function RsvpCampaignDraft({
         [guestId]: {
           issuedForGuestId: guestId,
           url: `${window.location.origin}/rsvp/${encodeURIComponent(issued.token)}`,
+          expiresAt: issued.expires_at,
         },
       }));
     } catch {
@@ -182,6 +192,14 @@ export function RsvpCampaignDraft({
       ].sort((a, b) => a.localeCompare(b, "he")),
     [metadata],
   );
+  const currentLinks = useMemo(() => {
+    const rowByGuest = new Map(rows.map((row) => [row.guest_id, row]));
+    return Object.fromEntries(
+      Object.entries(links).filter(([guestId, link]) =>
+        matchesCurrentRsvpLink(link, rowByGuest.get(guestId)),
+      ),
+    ) as typeof links;
+  }, [links, rows]);
   const candidates = useMemo<CampaignCandidate[]>(
     () =>
       rows.map((row) => ({
@@ -201,9 +219,9 @@ export function RsvpCampaignDraft({
                   ? null
                   : "awaiting",
         lastInvitationSentAt: row.sent_at ?? null,
-        rsvpLink: links[row.guest_id] ?? null,
+        rsvpLink: currentLinks[row.guest_id] ?? null,
       })),
-    [links, metadata, rows],
+    [currentLinks, metadata, rows],
   );
 
   const selection = useMemo<CampaignSelection>(
@@ -280,6 +298,24 @@ export function RsvpCampaignDraft({
         הטיוטה והקישורים שהופקו כאן נשמרים בזיכרון המסך בלבד. סגירה, רענון הדף או מעבר סביבת עבודה
         ימחקו אותם. שינוי קישור מחוץ לטיוטה ינקה גם הוא את הקישורים שהופקו כאן.
       </p>
+      {!rowsSourceReady && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          <span>
+            רשימת אישורי ההגעה לא התרעננה. הטיוטה נשמרה, אבל תצוגת הנמענים והפקת קישורים חסומות עד
+            לטעינה מוצלחת.
+          </span>
+          <button
+            type="button"
+            onClick={onRetryRows}
+            className="rounded-full bg-card px-3 py-1 text-xs font-semibold text-foreground ring-1 ring-border hover:bg-secondary"
+          >
+            נסו שוב
+          </button>
+        </div>
+      )}
 
       <fieldset className="rounded-xl border border-border p-3">
         <legend className="px-1 text-sm font-semibold">מקור השליחה המתוכנן</legend>
@@ -444,85 +480,96 @@ export function RsvpCampaignDraft({
           שליחת הודעות WhatsApp.
         </p>
         <div className="mt-3 max-h-56 space-y-3 overflow-y-auto">
-          {selectedCandidates.map((candidate) => {
-            const row = rows.find((item) => item.guest_id === candidate.guestId);
-            return (
-              <div key={candidate.guestId} className="flex flex-wrap items-center gap-2 text-sm">
-                <span className="min-w-0 flex-1">
-                  {candidate.fullName || "ללא שם"}
-                  {!row?.link_active && !links[candidate.guestId] ? " · אין קישור פעיל" : ""}
-                </span>
-                {links[candidate.guestId] ? (
-                  <span className="text-xs text-success">
-                    קישור הופק לקבוצה זו
-                    {!row?.link_active ? " · סטטוס הרשימה אינו מאומת" : ""}
+          {rowsSourceReady &&
+            selectedCandidates.map((candidate) => {
+              const row = rows.find((item) => item.guest_id === candidate.guestId);
+              return (
+                <div key={candidate.guestId} className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="min-w-0 flex-1">
+                    {candidate.fullName || "ללא שם"}
+                    {!row?.link_active && !currentLinks[candidate.guestId]
+                      ? " · אין קישור פעיל"
+                      : ""}
                   </span>
-                ) : null}
-                <button
-                  type="button"
-                  disabled={!!issuingGuestId}
-                  onClick={() =>
-                    void issueLinkForPreview(
-                      candidate.guestId,
-                      !!row?.link_active || !!links[candidate.guestId],
-                    )
-                  }
-                  className="min-h-10 rounded-lg border border-border bg-background px-3 text-xs hover:bg-secondary disabled:opacity-50"
-                >
-                  {issuingGuestId === candidate.guestId
-                    ? "מפיקים קישור..."
-                    : row?.link_active || links[candidate.guestId]
-                      ? "הפקת קישור חדש"
-                      : "הפקת קישור אישי"}
-                </button>
-              </div>
-            );
-          })}
+                  {currentLinks[candidate.guestId] ? (
+                    <span className="text-xs text-success">קישור הופק לקבוצה זו</span>
+                  ) : null}
+                  <button
+                    type="button"
+                    disabled={!rowsSourceReady || !!issuingGuestId}
+                    onClick={() =>
+                      void issueLinkForPreview(
+                        candidate.guestId,
+                        !!row?.link_active || !!currentLinks[candidate.guestId],
+                      )
+                    }
+                    className="min-h-10 rounded-lg border border-border bg-background px-3 text-xs hover:bg-secondary disabled:opacity-50"
+                  >
+                    {issuingGuestId === candidate.guestId
+                      ? "מפיקים קישור..."
+                      : row?.link_active || currentLinks[candidate.guestId]
+                        ? "הפקת קישור חדש"
+                        : "הפקת קישור אישי"}
+                  </button>
+                </div>
+              );
+            })}
         </div>
       </div>
 
-      {result.error && (
-        <p role="alert" className="text-sm text-destructive">
-          {result.error}
+      {rowsSourceReady ? (
+        <>
+          {result.error && (
+            <p role="alert" className="text-sm text-destructive">
+              {result.error}
+            </p>
+          )}
+          <div className="grid gap-2 text-sm sm:grid-cols-3">
+            <p className="rounded-xl bg-secondary p-3">
+              נבחרו: <strong>{result.preview.length}</strong>
+            </p>
+            <p className="rounded-xl bg-success/10 p-3">
+              מוכנים לתצוגה: <strong>{ready.length}</strong>
+            </p>
+            <p className="rounded-xl bg-destructive/10 p-3">
+              חסומים: <strong>{blocked}</strong>
+            </p>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            טלפונים לא תקינים: {countProblem("invalid_phone")} · מספרים כפולים:{" "}
+            {countProblem("duplicate_phone")} · קישורים חסרים: {countProblem("missing_link")} · שמות
+            חסרים: {countProblem("missing_name")}
+          </p>
+          <div className="max-h-80 space-y-3 overflow-y-auto" aria-live="polite">
+            {result.preview.map((recipient) => (
+              <article
+                key={recipient.guestId}
+                className="rounded-xl border border-border p-3 text-sm"
+              >
+                <h4 className="font-semibold">
+                  {recipient.fullName || "ללא שם"} · {recipient.normalizedPhone ?? "ללא טלפון תקין"}
+                </h4>
+                {recipient.problems.length ? (
+                  <p className="mt-1 text-destructive">
+                    חסום: {recipient.problems.map((problem) => PROBLEM_LABELS[problem]).join(" · ")}
+                  </p>
+                ) : (
+                  <pre className="mt-2 whitespace-pre-wrap break-words font-sans" dir="rtl">
+                    {recipient.message}
+                  </pre>
+                )}
+              </article>
+            ))}
+            {!result.error && result.preview.length === 0 && (
+              <p className="text-sm text-muted-foreground">לא נבחרו קבוצות להצגה.</p>
+            )}
+          </div>
+        </>
+      ) : (
+        <p role="status" className="rounded-xl bg-secondary p-3 text-sm text-muted-foreground">
+          תצוגת הנמענים אינה זמינה עד לרענון מוצלח של רשימת אישורי ההגעה.
         </p>
       )}
-      <div className="grid gap-2 text-sm sm:grid-cols-3">
-        <p className="rounded-xl bg-secondary p-3">
-          נבחרו: <strong>{result.preview.length}</strong>
-        </p>
-        <p className="rounded-xl bg-success/10 p-3">
-          מוכנים לתצוגה: <strong>{ready.length}</strong>
-        </p>
-        <p className="rounded-xl bg-destructive/10 p-3">
-          חסומים: <strong>{blocked}</strong>
-        </p>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        טלפונים לא תקינים: {countProblem("invalid_phone")} · מספרים כפולים:{" "}
-        {countProblem("duplicate_phone")} · קישורים חסרים: {countProblem("missing_link")} · שמות
-        חסרים: {countProblem("missing_name")}
-      </p>
-      <div className="max-h-80 space-y-3 overflow-y-auto" aria-live="polite">
-        {result.preview.map((recipient) => (
-          <article key={recipient.guestId} className="rounded-xl border border-border p-3 text-sm">
-            <h4 className="font-semibold">
-              {recipient.fullName || "ללא שם"} · {recipient.normalizedPhone ?? "ללא טלפון תקין"}
-            </h4>
-            {recipient.problems.length ? (
-              <p className="mt-1 text-destructive">
-                חסום: {recipient.problems.map((problem) => PROBLEM_LABELS[problem]).join(" · ")}
-              </p>
-            ) : (
-              <pre className="mt-2 whitespace-pre-wrap break-words font-sans" dir="rtl">
-                {recipient.message}
-              </pre>
-            )}
-          </article>
-        ))}
-        {!result.error && result.preview.length === 0 && (
-          <p className="text-sm text-muted-foreground">לא נבחרו קבוצות להצגה.</p>
-        )}
-      </div>
       <p className="text-xs font-medium text-muted-foreground">
         לא בוצעה שליחה לאף נמען. התצוגה אינה מסמנת יצירת קשר, תזכורת או שליחה.
       </p>

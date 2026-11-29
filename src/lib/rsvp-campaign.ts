@@ -36,6 +36,17 @@ export type RecipientPreview = {
   )[];
 };
 
+/** A token held in a draft remains usable only while the server reports that issue as active. */
+export function matchesCurrentRsvpLink(
+  issued: { expiresAt: string } | null | undefined,
+  row: { link_active: boolean; link_expires_at: string | null } | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!issued || !row?.link_active || !row.link_expires_at) return false;
+  const expiryMs = Date.parse(issued.expiresAt);
+  return Number.isFinite(expiryMs) && expiryMs > nowMs && issued.expiresAt === row.link_expires_at;
+}
+
 const TOKENS = {
   $שם_פרטי: "firstName",
   $שמות_הזוג: "coupleNames",

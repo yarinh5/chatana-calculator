@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { prepareCampaignPreview } from "../src/lib/rsvp-campaign.ts";
+import { matchesCurrentRsvpLink, prepareCampaignPreview } from "../src/lib/rsvp-campaign.ts";
 
 const candidate = (overrides = {}) => ({
   guestId: "g1",
@@ -98,6 +98,37 @@ test("a link issued for another guest cannot make a recipient ready", () => {
     ],
     { kind: "all" },
     "שלום $שם_פרטי $קישור",
+    variables,
+  );
+  assert.deepEqual(recipient.problems, ["missing_link"]);
+  assert.equal(recipient.message, null);
+});
+
+test("a reissued, revoked or expired link cannot make a campaign message ready", () => {
+  const issued = { expiresAt: "2027-01-15T10:00:00+00:00" };
+  const now = Date.parse("2027-01-01T00:00:00Z");
+  const current = { link_active: true, link_expires_at: issued.expiresAt };
+  assert.equal(matchesCurrentRsvpLink(issued, current, now), true);
+  assert.equal(
+    matchesCurrentRsvpLink(
+      issued,
+      { ...current, link_expires_at: "2027-01-15T10:01:00+00:00" },
+      now,
+    ),
+    false,
+  );
+  assert.equal(matchesCurrentRsvpLink(issued, { ...current, link_active: false }, now), false);
+  assert.equal(matchesCurrentRsvpLink(issued, current, Date.parse("2027-01-16T00:00:00Z")), false);
+  const [recipient] = prepareCampaignPreview(
+    [
+      candidate({
+        rsvpLink: matchesCurrentRsvpLink(issued, { ...current, link_active: false }, now)
+          ? candidate().rsvpLink
+          : null,
+      }),
+    ],
+    { kind: "all" },
+    "היי $שם_פרטי $קישור",
     variables,
   );
   assert.deepEqual(recipient.problems, ["missing_link"]);
