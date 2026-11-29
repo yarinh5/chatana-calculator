@@ -388,6 +388,8 @@ function Studio({
   const [candidateMode, setCandidateMode] = useState<SeatingCandidateMode>("all");
   const [candidateCategory, setCandidateCategory] = useState("");
   const [candidateSide, setCandidateSide] = useState("");
+  const [dragSearch, setDragSearch] = useState("");
+  const [dropTarget, setDropTarget] = useState<{ tableId: string; valid: boolean } | null>(null);
   const [guestCount, setGuestCount] = useState(1);
   const [selectedMemberId, setSelectedMemberId] = useState("");
   const [seatChoice, setSeatChoice] = useState<{
@@ -406,6 +408,13 @@ function Studio({
   const memberSource = useGuestMembers(canViewGuests ? eventId : null);
   const rsvpSource = useRsvp(canViewRsvp ? eventId : null);
   const dragRef = useRef<Drag | null>(null);
+  const guestDragRef = useRef<{
+    guestId: string;
+    eventId: string;
+    layoutId: string;
+    candidateMode: SeatingCandidateMode;
+    candidateValue: string;
+  } | null>(null);
   const touchPointersRef = useRef(new Map<number, { x: number; y: number }>());
   const pinchingRef = useRef(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -577,6 +586,19 @@ function Studio({
     () => new Set(candidateGuests.map((guest) => guest.id)),
     [candidateGuests],
   );
+  const dragCandidates = useMemo(() => {
+    const query = dragSearch.trim().toLocaleLowerCase("he-IL");
+    return candidateGuests.filter(
+      (guest) =>
+        (!query || guest.full_name.toLocaleLowerCase("he-IL").includes(query)) &&
+        remainingSeatingCandidateCount(
+          guest,
+          assignedByGroup.get(guest.id) ?? 0,
+          candidateMode,
+          requiresRsvp ? rsvpSource.rows : undefined,
+        ) > 0,
+    );
+  }, [candidateGuests, dragSearch, assignedByGroup, candidateMode, requiresRsvp, rsvpSource.rows]);
   const selectedCandidateId = candidateIds.has(selectedGuestId) ? selectedGuestId : "";
   const selectedCandidate = candidateGuests.find((guest) => guest.id === selectedCandidateId);
   const candidateRemaining = selectedCandidate
@@ -1062,6 +1084,8 @@ function Studio({
 
   function createLayout(copyCurrent: boolean) {
     if (!canEdit) return;
+    guestDragRef.current = null;
+    setDropTarget(null);
     const id = crypto.randomUUID();
     const number = layoutState.drafts.length + 1;
     const source: SeatingPlan = copyCurrent
@@ -1086,9 +1110,89 @@ function Studio({
   function selectLayout(id: string) {
     const draft = layoutState.drafts.find((item) => item.id === id);
     if (!draft) return;
+    guestDragRef.current = null;
+    setDropTarget(null);
     setLayoutState((current) => ({ ...current, selectedId: id }));
     clearSelection();
     setViewport(fitViewport(hallForPlan(draft.history.present)));
+  }
+
+  function startGuestDrag(event: React.DragEvent<HTMLButtonElement>, guestId: string) {
+    const guest = candidateGuests.find((item) => item.id === guestId);
+    const remaining = guest
+      ? remainingSeatingCandidateCount(
+          guest,
+          assignedByGroup.get(guest.id) ?? 0,
+          candidateMode,
+          requiresRsvp ? rsvpSource.rows : undefined,
+        )
+      : 0;
+    if (!canEdit || !guestDataReady || !guest || remaining < 1) {
+      event.preventDefault();
+      return;
+    }
+    guestDragRef.current = {
+      guestId,
+      eventId,
+      layoutId: layoutState.selectedId,
+      candidateMode,
+      candidateValue,
+    };
+    event.dataTransfer.effectAllowed = "copy";
+    event.dataTransfer.setData("text/plain", "wedding-seating-group");
+  }
+
+  function dropGuestOnTable(event: React.DragEvent<SVGGElement>, tableId: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    const dragged = guestDragRef.current;
+    guestDragRef.current = null;
+    setDropTarget(null);
+    if (
+      !dragged ||
+      dragged.eventId !== eventId ||
+      dragged.layoutId !== layoutState.selectedId ||
+      dragged.candidateMode !== candidateMode ||
+      dragged.candidateValue !== candidateValue
+    )
+      return;
+    if (!canEdit || !guestDataReady) {
+      setError("רשימת המוזמנים או הרשאת העריכה אינה זמינה כרגע");
+      return;
+    }
+    const guest = candidateGuests.find((item) => item.id === dragged.guestId);
+    if (!guest) {
+      setError("קבוצת ההזמנה כבר אינה זמינה במסנן הנוכחי");
+      return;
+    }
+    const count = remainingSeatingCandidateCount(
+      guest,
+      assignedByGroup.get(guest.id) ?? 0,
+      candidateMode,
+      requiresRsvp ? rsvpSource.rows : undefined,
+    );
+    try {
+      assertSeatingCandidateCount(
+        guest,
+        assignedByGroup.get(guest.id) ?? 0,
+        count,
+        candidateMode,
+        requiresRsvp ? rsvpSource.rows : undefined,
+      );
+      commit(
+        addSeatingAssignment(plan, guestSizes, {
+          id: crypto.randomUUID(),
+          tableId,
+          guestId: guest.id,
+          memberId: null,
+          count,
+          seatNumber: null,
+        }),
+      );
+      selectItem(`table:${tableId}`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "השיבוץ בגרירה נכשל");
+    }
   }
 
   function assignGuest() {
@@ -1774,7 +1878,7 @@ function Studio({
           <svg
             ref={svgRef}
             role="img"
-            aria-label="סקיצת אולם. בחרו שולחן לעריכה או גררו לשינוי מיקום. בשתי אצבעות ניתן להגדיל ולהזיז את הסקיצה."
+            aria-label="סקיצת אולם. בחרו שולחן לעריכה, גררו שולחן לשינוי מיקום או גררו אליו קבוצת הזמנה מהפאנל. בשתי אצבעות ניתן להגדיל ולהזיז את הסקיצה."
             viewBox={`${viewport.x} ${viewport.y} ${viewport.width} ${viewport.height}`}
             onPointerDownCapture={(event) => {
               if (event.pointerType !== "touch") return;
@@ -1942,6 +2046,51 @@ function Studio({
                   key={table.id}
                   transform={`translate(${position.x} ${position.y}) rotate(${table.rotation})`}
                   onPointerDown={(event) => onPointerDownTable(event, table)}
+                  onDragOver={(event) => {
+                    const dragged = guestDragRef.current;
+                    if (
+                      !dragged ||
+                      dragged.eventId !== eventId ||
+                      dragged.layoutId !== layoutState.selectedId ||
+                      dragged.candidateMode !== candidateMode ||
+                      dragged.candidateValue !== candidateValue ||
+                      !canEdit ||
+                      !guestDataReady
+                    )
+                      return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    event.dataTransfer.dropEffect = "copy";
+                    const guest = candidateGuests.find((item) => item.id === dragged.guestId);
+                    let valid = false;
+                    if (guest && !table.locked) {
+                      try {
+                        const count = remainingSeatingCandidateCount(
+                          guest,
+                          assignedByGroup.get(guest.id) ?? 0,
+                          candidateMode,
+                          requiresRsvp ? rsvpSource.rows : undefined,
+                        );
+                        valid = count > 0 && (seated.get(table.id) ?? 0) + count <= table.capacity;
+                      } catch {
+                        valid = false;
+                      }
+                    }
+                    setDropTarget((current) =>
+                      current?.tableId === table.id && current.valid === valid
+                        ? current
+                        : { tableId: table.id, valid },
+                    );
+                  }}
+                  onDragLeave={(event) => {
+                    if (
+                      event.relatedTarget instanceof Node &&
+                      event.currentTarget.contains(event.relatedTarget)
+                    )
+                      return;
+                    setDropTarget((current) => (current?.tableId === table.id ? null : current));
+                  }}
+                  onDrop={(event) => dropGuestOnTable(event, table.id)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
@@ -1957,7 +2106,17 @@ function Studio({
                     <circle
                       r={dimensions.width / 2}
                       fill={active ? "#f6dba7" : "#fff7e7"}
-                      stroke={outOfBounds ? "#b42318" : active ? "#ab6b20" : "#9f8c75"}
+                      stroke={
+                        dropTarget?.tableId === table.id
+                          ? dropTarget.valid
+                            ? "#0f766e"
+                            : "#b42318"
+                          : outOfBounds
+                            ? "#b42318"
+                            : active
+                              ? "#ab6b20"
+                              : "#9f8c75"
+                      }
                       strokeWidth="3"
                     />
                   ) : (
@@ -1968,7 +2127,17 @@ function Studio({
                       height={dimensions.height}
                       rx="12"
                       fill={active ? "#f6dba7" : "#fff7e7"}
-                      stroke={outOfBounds ? "#b42318" : active ? "#ab6b20" : "#9f8c75"}
+                      stroke={
+                        dropTarget?.tableId === table.id
+                          ? dropTarget.valid
+                            ? "#0f766e"
+                            : "#b42318"
+                          : outOfBounds
+                            ? "#b42318"
+                            : active
+                              ? "#ab6b20"
+                              : "#9f8c75"
+                      }
                       strokeWidth="3"
                     />
                   )}
@@ -2018,6 +2187,89 @@ function Studio({
           )}
         </div>
         <aside className="rounded-2xl border border-border bg-card p-4">
+          {canEdit && canViewGuests && (
+            <section aria-label="קבוצות לגרירה לשולחן" className="mb-5 border-b border-border pb-4">
+              <h2 className="font-semibold">שיבוץ בגרירה</h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                גררו קבוצה לשולחן כדי לשבץ את כל המקומות הזמינים לפי המסנן הנוכחי. לשיבוץ חלקי, אישי
+                או לעבודה במגע ובמקלדת, בחרו שולחן והשתמשו בטופס השיבוץ.
+              </p>
+              {dropTarget && (
+                <p role="status" className="mt-2 text-xs" aria-live="polite">
+                  {dropTarget.valid
+                    ? `שחררו על ${plan.tables.find((table) => table.id === dropTarget.tableId)?.name ?? "השולחן"} כדי לשבץ.`
+                    : "לא ניתן לשבץ כאן את כל המקומות הזמינים: השולחן נעול או שאין בו מספיק מקומות."}
+                </p>
+              )}
+              {guestSource.loading ? (
+                <p role="status" className="mt-2 text-sm">
+                  טוענים קבוצות הזמנה...
+                </p>
+              ) : guestSource.error ? (
+                <div role="alert" className="mt-2 text-sm text-destructive">
+                  <p>רשימת המוזמנים אינה זמינה לשיבוץ.</p>
+                  <button
+                    type="button"
+                    onClick={() => void guestSource.reload()}
+                    className="underline"
+                  >
+                    נסו שוב
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <input
+                    type="search"
+                    value={dragSearch}
+                    onChange={(event) => setDragSearch(event.target.value)}
+                    placeholder="חיפוש קבוצה לגרירה"
+                    aria-label="חיפוש קבוצה לגרירה"
+                    className="mt-3 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                  />
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {dragCandidates.length} קבוצות מתאימות
+                    {dragCandidates.length > 40 ? " · מוצגות 40 הראשונות; חפשו לפי שם" : ""}
+                  </p>
+                  {requiresRsvp && !rsvpReady && (
+                    <p role="status" className="mt-2 text-xs text-destructive">
+                      ממתינים לנתוני RSVP לפני שיבוץ במסנן הנוכחי.
+                    </p>
+                  )}
+                  <ul className="mt-2 max-h-56 space-y-2 overflow-y-auto">
+                    {dragCandidates.slice(0, 40).map((guest) => {
+                      const free = remainingSeatingCandidateCount(
+                        guest,
+                        assignedByGroup.get(guest.id) ?? 0,
+                        candidateMode,
+                        requiresRsvp ? rsvpSource.rows : undefined,
+                      );
+                      return (
+                        <li key={guest.id}>
+                          <button
+                            type="button"
+                            draggable={free > 0}
+                            onDragStart={(event) => startGuestDrag(event, guest.id)}
+                            onDragEnd={() => {
+                              guestDragRef.current = null;
+                              setDropTarget(null);
+                            }}
+                            onClick={() => setSelectedGuestId(guest.id)}
+                            className="w-full cursor-grab rounded-lg border border-border bg-background px-3 py-2 text-right text-sm active:cursor-grabbing"
+                            aria-label={`${guest.full_name}, ${free} מקומות זמינים; גררו לשולחן או בחרו לשיבוץ בטופס`}
+                          >
+                            <span className="block font-medium">{guest.full_name}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {free} מקומות זמינים
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
+              )}
+            </section>
+          )}
           <h2 className="mb-3 font-semibold">
             {selectedObject?.label ?? selected?.name ?? "פרטי הסקיצה"}
           </h2>
