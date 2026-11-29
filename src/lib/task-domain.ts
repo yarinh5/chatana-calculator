@@ -41,6 +41,44 @@ export function tasksForCalendarDate(
   return date ? tasks.filter((task) => task.dueDate === date) : [];
 }
 
+export type TaskTimelineMonth = {
+  month: string;
+  days: { date: string; tasks: WeddingTask[] }[];
+};
+
+/** A dated task belongs to one day; undated tasks remain visible in a separate section. */
+export function groupTasksForTimeline(tasks: readonly WeddingTask[]): {
+  months: TaskTimelineMonth[];
+  undated: WeddingTask[];
+} {
+  const byDate = new Map<string, WeddingTask[]>();
+  const undated: WeddingTask[] = [];
+  for (const task of tasks) {
+    if (!task.dueDate) {
+      undated.push(task);
+      continue;
+    }
+    const dayTasks = byDate.get(task.dueDate) ?? [];
+    dayTasks.push(task);
+    byDate.set(task.dueDate, dayTasks);
+  }
+  const byMonth = new Map<string, TaskTimelineMonth>();
+  for (const date of [...byDate.keys()].sort()) {
+    const month = date.slice(0, 7);
+    const group = byMonth.get(month) ?? { month, days: [] };
+    group.days.push({ date, tasks: (byDate.get(date) ?? []).sort(compareTaskTitle) });
+    byMonth.set(month, group);
+  }
+  return {
+    months: [...byMonth.values()],
+    undated: undated.sort(compareTaskTitle),
+  };
+}
+
+function compareTaskTitle(a: WeddingTask, b: WeddingTask): number {
+  return a.title.localeCompare(b.title, "he") || a.id.localeCompare(b.id);
+}
+
 type ChecklistTemplate = { key: string; title: string; category: string; daysBefore: number };
 const CHECKLIST: readonly ChecklistTemplate[] = [
   { key: "venue", title: "לבדוק ולבחור אולם", category: "מקום", daysBefore: 365 },

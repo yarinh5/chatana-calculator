@@ -15,6 +15,7 @@ import type { TaskAssigneeOption } from "@/lib/task-assignees";
 import {
   checklistForWedding,
   daysUntilDate,
+  groupTasksForTimeline,
   summarizeTasks,
   tasksForCalendarDate,
   validateTask,
@@ -166,6 +167,7 @@ function TaskPlanner({
       ),
     [tasks],
   );
+  const timeline = useMemo(() => groupTasksForTimeline(tasks), [tasks]);
 
   function saveTask() {
     if (!canEdit) return;
@@ -244,6 +246,25 @@ function TaskPlanner({
       setError(reason instanceof Error ? reason.message : "לא ניתן להוסיף את התבנית");
     }
   }
+
+  const renderTaskCard = (task: WeddingTask) => (
+    <TaskCard
+      key={task.id}
+      task={task}
+      today={today}
+      canEdit={canEdit}
+      vendorName={vendorOptions?.find((vendor) => vendor.id === task.vendorId)?.name}
+      paymentLabel={paymentOptions?.find((payment) => payment.id === task.paymentId)?.label}
+      assigneeName={assigneeOptions.find((option) => option.id === task.assigneeUserId)?.label}
+      onEdit={() => editTask(task)}
+      onRemove={() => removeTask(task)}
+      onStatus={(status) =>
+        setTasks((current) =>
+          current.map((item) => (item.id === task.id ? { ...item, status } : item)),
+        )
+      }
+    />
+  );
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-8 md:px-6">
@@ -540,29 +561,52 @@ function TaskPlanner({
           onEdit={editTask}
           canEdit={canEdit}
         />
-      ) : (
-        <div className={view === "timeline" ? "border-r-2 border-gold/40 pr-4" : "grid gap-3"}>
-          {sorted.map((task) => (
-            <TaskCard
-              key={task.id}
-              task={task}
-              today={today}
-              canEdit={canEdit}
-              vendorName={vendorOptions?.find((vendor) => vendor.id === task.vendorId)?.name}
-              paymentLabel={paymentOptions?.find((payment) => payment.id === task.paymentId)?.label}
-              assigneeName={
-                assigneeOptions.find((option) => option.id === task.assigneeUserId)?.label
-              }
-              onEdit={() => editTask(task)}
-              onRemove={() => removeTask(task)}
-              onStatus={(status) =>
-                setTasks((current) =>
-                  current.map((item) => (item.id === task.id ? { ...item, status } : item)),
-                )
-              }
-            />
+      ) : view === "timeline" ? (
+        <div className="space-y-8" aria-label="ציר זמן משימות">
+          {timeline.months.map((group) => (
+            <section key={group.month} aria-labelledby={`timeline-${group.month}`}>
+              <h2
+                id={`timeline-${group.month}`}
+                className="mb-4 font-display text-xl font-semibold"
+              >
+                {new Date(`${group.month}-01T00:00:00Z`).toLocaleDateString("he-IL", {
+                  month: "long",
+                  year: "numeric",
+                  timeZone: "UTC",
+                })}
+              </h2>
+              <ol className="mr-2 border-r-2 border-gold/40 pr-4 sm:mr-4 sm:pr-6">
+                {group.days.map((day) => (
+                  <li key={day.date} className="relative pb-5 last:pb-0">
+                    <span
+                      aria-hidden="true"
+                      className="absolute -right-[1.35rem] top-1 h-2.5 w-2.5 rounded-full bg-gold sm:-right-[1.85rem]"
+                    />
+                    <h3 className="mb-2 text-sm font-semibold">
+                      {new Date(`${day.date}T00:00:00Z`).toLocaleDateString("he-IL", {
+                        weekday: "long",
+                        day: "numeric",
+                        month: "long",
+                        timeZone: "UTC",
+                      })}
+                    </h3>
+                    <div className="grid min-w-0 gap-2">{day.tasks.map(renderTaskCard)}</div>
+                  </li>
+                ))}
+              </ol>
+            </section>
           ))}
+          {timeline.undated.length > 0 && (
+            <section aria-labelledby="timeline-undated">
+              <h2 id="timeline-undated" className="mb-3 font-display text-xl font-semibold">
+                ללא תאריך יעד
+              </h2>
+              <div className="grid min-w-0 gap-2">{timeline.undated.map(renderTaskCard)}</div>
+            </section>
+          )}
         </div>
+      ) : (
+        <div className="grid gap-3">{sorted.map(renderTaskCard)}</div>
       )}
     </main>
   );

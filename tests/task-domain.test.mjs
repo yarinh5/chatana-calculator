@@ -4,6 +4,7 @@ import { israelToday } from "../src/lib/dashboard-overview.ts";
 import {
   checklistForWedding,
   daysUntilDate,
+  groupTasksForTimeline,
   parseDateISO,
   summarizeTasks,
   tasksForCalendarDate,
@@ -66,6 +67,47 @@ test("empty calendar cells never display tasks without a due date", () => {
   const undated = task({ id: "undated", dueDate: null });
   assert.deepEqual(tasksForCalendarDate([due, undated], null), []);
   assert.deepEqual(tasksForCalendarDate([due, undated], "2026-11-30"), [due]);
+});
+
+test("timeline groups dates by month and day and keeps undated tasks once", () => {
+  const input = [
+    task({ id: "december", title: "דצמבר", dueDate: "2027-12-01" }),
+    task({ id: "undated-b", title: "בלי תאריך ב", dueDate: null }),
+    task({ id: "november-b", title: "משימה ב", dueDate: "2027-11-30" }),
+    task({ id: "november-a", title: "משימה א", dueDate: "2027-11-30" }),
+    task({ id: "earlier", title: "מוקדם", dueDate: "2027-11-02" }),
+    task({ id: "undated-a", title: "בלי תאריך א", dueDate: null }),
+  ];
+  const grouped = groupTasksForTimeline(input);
+  assert.deepEqual(
+    grouped.months.map((group) => group.month),
+    ["2027-11", "2027-12"],
+  );
+  assert.deepEqual(
+    grouped.months[0].days.map((day) => day.date),
+    ["2027-11-02", "2027-11-30"],
+  );
+  assert.deepEqual(
+    grouped.months[0].days[1].tasks.map((entry) => entry.id),
+    ["november-a", "november-b"],
+  );
+  assert.deepEqual(
+    grouped.undated.map((entry) => entry.id),
+    ["undated-a", "undated-b"],
+  );
+  const shownIds = [
+    ...grouped.months.flatMap((month) =>
+      month.days.flatMap((day) => day.tasks.map((entry) => entry.id)),
+    ),
+    ...grouped.undated.map((entry) => entry.id),
+  ];
+  assert.deepEqual(new Set(shownIds), new Set(input.map((entry) => entry.id)));
+  assert.equal(shownIds.length, input.length);
+  assert.deepEqual(groupTasksForTimeline([]), { months: [], undated: [] });
+  assert.deepEqual(
+    input.map((entry) => entry.id),
+    ["december", "undated-b", "november-b", "november-a", "earlier", "undated-a"],
+  );
 });
 
 test("validates title, date and duplicate IDs", () => {
