@@ -370,6 +370,99 @@ function isObjectInsideHall(object: HallObject, hall: SeatingHall): boolean {
   );
 }
 
+export type SeatingItemKey = `table:${string}` | `object:${string}`;
+export type SeatingAlignment = "left" | "center" | "right" | "top" | "middle" | "bottom";
+
+/** Aligns visible bounds in one atomic change. Locked items are excluded. */
+export function alignSeatingItems(
+  plan: SeatingPlan,
+  keys: readonly SeatingItemKey[],
+  alignment: SeatingAlignment,
+  snap = false,
+): SeatingPlan {
+  const hall = hallForPlan(plan);
+  const selected = new Set(keys);
+  const movable = [
+    ...plan.tables
+      .filter((item) => selected.has(`table:${item.id}`) && !item.locked)
+      .map((item) => {
+        const half = tableHalfExtents(item);
+        return { key: `table:${item.id}`, cx: item.x, cy: item.y, hx: half.x, hy: half.y };
+      }),
+    ...plan.objects
+      .filter((item) => selected.has(`object:${item.id}`) && !item.locked)
+      .map((item) => {
+        const radians = (item.rotation * Math.PI) / 180;
+        const cosine = Math.abs(Math.cos(radians));
+        const sine = Math.abs(Math.sin(radians));
+        const halfWidth = item.width / 2 + 2;
+        const halfHeight = item.height / 2 + 2;
+        return {
+          key: `object:${item.id}`,
+          cx: item.x + item.width / 2,
+          cy: item.y + item.height / 2,
+          hx: halfWidth * cosine + halfHeight * sine,
+          hy: halfWidth * sine + halfHeight * cosine,
+        };
+      }),
+  ];
+  if (movable.length < 2) throw new Error("בחרו לפחות שני פריטים שאינם נעולים ליישור");
+  const horizontal = alignment === "left" || alignment === "center" || alignment === "right";
+  const start = Math.min(
+    ...movable.map((item) => (horizontal ? item.cx - item.hx : item.cy - item.hy)),
+  );
+  const end = Math.max(
+    ...movable.map((item) => (horizontal ? item.cx + item.hx : item.cy + item.hy)),
+  );
+  let line =
+    alignment === "left" || alignment === "top"
+      ? start
+      : alignment === "right" || alignment === "bottom"
+        ? end
+        : (start + end) / 2;
+  if (snap) line = Math.round(line / SEATING_GRID_STEP) * SEATING_GRID_STEP;
+  const positions = new Map(
+    movable.map((item) => {
+      const centre =
+        alignment === "left" || alignment === "top"
+          ? line + (horizontal ? item.hx : item.hy)
+          : alignment === "right" || alignment === "bottom"
+            ? line - (horizontal ? item.hx : item.hy)
+            : line;
+      return [
+        item.key,
+        horizontal ? { x: centre, y: item.cy } : { x: item.cx, y: centre },
+      ] as const;
+    }),
+  );
+  const tables = plan.tables.map((item) => {
+    const position = positions.get(`table:${item.id}`);
+    return position ? { ...item, ...position } : item;
+  });
+  const objects = plan.objects.map((item) => {
+    const position = positions.get(`object:${item.id}`);
+    return position
+      ? { ...item, x: position.x - item.width / 2, y: position.y - item.height / 2 }
+      : item;
+  });
+  if (
+    tables.some((item) => positions.has(`table:${item.id}`) && !isTableInsideHall(item, hall)) ||
+    objects.some((item) => positions.has(`object:${item.id}`) && !isObjectInsideHall(item, hall))
+  ) {
+    throw new Error("אי אפשר ליישר את הבחירה בתוך גבולות האולם. המיקומים לא השתנו");
+  }
+  if (
+    tables.every(
+      (item, index) => item.x === plan.tables[index].x && item.y === plan.tables[index].y,
+    ) &&
+    objects.every(
+      (item, index) => item.x === plan.objects[index].x && item.y === plan.objects[index].y,
+    )
+  )
+    return plan;
+  return { ...plan, tables, objects };
+}
+
 export function assessSeating(
   plan: SeatingPlan,
   guests: readonly SeatingGuest[],

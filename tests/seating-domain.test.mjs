@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addSeatingAssignment,
+  alignSeatingItems,
   assessSeating,
   backgroundPlacement,
   changeHallSettings,
@@ -18,6 +19,89 @@ import {
   snapHallPoint,
   snapTablePosition,
 } from "../src/lib/seating-domain.ts";
+
+test("alignment uses visible bounds across tables and objects while keeping locks fixed", () => {
+  const table = (id, x, y, locked = false) => ({
+    id,
+    name: id,
+    shape: "round",
+    capacity: 8,
+    x,
+    y,
+    rotation: 0,
+    locked,
+  });
+  const object = {
+    id: "stage",
+    kind: "stage",
+    label: "במה",
+    x: 400,
+    y: 100,
+    width: 100,
+    height: 80,
+    rotation: 0,
+    locked: false,
+  };
+  const plan = {
+    tables: [table("first", 100, 100), table("locked", 300, 100, true)],
+    objects: [object],
+    assignments: [],
+  };
+  const aligned = alignSeatingItems(plan, ["table:first", "table:locked", "object:stage"], "left");
+  assert.equal(aligned.tables[0].x, 100);
+  assert.equal(aligned.tables[1].x, 300);
+  assert.equal(aligned.objects[0].x, 52); // visible edge includes the object's 2-unit stroke
+  assert.equal(plan.objects[0].x, 400);
+  assert.equal(aligned.assignments, plan.assignments);
+});
+
+test("alignment rejects an oval-boundary failure atomically and requires two movable items", () => {
+  const table = (id, x, y, locked = false) => ({
+    id,
+    name: id,
+    shape: "round",
+    capacity: 8,
+    x,
+    y,
+    rotation: 0,
+    locked,
+  });
+  const plan = {
+    tables: [table("a", 80, 250), table("b", 300, 400), table("lock", 250, 250, true)],
+    objects: [],
+    assignments: [],
+    hall: { widthMeters: 10, lengthMeters: 10, unit: "m", shape: "oval" },
+  };
+  assert.throws(() => alignSeatingItems(plan, ["table:a", "table:b"], "left"), /לא השתנו/);
+  assert.deepEqual(
+    plan.tables.map(({ x, y }) => [x, y]),
+    [
+      [80, 250],
+      [300, 400],
+      [250, 250],
+    ],
+  );
+  assert.throws(() => alignSeatingItems(plan, ["table:a", "table:lock"], "top"), /לפחות שני/);
+});
+
+test("optional grid snaps the common alignment line rather than separating differently sized items", () => {
+  const round = {
+    id: "r",
+    name: "עגול",
+    shape: "round",
+    capacity: 8,
+    x: 243,
+    y: 100,
+    rotation: 0,
+    locked: false,
+  };
+  const square = { ...round, id: "s", name: "מרובע", shape: "square", x: 400 };
+  const plan = { tables: [round, square], objects: [], assignments: [] };
+  const aligned = alignSeatingItems(plan, ["table:r", "table:s"], "left", true);
+  assert.equal(aligned.tables[0].x, 250);
+  assert.equal(aligned.tables[1].x, 250);
+  assert.equal(aligned.tables[0].y, 100);
+});
 
 test("seat positions follow round, square and rectangular table edges", () => {
   const round = [1, 2, 3, 4].map((seat) => seatDiagramPosition("round", seat, 4));

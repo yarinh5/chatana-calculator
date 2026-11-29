@@ -25,6 +25,7 @@ import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import {
   assessSeating,
+  alignSeatingItems,
   addSeatingAssignment,
   backgroundPlacement,
   changeHallSettings,
@@ -44,6 +45,8 @@ import {
   type BackgroundFit,
   type SeatingHall,
   type SeatingPlan,
+  type SeatingItemKey,
+  type SeatingAlignment,
   type SeatingTable,
 } from "@/lib/seating-domain";
 
@@ -337,6 +340,7 @@ function Studio({
   };
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<SeatingItemKey[]>([]);
   const [newObjectKind, setNewObjectKind] = useState<HallObject["kind"]>("dance_floor");
   const [viewport, setViewport] = useState<Viewport>(INITIAL_VIEW);
   const [snapEnabled, setSnapEnabled] = useState(false);
@@ -480,6 +484,33 @@ function Studio({
     setError(null);
   }
 
+  function selectItem(key: SeatingItemKey, additive = false) {
+    const next = additive
+      ? selectedKeys.includes(key)
+        ? selectedKeys.filter((item) => item !== key)
+        : [...selectedKeys, key]
+      : [key];
+    setSelectedKeys(next);
+    const primary = next.at(-1);
+    setSelectedId(primary?.startsWith("table:") ? primary.slice(6) : null);
+    setSelectedObjectId(primary?.startsWith("object:") ? primary.slice(7) : null);
+  }
+
+  function clearSelection() {
+    setSelectedKeys([]);
+    setSelectedId(null);
+    setSelectedObjectId(null);
+  }
+
+  function alignSelection(mode: SeatingAlignment) {
+    if (!canEdit) return;
+    try {
+      commit(alignSeatingItems(plan, selectedKeys, mode, snapEnabled));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "לא ניתן ליישר את הבחירה");
+    }
+  }
+
   function editSelected(patch: Partial<SeatingTable>) {
     if (!selected || selected.locked || !canEdit) return;
     commit({
@@ -521,8 +552,7 @@ function Studio({
     try {
       const position = placeTable(table, table.x, table.y);
       commit({ ...plan, tables: [...plan.tables, { ...table, ...position }] });
-      setSelectedId(id);
-      setSelectedObjectId(null);
+      selectItem(`table:${id}`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "לא ניתן להוסיף שולחן לאולם הזה");
     }
@@ -540,8 +570,8 @@ function Studio({
   function onPointerDownTable(event: React.PointerEvent<SVGGElement>, table: SeatingTable) {
     event.stopPropagation();
     if (pinchingRef.current) return;
-    setSelectedId(table.id);
-    setSelectedObjectId(null);
+    selectItem(`table:${table.id}`, event.ctrlKey || event.metaKey);
+    if (event.ctrlKey || event.metaKey) return;
     if (!canEdit || table.locked) return;
     try {
       clampTablePosition(table, table.x, table.y, hall);
@@ -567,8 +597,8 @@ function Studio({
   function onPointerDownObject(event: React.PointerEvent<SVGGElement>, object: HallObject) {
     event.stopPropagation();
     if (pinchingRef.current) return;
-    setSelectedObjectId(object.id);
-    setSelectedId(null);
+    selectItem(`object:${object.id}`, event.ctrlKey || event.metaKey);
+    if (event.ctrlKey || event.metaKey) return;
     if (!canEdit || object.locked) return;
     dragRef.current = {
       kind: "object",
@@ -696,8 +726,7 @@ function Studio({
       locked: false,
     };
     commit({ ...plan, objects: [...plan.objects, object] });
-    setSelectedObjectId(id);
-    setSelectedId(null);
+    selectItem(`object:${id}`);
   }
 
   function editObject(patch: Partial<HallObject>) {
@@ -743,8 +772,7 @@ function Studio({
       ],
       selectedId: id,
     }));
-    setSelectedId(null);
-    setSelectedObjectId(null);
+    clearSelection();
     setViewport(fitViewport(hall));
   }
 
@@ -752,8 +780,7 @@ function Studio({
     const draft = layoutState.drafts.find((item) => item.id === id);
     if (!draft) return;
     setLayoutState((current) => ({ ...current, selectedId: id }));
-    setSelectedId(null);
-    setSelectedObjectId(null);
+    clearSelection();
     setViewport(fitViewport(hallForPlan(draft.history.present)));
   }
 
@@ -1044,8 +1071,7 @@ function Studio({
                 activeId: current.activeId === current.selectedId ? nextId : current.activeId,
               };
             });
-            setSelectedId(null);
-            setSelectedObjectId(null);
+            clearSelection();
           }}
           className="rounded-lg border border-destructive/40 px-3 py-2 text-sm text-destructive disabled:opacity-40"
         >
@@ -1270,13 +1296,14 @@ function Studio({
         <button
           type="button"
           disabled={!canEdit || !history.past.length}
-          onClick={() =>
+          onClick={() => {
+            clearSelection();
             setHistory((current) => ({
               past: current.past.slice(0, -1),
               present: current.past.at(-1) ?? current.present,
               future: [current.present, ...current.future],
-            }))
-          }
+            }));
+          }}
           className="rounded-full border border-border p-2 disabled:opacity-40"
           aria-label="בטל פעולה"
         >
@@ -1285,13 +1312,14 @@ function Studio({
         <button
           type="button"
           disabled={!canEdit || !history.future.length}
-          onClick={() =>
+          onClick={() => {
+            clearSelection();
             setHistory((current) => ({
               past: [...current.past, current.present],
               present: current.future[0] ?? current.present,
               future: current.future.slice(1),
-            }))
-          }
+            }));
+          }}
           className="rounded-full border border-border p-2 disabled:opacity-40"
           aria-label="בצע שוב"
         >
@@ -1331,6 +1359,63 @@ function Studio({
           התאם למסך
         </button>
       </div>
+      {plan.tables.length + plan.objects.length > 0 && (
+        <details className="mb-3 rounded-xl border border-border bg-card p-3 print:hidden">
+          <summary className="cursor-pointer font-medium">
+            בחירה מרובה ויישור · {selectedKeys.length} נבחרו
+          </summary>
+          <p className="mt-2 text-sm text-muted-foreground">
+            במחשב בחרו כמה פריטים עם Ctrl או ⌘ ולחיצה. בטלפון בחרו אותם ברשימה. פריטים נעולים נשארים
+            במקומם.
+          </p>
+          <div className="mt-3 flex max-h-40 flex-wrap gap-3 overflow-y-auto">
+            {plan.tables.map((table) => (
+              <label key={table.id} className="inline-flex items-center gap-1 text-sm">
+                <input
+                  type="checkbox"
+                  checked={selectedKeys.includes(`table:${table.id}`)}
+                  onChange={() => selectItem(`table:${table.id}`, true)}
+                />
+                {table.name}
+                {table.locked ? " · נעול" : ""}
+              </label>
+            ))}
+            {plan.objects.map((object) => (
+              <label key={object.id} className="inline-flex items-center gap-1 text-sm">
+                <input
+                  type="checkbox"
+                  checked={selectedKeys.includes(`object:${object.id}`)}
+                  onChange={() => selectItem(`object:${object.id}`, true)}
+                />
+                {object.label}
+                {object.locked ? " · נעול" : ""}
+              </label>
+            ))}
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="יישור פריטים נבחרים">
+            {(
+              [
+                ["left", "שמאל"],
+                ["center", "מרכז אופקי"],
+                ["right", "ימין"],
+                ["top", "למעלה"],
+                ["middle", "מרכז אנכי"],
+                ["bottom", "למטה"],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                disabled={!canEdit || selectedKeys.length < 2}
+                onClick={() => alignSelection(mode)}
+                className="rounded-lg border border-border px-2 py-1.5 text-sm disabled:opacity-40"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </details>
+      )}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem] print:hidden">
         <div className="overflow-hidden rounded-2xl border border-border bg-card">
           <svg
@@ -1440,7 +1525,7 @@ function Studio({
             )}
             {plan.objects.map((object) => {
               const position = previewPosition?.targetId === object.id ? previewPosition : object;
-              const active = selectedObjectId === object.id;
+              const active = selectedKeys.includes(`object:${object.id}`);
               return (
                 <g
                   key={object.id}
@@ -1449,8 +1534,7 @@ function Studio({
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
-                      setSelectedObjectId(object.id);
-                      setSelectedId(null);
+                      selectItem(`object:${object.id}`, event.ctrlKey || event.metaKey);
                     }
                   }}
                   tabIndex={0}
@@ -1490,7 +1574,7 @@ function Studio({
             })}
             {plan.tables.map((table) => {
               const position = previewPosition?.targetId === table.id ? previewPosition : table;
-              const active = selectedId === table.id;
+              const active = selectedKeys.includes(`table:${table.id}`);
               const outOfBounds = outOfBoundsTables.some((warning) => warning.tableId === table.id);
               return (
                 <g
@@ -1500,7 +1584,7 @@ function Studio({
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
-                      setSelectedId(table.id);
+                      selectItem(`table:${table.id}`, event.ctrlKey || event.metaKey);
                     }
                   }}
                   tabIndex={0}
@@ -1697,7 +1781,7 @@ function Studio({
                         },
                       ],
                     });
-                    setSelectedObjectId(id);
+                    selectItem(`object:${id}`);
                   }}
                   className="inline-flex items-center gap-1 rounded border border-border px-2 py-1.5 disabled:opacity-40"
                 >
@@ -1711,7 +1795,7 @@ function Studio({
                       ...plan,
                       objects: plan.objects.filter((object) => object.id !== selectedObject.id),
                     });
-                    setSelectedObjectId(null);
+                    clearSelection();
                   }}
                   className="inline-flex items-center gap-1 rounded border border-destructive/40 px-2 py-1.5 text-destructive disabled:opacity-40"
                 >
@@ -2158,7 +2242,7 @@ function Studio({
                     try {
                       const position = placeTable(duplicate, duplicate.x, duplicate.y);
                       commit({ ...plan, tables: [...plan.tables, { ...duplicate, ...position }] });
-                      setSelectedId(id);
+                      selectItem(`table:${id}`);
                     } catch (reason) {
                       setError(
                         reason instanceof Error ? reason.message : "לא ניתן לשכפל שולחן באולם הזה",
@@ -2177,7 +2261,7 @@ function Studio({
                       ...plan,
                       tables: plan.tables.filter((table) => table.id !== selected.id),
                     });
-                    setSelectedId(null);
+                    clearSelection();
                   }}
                   className="inline-flex items-center gap-1 rounded border border-destructive/40 px-2 py-1.5 text-destructive disabled:opacity-40"
                 >
