@@ -418,6 +418,7 @@ function Studio({
   const touchPointersRef = useRef(new Map<number, { x: number; y: number }>());
   const pinchingRef = useRef(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const canvasDropRef = useRef<HTMLDivElement | null>(null);
   const plan = history.present;
   const hall = hallForPlan(plan);
   const hallSize = hallCanvasSize(hall);
@@ -1086,6 +1087,7 @@ function Studio({
     if (!canEdit) return;
     guestDragRef.current = null;
     setDropTarget(null);
+    if (canvasDropRef.current) canvasDropRef.current.style.pointerEvents = "none";
     const id = crypto.randomUUID();
     const number = layoutState.drafts.length + 1;
     const source: SeatingPlan = copyCurrent
@@ -1112,6 +1114,7 @@ function Studio({
     if (!draft) return;
     guestDragRef.current = null;
     setDropTarget(null);
+    if (canvasDropRef.current) canvasDropRef.current.style.pointerEvents = "none";
     setLayoutState((current) => ({ ...current, selectedId: id }));
     clearSelection();
     setViewport(fitViewport(hallForPlan(draft.history.present)));
@@ -1140,9 +1143,83 @@ function Studio({
     };
     event.dataTransfer.effectAllowed = "copy";
     event.dataTransfer.setData("text/plain", "wedding-seating-group");
+    if (canvasDropRef.current) canvasDropRef.current.style.pointerEvents = "auto";
   }
 
-  function dropGuestOnTable(event: React.DragEvent<SVGGElement>, tableId: string) {
+  function dragOverTable(event: React.DragEvent<HTMLDivElement>, table: SeatingTable) {
+    const dragged = guestDragRef.current;
+    if (
+      !dragged ||
+      dragged.eventId !== eventId ||
+      dragged.layoutId !== layoutState.selectedId ||
+      dragged.candidateMode !== candidateMode ||
+      dragged.candidateValue !== candidateValue ||
+      !canEdit ||
+      !guestDataReady
+    )
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "copy";
+    const guest = candidateGuests.find((item) => item.id === dragged.guestId);
+    let valid = false;
+    if (guest && !table.locked) {
+      try {
+        const count = remainingSeatingCandidateCount(
+          guest,
+          assignedByGroup.get(guest.id) ?? 0,
+          candidateMode,
+          requiresRsvp ? rsvpSource.rows : undefined,
+        );
+        valid = count > 0 && (seated.get(table.id) ?? 0) + count <= table.capacity;
+      } catch {
+        valid = false;
+      }
+    }
+    setDropTarget((current) =>
+      current?.tableId === table.id && current.valid === valid
+        ? current
+        : { tableId: table.id, valid },
+    );
+  }
+
+  function tableAtDropPoint(clientX: number, clientY: number): SeatingTable | null {
+    for (const element of document.elementsFromPoint(clientX, clientY)) {
+      const tableElement = element.closest("[data-seating-table-id]");
+      if (!tableElement || !svgRef.current?.contains(tableElement)) continue;
+      const tableId = tableElement.getAttribute("data-seating-table-id");
+      return plan.tables.find((table) => table.id === tableId) ?? null;
+    }
+    return null;
+  }
+
+  function dragOverCanvas(event: React.DragEvent<HTMLDivElement>) {
+    if (!guestDragRef.current) return;
+    event.preventDefault();
+    const table = tableAtDropPoint(event.clientX, event.clientY);
+    if (table) dragOverTable(event, table);
+    else {
+      event.dataTransfer.dropEffect = "none";
+      setDropTarget(null);
+    }
+  }
+
+  function dropGuestOnCanvas(event: React.DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    try {
+      const table = tableAtDropPoint(event.clientX, event.clientY);
+      if (table) dropGuestOnTable(event, table.id);
+      else {
+        guestDragRef.current = null;
+        setDropTarget(null);
+        setError("שחררו את קבוצת ההזמנה על שולחן בסקיצה");
+      }
+    } finally {
+      event.currentTarget.style.pointerEvents = "none";
+    }
+  }
+
+  function dropGuestOnTable(event: React.DragEvent<HTMLDivElement>, tableId: string) {
     event.preventDefault();
     event.stopPropagation();
     const dragged = guestDragRef.current;
@@ -1874,7 +1951,7 @@ function Studio({
         </details>
       )}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem] print:hidden">
-        <div className="overflow-hidden rounded-2xl border border-border bg-card">
+        <div className="relative overflow-hidden rounded-2xl border border-border bg-card">
           <svg
             ref={svgRef}
             role="img"
@@ -2044,53 +2121,9 @@ function Studio({
               return (
                 <g
                   key={table.id}
+                  data-seating-table-id={table.id}
                   transform={`translate(${position.x} ${position.y}) rotate(${table.rotation})`}
                   onPointerDown={(event) => onPointerDownTable(event, table)}
-                  onDragOver={(event) => {
-                    const dragged = guestDragRef.current;
-                    if (
-                      !dragged ||
-                      dragged.eventId !== eventId ||
-                      dragged.layoutId !== layoutState.selectedId ||
-                      dragged.candidateMode !== candidateMode ||
-                      dragged.candidateValue !== candidateValue ||
-                      !canEdit ||
-                      !guestDataReady
-                    )
-                      return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    event.dataTransfer.dropEffect = "copy";
-                    const guest = candidateGuests.find((item) => item.id === dragged.guestId);
-                    let valid = false;
-                    if (guest && !table.locked) {
-                      try {
-                        const count = remainingSeatingCandidateCount(
-                          guest,
-                          assignedByGroup.get(guest.id) ?? 0,
-                          candidateMode,
-                          requiresRsvp ? rsvpSource.rows : undefined,
-                        );
-                        valid = count > 0 && (seated.get(table.id) ?? 0) + count <= table.capacity;
-                      } catch {
-                        valid = false;
-                      }
-                    }
-                    setDropTarget((current) =>
-                      current?.tableId === table.id && current.valid === valid
-                        ? current
-                        : { tableId: table.id, valid },
-                    );
-                  }}
-                  onDragLeave={(event) => {
-                    if (
-                      event.relatedTarget instanceof Node &&
-                      event.currentTarget.contains(event.relatedTarget)
-                    )
-                      return;
-                    setDropTarget((current) => (current?.tableId === table.id ? null : current));
-                  }}
-                  onDrop={(event) => dropGuestOnTable(event, table.id)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
@@ -2180,6 +2213,14 @@ function Studio({
               );
             })}
           </svg>
+          <div
+            ref={canvasDropRef}
+            className="absolute inset-0"
+            style={{ pointerEvents: "none" }}
+            onDragOver={dragOverCanvas}
+            onDragLeave={() => setDropTarget(null)}
+            onDrop={dropGuestOnCanvas}
+          />
           {!plan.tables.length && !plan.objects.length && (
             <p className="p-4 text-center text-sm text-muted-foreground">
               הוסיפו שולחן או אובייקט כדי להתחיל לבנות את הסקיצה.
@@ -2252,6 +2293,8 @@ function Studio({
                             onDragEnd={() => {
                               guestDragRef.current = null;
                               setDropTarget(null);
+                              if (canvasDropRef.current)
+                                canvasDropRef.current.style.pointerEvents = "none";
                             }}
                             onClick={() => setSelectedGuestId(guest.id)}
                             className="w-full cursor-grab rounded-lg border border-border bg-background px-3 py-2 text-right text-sm active:cursor-grabbing"
