@@ -12,6 +12,8 @@ import {
 } from "@/lib/document-draft";
 
 export type VendorOption = { id: string; name: string };
+export type ExpenseOption = { id: string; name: string };
+export type PaymentOption = { id: string; expenseId: string; label: string };
 type DraftDocument = LocalDocumentMetadata & { id: string; fileUrl: string };
 
 /** In-memory prototype. Nothing here calls Storage or persists document metadata. */
@@ -19,10 +21,14 @@ export function DocumentPrototype({
   eventName,
   canEdit,
   vendorOptions,
+  expenseOptions,
+  paymentOptions,
 }: {
   eventName: string;
   canEdit: boolean;
   vendorOptions?: VendorOption[];
+  expenseOptions?: ExpenseOption[];
+  paymentOptions?: PaymentOption[];
 }) {
   const [documents, setDocuments] = useState<DraftDocument[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
@@ -31,6 +37,8 @@ export function DocumentPrototype({
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState<DocumentCategory>("contract");
   const [vendorId, setVendorId] = useState("");
+  const [expenseId, setExpenseId] = useState("");
+  const [paymentId, setPaymentId] = useState("");
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -58,8 +66,17 @@ export function DocumentPrototype({
     try {
       if (!file) throw new Error("יש לבחור קובץ לפני הוספה לטיוטה.");
       const metadata = validateDocumentMetadata(
-        { title, category, vendorId: vendorId || null, note },
+        {
+          title,
+          category,
+          vendorId: vendorId || null,
+          expenseId: expenseId || null,
+          paymentId: paymentId || null,
+          note,
+        },
         (vendorOptions ?? []).map((vendor) => vendor.id),
+        (expenseOptions ?? []).map((expense) => expense.id),
+        paymentOptions ?? [],
       );
       const format = await validateDocumentFile(file);
       if (!mountedRef.current) return;
@@ -81,6 +98,8 @@ export function DocumentPrototype({
       setTitle("");
       setCategory("contract");
       setVendorId("");
+      setExpenseId("");
+      setPaymentId("");
       setNote("");
       if (fileInputRef.current) fileInputRef.current.value = "";
     } catch (cause) {
@@ -187,6 +206,54 @@ export function DocumentPrototype({
                 ))}
               </select>
             </label>
+            <label className="space-y-1 text-sm">
+              <span>
+                הוצאה קשורה {expenseOptions ? "(אופציונלי)" : "(זמינה בהרשאת צפייה בהוצאות)"}
+              </span>
+              <select
+                value={expenseId}
+                onChange={(event) => {
+                  const nextExpenseId = event.target.value;
+                  setExpenseId(nextExpenseId);
+                  if (
+                    !paymentOptions?.some(
+                      (payment) => payment.id === paymentId && payment.expenseId === nextExpenseId,
+                    )
+                  )
+                    setPaymentId("");
+                }}
+                disabled={!expenseOptions}
+                className="block w-full rounded-lg border border-input bg-background p-2 disabled:opacity-60"
+              >
+                <option value="">ללא הוצאה</option>
+                {expenseOptions?.map((expense) => (
+                  <option key={expense.id} value={expense.id}>
+                    {expense.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1 text-sm">
+              <span>
+                תשלום קשור{" "}
+                {paymentOptions ? "(אופציונלי)" : "(זמין ב־Premium ובהרשאת צפייה בתשלומים)"}
+              </span>
+              <select
+                value={paymentId}
+                onChange={(event) => setPaymentId(event.target.value)}
+                disabled={!expenseId || !paymentOptions}
+                className="block w-full rounded-lg border border-input bg-background p-2 disabled:opacity-60"
+              >
+                <option value="">ללא תשלום</option>
+                {paymentOptions
+                  ?.filter((payment) => payment.expenseId === expenseId)
+                  .map((payment) => (
+                    <option key={payment.id} value={payment.id}>
+                      {payment.label}
+                    </option>
+                  ))}
+              </select>
+            </label>
           </div>
           <label className="block space-y-1 text-sm">
             <span>הערה (אופציונלית)</span>
@@ -283,6 +350,20 @@ export function DocumentPrototype({
                     ספק:{" "}
                     {vendorOptions?.find((vendor) => vendor.id === document.vendorId)?.name ??
                       "ספק לא זמין"}
+                  </p>
+                )}
+                {document.expenseId && (
+                  <p>
+                    הוצאה:{" "}
+                    {expenseOptions?.find((expense) => expense.id === document.expenseId)?.name ??
+                      "הוצאה לא זמינה"}
+                  </p>
+                )}
+                {document.paymentId && (
+                  <p>
+                    תשלום:{" "}
+                    {paymentOptions?.find((payment) => payment.id === document.paymentId)?.label ??
+                      "תשלום לא זמין"}
                   </p>
                 )}
                 {document.note && <p className="break-words">{document.note}</p>}

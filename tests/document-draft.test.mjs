@@ -44,7 +44,14 @@ test("normalizes metadata and rejects unknown vendor or oversized text", () => {
       { title: " חוזה ", category: "contract", vendorId: "v1", note: " הערה " },
       ["v1"],
     ),
-    { title: "חוזה", category: "contract", vendorId: "v1", note: "הערה" },
+    {
+      title: "חוזה",
+      category: "contract",
+      vendorId: "v1",
+      expenseId: null,
+      paymentId: null,
+      note: "הערה",
+    },
   );
   assert.equal(
     validateDocumentMetadata(
@@ -72,6 +79,51 @@ test("normalizes metadata and rejects unknown vendor or oversized text", () => {
         [],
       ),
     /ארוכה/,
+  );
+});
+
+test("links a local document only to an available expense and its own payment", () => {
+  const draft = {
+    title: "אישור מקדמה",
+    category: "payment_confirmation",
+    vendorId: null,
+    expenseId: "e1",
+    paymentId: "p1",
+    note: "",
+  };
+  const expenses = ["e1", "e2"];
+  const payments = [
+    { id: "p1", expenseId: "e1" },
+    { id: "p2", expenseId: "e2" },
+  ];
+  assert.deepEqual(validateDocumentMetadata(draft, [], expenses, payments), {
+    title: "אישור מקדמה",
+    category: "payment_confirmation",
+    vendorId: null,
+    expenseId: "e1",
+    paymentId: "p1",
+    note: null,
+  });
+  assert.equal(
+    validateDocumentMetadata({ ...draft, paymentId: null }, [], expenses, payments).paymentId,
+    null,
+  );
+  assert.throws(() => validateDocumentMetadata(draft, [], [], payments), /ההוצאה/);
+  assert.throws(
+    () => validateDocumentMetadata({ ...draft, expenseId: "missing" }, [], expenses, payments),
+    /ההוצאה/,
+  );
+  assert.throws(
+    () => validateDocumentMetadata({ ...draft, paymentId: "missing" }, [], expenses, payments),
+    /התשלום/,
+  );
+  assert.throws(
+    () => validateDocumentMetadata({ ...draft, paymentId: "p2" }, [], expenses, payments),
+    /אינו שייך/,
+  );
+  assert.throws(
+    () => validateDocumentMetadata({ ...draft, expenseId: null }, [], expenses, payments),
+    /אינו שייך/,
   );
 });
 

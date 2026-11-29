@@ -2,18 +2,27 @@ import { useEffect, useState } from "react";
 import { AppTopBar } from "@/components/AppTopBar";
 import { DocumentPrototype } from "@/components/documents/DocumentPrototype";
 import { Button } from "@/components/ui/button";
+import { useAuth } from "@/hooks/use-auth";
+import { useDocumentLinkOptions } from "@/hooks/useDocumentLinkOptions";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useVendors } from "@/hooks/useVendors";
 import { useWorkspace } from "@/hooks/useWorkspace";
 
 export default function Documents() {
+  const { user } = useAuth();
   const workspace = useWorkspace();
   const eventId = workspace.activeEventId;
   const subscription = useSubscription(eventId, { includeExpenseCount: false });
   const canView = !!workspace.activeWorkspace && workspace.can("documents_view");
   const canEdit = canView && workspace.can("documents_edit") && subscription.canEdit;
   const canViewVendors = canView && workspace.can("vendors_view");
+  const canViewExpenses = canView && workspace.can("expenses_view");
   const vendors = useVendors(eventId, { canView: canViewVendors, canEdit: false });
+  const links = useDocumentLinkOptions(eventId, user?.id ?? null, {
+    canViewExpenses,
+    canViewPayments: canViewExpenses && workspace.can("payments_view"),
+    isPremiumActive: subscription.canUsePayments,
+  });
   const [loadedEventId, setLoadedEventId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -74,6 +83,46 @@ export default function Documents() {
                 </Button>
               </div>
             )}
+            {canViewExpenses && links.expenses.loading && (
+              <p role="status" className="mb-4 text-sm text-muted-foreground">
+                טוענים הוצאות לקישור מסמכים...
+              </p>
+            )}
+            {links.expenses.error && (
+              <div
+                role="alert"
+                className="mb-4 rounded-xl border border-border bg-secondary p-4 text-sm"
+              >
+                לא הצלחנו לטעון הוצאות. אפשר להמשיך בטיוטה בלי קישור להוצאה.
+                <Button
+                  variant="outline"
+                  className="mr-3"
+                  onClick={() => void links.expenses.refresh()}
+                >
+                  נסה שוב
+                </Button>
+              </div>
+            )}
+            {links.payments.loading && (
+              <p role="status" className="mb-4 text-sm text-muted-foreground">
+                טוענים תשלומים לקישור מסמכים...
+              </p>
+            )}
+            {links.payments.error && (
+              <div
+                role="alert"
+                className="mb-4 rounded-xl border border-border bg-secondary p-4 text-sm"
+              >
+                לא הצלחנו לטעון תשלומים. אפשר להמשיך בטיוטה בלי קישור לתשלום.
+                <Button
+                  variant="outline"
+                  className="mr-3"
+                  onClick={() => void links.payments.refresh()}
+                >
+                  נסה שוב
+                </Button>
+              </div>
+            )}
             <DocumentPrototype
               key={eventId}
               eventName={workspace.activeWorkspace!.event_name}
@@ -83,6 +132,8 @@ export default function Documents() {
                   ? vendors.vendors.map((vendor) => ({ id: vendor.id, name: vendor.business_name }))
                   : undefined
               }
+              expenseOptions={links.expenses.options ?? undefined}
+              paymentOptions={links.payments.options ?? undefined}
             />
           </>
         )}

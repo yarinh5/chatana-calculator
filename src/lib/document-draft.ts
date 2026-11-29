@@ -39,6 +39,8 @@ export type LocalDocumentMetadata = {
   title: string;
   category: DocumentCategory;
   vendorId: string | null;
+  expenseId: string | null;
+  paymentId: string | null;
   note: string | null;
   fileName: string;
   fileSize: number;
@@ -90,9 +92,25 @@ export async function validateDocumentFile(file: File): Promise<DocumentFormat> 
 }
 
 export function validateDocumentMetadata(
-  draft: { title: string; category: string; vendorId: string | null; note: string },
+  draft: {
+    title: string;
+    category: string;
+    vendorId: string | null;
+    expenseId?: string | null;
+    paymentId?: string | null;
+    note: string;
+  },
   vendorIds: readonly string[],
-): { title: string; category: DocumentCategory; vendorId: string | null; note: string | null } {
+  expenseIds: readonly string[] = [],
+  paymentOptions: readonly { id: string; expenseId: string }[] = [],
+): {
+  title: string;
+  category: DocumentCategory;
+  vendorId: string | null;
+  expenseId: string | null;
+  paymentId: string | null;
+  note: string | null;
+} {
   const title = draft.title.trim();
   if (!title || title.length > 160) throw new Error("יש להזין שם מסמך באורך של עד 160 תווים.");
   if (!DOCUMENT_CATEGORIES.includes(draft.category as DocumentCategory)) {
@@ -101,12 +119,26 @@ export function validateDocumentMetadata(
   if (draft.vendorId && !vendorIds.includes(draft.vendorId)) {
     throw new Error("הספק שנבחר אינו זמין בסביבת העבודה הנוכחית.");
   }
+  const expenseId = draft.expenseId || null;
+  const paymentId = draft.paymentId || null;
+  if (expenseId && !expenseIds.includes(expenseId)) {
+    throw new Error("ההוצאה שנבחרה אינה זמינה בסביבת העבודה הנוכחית.");
+  }
+  if (paymentId) {
+    const payment = paymentOptions.find((option) => option.id === paymentId);
+    if (!payment) throw new Error("התשלום שנבחר אינו זמין בסביבת העבודה הנוכחית.");
+    if (!expenseId || payment.expenseId !== expenseId) {
+      throw new Error("התשלום שנבחר אינו שייך להוצאה שנבחרה.");
+    }
+  }
   const note = draft.note.trim();
   if (note.length > 2_000) throw new Error("ההערה ארוכה מדי. ניתן להזין עד 2,000 תווים.");
   return {
     title,
     category: draft.category as DocumentCategory,
     vendorId: draft.vendorId || null,
+    expenseId,
+    paymentId,
     note: note || null,
   };
 }
