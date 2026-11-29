@@ -2,8 +2,8 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { allOverviewRows } from "@/lib/dashboard-overview";
 
-export type DocumentExpenseOption = { id: string; name: string; label: string };
-export type DocumentPaymentOption = {
+export type WorkspaceExpenseOption = { id: string; name: string; label: string };
+export type WorkspacePaymentOption = {
   id: string;
   expenseId: string;
   paymentDate: string;
@@ -11,7 +11,7 @@ export type DocumentPaymentOption = {
   label: string;
 };
 
-type DocumentLinkPermissions = {
+type WorkspaceLinkPermissions = {
   canViewExpenses: boolean;
   canViewPayments: boolean;
   isPremiumActive: boolean;
@@ -32,20 +32,20 @@ function paymentLabel(type: string, date: string, id: string): string {
 }
 
 /** Event-scoped read-only options. RLS remains the authority; capabilities only gate queries and cache exposure. */
-export function useDocumentLinkOptions(
+export function useWorkspaceLinkOptions(
   eventId: string | null,
   userId: string | null,
-  permissions: DocumentLinkPermissions,
+  permissions: WorkspaceLinkPermissions,
 ): {
-  expenses: LinkSource<DocumentExpenseOption>;
-  payments: LinkSource<DocumentPaymentOption>;
+  expenses: LinkSource<WorkspaceExpenseOption>;
+  payments: LinkSource<WorkspacePaymentOption>;
 } {
   const expensesAllowed = !!eventId && !!userId && permissions.canViewExpenses;
   const paymentsAllowed =
     expensesAllowed && permissions.canViewPayments && permissions.isPremiumActive;
 
-  const expenseQuery = useQuery<DocumentExpenseOption[], Error>({
-    queryKey: ["document-link-options", userId, eventId, "expenses"],
+  const expenseQuery = useQuery<WorkspaceExpenseOption[], Error>({
+    queryKey: ["workspace-link-options", userId, eventId, "expenses"],
     enabled: expensesAllowed,
     refetchOnWindowFocus: true,
     queryFn: async () => {
@@ -62,8 +62,8 @@ export function useDocumentLinkOptions(
     },
   });
 
-  const paymentQuery = useQuery<DocumentPaymentOption[], Error>({
-    queryKey: ["document-link-options", userId, eventId, "payments"],
+  const paymentQuery = useQuery<WorkspacePaymentOption[], Error>({
+    queryKey: ["workspace-link-options", userId, eventId, "payments"],
     enabled: paymentsAllowed,
     refetchOnWindowFocus: true,
     queryFn: async () => {

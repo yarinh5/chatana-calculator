@@ -92,6 +92,20 @@ export function validateTask(task: WeddingTask, existing: readonly WeddingTask[]
   }
 }
 
+/** Local draft links may only refer to choices visible in the current workspace. */
+export function validateTaskLinks(
+  task: Pick<WeddingTask, "vendorId" | "paymentId">,
+  vendorIds: readonly string[],
+  paymentIds: readonly string[],
+): void {
+  if (task.vendorId && !vendorIds.includes(task.vendorId)) {
+    throw new Error("הספק שנבחר אינו זמין בסביבת העבודה הנוכחית");
+  }
+  if (task.paymentId && !paymentIds.includes(task.paymentId)) {
+    throw new Error("התשלום שנבחר אינו זמין בסביבת העבודה הנוכחית");
+  }
+}
+
 export function summarizeTasks(tasks: readonly WeddingTask[], today: string) {
   if (!parseDateISO(today)) throw new Error("תאריך היום אינו תקין");
   const open = tasks.filter((task) => task.status !== "done");

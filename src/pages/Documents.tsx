@@ -3,7 +3,7 @@ import { AppTopBar } from "@/components/AppTopBar";
 import { DocumentPrototype } from "@/components/documents/DocumentPrototype";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
-import { useDocumentLinkOptions } from "@/hooks/useDocumentLinkOptions";
+import { useWorkspaceLinkOptions } from "@/hooks/useWorkspaceLinkOptions";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useVendors } from "@/hooks/useVendors";
 import { useWorkspace } from "@/hooks/useWorkspace";
@@ -18,7 +18,7 @@ export default function Documents() {
   const canViewVendors = canView && workspace.can("vendors_view");
   const canViewExpenses = canView && workspace.can("expenses_view");
   const vendors = useVendors(eventId, { canView: canViewVendors, canEdit: false });
-  const links = useDocumentLinkOptions(eventId, user?.id ?? null, {
+  const links = useWorkspaceLinkOptions(eventId, user?.id ?? null, {
     canViewExpenses,
     canViewPayments: canViewExpenses && workspace.can("payments_view"),
     isPremiumActive: subscription.canUsePayments,

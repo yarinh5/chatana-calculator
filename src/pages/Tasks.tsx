@@ -1,20 +1,28 @@
 import { useEffect, useMemo, useState } from "react";
 import { CalendarDays, CheckCircle2, Clock3, List, Pencil, Plus, Trash2 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
+import { useAuth } from "@/hooks/use-auth";
 import { useSubscription } from "@/hooks/useSubscription";
+import { useVendors } from "@/hooks/useVendors";
 import { useWorkspace } from "@/hooks/useWorkspace";
+import {
+  useWorkspaceLinkOptions,
+  type WorkspacePaymentOption,
+} from "@/hooks/useWorkspaceLinkOptions";
 import { israelToday } from "@/lib/dashboard-overview";
 import {
   checklistForWedding,
   daysUntilDate,
   summarizeTasks,
   validateTask,
+  validateTaskLinks,
   type WeddingTask,
 } from "@/lib/task-domain";
 
 type View = "list" | "calendar" | "timeline";
 const PRIORITY = { low: "נמוכה", medium: "רגילה", high: "גבוהה" } as const;
 const STATUS = { todo: "לביצוע", in_progress: "בתהליך", done: "הושלמה" } as const;
+type VendorOption = { id: string; name: string };
 const EMPTY_FORM = {
   title: "",
   dueDate: "",
@@ -27,8 +35,21 @@ const EMPTY_FORM = {
 };
 
 export default function Tasks() {
+  const { user } = useAuth();
   const workspace = useWorkspace();
   const subscription = useSubscription(workspace.activeEventId, { includeExpenseCount: false });
+  const canViewVendors = !!workspace.activeWorkspace && workspace.can("vendors_view");
+  const canViewPaymentSources =
+    !!workspace.activeWorkspace &&
+    workspace.can("expenses_view") &&
+    workspace.can("payments_view") &&
+    subscription.canUsePayments;
+  const vendors = useVendors(workspace.activeEventId, { canView: canViewVendors, canEdit: false });
+  const links = useWorkspaceLinkOptions(workspace.activeEventId, user?.id ?? null, {
+    canViewExpenses: canViewPaymentSources,
+    canViewPayments: canViewPaymentSources,
+    isPremiumActive: subscription.canUsePayments,
+  });
   if (workspace.loading) return <State title="טוענים סביבת עבודה" />;
   if (workspace.error) return <State title="לא הצלחנו לטעון את סביבת העבודה" />;
   if (!workspace.activeWorkspace) return <State title="אין סביבת עבודה פעילה" />;
@@ -42,6 +63,22 @@ export default function Tasks() {
         canEdit={subscription.canEdit}
         loadingPermission={subscription.loading}
         permissionError={!!subscription.error}
+        vendorOptions={
+          canViewVendors && !vendors.loading && !vendors.error
+            ? vendors.vendors.map((vendor) => ({ id: vendor.id, name: vendor.business_name }))
+            : undefined
+        }
+        paymentOptions={links.payments.options ?? undefined}
+        expenseOptions={links.expenses.options ?? undefined}
+        vendorLoading={canViewVendors && vendors.loading}
+        vendorError={canViewVendors && !!vendors.error}
+        onVendorRetry={vendors.refresh}
+        paymentLoading={links.payments.loading}
+        paymentError={!!links.payments.error || !!links.expenses.error}
+        onPaymentRetry={() => {
+          void links.expenses.refresh();
+          void links.payments.refresh();
+        }}
       />
     </div>
   );
@@ -64,12 +101,30 @@ function TaskPlanner({
   canEdit,
   loadingPermission,
   permissionError,
+  vendorOptions,
+  paymentOptions,
+  expenseOptions,
+  vendorLoading,
+  vendorError,
+  onVendorRetry,
+  paymentLoading,
+  paymentError,
+  onPaymentRetry,
 }: {
   weddingDate: string | null;
   eventName: string;
   canEdit: boolean;
   loadingPermission: boolean;
   permissionError: boolean;
+  vendorOptions?: VendorOption[];
+  paymentOptions?: WorkspacePaymentOption[];
+  expenseOptions?: { id: string; name: string }[];
+  vendorLoading: boolean;
+  vendorError: boolean;
+  onVendorRetry: () => Promise<unknown>;
+  paymentLoading: boolean;
+  paymentError: boolean;
+  onPaymentRetry: () => void;
 }) {
   const [tasks, setTasks] = useState<WeddingTask[]>([]);
   const [view, setView] = useState<View>("list");
@@ -116,6 +171,11 @@ function TaskPlanner({
       validateTask(
         next,
         tasks.filter((task) => task.id !== editingId),
+      );
+      validateTaskLinks(
+        next,
+        vendorOptions?.map((vendor) => vendor.id) ?? [],
+        paymentOptions?.map((payment) => payment.id) ?? [],
       );
       setTasks((current) =>
         editingId
@@ -260,6 +320,26 @@ function TaskPlanner({
           {error}
         </p>
       )}
+      {(vendorLoading || paymentLoading) && (
+        <p role="status" className="mb-4 text-sm text-muted-foreground">
+          טוענים ספקים ותשלומים זמינים לקישור משימות...
+        </p>
+      )}
+      {(vendorError || paymentError) && (
+        <div role="alert" className="mb-4 rounded-xl border border-border bg-secondary p-3 text-sm">
+          לא ניתן לטעון חלק מאפשרויות הקישור. אפשר ליצור משימה ללא ספק או תשלום.
+          <button
+            type="button"
+            onClick={() => {
+              if (vendorError) void onVendorRetry();
+              if (paymentError) onPaymentRetry();
+            }}
+            className="mr-2 underline"
+          >
+            נסה שוב
+          </button>
+        </div>
+      )}
       {formOpen && (
         <section className="mb-6 rounded-2xl border border-border bg-card p-4">
           <h2 className="mb-3 font-semibold">{editingId ? "עריכת משימה" : "משימה חדשה"}</h2>
@@ -345,24 +425,53 @@ function TaskPlanner({
               />
             </label>
             <label className="text-sm">
-              מזהה ספק (טיוטה בלבד)
-              <input
+              ספק קשור {vendorOptions ? "(אופציונלי)" : "(זמין בהרשאת צפייה בספקים)"}
+              <select
                 value={form.vendorId}
                 onChange={(event) =>
                   setForm((current) => ({ ...current, vendorId: event.target.value }))
                 }
-                className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2"
-              />
+                disabled={!vendorOptions}
+                className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 disabled:opacity-60"
+              >
+                <option value="">ללא ספק</option>
+                {form.vendorId && !vendorOptions?.some((vendor) => vendor.id === form.vendorId) && (
+                  <option value={form.vendorId} disabled>
+                    ספק מקושר אינו זמין
+                  </option>
+                )}
+                {vendorOptions?.map((vendor) => (
+                  <option key={vendor.id} value={vendor.id}>
+                    {vendor.name}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="text-sm">
-              מזהה תשלום (טיוטה בלבד)
-              <input
+              תשלום קשור {paymentOptions ? "(אופציונלי)" : "(זמין ב־Premium ובהרשאת צפייה)"}
+              <select
                 value={form.paymentId}
                 onChange={(event) =>
                   setForm((current) => ({ ...current, paymentId: event.target.value }))
                 }
-                className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2"
-              />
+                disabled={!paymentOptions}
+                className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 disabled:opacity-60"
+              >
+                <option value="">ללא תשלום</option>
+                {form.paymentId &&
+                  !paymentOptions?.some((payment) => payment.id === form.paymentId) && (
+                    <option value={form.paymentId} disabled>
+                      תשלום מקושר אינו זמין
+                    </option>
+                  )}
+                {paymentOptions?.map((payment) => (
+                  <option key={payment.id} value={payment.id}>
+                    {expenseOptions?.find((expense) => expense.id === payment.expenseId)?.name ??
+                      "הוצאה לא זמינה"}{" "}
+                    · {payment.label}
+                  </option>
+                ))}
+              </select>
             </label>
           </div>
           <div className="mt-4 flex gap-2">
@@ -408,6 +517,8 @@ function TaskPlanner({
               task={task}
               today={today}
               canEdit={canEdit}
+              vendorName={vendorOptions?.find((vendor) => vendor.id === task.vendorId)?.name}
+              paymentLabel={paymentOptions?.find((payment) => payment.id === task.paymentId)?.label}
               onEdit={() => editTask(task)}
               onRemove={() => removeTask(task)}
               onStatus={(status) =>
@@ -427,6 +538,8 @@ function TaskCard({
   task,
   today,
   canEdit,
+  vendorName,
+  paymentLabel,
   onEdit,
   onRemove,
   onStatus,
@@ -434,6 +547,8 @@ function TaskCard({
   task: WeddingTask;
   today: string;
   canEdit: boolean;
+  vendorName?: string;
+  paymentLabel?: string;
   onEdit: () => void;
   onRemove: () => void;
   onStatus: (status: WeddingTask["status"]) => void;
@@ -452,10 +567,12 @@ function TaskCard({
             {task.assignee ? ` · ${task.assignee}` : ""}
           </p>
           {task.vendorId && (
-            <p className="text-xs text-muted-foreground">מזהה ספק בטיוטה: {task.vendorId}</p>
+            <p className="text-xs text-muted-foreground">ספק: {vendorName ?? "ספק לא זמין"}</p>
           )}
           {task.paymentId && (
-            <p className="text-xs text-muted-foreground">מזהה תשלום בטיוטה: {task.paymentId}</p>
+            <p className="text-xs text-muted-foreground">
+              תשלום: {paymentLabel ?? "תשלום לא זמין"}
+            </p>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">

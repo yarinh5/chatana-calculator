@@ -7,6 +7,7 @@ import {
   parseDateISO,
   summarizeTasks,
   validateTask,
+  validateTaskLinks,
 } from "../src/lib/task-domain.ts";
 
 const task = (patch = {}) => ({
@@ -66,5 +67,32 @@ test("validates title, date and duplicate IDs", () => {
   assert.throws(
     () => validateTask(task({ id: "y", title: " לתאם ספק " }), [task()]),
     /כבר קיימת משימה/,
+  );
+});
+
+test("accepts only currently available task vendor and payment links", () => {
+  assert.doesNotThrow(() => validateTaskLinks(task(), [], []));
+  assert.doesNotThrow(() =>
+    validateTaskLinks(
+      task({ vendorId: "vendor-one", paymentId: "payment-one" }),
+      ["vendor-one"],
+      ["payment-one"],
+    ),
+  );
+  assert.throws(
+    () => validateTaskLinks(task({ vendorId: "other-vendor" }), ["vendor-one"], []),
+    /הספק שנבחר אינו זמין/,
+  );
+  assert.throws(
+    () => validateTaskLinks(task({ paymentId: "other-payment" }), [], ["payment-one"]),
+    /התשלום שנבחר אינו זמין/,
+  );
+  assert.throws(
+    () => validateTaskLinks(task({ vendorId: "vendor-one" }), [], []),
+    /הספק שנבחר אינו זמין/,
+  );
+  assert.throws(
+    () => validateTaskLinks(task({ paymentId: "payment-one" }), [], []),
+    /התשלום שנבחר אינו זמין/,
   );
 });
