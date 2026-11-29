@@ -40,6 +40,7 @@ export function useGuests(
 ) {
   const [guests, setGuests] = useState<Guest[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [filter, setFilter] = useState<GuestFilter>("all");
@@ -61,8 +62,10 @@ export function useGuests(
       setGuests([]);
       setError(null);
       setLoading(false);
+      setRefreshing(false);
       return false;
     }
+    setRefreshing(true);
     try {
       const rows = await loadCompleteGuestRows<WorkspaceGuestRow>((from, to) => {
         if (requestId !== loadSeq.current || version !== contextVersion.current) {
@@ -85,6 +88,7 @@ export function useGuests(
     } finally {
       if (requestId === loadSeq.current && version === contextVersion.current) {
         setLoading(false);
+        setRefreshing(false);
       }
     }
   }, [eventId]);
@@ -357,6 +361,7 @@ export function useGuests(
     allGuests: guests,
     guests: filteredGuests,
     loading,
+    refreshing,
     error,
     stats,
     searchTerm,

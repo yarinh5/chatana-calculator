@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowDown,
@@ -413,6 +413,37 @@ function Studio({
   const guestSource = useGuests(canViewGuests ? eventId : null, true);
   const memberSource = useGuestMembers(canViewGuests ? eventId : null);
   const rsvpSource = useRsvp(canViewRsvp ? eventId : null);
+  const reloadGuests = guestSource.reload;
+  const refreshMembers = memberSource.refresh;
+  const [sourceRefreshFailed, setSourceRefreshFailed] = useState(false);
+  const sourceRefreshPendingRef = useRef(false);
+  const refreshSeatingSources = useCallback(async () => {
+    if (!canViewGuests || sourceRefreshPendingRef.current) return;
+    sourceRefreshPendingRef.current = true;
+    setSourceRefreshFailed(false);
+    try {
+      const [guestResult] = await Promise.allSettled([reloadGuests(), refreshMembers()]);
+      setSourceRefreshFailed(guestResult.status === "rejected" || !guestResult.value);
+    } catch {
+      setSourceRefreshFailed(true);
+    } finally {
+      sourceRefreshPendingRef.current = false;
+    }
+  }, [canViewGuests, reloadGuests, refreshMembers]);
+  useEffect(() => {
+    if (!canViewGuests) return;
+    const refreshIfVisible = () => {
+      if (!document.hidden) void refreshSeatingSources();
+    };
+    window.addEventListener("focus", refreshIfVisible);
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    const interval = window.setInterval(refreshIfVisible, 60_000);
+    return () => {
+      window.removeEventListener("focus", refreshIfVisible);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+      window.clearInterval(interval);
+    };
+  }, [canViewGuests, refreshSeatingSources]);
   const dragRef = useRef<Drag | null>(null);
   const guestDragRef = useRef<{
     guestId: string;
@@ -528,7 +559,17 @@ function Studio({
       })),
     [guestSource.allGuests, memberSource.loading, memberSource.error, memberSource.membersByGuest],
   );
-  const guestDataReady = canViewGuests && !guestSource.loading && !guestSource.error;
+  const guestDataReady =
+    canViewGuests &&
+    !guestSource.loading &&
+    !guestSource.refreshing &&
+    !guestSource.error &&
+    !sourceRefreshFailed;
+  const memberDataReady =
+    guestDataReady &&
+    !memberSource.loading &&
+    !memberSource.error &&
+    memberSource.loadedEventId === eventId;
   const seatingSummary = summarizeSeatingPlan(plan, guestDataReady ? guestSizes : null);
   const warnings = assessSeating(plan, guestSizes).filter(
     (warning) => guestDataReady || warning.kind !== "group_over_assigned",
@@ -573,6 +614,7 @@ function Studio({
     canViewRsvp &&
     guestDataReady &&
     !rsvpSource.loading &&
+    !rsvpSource.refreshing &&
     !rsvpSource.error &&
     !rsvpSource.rowsRefreshError;
   const rsvpReconciliation = reconcileSeatingRsvp(
@@ -715,13 +757,10 @@ function Studio({
   );
   const printUnavailable =
     plan.assignments.length > 0 &&
-    (!canViewGuests ||
-      guestSource.loading ||
-      !!guestSource.error ||
+    (!guestDataReady ||
       plan.assignments.some((assignment) => !guestNames[assignment.guestId]) ||
       (plan.assignments.some((assignment) => !!assignment.memberId) &&
-        (memberSource.loading ||
-          !!memberSource.error ||
+        (!memberDataReady ||
           plan.assignments.some(
             (assignment) => assignment.memberId && !memberNames[assignment.memberId],
           ))));
@@ -1363,15 +1402,7 @@ function Studio({
   }
 
   function assignGuest() {
-    if (
-      !canEdit ||
-      !canViewGuests ||
-      !selected ||
-      selected.locked ||
-      guestSource.loading ||
-      guestSource.error
-    )
-      return;
+    if (!canEdit || !guestDataReady || !selected || selected.locked) return;
     const guest = candidateGuests.find((item) => item.id === selectedCandidateId);
     if (!guest) {
       setError("בחרו קבוצת הזמנה לשיבוץ");
@@ -1428,17 +1459,7 @@ function Studio({
   }
 
   function assignNamedMember() {
-    if (
-      !canEdit ||
-      !canViewGuests ||
-      !selected ||
-      selected.locked ||
-      guestSource.loading ||
-      guestSource.error ||
-      memberSource.loading ||
-      memberSource.error
-    )
-      return;
+    if (!canEdit || !memberDataReady || !selected || selected.locked) return;
     const member = availableMembers.find((item) => item.id === selectedCandidateMemberId);
     const memberGuest = guestSource.allGuests.find((guest) => guest.id === member?.guest_id);
     if (!member || !memberGuest) {
@@ -1474,8 +1495,7 @@ function Studio({
   }
 
   function changeSeat(assignmentId: string, seat: string) {
-    if (!canEdit || !selected || selected.locked || memberSource.loading || memberSource.error)
-      return;
+    if (!canEdit || !memberDataReady || !selected || selected.locked) return;
     const assignment = plan.assignments.find((item) => item.id === assignmentId);
     if (!assignment?.memberId) return;
     try {
@@ -1495,8 +1515,9 @@ function Studio({
   }
 
   function moveAssignment(assignmentId: string, tableId: string) {
-    if (!canEdit || !canViewGuests || guestSource.loading || guestSource.error) return;
+    if (!canEdit || !guestDataReady) return;
     const assignment = plan.assignments.find((item) => item.id === assignmentId);
+    if (assignment?.memberId && !memberDataReady) return;
     if (!assignment || assignment.tableId === tableId) return;
     const source = plan.tables.find((item) => item.id === assignment.tableId);
     if (source?.locked) {
@@ -1590,12 +1611,24 @@ function Studio({
           <p className="text-sm text-muted-foreground">{eventName}</p>
           <h1 className="font-display text-3xl">סקיצת האולם</h1>
         </div>
-        <Link
-          to="/guests"
-          className="rounded-full border border-border px-4 py-2 text-sm hover:bg-secondary"
-        >
-          חזרה למוזמנים
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          {canViewGuests && (
+            <button
+              type="button"
+              onClick={() => void refreshSeatingSources()}
+              disabled={guestSource.refreshing || memberSource.loading}
+              className="rounded-full border border-border px-4 py-2 text-sm hover:bg-secondary disabled:opacity-50"
+            >
+              רענון נתוני מוזמנים
+            </button>
+          )}
+          <Link
+            to="/guests"
+            className="rounded-full border border-border px-4 py-2 text-sm hover:bg-secondary"
+          >
+            חזרה למוזמנים
+          </Link>
+        </div>
       </div>
       <div
         role="status"
@@ -1604,6 +1637,23 @@ function Studio({
         זו טיוטה מקומית בלבד. הסקיצה והשיבוצים אינם נשמרים בענן ויימחקו כשתעזבו את העמוד. שמירה
         קבועה ועבודה משותפת יחוברו לאחר השלמת מסד הנתונים.
       </div>
+      {canViewGuests && (guestSource.refreshing || memberSource.loading) && (
+        <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm print:hidden">
+          מרעננים נתוני מוזמנים. שיבוץ קבוצות ממתין לרשימת הקבוצות; שיבוץ אישי ממתין גם לפירוט
+          המשתתפים.
+        </p>
+      )}
+      {canViewGuests && (guestSource.error || sourceRefreshFailed) && (
+        <p role="alert" className="mb-4 rounded-xl bg-destructive/10 p-3 text-sm print:hidden">
+          רשימת הקבוצות אינה מעודכנת. השיבוץ חסום עד לרענון מוצלח בכפתור ״רענון נתוני מוזמנים״.
+        </p>
+      )}
+      {canViewGuests && memberSource.error && (
+        <p role="alert" className="mb-4 rounded-xl bg-destructive/10 p-3 text-sm print:hidden">
+          פירוט המשתתפים לא נטען. שיבוץ אישי ומספרי מושבים ממתינים לרענון.
+          {guestDataReady && " שיבוץ קבוצות עדיין אפשרי."}
+        </p>
+      )}
       {!canEdit && (
         <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm print:hidden">
           {permissionChecking
@@ -2420,7 +2470,7 @@ function Studio({
                   <p>רשימת המוזמנים אינה זמינה לשיבוץ.</p>
                   <button
                     type="button"
-                    onClick={() => void guestSource.reload()}
+                    onClick={() => void refreshSeatingSources()}
                     className="underline"
                   >
                     נסו שוב
@@ -2457,7 +2507,7 @@ function Studio({
                         <li key={guest.id}>
                           <button
                             type="button"
-                            draggable={free > 0}
+                            draggable={guestDataReady && free > 0}
                             onDragStart={(event) => startGuestDrag(event, guest.id)}
                             onDragEnd={() => {
                               guestDragRef.current = null;
@@ -2830,7 +2880,7 @@ function Studio({
                   table={selected}
                   assignments={selectedAssignments}
                   guestNames={guestNames}
-                  memberNames={memberSource.error ? {} : memberNames}
+                  memberNames={memberDataReady ? memberNames : {}}
                 />
               )}
               <div className="space-y-2 border-t border-border pt-3">
@@ -2846,7 +2896,7 @@ function Studio({
                     <p>{guestSource.error}</p>
                     <button
                       type="button"
-                      onClick={() => void guestSource.reload()}
+                      onClick={() => void refreshSeatingSources()}
                       className="underline"
                     >
                       נסו שוב
@@ -3032,6 +3082,7 @@ function Studio({
                           type="button"
                           onClick={assignGuest}
                           disabled={
+                            !guestDataReady ||
                             !selectedCandidateId ||
                             candidateRemaining === 0 ||
                             !Number.isSafeInteger(guestCount) ||
@@ -3114,6 +3165,7 @@ function Studio({
                             type="button"
                             onClick={assignSelectedGroups}
                             disabled={
+                              !guestDataReady ||
                               selectedBulkGuestIds.length === 0 ||
                               bulkSelectionStale ||
                               bulkPeopleCount > selected.capacity - (seated.get(selected.id) ?? 0)
@@ -3132,7 +3184,7 @@ function Studio({
                         <p>פירוט המשתתפים לא נטען; שיבוץ אישי למושב אינו זמין כרגע.</p>
                         <button
                           type="button"
-                          onClick={() => void memberSource.refresh()}
+                          onClick={() => void refreshSeatingSources()}
                           className="underline"
                         >
                           נסו שוב
@@ -3216,7 +3268,7 @@ function Studio({
                           <button
                             type="button"
                             onClick={assignNamedMember}
-                            disabled={!selectedCandidateMemberId}
+                            disabled={!memberDataReady || !selectedCandidateMemberId}
                             className="rounded-lg bg-gold/20 px-3 py-2 font-semibold ring-1 ring-gold/40 disabled:opacity-40"
                           >
                             שבצו משתתף
@@ -3245,8 +3297,7 @@ function Studio({
                             {canEdit && !selected.locked && (
                               <div className="mt-2 flex flex-wrap gap-2">
                                 {assignment.memberId &&
-                                  !memberSource.loading &&
-                                  !memberSource.error &&
+                                  memberDataReady &&
                                   (selected.capacity > SEATING_SEAT_VISUAL_LIMIT ? (
                                     <LargeTableSeatEditor
                                       key={`${selected.id}:${assignment.id}:${assignment.seatNumber}:${selected.capacity}`}
@@ -3296,6 +3347,9 @@ function Studio({
                                 <select
                                   aria-label={`העבר את ${guest?.full_name ?? "הקבוצה"} לשולחן`}
                                   value={selected.id}
+                                  disabled={
+                                    !guestDataReady || (!!assignment.memberId && !memberDataReady)
+                                  }
                                   onChange={(event) =>
                                     moveAssignment(assignment.id, event.target.value)
                                   }

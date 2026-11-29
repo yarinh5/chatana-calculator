@@ -584,6 +584,16 @@ test("capacity reduction preserves assignments and exposes a repair warning", ()
   ]);
 });
 
+test("a refreshed smaller invitation group warns without deleting seats and blocks more assignments", () => {
+  const occupied = addSeatingAssignment(empty, guests, slot("a", "g1", 2));
+  const refreshedGuests = [{ id: "g1", groupSize: 1, memberIds: ["m1"] }, guests[1]];
+  assert.deepEqual(assessSeating(occupied, refreshedGuests), [
+    { kind: "group_over_assigned", guestId: "g1", excess: 1 },
+  ]);
+  assert.equal(occupied.assignments[0].count, 2);
+  assert.throws(() => addSeatingAssignment(occupied, refreshedGuests, slot("b", "g1", 1)), /חורגת/);
+});
+
 test("capacity reduction flags a seat number outside the new capacity even without overbooking", () => {
   const assigned = addSeatingAssignment(empty, guests, slot("a", "g1", 1, "m1", 3));
   const reduced = changeTableCapacity(assigned, "t1", 2);
@@ -618,6 +628,16 @@ test("requires a verified member of the selected invitation group", () => {
   assert.throws(
     () => addSeatingAssignment(empty, [{ id: "g1", groupSize: 2 }], slot("a", "g1", 1, "m1")),
     /אינו שייך/,
+  );
+});
+
+test("group seating remains available when optional member details are unavailable", () => {
+  const groupsOnly = [{ id: "g1", groupSize: 2 }, guests[1]];
+  const groupPlan = addSeatingAssignment(empty, groupsOnly, slot("group", "g1", 1));
+  assert.equal(groupPlan.assignments.length, 1);
+  assert.throws(
+    () => addSeatingAssignment(groupPlan, groupsOnly, slot("member", "g1", 1, "m1")),
+    /הפירוט האישי אינו זמין/,
   );
 });
 
