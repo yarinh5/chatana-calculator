@@ -3,6 +3,7 @@ import { CalendarDays, CheckCircle2, Clock3, List, Pencil, Plus, Trash2 } from "
 import { AppTopBar } from "@/components/AppTopBar";
 import { useAuth } from "@/hooks/use-auth";
 import { useSubscription } from "@/hooks/useSubscription";
+import { useTaskAssignees } from "@/hooks/useTaskAssignees";
 import { useVendors } from "@/hooks/useVendors";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import {
@@ -10,6 +11,7 @@ import {
   type WorkspacePaymentOption,
 } from "@/hooks/useWorkspaceLinkOptions";
 import { israelToday } from "@/lib/dashboard-overview";
+import type { TaskAssigneeOption } from "@/lib/task-assignees";
 import {
   checklistForWedding,
   daysUntilDate,
@@ -29,13 +31,13 @@ const EMPTY_FORM = {
   priority: "medium" as WeddingTask["priority"],
   status: "todo" as WeddingTask["status"],
   category: "כללי",
-  assignee: "",
+  assigneeUserId: "",
   vendorId: "",
   paymentId: "",
 };
 
 export default function Tasks() {
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
   const workspace = useWorkspace();
   const subscription = useSubscription(workspace.activeEventId, { includeExpenseCount: false });
   const canViewVendors = !!workspace.activeWorkspace && workspace.can("vendors_view");
@@ -45,6 +47,7 @@ export default function Tasks() {
     workspace.can("payments_view") &&
     subscription.canUsePayments;
   const vendors = useVendors(workspace.activeEventId, { canView: canViewVendors, canEdit: false });
+  const assignees = useTaskAssignees(workspace.activeWorkspace, user?.id ?? null, isAdmin);
   const links = useWorkspaceLinkOptions(workspace.activeEventId, user?.id ?? null, {
     canViewExpenses: canViewPaymentSources,
     canViewPayments: canViewPaymentSources,
@@ -79,6 +82,10 @@ export default function Tasks() {
           void links.expenses.refresh();
           void links.payments.refresh();
         }}
+        assigneeOptions={assignees.options}
+        assigneeLoading={assignees.loading}
+        assigneeError={!!assignees.error}
+        onAssigneeRetry={assignees.refresh}
       />
     </div>
   );
@@ -110,6 +117,10 @@ function TaskPlanner({
   paymentLoading,
   paymentError,
   onPaymentRetry,
+  assigneeOptions,
+  assigneeLoading,
+  assigneeError,
+  onAssigneeRetry,
 }: {
   weddingDate: string | null;
   eventName: string;
@@ -125,6 +136,10 @@ function TaskPlanner({
   paymentLoading: boolean;
   paymentError: boolean;
   onPaymentRetry: () => void;
+  assigneeOptions: TaskAssigneeOption[];
+  assigneeLoading: boolean;
+  assigneeError: boolean;
+  onAssigneeRetry: () => Promise<void>;
 }) {
   const [tasks, setTasks] = useState<WeddingTask[]>([]);
   const [view, setView] = useState<View>("list");
@@ -163,7 +178,7 @@ function TaskPlanner({
       priority: form.priority,
       status: form.status,
       category: form.category.trim() || "כללי",
-      assignee: form.assignee.trim() || null,
+      assigneeUserId: form.assigneeUserId || null,
       vendorId: form.vendorId.trim() || null,
       paymentId: form.paymentId.trim() || null,
     };
@@ -176,6 +191,7 @@ function TaskPlanner({
         next,
         vendorOptions?.map((vendor) => vendor.id) ?? [],
         paymentOptions?.map((payment) => payment.id) ?? [],
+        assigneeOptions.map((assignee) => assignee.id),
       );
       setTasks((current) =>
         editingId
@@ -200,7 +216,7 @@ function TaskPlanner({
       priority: task.priority,
       status: task.status,
       category: task.category,
-      assignee: task.assignee ?? "",
+      assigneeUserId: task.assigneeUserId ?? "",
       vendorId: task.vendorId ?? "",
       paymentId: task.paymentId ?? "",
     });
@@ -320,19 +336,20 @@ function TaskPlanner({
           {error}
         </p>
       )}
-      {(vendorLoading || paymentLoading) && (
+      {(vendorLoading || paymentLoading || assigneeLoading) && (
         <p role="status" className="mb-4 text-sm text-muted-foreground">
-          טוענים ספקים ותשלומים זמינים לקישור משימות...
+          טוענים משתתפים, ספקים ותשלומים זמינים לקישור משימות...
         </p>
       )}
-      {(vendorError || paymentError) && (
+      {(vendorError || paymentError || assigneeError) && (
         <div role="alert" className="mb-4 rounded-xl border border-border bg-secondary p-3 text-sm">
-          לא ניתן לטעון חלק מאפשרויות הקישור. אפשר ליצור משימה ללא ספק או תשלום.
+          לא ניתן לטעון חלק מאפשרויות הקישור. אפשר ליצור משימה ללא שיוכים.
           <button
             type="button"
             onClick={() => {
               if (vendorError) void onVendorRetry();
               if (paymentError) onPaymentRetry();
+              if (assigneeError) void onAssigneeRetry();
             }}
             className="mr-2 underline"
           >
@@ -415,14 +432,27 @@ function TaskPlanner({
               </select>
             </label>
             <label className="text-sm">
-              אחראי/ת בטיוטה
-              <input
-                value={form.assignee}
+              אחראי/ת (אופציונלי)
+              <select
+                value={form.assigneeUserId}
                 onChange={(event) =>
-                  setForm((current) => ({ ...current, assignee: event.target.value }))
+                  setForm((current) => ({ ...current, assigneeUserId: event.target.value }))
                 }
                 className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2"
-              />
+              >
+                <option value="">ללא אחראי/ת</option>
+                {form.assigneeUserId &&
+                  !assigneeOptions.some((assignee) => assignee.id === form.assigneeUserId) && (
+                    <option value={form.assigneeUserId} disabled>
+                      האחראי/ת אינם זמינים
+                    </option>
+                  )}
+                {assigneeOptions.map((assignee) => (
+                  <option key={assignee.id} value={assignee.id}>
+                    {assignee.label}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="text-sm">
               ספק קשור {vendorOptions ? "(אופציונלי)" : "(זמין בהרשאת צפייה בספקים)"}
@@ -519,6 +549,9 @@ function TaskPlanner({
               canEdit={canEdit}
               vendorName={vendorOptions?.find((vendor) => vendor.id === task.vendorId)?.name}
               paymentLabel={paymentOptions?.find((payment) => payment.id === task.paymentId)?.label}
+              assigneeName={
+                assigneeOptions.find((option) => option.id === task.assigneeUserId)?.label
+              }
               onEdit={() => editTask(task)}
               onRemove={() => removeTask(task)}
               onStatus={(status) =>
@@ -540,6 +573,7 @@ function TaskCard({
   canEdit,
   vendorName,
   paymentLabel,
+  assigneeName,
   onEdit,
   onRemove,
   onStatus,
@@ -549,6 +583,7 @@ function TaskCard({
   canEdit: boolean;
   vendorName?: string;
   paymentLabel?: string;
+  assigneeName?: string;
   onEdit: () => void;
   onRemove: () => void;
   onStatus: (status: WeddingTask["status"]) => void;
@@ -564,7 +599,7 @@ function TaskCard({
             {task.dueDate
               ? new Date(`${task.dueDate}T00:00:00`).toLocaleDateString("he-IL")
               : "ללא תאריך יעד"}
-            {task.assignee ? ` · ${task.assignee}` : ""}
+            {task.assigneeUserId ? ` · ${assigneeName ?? "אחראי/ת לא זמינים"}` : ""}
           </p>
           {task.vendorId && (
             <p className="text-xs text-muted-foreground">ספק: {vendorName ?? "ספק לא זמין"}</p>

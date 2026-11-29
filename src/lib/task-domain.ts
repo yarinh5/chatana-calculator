@@ -6,7 +6,7 @@ export type WeddingTask = {
   priority: "low" | "medium" | "high";
   status: "todo" | "in_progress" | "done";
   category: string;
-  assignee: string | null;
+  assigneeUserId: string | null;
   vendorId: string | null;
   paymentId: string | null;
 };
@@ -60,7 +60,7 @@ export function checklistForWedding(
       priority: "medium",
       status: "todo",
       category: template.category,
-      assignee: null,
+      assigneeUserId: null,
       vendorId: null,
       paymentId: null,
     }))
@@ -94,10 +94,14 @@ export function validateTask(task: WeddingTask, existing: readonly WeddingTask[]
 
 /** Local draft links may only refer to choices visible in the current workspace. */
 export function validateTaskLinks(
-  task: Pick<WeddingTask, "vendorId" | "paymentId">,
+  task: Pick<WeddingTask, "vendorId" | "paymentId" | "assigneeUserId">,
   vendorIds: readonly string[],
   paymentIds: readonly string[],
+  assigneeUserIds: readonly string[] = [],
 ): void {
+  if (task.assigneeUserId && !assigneeUserIds.includes(task.assigneeUserId)) {
+    throw new Error("האחראי/ת שנבחרו אינם זמינים בסביבת העבודה הנוכחית");
+  }
   if (task.vendorId && !vendorIds.includes(task.vendorId)) {
     throw new Error("הספק שנבחר אינו זמין בסביבת העבודה הנוכחית");
   }

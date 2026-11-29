@@ -18,7 +18,7 @@ const task = (patch = {}) => ({
   priority: "high",
   status: "todo",
   category: "ספקים",
-  assignee: null,
+  assigneeUserId: null,
   vendorId: null,
   paymentId: null,
   ...patch,
@@ -95,4 +95,17 @@ test("accepts only currently available task vendor and payment links", () => {
     () => validateTaskLinks(task({ paymentId: "payment-one" }), [], []),
     /התשלום שנבחר אינו זמין/,
   );
+});
+
+test("assigns a task only to a participant available in the current workspace", () => {
+  const assigned = task({ assigneeUserId: "11111111-1111-4111-8111-111111111111" });
+  assert.doesNotThrow(() =>
+    validateTaskLinks(assigned, [], [], ["11111111-1111-4111-8111-111111111111"]),
+  );
+  assert.throws(
+    () => validateTaskLinks(assigned, [], [], ["22222222-2222-4222-8222-222222222222"]),
+    /האחראי\/ת שנבחרו אינם זמינים/,
+  );
+  assert.throws(() => validateTaskLinks(assigned, [], []), /האחראי\/ת שנבחרו אינם זמינים/);
+  assert.doesNotThrow(() => validateTaskLinks(task(), [], [], []));
 });
