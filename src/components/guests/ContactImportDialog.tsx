@@ -112,6 +112,8 @@ export function ContactImportDialog({
   const [bulkMessage, setBulkMessage] = useState("");
   const [history, setHistory] = useState<ContactDecisionHistoryEntry[]>([]);
   const [cardTransition, setCardTransition] = useState<CardTransition>("undo");
+  const [dragX, setDragX] = useState(0);
+  const [dragging, setDragging] = useState(false);
   const [saved, setSaved] = useState<number[]>([]);
   const [reviewPage, setReviewPage] = useState(0);
   const [fileName, setFileName] = useState("");
@@ -186,6 +188,9 @@ export function ContactImportDialog({
     if (!rows || rows[index]?.status !== "ready" || saved.includes(index) || saving || readOnly)
       return;
     if (choices[index] === choice) return;
+    swipeStart.current = null;
+    setDragX(0);
+    setDragging(false);
     setBulkMessage("");
     setCardTransition(choice);
     setHistory((previous) => [...previous, { index, previous: choices[index] }]);
@@ -196,6 +201,9 @@ export function ContactImportDialog({
     if (saving || !history.length) return;
     const result = rewindContactDecision(choices, history, new Set(saved));
     if (!result) return;
+    swipeStart.current = null;
+    setDragX(0);
+    setDragging(false);
     setBulkMessage("");
     setCardTransition("undo");
     setChoices(result.choices);
@@ -360,6 +368,9 @@ export function ContactImportDialog({
       if (!contacts.length) throw new Error("לא נמצאו אנשי קשר בקובץ.");
       const nextRows = prepareContactPreview(contacts, existingGuests);
       setRows(nextRows);
+      swipeStart.current = null;
+      setDragX(0);
+      setDragging(false);
       setChoices({});
       setPhones({});
       setGroupSizes({});
@@ -833,191 +844,244 @@ export function ContactImportDialog({
                           ? { duration: 0 }
                           : { type: "spring", stiffness: 390, damping: 32, mass: 0.8 }
                       }
-                      tabIndex={0}
-                      aria-label={`${current.fullName}, ${current.selectedPhone}. החלקה ימינה להזמנה או שמאלה ללא הזמנה. חצים מאפשרים גם אולי ודילוג`}
-                      onKeyDown={(event) => {
-                        if ((event.target as HTMLElement).closest("button, select, input")) return;
-                        const keyboardChoices: Partial<Record<string, ContactDecision>> = {
-                          ArrowRight: "invite",
-                          ArrowLeft: "decline",
-                          ArrowUp: "maybe",
-                          ArrowDown: "skip",
-                        };
-                        const choice = keyboardChoices[event.key];
-                        if (!choice) return;
-                        event.preventDefault();
-                        choose(currentIndex, choice);
-                      }}
-                      onPointerDown={(event) => {
-                        if (
-                          (event.target as HTMLElement).closest("button, select, input, label") ||
-                          readOnly
-                        )
-                          return;
-                        swipeStart.current = {
-                          x: event.clientX,
-                          y: event.clientY,
-                          pointerId: event.pointerId,
-                        };
-                      }}
-                      onPointerUp={(event) => {
-                        const start = swipeStart.current;
-                        if (!start || start.pointerId !== event.pointerId) return;
-                        swipeStart.current = null;
-                        const choice = classifyContactSwipe(
-                          event.clientX - start.x,
-                          event.clientY - start.y,
-                          event.pointerType,
-                        );
-                        if (choice) choose(currentIndex, choice);
-                      }}
-                      onPointerCancel={() => {
-                        swipeStart.current = null;
-                      }}
-                      style={{ touchAction: "pan-y" }}
-                      className="relative z-10 rounded-2xl border border-border bg-background p-5 shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-rose"
                     >
-                      <p className="text-xs text-muted-foreground">
-                        איש קשר {currentIndex + 1} מתוך {rows.length}
-                      </p>
-                      <div className="mt-3 flex items-center gap-3">
-                        <span
-                          aria-hidden="true"
-                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-rose/10 text-base font-semibold text-rose"
-                        >
-                          {current.fullName
-                            .trim()
-                            .split(/\s+/u)
-                            .slice(0, 2)
-                            .map((part) => part[0])
-                            .join("")}
-                        </span>
-                        <h3 className="font-display text-xl">{current.fullName}</h3>
-                      </div>
-                      {current.normalizedPhones.length > 1 ? (
-                        <label className="mt-3 block text-sm">
-                          מספר להזמנה
-                          <select
-                            value={phones[currentIndex] ?? current.selectedPhone ?? ""}
-                            onChange={(event) =>
-                              setPhones((previous) => ({
-                                ...previous,
-                                [currentIndex]: event.target.value,
-                              }))
-                            }
-                            className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
-                            dir="ltr"
+                      <motion.div
+                        animate={{
+                          x: reducedMotion ? 0 : dragX,
+                          rotate: reducedMotion ? 0 : dragX / 28,
+                        }}
+                        transition={
+                          dragging || reducedMotion
+                            ? { duration: 0 }
+                            : { type: "spring", stiffness: 390, damping: 32, mass: 0.8 }
+                        }
+                        tabIndex={0}
+                        aria-label={`${current.fullName}, ${current.selectedPhone}. החלקה ימינה להזמנה או שמאלה ללא הזמנה. חצים מאפשרים גם אולי ודילוג`}
+                        onKeyDown={(event) => {
+                          if ((event.target as HTMLElement).closest("button, select, input"))
+                            return;
+                          const keyboardChoices: Partial<Record<string, ContactDecision>> = {
+                            ArrowRight: "invite",
+                            ArrowLeft: "decline",
+                            ArrowUp: "maybe",
+                            ArrowDown: "skip",
+                          };
+                          const choice = keyboardChoices[event.key];
+                          if (!choice) return;
+                          event.preventDefault();
+                          choose(currentIndex, choice);
+                        }}
+                        onPointerDown={(event) => {
+                          if (
+                            (event.target as HTMLElement).closest("button, select, input, label") ||
+                            readOnly ||
+                            saving ||
+                            (event.pointerType === "mouse" && event.button !== 0)
+                          )
+                            return;
+                          swipeStart.current = {
+                            x: event.clientX,
+                            y: event.clientY,
+                            pointerId: event.pointerId,
+                          };
+                          event.currentTarget.setPointerCapture(event.pointerId);
+                          setDragging(true);
+                        }}
+                        onPointerMove={(event) => {
+                          const start = swipeStart.current;
+                          if (!start || start.pointerId !== event.pointerId) return;
+                          const dx = event.clientX - start.x;
+                          const dy = event.clientY - start.y;
+                          if (Math.abs(dx) >= 6 && Math.abs(dx) >= Math.abs(dy) * 1.2) {
+                            setDragX(Math.max(-160, Math.min(160, dx)));
+                          } else if (Math.abs(dy) > Math.abs(dx)) {
+                            setDragX(0);
+                          }
+                        }}
+                        onPointerUp={(event) => {
+                          const start = swipeStart.current;
+                          if (!start || start.pointerId !== event.pointerId) return;
+                          swipeStart.current = null;
+                          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                            event.currentTarget.releasePointerCapture(event.pointerId);
+                          }
+                          setDragX(0);
+                          setDragging(false);
+                          const choice = classifyContactSwipe(
+                            event.clientX - start.x,
+                            event.clientY - start.y,
+                            event.pointerType,
+                          );
+                          if (choice) choose(currentIndex, choice);
+                        }}
+                        onPointerCancel={() => {
+                          swipeStart.current = null;
+                          setDragX(0);
+                          setDragging(false);
+                        }}
+                        style={{ touchAction: "pan-y" }}
+                        className={`relative z-10 rounded-2xl border p-5 shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-rose ${
+                          dragX >= 40
+                            ? "border-success bg-success/10"
+                            : dragX <= -40
+                              ? "border-destructive bg-destructive/10"
+                              : "border-border bg-background"
+                        }`}
+                      >
+                        {Math.abs(dragX) >= 40 && (
+                          <span
+                            aria-hidden="true"
+                            className={`pointer-events-none absolute left-4 top-4 rounded-full px-2 py-1 text-xs font-semibold ${
+                              dragX > 0
+                                ? "bg-success/15 text-success"
+                                : "bg-destructive/15 text-destructive"
+                            }`}
                           >
-                            {current.normalizedPhones.map((phone) => (
-                              <option key={phone} value={phone}>
-                                {phone}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      ) : (
-                        <p className="mt-1 text-sm" dir="ltr">
-                          {current.selectedPhone}
+                            {dragX > 0 ? "להזמין" : "לא להזמין"}
+                          </span>
+                        )}
+                        <p className="text-xs text-muted-foreground">
+                          איש קשר {currentIndex + 1} מתוך {rows.length}
                         </p>
-                      )}
-                      <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                        <label className="text-sm">
-                          כמות מוזמנים בקבוצה
-                          <input
-                            type="number"
-                            min={1}
-                            step={1}
-                            value={groupSizes[currentIndex] ?? "1"}
-                            onChange={(event) =>
-                              setGroupSizes((previous) => ({
-                                ...previous,
-                                [currentIndex]: event.target.value,
-                              }))
-                            }
-                            disabled={saving || readOnly}
-                            className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
-                          />
-                        </label>
-                        <label className="text-sm">
-                          קטגוריה מותאמת
-                          <select
-                            value={categoryIds[currentIndex] ?? ""}
-                            onChange={(event) =>
-                              setCategoryIds((previous) => ({
-                                ...previous,
-                                [currentIndex]: event.target.value,
-                              }))
-                            }
-                            disabled={saving || readOnly}
-                            className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
+                        <div className="mt-3 flex items-center gap-3">
+                          <span
+                            aria-hidden="true"
+                            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-rose/10 text-base font-semibold text-rose"
                           >
-                            <option value="">ללא קטגוריה</option>
-                            {categories.map((category) => (
-                              <option key={category.id} value={category.id}>
-                                {category.name}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <label className="text-sm">
-                          צד באירוע
-                          <select
-                            value={sides[currentIndex] ?? "משותף"}
-                            onChange={(event) =>
-                              setSides((previous) => ({
-                                ...previous,
-                                [currentIndex]: event.target.value as GuestSide,
-                              }))
-                            }
-                            disabled={saving || readOnly}
-                            className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
+                            {current.fullName
+                              .trim()
+                              .split(/\s+/u)
+                              .slice(0, 2)
+                              .map((part) => part[0])
+                              .join("")}
+                          </span>
+                          <h3 className="font-display text-xl">{current.fullName}</h3>
+                        </div>
+                        {current.normalizedPhones.length > 1 ? (
+                          <label className="mt-3 block text-sm">
+                            מספר להזמנה
+                            <select
+                              value={phones[currentIndex] ?? current.selectedPhone ?? ""}
+                              onChange={(event) =>
+                                setPhones((previous) => ({
+                                  ...previous,
+                                  [currentIndex]: event.target.value,
+                                }))
+                              }
+                              className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
+                              dir="ltr"
+                            >
+                              {current.normalizedPhones.map((phone) => (
+                                <option key={phone} value={phone}>
+                                  {phone}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ) : (
+                          <p className="mt-1 text-sm" dir="ltr">
+                            {current.selectedPhone}
+                          </p>
+                        )}
+                        <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                          <label className="text-sm">
+                            כמות מוזמנים בקבוצה
+                            <input
+                              type="number"
+                              min={1}
+                              step={1}
+                              value={groupSizes[currentIndex] ?? "1"}
+                              onChange={(event) =>
+                                setGroupSizes((previous) => ({
+                                  ...previous,
+                                  [currentIndex]: event.target.value,
+                                }))
+                              }
+                              disabled={saving || readOnly}
+                              className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
+                            />
+                          </label>
+                          <label className="text-sm">
+                            קטגוריה מותאמת
+                            <select
+                              value={categoryIds[currentIndex] ?? ""}
+                              onChange={(event) =>
+                                setCategoryIds((previous) => ({
+                                  ...previous,
+                                  [currentIndex]: event.target.value,
+                                }))
+                              }
+                              disabled={saving || readOnly}
+                              className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
+                            >
+                              <option value="">ללא קטגוריה</option>
+                              {categories.map((category) => (
+                                <option key={category.id} value={category.id}>
+                                  {category.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="text-sm">
+                            צד באירוע
+                            <select
+                              value={sides[currentIndex] ?? "משותף"}
+                              onChange={(event) =>
+                                setSides((previous) => ({
+                                  ...previous,
+                                  [currentIndex]: event.target.value as GuestSide,
+                                }))
+                              }
+                              disabled={saving || readOnly}
+                              className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
+                            >
+                              {SIDES.map((side) => (
+                                <option key={side} value={side}>
+                                  {side}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                        <div className="mt-5 grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => choose(currentIndex, "invite")}
+                            disabled={readOnly || saving}
+                            className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-rose px-3 text-sm font-medium text-white disabled:opacity-50"
                           >
-                            {SIDES.map((side) => (
-                              <option key={side} value={side}>
-                                {side}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      </div>
-                      <div className="mt-5 grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => choose(currentIndex, "invite")}
-                          disabled={readOnly || saving}
-                          className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-rose px-3 text-sm font-medium text-white disabled:opacity-50"
-                        >
-                          <Check size={16} /> להזמין
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => choose(currentIndex, "decline")}
-                          disabled={readOnly || saving}
-                          className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-border px-3 text-sm disabled:opacity-50"
-                        >
-                          <ArrowLeft size={16} /> לא להזמין
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => choose(currentIndex, "maybe")}
-                          disabled={readOnly || saving}
-                          className="min-h-11 rounded-xl border border-border px-3 text-sm disabled:opacity-50"
-                        >
-                          אולי
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => choose(currentIndex, "skip")}
-                          disabled={readOnly || saving}
-                          className="min-h-11 rounded-xl border border-border px-3 text-sm disabled:opacity-50"
-                        >
-                          דלג לעת עתה
-                        </button>
-                      </div>
-                      <p className="mt-2 text-center text-xs text-muted-foreground">
-                        במגע: החלקה ימינה להזמין או שמאלה לא להזמין. גלילה למעלה ולמטה נשארת זמינה.
-                        במקלדת: חצים לארבע ההחלטות.
-                      </p>
+                            <Check size={16} /> להזמין
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => choose(currentIndex, "decline")}
+                            disabled={readOnly || saving}
+                            className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-border px-3 text-sm disabled:opacity-50"
+                          >
+                            <ArrowLeft size={16} /> לא להזמין
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => choose(currentIndex, "maybe")}
+                            disabled={readOnly || saving}
+                            className="min-h-11 rounded-xl border border-border px-3 text-sm disabled:opacity-50"
+                          >
+                            אולי
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => choose(currentIndex, "skip")}
+                            disabled={readOnly || saving}
+                            className="min-h-11 rounded-xl border border-border px-3 text-sm disabled:opacity-50"
+                          >
+                            דלג לעת עתה
+                          </button>
+                        </div>
+                        <p className="mt-2 text-center text-xs text-muted-foreground">
+                          במגע: החלקה ימינה להזמין או שמאלה לא להזמין. גלילה למעלה ולמטה נשארת
+                          זמינה. במקלדת: חצים לארבע ההחלטות.
+                        </p>
+                      </motion.div>
                     </motion.div>
                   )}
                 </AnimatePresence>
