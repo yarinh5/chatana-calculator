@@ -20,7 +20,7 @@ export function WeddingDayMode({
   canViewSeating = false,
 }: {
   guests: Guest[];
-  stats: { arrivedCount: number; totalInvited: number; totalGifts: number };
+  stats: { arrivedCount: number; totalInvited: number; totalGifts: number | null };
   onUpdate: (id: string, updates: Partial<Guest>) => Promise<boolean>;
   readOnly?: boolean;
   attendanceLocked?: boolean;
@@ -169,7 +169,7 @@ export function WeddingDayMode({
           <div className="rounded-2xl bg-card p-3 text-center shadow-sm ring-1 ring-border">
             <div className="text-xs text-muted-foreground">מתנות</div>
             <div className="font-display text-2xl tabular-nums text-gold">
-              {formatILS(stats.totalGifts)}
+              {stats.totalGifts === null ? "לא זמין" : formatILS(stats.totalGifts)}
             </div>
           </div>
         )}

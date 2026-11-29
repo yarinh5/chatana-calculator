@@ -1,11 +1,10 @@
 import { Users, UserCheck, Gift, Mail, TrendingUp, TrendingDown } from "lucide-react";
 import { formatILS } from "@/lib/wedding-data";
+import type { GiftSummary } from "@/lib/gifts";
 
 type Stats = {
   totalInvited: number;
   arrivedCount: number;
-  totalGifts: number;
-  avgGift: number;
   arrivedRate: number;
 };
 
@@ -54,18 +53,22 @@ function StatCard({
 
 export function GuestStats({
   stats,
+  giftSummary,
   totalExpenses,
   canViewGifts = true,
   canViewAttendance = true,
   canViewBudget = true,
 }: {
   stats: Stats;
-  totalExpenses: number;
+  giftSummary: GiftSummary | null;
+  totalExpenses: number | null;
   canViewGifts?: boolean;
   canViewAttendance?: boolean;
   canViewBudget?: boolean;
 }) {
-  const profit = stats.totalGifts - totalExpenses;
+  const completeGifts = giftSummary?.invalidGiftRows === 0 ? giftSummary : null;
+  const giftExpenseGap =
+    totalExpenses === null || !completeGifts ? null : completeGifts.total - totalExpenses;
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
@@ -84,54 +87,61 @@ export function GuestStats({
             tone={stats.arrivedCount > 0 ? "success" : "neutral"}
           />
         )}
-        {canViewGifts && (
+        {canViewGifts && completeGifts && (
           <>
             <StatCard
               icon={<Gift size={18} />}
               label='סה"כ מתנות'
-              value={formatILS(stats.totalGifts)}
+              value={formatILS(completeGifts.total)}
             />
             <StatCard
               icon={<Mail size={18} />}
               label="ממוצע למעטפה"
-              value={formatILS(Math.round(stats.avgGift))}
+              value={formatILS(completeGifts.averagePerGiftedGroup)}
               sub="לפי מתנות שהתקבלו"
             />
           </>
         )}
       </div>
 
-      {canViewGifts && canViewBudget && (
-        <div className="rounded-2xl bg-card p-4 shadow-sm ring-1 ring-border transition-all duration-300 hover:shadow-md sm:p-5">
-          <div className="mb-3 font-display text-base text-foreground">💰 סיכום כספי מעודכן</div>
+      {canViewGifts &&
+        canViewBudget &&
+        totalExpenses !== null &&
+        giftExpenseGap !== null &&
+        completeGifts && (
+          <div className="rounded-2xl bg-card p-4 shadow-sm ring-1 ring-border transition-all duration-300 hover:shadow-md sm:p-5">
+            <div className="mb-3 font-display text-base text-foreground">
+              💰 מתנות מול התחייבויות
+            </div>
 
-          <dl className="space-y-2 text-sm">
-            <div className="flex items-center justify-between gap-2">
-              <dt className="text-muted-foreground">סה״כ מתנות שהתקבלו</dt>
-              <dd className="font-semibold text-foreground">{formatILS(stats.totalGifts)}</dd>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <dt className="text-muted-foreground">סה״כ הוצאות</dt>
-              <dd className="font-semibold text-foreground">
-                {formatILS(Math.round(totalExpenses))}
-              </dd>
-            </div>
-            <div className="flex items-center justify-between gap-2 border-t border-border pt-2">
-              <dt className="text-muted-foreground">רווח / הפסד</dt>
-              <dd
-                className={
-                  profit >= 0
-                    ? "flex items-center gap-1 text-lg font-bold text-success"
-                    : "flex items-center gap-1 text-lg font-bold text-destructive"
-                }
-              >
-                {profit >= 0 ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
-                {formatILS(Math.round(profit))}
-              </dd>
-            </div>
-          </dl>
-        </div>
-      )}
+            <dl className="space-y-2 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-muted-foreground">סה״כ מתנות שהתקבלו</dt>
+                <dd className="font-semibold text-foreground">{formatILS(completeGifts.total)}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-muted-foreground">התחייבויות בהוצאות</dt>
+                <dd className="font-semibold text-foreground">{formatILS(totalExpenses)}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-t border-border pt-2">
+                <dt className="text-muted-foreground">פער מתנות מול התחייבויות</dt>
+                <dd
+                  className={
+                    giftExpenseGap >= 0
+                      ? "flex items-center gap-1 text-lg font-bold text-success"
+                      : "flex items-center gap-1 text-lg font-bold text-destructive"
+                  }
+                >
+                  {giftExpenseGap >= 0 ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
+                  {formatILS(giftExpenseGap)}
+                </dd>
+              </div>
+            </dl>
+            <p className="mt-3 text-xs text-muted-foreground">
+              הפער מבוסס על הוצאות שמורות ותחזית מנות; הוא אינו רווח בפועל.
+            </p>
+          </div>
+        )}
     </div>
   );
 }

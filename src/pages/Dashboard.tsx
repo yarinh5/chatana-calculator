@@ -209,6 +209,7 @@ export default function Dashboard() {
         canEditPayments: can("payments_edit"),
         canViewVendors: can("vendors_view"),
         canEditVendors: can("vendors_edit"),
+        canViewGifts: can("gifts_view"),
       }}
       topBar={
         <>

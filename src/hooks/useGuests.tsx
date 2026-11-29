@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
+import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 
 export type GuestSide = "חתן" | "כלה" | "משותף";
 export type PaymentMethod = "מזומן" | "העברה" | "צ'ק" | "אפליקציה" | "לא ידוע";
@@ -57,16 +58,28 @@ export function useGuests(
       setLoading(false);
       return;
     }
-    const { data, error } = await supabase.rpc("list_workspace_guests", { _event_id: eventId });
-    if (requestId !== loadSeq.current || version !== contextVersion.current) return;
-    if (error) {
+    try {
+      const rows = await loadCompleteGuestRows<WorkspaceGuestRow>((from, to) => {
+        if (requestId !== loadSeq.current || version !== contextVersion.current) {
+          throw new Error("Guest request is no longer active");
+        }
+        return supabase
+          .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
+          .order("id")
+          .range(from, to);
+      });
+      if (requestId !== loadSeq.current || version !== contextVersion.current) return;
+      setGuests(rows.map(rowToGuest));
+      setError(null);
+    } catch {
+      if (requestId !== loadSeq.current || version !== contextVersion.current) return;
       toast.error("שגיאה בטעינת רשימת המוזמנים");
       setError("שגיאה בטעינת רשימת המוזמנים");
-    } else {
-      setGuests((data ?? []).map(rowToGuest));
-      setError(null);
+    } finally {
+      if (requestId === loadSeq.current && version === contextVersion.current) {
+        setLoading(false);
+      }
     }
-    setLoading(false);
   }, [eventId]);
 
   useEffect(() => {
@@ -113,16 +126,9 @@ export function useGuests(
     const arrivedCount = guests
       .filter((g) => g.arrived)
       .reduce((s, g) => s + (g.arrived_count ?? g.group_size ?? 1), 0);
-    const totalGifts = guests.reduce((s, g) => s + Number(g.gift_amount || 0), 0);
-    const withGift = guests.filter((g) => Number(g.gift_amount) > 0);
-    const avgGift = withGift.length
-      ? withGift.reduce((s, g) => s + Number(g.gift_amount), 0) / withGift.length
-      : 0;
     return {
       totalInvited,
       arrivedCount,
-      totalGifts,
-      avgGift,
       arrivedRate: totalInvited ? Math.round((arrivedCount / totalInvited) * 100) : 0,
       groups: guests.length,
     };

@@ -21,6 +21,8 @@ import { UpgradeDialog } from "@/components/subscription/UpgradeDialog";
 import type { Guest } from "@/hooks/useGuests";
 import type { UpgradeReason } from "@/lib/subscription";
 import { formatGiftAmount, summarizeGifts } from "@/lib/gifts";
+import { allOverviewRows } from "@/lib/dashboard-overview";
+import { estimateCommittedExpenses } from "@/lib/expense-pricing";
 
 const FILTERS: { key: GuestFilter; label: string }[] = [
   { key: "all", label: "הכל" },
@@ -56,7 +58,8 @@ export default function GuestList({
   const [eventLoading, setEventLoading] = useState(true);
   const [eventError, setEventError] = useState<string | null>(null);
   const [hasEvent, setHasEvent] = useState(false);
-  const [totalExpenses, setTotalExpenses] = useState(0);
+  const [totalExpenses, setTotalExpenses] = useState<number | null>(null);
+  const [financialSummaryError, setFinancialSummaryError] = useState<string | null>(null);
   const [dayMode, setDayMode] = useState(() => localStorage.getItem("wb-day-mode") === "1");
   const [showAdd, setShowAdd] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -108,6 +111,8 @@ export default function GuestList({
     }
     setEventLoading(true);
     setEventError(null);
+    setTotalExpenses(null);
+    setFinancialSummaryError(null);
     setShowAdd(false);
     setShowImport(false);
     setShowContacts(false);
@@ -131,43 +136,44 @@ export default function GuestList({
         if (requestId !== loadSeq.current) return;
         setEventId(null);
         setHasEvent(false);
-        setTotalExpenses(0);
+        setTotalExpenses(null);
         return;
       }
 
       if (requestId !== loadSeq.current) return;
       setEventId(ev.id);
       setHasEvent(true);
-      if (canViewBudget && canViewExpenses) {
-        const [expensesResult, guestSettingsResult] = await Promise.all([
-          supabase.from("expenses").select("price,meal_price").eq("event_id", ev.id),
-          supabase
-            .from("guest_settings")
-            .select("total_invited,attendance_rate,reserve")
-            .eq("event_id", ev.id)
-            .maybeSingle(),
-        ]);
-
-        if (requestId !== loadSeq.current) return;
-        if (expensesResult.error) throw expensesResult.error;
-        if (guestSettingsResult.error) throw guestSettingsResult.error;
-
-        const exp = expensesResult.data;
-        const gs = guestSettingsResult.data;
-        const expected = gs
-          ? Math.round((gs.total_invited * gs.attendance_rate) / 100) + gs.reserve
-          : 0;
-        setTotalExpenses(
-          (exp ?? []).reduce(
-            (s, e) => s + (e.meal_price ? Number(e.meal_price) * expected : Number(e.price || 0)),
-            0,
-          ),
-        );
+      if (canViewBudget && canViewExpenses && canViewGifts) {
+        try {
+          const [expenses, guestSettingsResult] = await Promise.all([
+            allOverviewRows((from, to) =>
+              supabase
+                .from("expenses")
+                .select("id,price,meal_price", { count: "exact" })
+                .eq("event_id", ev.id)
+                .order("id")
+                .range(from, to),
+            ),
+            supabase
+              .from("guest_settings")
+              .select("total_invited,attendance_rate,reserve")
+              .eq("event_id", ev.id)
+              .maybeSingle(),
+          ]);
+          if (requestId !== loadSeq.current) return;
+          if (guestSettingsResult.error) throw guestSettingsResult.error;
+          setTotalExpenses(estimateCommittedExpenses(expenses, guestSettingsResult.data));
+        } catch {
+          if (requestId !== loadSeq.current) return;
+          setTotalExpenses(null);
+          setFinancialSummaryError("פער המתנות מול ההתחייבויות אינו זמין כרגע. נסו לרענן.");
+        }
       } else {
-        setTotalExpenses(0);
+        setTotalExpenses(null);
       }
     } catch {
       if (requestId !== loadSeq.current) return;
+      setTotalExpenses(null);
       setEventError("לא הצלחנו לטעון את האירוע.");
       setEventId(null);
       setHasEvent(false);
@@ -177,6 +183,7 @@ export default function GuestList({
   }, [
     canViewBudget,
     canViewExpenses,
+    canViewGifts,
     eventIdOverride,
     userId,
     workspace.activeEventId,
@@ -237,14 +244,15 @@ export default function GuestList({
     }
   }, [allGuests, canViewGifts, guestsError, loading]);
   const giftSummary = giftReport.summary;
+  const completeGiftSummary = giftSummary?.invalidGiftRows === 0 ? giftSummary : null;
 
   const dayStats = useMemo(
     () => ({
       arrivedCount: stats.arrivedCount,
       totalInvited: stats.totalInvited,
-      totalGifts: stats.totalGifts,
+      totalGifts: completeGiftSummary?.total ?? null,
     }),
-    [stats],
+    [completeGiftSummary, stats.arrivedCount, stats.totalInvited],
   );
 
   const openBlocked = (reason: UpgradeReason = "generic") => {
@@ -443,11 +451,24 @@ export default function GuestList({
           <div className="space-y-5">
             <GuestStats
               stats={stats}
+              giftSummary={giftSummary}
               totalExpenses={totalExpenses}
               canViewGifts={canViewGifts}
               canViewAttendance={canViewAttendance}
               canViewBudget={canViewBudget}
             />
+
+            {financialSummaryError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+              >
+                <p>{financialSummaryError}</p>
+                <button type="button" onClick={() => void loadEvent()} className="mt-1 underline">
+                  נסו שוב
+                </button>
+              </div>
+            )}
 
             {giftReport.error && (
               <p

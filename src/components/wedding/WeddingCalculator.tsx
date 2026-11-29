@@ -52,6 +52,8 @@ import {
 } from "@/lib/payments";
 import { PLAN_CONFIG, upgradeReasonFromError, type UpgradeReason } from "@/lib/subscription";
 import { buildFinancialSnapshot } from "@/lib/financial-domain";
+import { getEffectivePrice } from "@/lib/expense-pricing";
+import { summarizeGifts } from "@/lib/gifts";
 import { buildPaymentTimeline } from "@/lib/payment-timeline";
 import type { VendorRow } from "@/lib/vendors";
 
@@ -85,9 +87,6 @@ const DEFAULT_GUESTS: GuestSettings = {
 
 const MEAL_KEYWORDS = /אולם|אוכל|מנה|מנת/;
 export const isMealName = (name: string) => MEAL_KEYWORDS.test(name);
-export const getEffectivePrice = (e: Expense, guestCount: number) =>
-  e.mealPrice != null ? e.mealPrice * guestCount : Number(e.price || 0);
-
 function displayExpenseCategory(category: string) {
   return Object.hasOwn(CATEGORIES, category)
     ? CATEGORIES[category as CategoryKey]
@@ -154,6 +153,7 @@ type Props = {
     canEditPayments?: boolean;
     canViewVendors?: boolean;
     canEditVendors?: boolean;
+    canViewGifts?: boolean;
   };
   topBar?: ReactNode;
   banner?: ReactNode;
@@ -201,6 +201,7 @@ export function WeddingCalculator({
   const canEditPayments = permissions?.canEditPayments ?? true;
   const canViewVendors = permissions?.canViewVendors ?? true;
   const canEditVendors = permissions?.canEditVendors ?? true;
+  const canViewGifts = permissions?.canViewGifts ?? true;
   const expiredReason: UpgradeReason =
     subscription?.status === "premium_expired" ? "premium_expired" : "trial_expired";
   const effectiveReadOnly =
@@ -315,7 +316,23 @@ export function WeddingCalculator({
   }, [canEditBudget, guests, eventId, effectiveReadOnly]);
 
   // ===== סנכרון חי מרשימת המוזמנים =====
-  const { stats: listStats } = useGuests(eventId, true);
+  const {
+    allGuests: guestListRows,
+    stats: listStats,
+    loading: guestListLoading,
+    error: guestListError,
+  } = useGuests(eventId, true);
+  const recordedGifts = useMemo(() => {
+    if (!canViewGifts || guestListLoading || guestListError) return null;
+    try {
+      const summary = summarizeGifts(guestListRows);
+      return summary.invalidGiftRows === 0 ? summary : null;
+    } catch {
+      return null;
+    }
+  }, [canViewGifts, guestListError, guestListLoading, guestListRows]);
+  const recordedGiftTotal = recordedGifts?.total ?? null;
+  const recordedAverageGift = recordedGifts?.averagePerGiftedGroup ?? null;
   const hasGuestList = listStats.totalInvited > 0;
   const [linkList, setLinkList] = useState(() => localStorage.getItem("wb-link-guests") !== "0");
   useEffect(() => {
@@ -329,7 +346,9 @@ export function WeddingCalculator({
       ? Math.min(100, Math.round((listStats.arrivedCount / listStats.totalInvited) * 100))
       : guests.attendanceRate;
   const effAvgEnvelope =
-    linked && listStats.avgGift > 0 ? Math.round(listStats.avgGift) : guests.avgEnvelopePrice;
+    linked && recordedAverageGift !== null && recordedAverageGift > 0
+      ? Math.round(recordedAverageGift)
+      : guests.avgEnvelopePrice;
 
   const expectedGuests = Math.round(effInvited * (effAttendance / 100));
   const totalGuestsForCost = expectedGuests + guests.reserve;
@@ -340,7 +359,9 @@ export function WeddingCalculator({
   const costPerGuest = expectedGuests > 0 ? totalExpenses / expectedGuests : 0;
   const envelopeCoverPerGuest = costPerGuest;
   const expectedIncome =
-    linked && listStats.totalGifts > 0 ? listStats.totalGifts : effAvgEnvelope * expectedGuests;
+    linked && recordedGiftTotal !== null && recordedGiftTotal > 0
+      ? recordedGiftTotal
+      : effAvgEnvelope * expectedGuests;
   const profit = expectedIncome - totalExpenses;
 
   /* ===== ניהול תשלומים ===== */
@@ -926,7 +947,12 @@ export function WeddingCalculator({
           linked={linked}
           hasGuestList={hasGuestList}
           onToggleLink={() => setLinkList((v) => !v)}
-          listStats={listStats}
+          listStats={{
+            totalInvited: listStats.totalInvited,
+            arrivedCount: listStats.arrivedCount,
+            totalGifts: recordedGiftTotal,
+            avgGift: recordedAverageGift,
+          }}
         />
 
         <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
@@ -1321,7 +1347,12 @@ function GuestSettingsPanel({
   linked?: boolean;
   hasGuestList?: boolean;
   onToggleLink?: () => void;
-  listStats?: { totalInvited: number; arrivedCount: number; totalGifts: number; avgGift: number };
+  listStats?: {
+    totalInvited: number;
+    arrivedCount: number;
+    totalGifts: number | null;
+    avgGift: number | null;
+  };
 }) {
   const set = <K extends keyof GuestSettings>(k: K, v: GuestSettings[K]) =>
     !disabled && onChange({ ...guests, [k]: v });
@@ -1350,7 +1381,9 @@ function GuestSettingsPanel({
         <p className="mt-2 text-xs text-muted-foreground">
           מתעדכן אוטומטית: {listStats.totalInvited} מוזמנים ברשימה · {listStats.arrivedCount} הגיעו
           בפועל
-          {listStats.totalGifts > 0 ? ` · ${formatILS(listStats.totalGifts)} מתנות שהתקבלו` : ""}
+          {listStats.totalGifts !== null && listStats.totalGifts > 0
+            ? ` · ${formatILS(listStats.totalGifts)} מתנות שהתקבלו`
+            : ""}
         </p>
       )}
       <div className="mt-5 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
