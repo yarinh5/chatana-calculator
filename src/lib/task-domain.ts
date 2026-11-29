@@ -156,6 +156,28 @@ export function validateTaskLinks(
   }
 }
 
+/** Validate a draft against the latest task list before publishing a new list. */
+export function saveTaskDraft(
+  current: readonly WeddingTask[],
+  next: WeddingTask,
+  editingId: string | null,
+  vendorIds: readonly string[],
+  paymentIds: readonly string[],
+  assigneeUserIds: readonly string[],
+): WeddingTask[] {
+  if (editingId && !current.some((task) => task.id === editingId)) {
+    throw new Error("המשימה לעריכה כבר אינה קיימת בטיוטה");
+  }
+  validateTask(
+    next,
+    current.filter((task) => task.id !== editingId),
+  );
+  validateTaskLinks(next, vendorIds, paymentIds, assigneeUserIds);
+  return editingId
+    ? current.map((task) => (task.id === editingId ? next : task))
+    : [...current, next];
+}
+
 export function summarizeTasks(tasks: readonly WeddingTask[], today: string) {
   if (!parseDateISO(today)) throw new Error("תאריך היום אינו תקין");
   const open = tasks.filter((task) => task.status !== "done");

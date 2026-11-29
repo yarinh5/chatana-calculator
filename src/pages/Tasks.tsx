@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, CheckCircle2, Clock3, List, Pencil, Plus, Trash2 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
 import { useAuth } from "@/hooks/use-auth";
@@ -16,10 +16,9 @@ import {
   checklistForWedding,
   daysUntilDate,
   groupTasksForTimeline,
+  saveTaskDraft,
   summarizeTasks,
   tasksForCalendarDate,
-  validateTask,
-  validateTaskLinks,
   type WeddingTask,
 } from "@/lib/task-domain";
 
@@ -144,6 +143,7 @@ function TaskPlanner({
   onAssigneeRetry: () => Promise<void>;
 }) {
   const [tasks, setTasks] = useState<WeddingTask[]>([]);
+  const tasksRef = useRef<WeddingTask[]>([]);
   const [view, setView] = useState<View>("list");
   const [form, setForm] = useState(EMPTY_FORM);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -169,12 +169,18 @@ function TaskPlanner({
   );
   const timeline = useMemo(() => groupTasksForTimeline(tasks), [tasks]);
 
+  function updateTasks(transition: (current: WeddingTask[]) => WeddingTask[]) {
+    const next = transition(tasksRef.current);
+    tasksRef.current = next;
+    setTasks(next);
+  }
+
   function saveTask() {
     if (!canEdit) return;
     const next: WeddingTask = {
       id: editingId ?? crypto.randomUUID(),
       templateKey: editingId
-        ? (tasks.find((task) => task.id === editingId)?.templateKey ?? null)
+        ? (tasksRef.current.find((task) => task.id === editingId)?.templateKey ?? null)
         : null,
       title: form.title.trim(),
       dueDate: form.dueDate || null,
@@ -186,20 +192,15 @@ function TaskPlanner({
       paymentId: form.paymentId.trim() || null,
     };
     try {
-      validateTask(
-        next,
-        tasks.filter((task) => task.id !== editingId),
-      );
-      validateTaskLinks(
-        next,
-        vendorOptions?.map((vendor) => vendor.id) ?? [],
-        paymentOptions?.map((payment) => payment.id) ?? [],
-        assigneeOptions.map((assignee) => assignee.id),
-      );
-      setTasks((current) =>
-        editingId
-          ? current.map((task) => (task.id === editingId ? next : task))
-          : [...current, next],
+      updateTasks((current) =>
+        saveTaskDraft(
+          current,
+          next,
+          editingId,
+          vendorOptions?.map((vendor) => vendor.id) ?? [],
+          paymentOptions?.map((payment) => payment.id) ?? [],
+          assigneeOptions.map((assignee) => assignee.id),
+        ),
       );
       setForm(EMPTY_FORM);
       setEditingId(null);
@@ -229,7 +230,7 @@ function TaskPlanner({
 
   function removeTask(task: WeddingTask) {
     if (!canEdit || !window.confirm(`למחוק את המשימה המקומית "${task.title}"?`)) return;
-    setTasks((current) => current.filter((item) => item.id !== task.id));
+    updateTasks((current) => current.filter((item) => item.id !== task.id));
     if (editingId === task.id) {
       setEditingId(null);
       setFormOpen(false);
@@ -240,7 +241,7 @@ function TaskPlanner({
   function applyChecklist() {
     if (!canEdit || !weddingDate) return;
     try {
-      setTasks((current) => [...current, ...checklistForWedding(weddingDate, current)]);
+      updateTasks((current) => [...current, ...checklistForWedding(weddingDate, current)]);
       setError(null);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "לא ניתן להוסיף את התבנית");
@@ -259,7 +260,7 @@ function TaskPlanner({
       onEdit={() => editTask(task)}
       onRemove={() => removeTask(task)}
       onStatus={(status) =>
-        setTasks((current) =>
+        updateTasks((current) =>
           current.map((item) => (item.id === task.id ? { ...item, status } : item)),
         )
       }

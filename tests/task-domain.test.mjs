@@ -6,6 +6,7 @@ import {
   daysUntilDate,
   groupTasksForTimeline,
   parseDateISO,
+  saveTaskDraft,
   summarizeTasks,
   tasksForCalendarDate,
   validateTask,
@@ -117,6 +118,25 @@ test("validates title, date and duplicate IDs", () => {
   assert.throws(
     () => validateTask(task({ id: "y", title: " לתאם ספק " }), [task()]),
     /כבר קיימת משימה/,
+  );
+});
+
+test("consecutive draft saves reject duplicate title and date but allow editing the existing task", () => {
+  const first = task({ id: "first", templateKey: "venue" });
+  const saved = saveTaskDraft([], first, null, [], [], []);
+  assert.throws(
+    () => saveTaskDraft(saved, task({ id: "second" }), null, [], [], []),
+    /כבר קיימת משימה/,
+  );
+  assert.equal(saved.length, 1);
+
+  const edited = saveTaskDraft(saved, { ...first, title: "לתאם ספק מעודכן" }, "first", [], [], []);
+  assert.equal(edited.length, 1);
+  assert.equal(edited[0].title, "לתאם ספק מעודכן");
+  assert.equal(edited[0].templateKey, "venue");
+  assert.throws(
+    () => saveTaskDraft(edited, task({ id: "missing" }), "missing", [], [], []),
+    /אינה קיימת/,
   );
 });
 
