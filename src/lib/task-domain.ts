@@ -33,6 +33,14 @@ export function daysUntilDate(date: string | null, today: string): number | null
   return target && current ? Math.round((target.getTime() - current.getTime()) / DAY_MS) : null;
 }
 
+/** Empty calendar cells must never match tasks with no due date. */
+export function tasksForCalendarDate(
+  tasks: readonly WeddingTask[],
+  date: string | null,
+): WeddingTask[] {
+  return date ? tasks.filter((task) => task.dueDate === date) : [];
+}
+
 type ChecklistTemplate = { key: string; title: string; category: string; daysBefore: number };
 const CHECKLIST: readonly ChecklistTemplate[] = [
   { key: "venue", title: "לבדוק ולבחור אולם", category: "מקום", daysBefore: 365 },

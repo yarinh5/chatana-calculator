@@ -6,6 +6,7 @@ import {
   daysUntilDate,
   parseDateISO,
   summarizeTasks,
+  tasksForCalendarDate,
   validateTask,
   validateTaskLinks,
 } from "../src/lib/task-domain.ts";
@@ -58,6 +59,13 @@ test("task deadlines and countdown use the Israeli calendar day across UTC midni
   assert.equal(daysUntilDate("2026-06-03", afterIsraelMidnight), 1);
   assert.equal(summarizeTasks([task({ dueDate: "2026-06-01" })], beforeIsraelMidnight).overdue, 0);
   assert.equal(summarizeTasks([task({ dueDate: "2026-06-01" })], afterIsraelMidnight).overdue, 1);
+});
+
+test("empty calendar cells never display tasks without a due date", () => {
+  const due = task({ id: "due", dueDate: "2026-11-30" });
+  const undated = task({ id: "undated", dueDate: null });
+  assert.deepEqual(tasksForCalendarDate([due, undated], null), []);
+  assert.deepEqual(tasksForCalendarDate([due, undated], "2026-11-30"), [due]);
 });
 
 test("validates title, date and duplicate IDs", () => {

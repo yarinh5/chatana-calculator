@@ -16,6 +16,7 @@ import {
   checklistForWedding,
   daysUntilDate,
   summarizeTasks,
+  tasksForCalendarDate,
   validateTask,
   validateTaskLinks,
   type WeddingTask,
@@ -669,6 +670,7 @@ function TaskCalendar({
   onEdit: (task: WeddingTask) => void;
   canEdit: boolean;
 }) {
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [year, monthNumber] = month.split("-").map(Number);
   const first = new Date(Date.UTC(year, monthNumber - 1, 1));
   const offset = first.getUTCDay();
@@ -676,8 +678,11 @@ function TaskCalendar({
   const days = Array.from({ length: offset + length }, (_, index) =>
     index < offset ? null : index - offset + 1,
   );
+  const selectedTasks = tasksForCalendarDate(tasks, selectedDate);
+  const undatedTasks = tasks.filter((task) => !task.dueDate);
   const changeMonth = (delta: number) => {
     const next = new Date(Date.UTC(year, monthNumber - 1 + delta, 1));
+    setSelectedDate(null);
     setMonth(next.toISOString().slice(0, 7));
   };
   return (
@@ -709,13 +714,25 @@ function TaskCalendar({
         ))}
         {days.map((day, index) => {
           const iso = day ? `${month}-${String(day).padStart(2, "0")}` : null;
-          const dayTasks = tasks.filter((task) => task.dueDate === iso);
+          const dayTasks = tasksForCalendarDate(tasks, iso);
           return (
             <div
               key={index}
               className="min-h-20 rounded border border-border/60 p-1 text-right sm:min-h-24"
             >
-              <span className="font-semibold">{day ?? ""}</span>
+              {dayTasks.length ? (
+                <button
+                  type="button"
+                  aria-label={`הצג את כל ${dayTasks.length} המשימות של ${day}/${monthNumber}/${year}`}
+                  aria-expanded={selectedDate === iso}
+                  onClick={() => setSelectedDate(selectedDate === iso ? null : iso)}
+                  className="rounded px-1 font-semibold underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                >
+                  {day}
+                </button>
+              ) : (
+                <span className="font-semibold">{day ?? ""}</span>
+              )}
               {dayTasks.slice(0, 3).map((task) => (
                 <button
                   key={task.id}
@@ -730,12 +747,72 @@ function TaskCalendar({
                 </button>
               ))}
               {dayTasks.length > 3 && (
-                <span className="text-[10px]">ועוד {dayTasks.length - 3}</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(iso)}
+                  className="mt-1 block w-full rounded text-right text-[10px] underline"
+                >
+                  ועוד {dayTasks.length - 3}
+                </button>
               )}
             </div>
           );
         })}
       </div>
+      {selectedDate && (
+        <div
+          className="mt-4 rounded-xl border border-border bg-secondary/40 p-3"
+          aria-live="polite"
+        >
+          <h3 className="font-semibold">
+            כל המשימות ל־
+            {new Date(`${selectedDate}T00:00:00Z`).toLocaleDateString("he-IL", { timeZone: "UTC" })}
+          </h3>
+          {selectedTasks.length ? (
+            <ul className="mt-2 space-y-2">
+              {selectedTasks.map((task) => (
+                <li
+                  key={task.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-card p-2 text-sm"
+                >
+                  <span>
+                    {task.title} · {STATUS[task.status]}
+                  </span>
+                  {canEdit && (
+                    <button type="button" onClick={() => onEdit(task)} className="underline">
+                      ערוך
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 text-sm text-muted-foreground">אין עוד משימות לתאריך זה.</p>
+          )}
+        </div>
+      )}
+      {undatedTasks.length > 0 && (
+        <div className="mt-4 rounded-xl border border-border p-3">
+          <h3 className="font-semibold">משימות ללא תאריך יעד ({undatedTasks.length})</h3>
+          <ul className="mt-2 space-y-2">
+            {undatedTasks.map((task) => (
+              <li
+                key={task.id}
+                className="flex flex-wrap items-center justify-between gap-2 text-sm"
+              >
+                <span>
+                  {task.title} · {STATUS[task.status]}
+                </span>
+                {canEdit && (
+                  <button type="button" onClick={() => onEdit(task)} className="underline">
+                    ערוך
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   );
 }
