@@ -1,3 +1,5 @@
+import { israelToday } from "./dashboard-overview.ts";
+
 export type NoticeCategory = "payment" | "rsvp" | "task" | "document" | "wedding" | "subscription";
 
 export type Notice = {
@@ -59,6 +61,11 @@ export type NoticeInput = {
 
 const DAY_MS = 86_400_000;
 
+function expiryDayInIsrael(expiresAt: string): string | null {
+  const timestamp = Date.parse(expiresAt);
+  return Number.isFinite(timestamp) ? israelToday(new Date(timestamp)) : null;
+}
+
 function dayOffset(today: string, date: string): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/u.test(today) || !/^\d{4}-\d{2}-\d{2}$/u.test(date)) {
     return null;
@@ -78,9 +85,10 @@ export function createNotices(input: NoticeInput): Notice[] {
   const weddingDays = input.weddingDate ? dayOffset(input.today, input.weddingDate) : null;
 
   if (input.subscription) {
-    const days = input.subscription.expiresAt
-      ? dayOffset(input.today, input.subscription.expiresAt.slice(0, 10))
+    const expiryDay = input.subscription.expiresAt
+      ? expiryDayInIsrael(input.subscription.expiresAt)
       : null;
+    const days = expiryDay ? dayOffset(input.today, expiryDay) : null;
     if (
       input.subscription.status === "trial_expired" ||
       input.subscription.status === "premium_expired"
@@ -93,13 +101,20 @@ export function createNotices(input: NoticeInput): Notice[] {
         detail: "המידע שלכם שמור. אפשר לצפות בו ולהמשיך אחרי חידוש הגישה.",
         path: "/pricing",
       });
-    } else if (days !== null && days >= 0 && days <= 7 && input.subscription.expiresAt) {
+    } else if (days !== null && days >= 0 && days <= 7 && expiryDay) {
       notices.push({
-        id: `subscription:${input.subscription.status}:${input.subscription.expiresAt.slice(0, 10)}`,
+        id: `subscription:${input.subscription.status}:${expiryDay}`,
         category: "subscription",
         severity: days <= 2 ? "urgent" : "soon",
         title: "המנוי עומד להסתיים",
-        detail: `נותרו ${days} ימים לגישה הפעילה.`,
+        detail:
+          days === 0
+            ? "הגישה הפעילה מסתיימת היום."
+            : days === 1
+              ? "נותר יום אחד לגישה הפעילה."
+              : days === 2
+                ? "נותרו יומיים לגישה הפעילה."
+                : `נותרו ${days} ימים לגישה הפעילה.`,
         path: "/pricing",
       });
     }

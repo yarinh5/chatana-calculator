@@ -82,3 +82,27 @@ test("expired subscription, overdue tasks and missing documents are distinct", (
   ]);
   assert.ok(notices.every((item) => item.path.startsWith("/")));
 });
+
+test("active subscription expiry uses the Israeli day at the UTC date boundary", () => {
+  const notices = createNotices({
+    today: "2026-11-28",
+    subscription: { status: "premium_active", expiresAt: "2026-11-28T22:30:00Z" },
+  });
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].id, "subscription:premium_active:2026-11-29");
+  assert.equal(notices[0].detail, "נותר יום אחד לגישה הפעילה.");
+  assert.equal(
+    createNotices({
+      today: "2026-11-29",
+      subscription: { status: "premium_active", expiresAt: "2026-11-28T22:30:00Z" },
+    })[0].detail,
+    "הגישה הפעילה מסתיימת היום.",
+  );
+  assert.deepEqual(
+    createNotices({
+      today: "2026-11-28",
+      subscription: { status: "premium_active", expiresAt: "invalid" },
+    }),
+    [],
+  );
+});
