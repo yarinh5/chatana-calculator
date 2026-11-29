@@ -21,6 +21,7 @@ import { SeatDiagram } from "@/components/seating/SeatDiagram";
 import { LargeTableSeatEditor } from "@/components/seating/LargeTableSeatEditor";
 import { useGuests } from "@/hooks/useGuests";
 import { useGuestMembers } from "@/hooks/useGuestMembers";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useRsvp } from "@/hooks/useRsvp";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
@@ -369,6 +370,9 @@ function Studio({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<SeatingItemKey[]>([]);
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const isMobile = useIsMobile();
+  const mobilePanelRef = useRef<HTMLElement | null>(null);
   const [newObjectKind, setNewObjectKind] = useState<HallObject["kind"]>("dance_floor");
   const [viewport, setViewport] = useState<Viewport>(INITIAL_VIEW);
   const [snapEnabled, setSnapEnabled] = useState(false);
@@ -480,6 +484,24 @@ function Studio({
     setSeatChoice(null);
   }, [selectedId, selected?.capacity]);
   const selectedObject = plan.objects.find((object) => object.id === selectedObjectId) ?? null;
+  const showMobileSheet = isMobile && mobileSheetOpen && !!(selected || selectedObject);
+  useEffect(() => {
+    if (!showMobileSheet) return;
+    const previousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const focusFrame = window.requestAnimationFrame(() => {
+      mobilePanelRef.current?.querySelector<HTMLElement>("[data-seating-sheet-close]")?.focus();
+    });
+    return () => {
+      window.cancelAnimationFrame(focusFrame);
+      document.body.style.overflow = previousOverflow;
+      const reopenButton = document.querySelector<HTMLElement>("[data-seating-sheet-reopen]");
+      if (reopenButton) reopenButton.focus();
+      else if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, [showMobileSheet]);
   const seated = useMemo(
     () =>
       new Map(
@@ -703,7 +725,33 @@ function Studio({
     setSelectedKeys([]);
     setSelectedId(null);
     setSelectedObjectId(null);
+    setMobileSheetOpen(false);
     setGroupPreview(null);
+  }
+
+  function onMobileSheetKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+    if (!showMobileSheet) return;
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      setMobileSheetOpen(false);
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const focusable = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((element) => element.getClientRects().length > 0);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable.at(-1)!;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
   }
 
   function alignSelection(mode: SeatingAlignment) {
@@ -848,11 +896,15 @@ function Studio({
     }
     selectItem(key, event.ctrlKey || event.metaKey);
     if (event.ctrlKey || event.metaKey) return;
-    if (!canEdit || table.locked) return;
+    if (!canEdit || table.locked) {
+      if (isMobile) setMobileSheetOpen(true);
+      return;
+    }
     try {
       clampTablePosition(table, table.x, table.y, hall);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "השולחן אינו מתאים למידות האולם");
+      if (isMobile) setMobileSheetOpen(true);
       return;
     }
     dragRef.current = {
@@ -898,7 +950,10 @@ function Studio({
     }
     selectItem(key, event.ctrlKey || event.metaKey);
     if (event.ctrlKey || event.metaKey) return;
-    if (!canEdit || object.locked) return;
+    if (!canEdit || object.locked) {
+      if (isMobile) setMobileSheetOpen(true);
+      return;
+    }
     dragRef.current = {
       kind: "object",
       pointerId: event.pointerId,
@@ -996,8 +1051,13 @@ function Studio({
     }
     if (drag.kind === "group") {
       if (drag.nextPlan && drag.nextPlan !== plan) commit(drag.nextPlan);
-      else if (!drag.moved) selectItem(drag.targetKey);
+      else if (!drag.moved) {
+        selectItem(drag.targetKey);
+        if (isMobile) setMobileSheetOpen(true);
+      }
     } else if (drag.kind === "table") {
+      if (isMobile && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6)
+        setMobileSheetOpen(true);
       const table = plan.tables.find((item) => item.id === drag.targetId);
       if (table && (table.x !== drag.currentX || table.y !== drag.currentY)) {
         commit({
@@ -1008,6 +1068,8 @@ function Studio({
         });
       }
     } else if (drag.kind === "object") {
+      if (isMobile && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6)
+        setMobileSheetOpen(true);
       const object = plan.objects.find((item) => item.id === drag.targetId);
       if (object && (object.x !== drag.currentX || object.y !== drag.currentY)) {
         commit({
@@ -2072,6 +2134,7 @@ function Studio({
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
                       selectItem(`object:${object.id}`, event.ctrlKey || event.metaKey);
+                      if (isMobile && !event.ctrlKey && !event.metaKey) setMobileSheetOpen(true);
                     }
                   }}
                   tabIndex={0}
@@ -2128,6 +2191,7 @@ function Studio({
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
                       selectItem(`table:${table.id}`, event.ctrlKey || event.metaKey);
+                      if (isMobile && !event.ctrlKey && !event.metaKey) setMobileSheetOpen(true);
                     }
                   }}
                   tabIndex={0}
@@ -2227,9 +2291,59 @@ function Studio({
             </p>
           )}
         </div>
-        <aside className="rounded-2xl border border-border bg-card p-4">
+        {(selected || selectedObject) && !showMobileSheet && (
+          <button
+            type="button"
+            data-seating-sheet-reopen
+            onClick={() => setMobileSheetOpen(true)}
+            className="rounded-xl border border-border bg-card px-4 py-3 text-sm font-semibold md:hidden"
+          >
+            פתח פרטי {selected ? "השולחן" : "האובייקט"} ושיבוץ
+          </button>
+        )}
+        {showMobileSheet && (
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 z-40 bg-slate-950/60 md:hidden"
+            onClick={() => setMobileSheetOpen(false)}
+          />
+        )}
+        <aside
+          ref={mobilePanelRef}
+          role={showMobileSheet ? "dialog" : undefined}
+          aria-modal={showMobileSheet ? "true" : undefined}
+          aria-label={
+            showMobileSheet ? `פרטי ${selected?.name ?? selectedObject?.label}` : undefined
+          }
+          onKeyDown={onMobileSheetKeyDown}
+          className={`rounded-2xl border border-border bg-card p-4 ${
+            showMobileSheet
+              ? "fixed inset-x-0 bottom-0 z-50 max-h-[85dvh] overflow-y-auto rounded-b-none pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl md:static md:max-h-none md:overflow-visible md:rounded-b-2xl"
+              : selected || selectedObject
+                ? "hidden md:block"
+                : ""
+          }`}
+        >
+          {showMobileSheet && (
+            <div className="mb-3 flex items-center justify-between gap-3 border-b border-border pb-3 md:hidden">
+              <strong className="min-w-0 truncate text-base">
+                {selected?.name ?? selectedObject?.label}
+              </strong>
+              <button
+                type="button"
+                data-seating-sheet-close
+                onClick={() => setMobileSheetOpen(false)}
+                className="rounded-lg border border-border px-3 py-2 text-sm"
+              >
+                סגור
+              </button>
+            </div>
+          )}
           {canEdit && canViewGuests && (
-            <section aria-label="קבוצות לגרירה לשולחן" className="mb-5 border-b border-border pb-4">
+            <section
+              aria-label="קבוצות לגרירה לשולחן"
+              className="mb-5 hidden border-b border-border pb-4 md:block"
+            >
               <h2 className="font-semibold">שיבוץ בגרירה</h2>
               <p className="mt-1 text-xs text-muted-foreground">
                 גררו קבוצה לשולחן כדי לשבץ את כל המקומות הזמינים לפי המסנן הנוכחי. לשיבוץ חלקי, אישי
