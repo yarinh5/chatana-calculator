@@ -52,6 +52,31 @@ test("reception search matches name or digits despite phone punctuation", () => 
   );
 });
 
+test("reception search matches Israeli local and international phone prefixes in both directions", () => {
+  const foreign = {
+    ...guests[1],
+    id: "foreign",
+    full_name: "אורח מחו״ל",
+    phone: "+120297254123",
+  };
+  const entries = [...guests, foreign];
+  for (const term of ["0541", "0541234567", "+972541", "972541", "00972541"]) {
+    assert.deepEqual(
+      receptionSearch(entries, term).map((guest) => guest.id),
+      ["b"],
+      term,
+    );
+  }
+  for (const term of ["+972501", "972501", "00972501"]) {
+    assert.deepEqual(
+      receptionSearch(entries, term).map((guest) => guest.id),
+      ["a"],
+      term,
+    );
+  }
+  assert.deepEqual(receptionSearch(entries, "05"), []);
+});
+
 test("reception search makes matches beyond the first 40 reachable in bounded steps", () => {
   const many = Array.from({ length: 105 }, (_, index) => ({
     ...guests[1],

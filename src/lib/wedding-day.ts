@@ -1,3 +1,5 @@
+import { normalizePhone } from "./contact-import.ts";
+
 export type ReceptionGuest = {
   id: string;
   full_name: string;
@@ -7,6 +9,13 @@ export type ReceptionGuest = {
   group_size: number;
 };
 
+function israeliSearchPrefix(digits: string): string | null {
+  if (/^0[2-9]\d*$/.test(digits)) return `972${digits.slice(1)}`;
+  if (/^972(?:[2-9]\d*)?$/.test(digits)) return digits;
+  if (/^00972(?:[2-9]\d*)?$/.test(digits)) return digits.slice(2);
+  return null;
+}
+
 export function receptionSearchResult<T extends ReceptionGuest>(
   guests: readonly T[],
   term: string,
@@ -15,12 +24,16 @@ export function receptionSearchResult<T extends ReceptionGuest>(
   if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("Invalid reception page size");
   const text = term.trim().toLocaleLowerCase("he-IL");
   const digits = text.replace(/\D/g, "");
+  const israeliPrefix = digits.length >= 3 ? israeliSearchPrefix(digits) : null;
   const rows: T[] = [];
   let total = 0;
   for (const guest of guests) {
     const matches = text
       ? guest.full_name.toLocaleLowerCase("he-IL").includes(text) ||
-        (digits.length >= 3 && (guest.phone ?? "").replace(/\D/g, "").includes(digits))
+        (digits.length >= 3 &&
+          (israeliPrefix
+            ? (normalizePhone(guest.phone ?? "") ?? "").startsWith(`+${israeliPrefix}`)
+            : (guest.phone ?? "").replace(/\D/g, "").includes(digits)))
       : guest.arrived !== true || (guest.arrived_count ?? guest.group_size) < guest.group_size;
     if (!matches) continue;
     total += 1;
