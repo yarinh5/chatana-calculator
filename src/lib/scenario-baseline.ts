@@ -53,6 +53,8 @@ export function buildScenarioBaseline(input: {
   expenses: ScenarioSource<ScenarioExpense[]>;
   groups: ScenarioSource<ScenarioGroup[]>;
   attendanceAllowed?: boolean;
+  /** Settings may stand alone only when the viewer cannot read the invitation list. */
+  allowSettingsWhenGroupsUnavailable?: boolean;
 }): ScenarioBaseline {
   const { settings, expenses, groups } = input;
   const savedSettings = settings.status === "ready" ? settings.data : null;
@@ -75,6 +77,7 @@ export function buildScenarioBaseline(input: {
       ? known(sum, "רשימת מוזמנים שמורה · סכום גדלי קבוצות")
       : unknown("נתוני קבוצות ההזמנה אינם תקינים");
   } else if (
+    (groups.status === "ready" || input.allowSettingsWhenGroupsUnavailable === true) &&
     savedSettings &&
     Number.isSafeInteger(savedSettings.total_invited) &&
     savedSettings.total_invited >= 0

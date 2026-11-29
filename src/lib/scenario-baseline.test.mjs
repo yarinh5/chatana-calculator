@@ -80,6 +80,33 @@ test("falls back to saved budget settings when no invitation groups exist", () =
   assert.equal(baseline.fixedCosts.value, 0);
 });
 
+test("does not publish saved settings as the guest count while an authorized list is unavailable", () => {
+  const loading = buildScenarioBaseline({
+    settings: ready(settings),
+    groups: denied("המקור עדיין נטען"),
+    expenses: ready([]),
+  });
+  assert.equal(loading.invitedGuests.value, null);
+  assert.match(loading.invitedGuests.reason, /עדיין נטען/);
+
+  const failed = buildScenarioBaseline({
+    settings: ready(settings),
+    groups: denied("טעינת המקור נכשלה"),
+    expenses: ready([]),
+  });
+  assert.equal(failed.invitedGuests.value, null);
+  assert.match(failed.invitedGuests.reason, /נכשלה/);
+
+  const noGuestPermission = buildScenarioBaseline({
+    settings: ready(settings),
+    groups: denied("אין הרשאת צפייה במקור הזה"),
+    expenses: ready([]),
+    allowSettingsWhenGroupsUnavailable: true,
+  });
+  assert.equal(noGuestPermission.invitedGuests.value, 120);
+  assert.match(noGuestPermission.invitedGuests.source, /הגדרות אורחים/);
+});
+
 test("never turns denied or missing source into a guessed number", () => {
   const baseline = buildScenarioBaseline({
     settings: denied(),

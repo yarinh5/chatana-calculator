@@ -148,6 +148,7 @@ export function useScenarioBaseline(
     expenses: source(expensesEnabled, expenses),
     groups: source(groupsEnabled, groups),
     attendanceAllowed: permissions.attendanceView,
+    allowSettingsWhenGroupsUnavailable: !permissions.guestsView,
   });
   const loading = [
     settingsEnabled && settings.isPending,
