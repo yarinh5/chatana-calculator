@@ -32,6 +32,28 @@ export type PaymentTimeline = {
   totalOverpaid: number;
 };
 
+/** Sum every scheduled, still-open part due from today through the inclusive horizon. */
+export function sumOpenDueWithinDays(
+  dueItems: readonly OpenPaymentDue[],
+  today: string,
+  horizonDays = 30,
+): number {
+  checkDate(today, "today");
+  if (!Number.isSafeInteger(horizonDays) || horizonDays < 0) {
+    throw new RangeError("Invalid payment horizon");
+  }
+  const todayMs = Date.parse(`${today}T00:00:00Z`);
+  let total = 0;
+  for (const item of dueItems) {
+    checkDate(item.dueDate, `due date ${item.expenseId}`);
+    const days = (Date.parse(`${item.dueDate}T00:00:00Z`) - todayMs) / 86_400_000;
+    if (days >= 0 && days <= horizonDays) {
+      total = add(total, cents(item.amount, `due amount ${item.expenseId}`, true));
+    }
+  }
+  return total / 100;
+}
+
 function cents(value: number, label: string, exact = false): number {
   if (!Number.isFinite(value) || value < 0) throw new RangeError(`${label} must be nonnegative`);
   const scaled = value * 100;

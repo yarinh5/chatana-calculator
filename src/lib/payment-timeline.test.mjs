@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { computeFinance } from "./payments.ts";
-import { buildPaymentTimeline } from "./payment-timeline.ts";
+import { buildPaymentTimeline, sumOpenDueWithinDays } from "./payment-timeline.ts";
 
 const payment = (id, expenseId, amount, paymentDate, paymentType = "מקדמה") => ({
   id,
@@ -55,6 +55,47 @@ test("groups actual payments and capped open deposit/balance by calendar month",
   assert.equal(timeline.totalRemaining, 900);
   assert.equal(timeline.totalScheduled, 900);
   assert.equal(timeline.undatedRemaining, 0);
+});
+
+test("30-day due total includes every open part in the window and excludes later dates", () => {
+  const bothDue = buildPaymentTimeline(
+    [
+      expense("e1", 1000, [], {
+        requiresDeposit: true,
+        depositPercent: 20,
+        depositDate: "2026-12-05",
+        balanceDate: "2026-12-15",
+      }),
+    ],
+    [],
+  );
+  assert.equal(sumOpenDueWithinDays(bothDue.dueItems, "2026-11-29"), 1000);
+
+  const partlyPaidRows = [payment("p1", "e1", 100, "2026-11-28")];
+  const partlyPaid = buildPaymentTimeline(
+    [
+      expense("e1", 1000, partlyPaidRows, {
+        requiresDeposit: true,
+        depositPercent: 20,
+        depositDate: "2026-12-05",
+        balanceDate: "2027-01-05",
+      }),
+    ],
+    partlyPaidRows,
+  );
+  assert.equal(sumOpenDueWithinDays(partlyPaid.dueItems, "2026-11-29"), 100);
+  assert.equal(sumOpenDueWithinDays(partlyPaid.dueItems, "2026-11-29", 40), 900);
+
+  assert.equal(
+    sumOpenDueWithinDays(
+      [
+        { expenseId: "past", part: "balance", dueDate: "2026-11-28", amount: 8 },
+        { expenseId: "boundary", part: "balance", dueDate: "2026-12-29", amount: 2 },
+      ],
+      "2026-11-29",
+    ),
+    2,
+  );
 });
 
 test("same-date parts share one month without doubling the actual remaining", () => {

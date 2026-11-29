@@ -52,7 +52,7 @@ import {
 import { PLAN_CONFIG, upgradeReasonFromError, type UpgradeReason } from "@/lib/subscription";
 import { getEffectivePrice } from "@/lib/expense-pricing";
 import { summarizeGifts } from "@/lib/gifts";
-import { buildPaymentTimeline } from "@/lib/payment-timeline";
+import { buildPaymentTimeline, sumOpenDueWithinDays } from "@/lib/payment-timeline";
 import { loadCompleteFinanceRows, orderExpenseRows } from "@/lib/finance-pagination";
 import { resolveGuestCountSource } from "@/lib/guest-count-source";
 import type { VendorRow } from "@/lib/vendors";
@@ -490,10 +490,8 @@ export function WeddingCalculator({
   const paymentKpis = useMemo(() => {
     let paid = 0;
     let remaining = 0;
-    let next30 = 0;
     let overdueCount = 0;
     let overdueAmount = 0;
-    const upcoming: { id: string; name: string; amount: number; date: string; days: number }[] = [];
     for (const e of expenses) {
       const f = financeById.get(e.id);
       if (!f) continue;
@@ -503,21 +501,9 @@ export function WeddingCalculator({
         overdueCount += 1;
         overdueAmount += f.overdueAmount || f.remaining;
       }
-      if (f.nextDueDate && f.nextDueAmount > 0) {
-        const days = daysBetween(today, f.nextDueDate);
-        if (days >= 0 && days <= 30) next30 += f.nextDueAmount;
-        upcoming.push({
-          id: e.id,
-          name: e.name,
-          amount: f.nextDueAmount,
-          date: f.nextDueDate,
-          days,
-        });
-      }
     }
-    upcoming.sort((a, b) => a.date.localeCompare(b.date));
-    return { paid, remaining, next30, overdueCount, overdueAmount, upcoming: upcoming.slice(0, 5) };
-  }, [expenses, financeById, today]);
+    return { paid, remaining, overdueCount, overdueAmount };
+  }, [expenses, financeById]);
 
   const paymentTimeline = useMemo(() => {
     if (
@@ -561,6 +547,27 @@ export function WeddingCalculator({
     paymentsError,
     paymentsLoaded,
   ]);
+  const next30Due = useMemo(
+    () =>
+      paymentTimeline.timeline
+        ? sumOpenDueWithinDays(paymentTimeline.timeline.dueItems, today)
+        : null,
+    [paymentTimeline.timeline, today],
+  );
+  const upcomingPayments = useMemo(() => {
+    if (!paymentTimeline.timeline) return [];
+    const names = new Map(expenses.map((expense) => [expense.id, expense.name]));
+    return paymentTimeline.timeline.dueItems
+      .filter((item) => daysBetween(today, item.dueDate) >= 0)
+      .slice(0, 5)
+      .map((item) => ({
+        id: item.expenseId,
+        part: item.part,
+        name: names.get(item.expenseId) ?? "הוצאה",
+        amount: item.amount,
+        date: item.dueDate,
+      }));
+  }, [expenses, paymentTimeline.timeline, today]);
 
   const openExpense = openExpenseId ? (expenses.find((e) => e.id === openExpenseId) ?? null) : null;
 
@@ -1023,9 +1030,9 @@ export function WeddingCalculator({
             </button>
           </div>
         )}
-        {canOpenPayments && paymentsLoaded && (
+        {canOpenPayments && paymentsLoaded && paymentTimeline.timeline && (
           <PaymentKpis
-            kpis={paymentKpis}
+            kpis={{ ...paymentKpis, next30: next30Due, upcoming: upcomingPayments }}
             onOpenExpense={(id) => {
               if (!canOpenPayments) {
                 openCommercialBlock(subscription?.isExpired ? expiredReason : "payments");
@@ -1229,10 +1236,16 @@ export function WeddingCalculator({
 type PaymentKpiData = {
   paid: number;
   remaining: number;
-  next30: number;
+  next30: number | null;
   overdueCount: number;
   overdueAmount: number;
-  upcoming: { id: string; name: string; amount: number; date: string; days: number }[];
+  upcoming: {
+    id: string;
+    part: "deposit" | "balance";
+    name: string;
+    amount: number;
+    date: string;
+  }[];
 };
 
 function PaymentKpis({
@@ -1257,7 +1270,7 @@ function PaymentKpis({
         />
         <KpiCard
           label="לתשלום ב-30 יום"
-          value={formatILS(kpis.next30)}
+          value={kpis.next30 === null ? "—" : formatILS(kpis.next30)}
           icon={<CalendarClock size={16} className="text-gold" />}
         />
         <KpiCard
@@ -1272,12 +1285,14 @@ function PaymentKpis({
           <h3 className="mb-2 text-sm font-semibold text-foreground">תשלומים קרובים</h3>
           <ul className="space-y-2">
             {kpis.upcoming.map((u) => (
-              <li key={u.id}>
+              <li key={`${u.id}:${u.part}`}>
                 <button
                   onClick={() => onOpenExpense(u.id)}
                   className="flex w-full items-center justify-between gap-3 rounded-xl bg-secondary/40 px-3 py-2 text-right text-sm transition hover:bg-secondary"
                 >
-                  <span className="truncate">{u.name}</span>
+                  <span className="truncate">
+                    {u.name} · {u.part === "deposit" ? "מקדמה" : "יתרה"}
+                  </span>
                   <span className="shrink-0 tabular-nums text-muted-foreground">
                     {formatILS(u.amount)} · {formatDate(u.date)}
                   </span>
