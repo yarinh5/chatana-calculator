@@ -5,9 +5,11 @@ import {
   MAX_CATALOG_BYTES,
   parsePriceCatalogJson,
   previewCatalogRange,
+  reviewCatalogDates,
   type PriceCatalog,
 } from "@/lib/market-catalog";
 import { CATEGORIES, type CategoryKey } from "@/lib/wedding-data";
+import { israelToday } from "@/lib/dashboard-overview";
 
 const formatPrice = (value: number) =>
   `${value.toLocaleString("he-IL", { maximumFractionDigits: 2 })} ₪`;
@@ -81,6 +83,7 @@ export function MarketCatalogPreview({ eventName }: { eventName: string }) {
   }, [catalog, category, search]);
 
   const selectedCount = Object.values(selections).filter((selection) => selection.selected).length;
+  const dateReview = catalog ? reviewCatalogDates(catalog, israelToday()) : null;
   let total = { min: 0, typical: 0, max: 0 } as ReturnType<typeof previewCatalogRange>;
   let totalError: string | null = null;
   if (catalog) {
@@ -182,6 +185,32 @@ export function MarketCatalogPreview({ eventName }: { eventName: string }) {
                 פורמט ישן: לכל פריט מחיר נקודתי בלבד. אין טווח, אזור, מקור ותאריך עדכון ברמת הפריט.
               </p>
             )}
+            {dateReview &&
+              (dateReview.catalogOlderThanYear ||
+                dateReview.catalogDateInFuture ||
+                dateReview.itemsOlderThanYear > 0 ||
+                dateReview.itemsDatedInFuture > 0) && (
+                <div
+                  role="alert"
+                  className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-950"
+                >
+                  <strong>תאריכים שדורשים בדיקה לפני שימוש במחירון:</strong>
+                  <ul className="mt-1 list-inside list-disc space-y-1">
+                    {dateReview.catalogOlderThanYear && (
+                      <li>תאריך המחירון המוצהר הוא מלפני יותר משנה.</li>
+                    )}
+                    {dateReview.catalogDateInFuture && <li>תאריך המחירון המוצהר נמצא בעתיד.</li>}
+                    {dateReview.itemsOlderThanYear > 0 && (
+                      <li>
+                        {dateReview.itemsOlderThanYear} פריטים עודכנו לפי הקובץ לפני יותר משנה.
+                      </li>
+                    )}
+                    {dateReview.itemsDatedInFuture > 0 && (
+                      <li>{dateReview.itemsDatedInFuture} פריטים נושאים תאריך עדכון עתידי.</li>
+                    )}
+                  </ul>
+                </div>
+              )}
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="flex items-center gap-2 rounded-lg border border-input bg-background px-3">

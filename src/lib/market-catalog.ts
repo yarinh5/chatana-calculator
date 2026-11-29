@@ -32,6 +32,13 @@ export type PriceCatalog = {
 
 export type CatalogRange = { min: number | null; typical: number; max: number | null };
 
+export type CatalogDateReview = {
+  catalogOlderThanYear: boolean;
+  catalogDateInFuture: boolean;
+  itemsOlderThanYear: number;
+  itemsDatedInFuture: number;
+};
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -46,6 +53,22 @@ function validDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+/** Date flags request human review; a recent declared date is never treated as verified market data. */
+export function reviewCatalogDates(catalog: PriceCatalog, today: string): CatalogDateReview {
+  if (!validDate(today)) throw new Error("תאריך הבדיקה אינו תקין.");
+  const todayDay = Date.parse(`${today}T00:00:00Z`) / 86_400_000;
+  const age = (date: string) => todayDay - Date.parse(`${date}T00:00:00Z`) / 86_400_000;
+  const itemDates = catalog.items
+    .map((item) => item.updatedAt)
+    .filter((date): date is string => date !== null);
+  return {
+    catalogOlderThanYear: age(catalog.effectiveDate) > 365,
+    catalogDateInFuture: age(catalog.effectiveDate) < 0,
+    itemsOlderThanYear: itemDates.filter((date) => age(date) > 365).length,
+    itemsDatedInFuture: itemDates.filter((date) => age(date) < 0).length,
+  };
 }
 
 function price(value: unknown, field: string): number {

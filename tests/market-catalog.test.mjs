@@ -4,6 +4,7 @@ import {
   parsePriceCatalogJson,
   previewCatalogRange,
   previewCatalogTotal,
+  reviewCatalogDates,
   validatePriceCatalog,
 } from "../src/lib/market-catalog.ts";
 
@@ -118,4 +119,35 @@ test("rejects duplicates, malformed import, bad quantities and unsafe totals", (
     () => previewCatalogRange(huge, { dj: { selected: true, quantity: 1_000_000 } }),
     /גדול/,
   );
+});
+
+test("flags old and future declared dates without claiming recent data is verified", () => {
+  const parsed = validatePriceCatalog(catalog);
+  assert.deepEqual(reviewCatalogDates(parsed, "2026-11-29"), {
+    catalogOlderThanYear: false,
+    catalogDateInFuture: false,
+    itemsOlderThanYear: 0,
+    itemsDatedInFuture: 0,
+  });
+  const suspicious = validatePriceCatalog({
+    ...catalog,
+    effectiveDate: "2025-01-01",
+    items: [
+      { ...catalog.items[0], updatedAt: "2025-01-01" },
+      { ...catalog.items[1], updatedAt: "2027-01-01" },
+    ],
+  });
+  assert.deepEqual(reviewCatalogDates(suspicious, "2026-11-29"), {
+    catalogOlderThanYear: true,
+    catalogDateInFuture: false,
+    itemsOlderThanYear: 1,
+    itemsDatedInFuture: 1,
+  });
+  assert.deepEqual(reviewCatalogDates(validatePriceCatalog(legacy), "2025-01-01"), {
+    catalogOlderThanYear: false,
+    catalogDateInFuture: true,
+    itemsOlderThanYear: 0,
+    itemsDatedInFuture: 0,
+  });
+  assert.throws(() => reviewCatalogDates(parsed, "2026-02-30"), /תאריך/);
 });
