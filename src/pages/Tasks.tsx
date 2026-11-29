@@ -484,7 +484,7 @@ function TaskPlanner({
                 onChange={(event) =>
                   setForm((current) => ({ ...current, vendorId: event.target.value }))
                 }
-                disabled={!vendorOptions}
+                disabled={!vendorOptions && !form.vendorId}
                 className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 disabled:opacity-60"
               >
                 <option value="">ללא ספק</option>
@@ -499,6 +499,11 @@ function TaskPlanner({
                   </option>
                 ))}
               </select>
+              {!vendorOptions && form.vendorId && (
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  רשימת הספקים אינה זמינה. אפשר להסיר את השיוך הקיים ולשמור את המשימה.
+                </span>
+              )}
             </label>
             <label className="text-sm">
               תשלום קשור {paymentOptions ? "(אופציונלי)" : "(זמין ב־Premium ובהרשאת צפייה)"}
@@ -507,7 +512,7 @@ function TaskPlanner({
                 onChange={(event) =>
                   setForm((current) => ({ ...current, paymentId: event.target.value }))
                 }
-                disabled={!paymentOptions}
+                disabled={!paymentOptions && !form.paymentId}
                 className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 disabled:opacity-60"
               >
                 <option value="">ללא תשלום</option>
@@ -525,6 +530,11 @@ function TaskPlanner({
                   </option>
                 ))}
               </select>
+              {!paymentOptions && form.paymentId && (
+                <span className="mt-1 block text-xs text-muted-foreground">
+                  רשימת התשלומים אינה זמינה. אפשר להסיר את השיוך הקיים ולשמור את המשימה.
+                </span>
+              )}
             </label>
           </div>
           <div className="mt-4 flex gap-2">
