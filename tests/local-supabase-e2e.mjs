@@ -52,7 +52,7 @@ async function makeUser(label) {
     await client.from("events").select("id").eq("owner_id", created.user.id).single(),
     `event ${label}`,
   );
-  return { client, email, eventId: event.id, userId: created.user.id };
+  return { client, email, password, eventId: event.id, userId: created.user.id };
 }
 
 try {
@@ -666,6 +666,17 @@ try {
       .range(0, 499),
     "ordinary nonmember cannot read notification payment source",
   );
+  const secondOperator = createClient(url, anonKey, clientOptions);
+  expectSuccess(
+    await secondOperator.auth.signInWithPassword({ email: owner.email, password: owner.password }),
+    "second reception operator signs in independently",
+  );
+  const beforeOtherOperatorUpdate = expectSuccess(
+    await secondOperator.rpc("list_workspace_guests", { _event_id: owner.eventId }),
+    "second operator reads reception list before update",
+  ).find((row) => row.id === guestId);
+  assert.ok(beforeOtherOperatorUpdate);
+  assert.notEqual(beforeOtherOperatorUpdate.arrived, true);
   expectSuccess(
     await owner.client.rpc("update_workspace_guest_attendance", {
       _guest_id: guestId,
@@ -674,6 +685,12 @@ try {
     }),
     "premium attendance",
   );
+  const afterOtherOperatorRefresh = expectSuccess(
+    await secondOperator.rpc("list_workspace_guests", { _event_id: owner.eventId }),
+    "second operator refreshes reception list after update",
+  ).find((row) => row.id === guestId);
+  assert.equal(afterOtherOperatorRefresh?.arrived, true);
+  assert.equal(afterOtherOperatorRefresh?.arrived_count, 1);
 
   const reset = expectSuccess(
     await stranger.client.rpc("admin_set_subscription", {
@@ -772,5 +789,5 @@ try {
 }
 
 console.log(
-  "Local Supabase API QA passed: Trial, Premium, Expired, cross-tenant, gifts, RSVP status and role capabilities, vendors, workspace invitations",
+  "Local Supabase API QA passed: Trial, Premium, Expired, cross-tenant, gifts, RSVP status and role capabilities, vendors, workspace invitations, two-client reception refresh",
 );
