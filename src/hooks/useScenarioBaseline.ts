@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { allOverviewRows } from "@/lib/dashboard-overview";
+import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
+import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
   buildScenarioBaseline,
   type ScenarioExpense,
@@ -66,7 +67,7 @@ export function useScenarioBaseline(
     refetchOnWindowFocus: true,
     queryFn: async () => {
       if (!eventId) throw new Error("Missing event");
-      return allOverviewRows<ScenarioExpense>(async (from, to) => {
+      return loadCompleteFinanceRows<ScenarioExpense>(async (from, to) => {
         const result = permissions.vendorsView
           ? await supabase
               .from("expenses")
@@ -108,13 +109,15 @@ export function useScenarioBaseline(
     refetchOnWindowFocus: true,
     queryFn: async () => {
       if (!eventId) throw new Error("Missing event");
-      return allOverviewRows<ScenarioGroup>((from, to) =>
-        supabase
-          .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
-          .select("id,group_size")
-          .order("id")
-          .range(from, to),
+      const rows = await loadCompleteGuestRows<{ id: string; group_size: number | null }>(
+        (from, to) =>
+          supabase
+            .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
+            .select("id,group_size")
+            .order("id")
+            .range(from, to),
       );
+      return rows.map(({ group_size }) => ({ group_size }));
     },
   });
 
