@@ -21,7 +21,7 @@ import { UpgradeDialog } from "@/components/subscription/UpgradeDialog";
 import type { Guest } from "@/hooks/useGuests";
 import type { UpgradeReason } from "@/lib/subscription";
 import { formatGiftAmount, summarizeGifts } from "@/lib/gifts";
-import { allOverviewRows } from "@/lib/dashboard-overview";
+import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 import { estimateCommittedExpenses } from "@/lib/expense-pricing";
 
 const FILTERS: { key: GuestFilter; label: string }[] = [
@@ -146,7 +146,7 @@ export default function GuestList({
       if (canViewBudget && canViewExpenses && canViewGifts) {
         try {
           const [expenses, guestSettingsResult] = await Promise.all([
-            allOverviewRows((from, to) =>
+            loadCompleteFinanceRows((from, to) =>
               supabase
                 .from("expenses")
                 .select("id,price,meal_price", { count: "exact" })

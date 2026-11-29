@@ -56,4 +56,6 @@
 
 עדכון חבילה 52: מקור ההתראות ואות התשלומים במדד מצב החתונה דוחים עמודי הוצאות או תשלומים חופפים לפי מזהים, במקום לחשב מנתונים שעשויים להיות כפולים. הבדיקה מקומית; דפדוף offset עדיין אינו מבטיח snapshot טרנזקציוני ו־Wedding Production עדיין אינו נגיש במחבר.
 
+עדכון חבילה 53: אפשרויות שיוך פיננסיות וסיכום התחייבויות מול מתנות משתמשים כעת באותה בדיקת שלמות עמודים ומזהים של שאר מקורות ה־Finance. זה מונע הצגת אפשרויות כפולות או סכום שגוי במקרה של עמודים חופפים שזוהו; שינוי מקביל ללא חפיפה מזוהה עדיין מחייב snapshot בצד השרת.
+
 ה־Goal פעיל. העבודה בענף `codex/wedding-os-offline`; אין חיבור ניהולי מאומת ל־Wedding ולכן אין migrations/Storage/Auth/Edge deploy או QA מחובר מול Production. פרטי המשך ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md), [EXTERNAL-INTEGRATIONS-PENDING.md](EXTERNAL-INTEGRATIONS-PENDING.md) ו־[QA-REPORT.md](QA-REPORT.md).

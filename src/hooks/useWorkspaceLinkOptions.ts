@@ -1,6 +1,6 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { allOverviewRows } from "@/lib/dashboard-overview";
+import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 
 export type WorkspaceExpenseOption = { id: string; name: string; label: string };
 export type WorkspacePaymentOption = {
@@ -50,7 +50,7 @@ export function useWorkspaceLinkOptions(
     refetchOnWindowFocus: true,
     queryFn: async () => {
       if (!eventId) throw new Error("Missing event");
-      const rows = await allOverviewRows((from, to) =>
+      const rows = await loadCompleteFinanceRows((from, to) =>
         supabase
           .from("expenses")
           .select("id,name", { count: "exact" })
@@ -68,7 +68,7 @@ export function useWorkspaceLinkOptions(
     refetchOnWindowFocus: true,
     queryFn: async () => {
       if (!eventId) throw new Error("Missing event");
-      const rows = await allOverviewRows((from, to) =>
+      const rows = await loadCompleteFinanceRows((from, to) =>
         supabase
           .from("expense_payments")
           .select("id,expense_id,payment_date,payment_type,expenses!inner(event_id)", {
