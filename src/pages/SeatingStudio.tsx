@@ -60,6 +60,7 @@ import {
   remainingSeatingCandidateCount,
   type SeatingCandidateMode,
 } from "@/lib/seating-guest-filter";
+import { reconcileSeatingRsvp } from "@/lib/seating-rsvp";
 
 type History = { past: SeatingPlan[]; present: SeatingPlan; future: SeatingPlan[] };
 type LayoutDraft = { id: string; name: string; history: History };
@@ -523,7 +524,13 @@ function Studio({
     [guestSource.allGuests],
   );
   const requiresRsvp = candidateMode === "confirmed" || candidateMode === "awaiting";
-  const rsvpReady = canViewRsvp && !rsvpSource.loading && !rsvpSource.error;
+  const rsvpReady =
+    canViewRsvp && !rsvpSource.loading && !rsvpSource.error && !rsvpSource.rowsRefreshError;
+  const rsvpReconciliation = reconcileSeatingRsvp(
+    guestSizes,
+    plan.assignments,
+    rsvpReady && !guestSource.loading && !guestSource.error ? rsvpSource.rows : null,
+  );
   const candidateValue =
     candidateMode === "category"
       ? candidateCategory
@@ -2841,6 +2848,58 @@ function Studio({
         {Math.max(0, guestSizes.reduce((sum, guest) => sum + guest.groupSize, 0) - totalOccupied)}{" "}
         טרם שובצו · הסקיצה אינה תוכנית הנדסית מאושרת של האולם.
       </p>
+      {canViewRsvp && (
+        <section aria-label="התאמת הושבה לאישורי הגעה" className="mt-2 print:hidden">
+          {rsvpReconciliation ? (
+            <>
+              <p className="text-sm" aria-live="polite">
+                {rsvpReconciliation.groupsWithoutRsvp > 0 ||
+                rsvpReconciliation.groupsWithUnknownCount > 0
+                  ? `לפחות ${rsvpReconciliation.confirmedUnseated} אישרו הגעה וטרם שובצו`
+                  : `${rsvpReconciliation.confirmedUnseated} אישרו הגעה וטרם שובצו`}
+              </p>
+              {rsvpReconciliation.groupsWithoutRsvp > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {rsvpReconciliation.groupsWithoutRsvp} קבוצות ללא רשומת RSVP אינן נכללות בסיכום
+                  המאשרים.
+                </p>
+              )}
+              {rsvpReconciliation.groupsWithUnknownCount > 0 && (
+                <p role="status" className="text-xs text-destructive">
+                  {rsvpReconciliation.groupsWithUnknownCount} קבוצות עם מספר מאשרים חסר או לא תקין
+                  אינן נכללות בסיכום. בדקו את נתוני אישורי ההגעה.
+                </p>
+              )}
+              {rsvpReconciliation.conflicts.length > 0 && (
+                <div
+                  role="alert"
+                  className="mt-2 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive"
+                >
+                  <p>
+                    {rsvpReconciliation.conflicts.length} קבוצות דורשות בדיקת שיבוץ מול אישורי
+                    ההגעה:
+                  </p>
+                  <ul className="mt-1 list-inside list-disc">
+                    {rsvpReconciliation.conflicts.map((conflict) => (
+                      <li key={conflict.guestId}>
+                        {guestNames[conflict.guestId] ?? "קבוצה ללא שם"}: {conflict.seated} שובצו,{" "}
+                        {conflict.confirmed} אישרו ({conflict.excess} מעבר למספר המאשרים)
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-1">השיבוצים נשמרו. בדקו אותם לפני האירוע.</p>
+                </div>
+              )}
+            </>
+          ) : (
+            <p role="status" className="text-sm text-muted-foreground">
+              {guestSource.error || rsvpSource.error || rsvpSource.rowsRefreshError
+                ? "סיכום המאשרים בהושבה אינו זמין כי נתוני המוזמנים או אישורי ההגעה לא נטענו."
+                : "טוענים נתוני מוזמנים ואישורי הגעה לסיכום ההושבה..."}
+            </p>
+          )}
+        </section>
+      )}
       {outOfBoundsTables.length > 0 && (
         <p role="alert" className="mt-2 text-sm text-destructive print:hidden">
           {outOfBoundsTables.length} שולחנות חורגים מגבולות האולם. בחרו אותם בסקיצה לתיקון.
