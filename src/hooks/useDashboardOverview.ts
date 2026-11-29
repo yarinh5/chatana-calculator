@@ -1,10 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import {
-  allOverviewRows,
-  summarizeInvitationGroups,
-  summarizeVendorCounts,
-} from "@/lib/dashboard-overview";
+import { summarizeInvitationGroups, summarizeVendorCounts } from "@/lib/dashboard-overview";
+import { loadCompleteGuestRows } from "@/lib/guest-pagination";
+import { loadCompleteRsvpRows } from "@/lib/rsvp-pagination";
 import { calculateRsvpStats } from "@/lib/rsvp";
 import { summarizeGifts } from "@/lib/gifts";
 
@@ -22,7 +20,7 @@ export function useDashboardOverview(
     refetchInterval: 60_000,
     queryFn: async () => {
       if (!eventId) throw new Error("Missing event");
-      const rows = await allOverviewRows((from, to) =>
+      const rows = await loadCompleteGuestRows((from, to) =>
         supabase
           .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
           .select("id,group_size")
@@ -40,7 +38,7 @@ export function useDashboardOverview(
     refetchInterval: 60_000,
     queryFn: async () => {
       if (!eventId) throw new Error("Missing event");
-      const rows = await allOverviewRows((from, to) =>
+      const rows = await loadCompleteRsvpRows((from, to) =>
         supabase
           .rpc("list_workspace_rsvps", { _event_id: eventId }, { count: "exact" })
           .select("guest_id,group_size,status,confirmed_count")
@@ -81,7 +79,7 @@ export function useDashboardOverview(
     refetchInterval: 60_000,
     queryFn: async () => {
       if (!eventId) throw new Error("Missing event");
-      const rows = await allOverviewRows((from, to) =>
+      const rows = await loadCompleteGuestRows((from, to) =>
         supabase
           .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
           .select("id,gift_amount,group_size,side,payment_method")

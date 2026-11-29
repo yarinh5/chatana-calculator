@@ -8,6 +8,9 @@ import {
   summarizeVendorCounts,
 } from "./dashboard-overview.ts";
 import { calculateRsvpStats } from "./rsvp.ts";
+import { loadCompleteGuestRows } from "./guest-pagination.ts";
+import { loadCompleteRsvpRows } from "./rsvp-pagination.ts";
+import { summarizeGifts } from "./gifts.ts";
 
 test("uses group_size for invited people and row count for invitation groups", () => {
   assert.deepEqual(summarizeInvitationGroups([{ group_size: 2 }, { group_size: 4 }]), {
@@ -86,4 +89,57 @@ test("RSVP overview needs only count and status fields, without guest contact da
   assert.equal(stats.confirmed, 1);
   assert.equal(stats.declined, 1);
   assert.equal(stats.awaiting, 3);
+});
+
+test("dashboard aggregates complete ordered guest and RSVP pages", async () => {
+  const guests = [
+    { id: "a", group_size: 2, gift_amount: 100, side: null, payment_method: null },
+    { id: "b", group_size: 1, gift_amount: 200, side: null, payment_method: null },
+    { id: "c", group_size: 3, gift_amount: 300, side: null, payment_method: null },
+  ];
+  const guestRows = await loadCompleteGuestRows(
+    async (from, to) => ({
+      data: guests.slice(from, to + 1),
+      count: guests.length,
+      error: null,
+    }),
+    2,
+  );
+  assert.deepEqual(summarizeInvitationGroups(guestRows), { groups: 3, invited: 6 });
+  assert.equal(summarizeGifts(guestRows).total, 600);
+
+  const rsvps = [
+    { guest_id: "a", group_size: 2, status: "confirmed", confirmed_count: 2 },
+    { guest_id: "b", group_size: 1, status: "declined", confirmed_count: 0 },
+    { guest_id: "c", group_size: 3, status: "awaiting_response", confirmed_count: null },
+  ];
+  const rsvpRows = await loadCompleteRsvpRows(
+    async (from, to) => ({ data: rsvps.slice(from, to + 1), count: rsvps.length, error: null }),
+    2,
+  );
+  assert.equal(calculateRsvpStats(rsvpRows).invited, 6);
+  assert.equal(calculateRsvpStats(rsvpRows).confirmed, 2);
+});
+
+test("dashboard refuses overlapping guest and RSVP pages before computing totals", async () => {
+  const page = async (from) => ({
+    data: from === 0 ? [{ id: "a" }, { id: "b" }] : [{ id: "b" }, { id: "c" }],
+    count: 4,
+    error: null,
+  });
+  await assert.rejects(loadCompleteGuestRows(page, 2), /stable unique id order/);
+  await assert.rejects(
+    loadCompleteRsvpRows(
+      async (from) => ({
+        data:
+          from === 0
+            ? [{ guest_id: "a" }, { guest_id: "b" }]
+            : [{ guest_id: "b" }, { guest_id: "c" }],
+        count: 4,
+        error: null,
+      }),
+      2,
+    ),
+    /stable unique guest order/,
+  );
 });
