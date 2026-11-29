@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   MAX_DOCUMENT_BYTES,
+  filterLocalDocuments,
   validateDocumentFile,
   validateDocumentMetadata,
 } from "../src/lib/document-draft.ts";
@@ -45,6 +46,13 @@ test("normalizes metadata and rejects unknown vendor or oversized text", () => {
     ),
     { title: "חוזה", category: "contract", vendorId: "v1", note: "הערה" },
   );
+  assert.equal(
+    validateDocumentMetadata(
+      { title: "אישור הפקדה", category: "payment_confirmation", vendorId: null, note: "" },
+      [],
+    ).category,
+    "payment_confirmation",
+  );
   assert.throws(
     () =>
       validateDocumentMetadata({ title: "שם", category: "contract", vendorId: "v2", note: "" }, [
@@ -65,4 +73,41 @@ test("normalizes metadata and rejects unknown vendor or oversized text", () => {
       ),
     /ארוכה/,
   );
+});
+
+test("searches local document metadata and combines search with category filter", () => {
+  const documents = [
+    {
+      title: "חוזה צלם",
+      category: "contract",
+      fileName: "Photographer.PDF",
+      note: "מקדמה שולמה",
+      vendorId: null,
+      fileSize: 10,
+      format: "pdf",
+    },
+    {
+      title: "קבלה",
+      category: "receipt",
+      fileName: "receipt.png",
+      note: null,
+      vendorId: null,
+      fileSize: 10,
+      format: "png",
+    },
+  ];
+  assert.deepEqual(filterLocalDocuments(documents, { query: "  צלם ", category: "all" }), [
+    documents[0],
+  ]);
+  assert.deepEqual(filterLocalDocuments(documents, { query: "photographer", category: "all" }), [
+    documents[0],
+  ]);
+  assert.deepEqual(filterLocalDocuments(documents, { query: "מקדמה", category: "contract" }), [
+    documents[0],
+  ]);
+  assert.deepEqual(filterLocalDocuments(documents, { query: "מקדמה", category: "receipt" }), []);
+  assert.deepEqual(filterLocalDocuments(documents, { query: "", category: "receipt" }), [
+    documents[1],
+  ]);
+  assert.deepEqual(filterLocalDocuments(documents, { query: " ", category: "all" }), documents);
 });

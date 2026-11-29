@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import {
   DOCUMENT_CATEGORIES,
   DOCUMENT_CATEGORY_LABELS,
+  filterLocalDocuments,
   validateDocumentFile,
   validateDocumentMetadata,
   type DocumentCategory,
@@ -24,6 +25,8 @@ export function DocumentPrototype({
   vendorOptions?: VendorOption[];
 }) {
   const [documents, setDocuments] = useState<DraftDocument[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<DocumentCategory | "all">("all");
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState<DocumentCategory>("contract");
@@ -96,6 +99,11 @@ export function DocumentPrototype({
     }
     setDocuments((current) => current.filter((item) => item.id !== document.id));
   };
+
+  const visibleDocuments = filterLocalDocuments(documents, {
+    query: searchQuery,
+    category: categoryFilter,
+  });
 
   return (
     <div className="space-y-5" dir="rtl">
@@ -203,12 +211,53 @@ export function DocumentPrototype({
       )}
       <section aria-label="מסמכים בטיוטה" className="space-y-3">
         <h2 className="text-lg font-semibold">מסמכים בטיוטה ({documents.length})</h2>
+        {documents.length > 0 && (
+          <div className="grid gap-3 rounded-xl border border-border bg-card p-3 sm:grid-cols-2">
+            <label className="space-y-1 text-sm">
+              <span>חיפוש בטיוטה</span>
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                maxLength={100}
+                placeholder="שם מסמך, קובץ או הערה"
+                className="block w-full rounded-lg border border-input bg-background p-2"
+              />
+            </label>
+            <label className="space-y-1 text-sm">
+              <span>סינון לפי קטגוריה</span>
+              <select
+                value={categoryFilter}
+                onChange={(event) =>
+                  setCategoryFilter(event.target.value as DocumentCategory | "all")
+                }
+                className="block w-full rounded-lg border border-input bg-background p-2"
+              >
+                <option value="all">כל הקטגוריות</option>
+                {DOCUMENT_CATEGORIES.map((item) => (
+                  <option key={item} value={item}>
+                    {DOCUMENT_CATEGORY_LABELS[item]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+        {documents.length > 0 && (searchQuery.trim() || categoryFilter !== "all") && (
+          <p className="text-xs text-muted-foreground">
+            מוצגים {visibleDocuments.length} מתוך {documents.length} מסמכים בטיוטה.
+          </p>
+        )}
         {documents.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
             אין מסמכים בטיוטה המקומית.
           </p>
+        ) : visibleDocuments.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+            לא נמצאו מסמכים התואמים לחיפוש או לקטגוריה שנבחרה.
+          </p>
         ) : (
-          documents.map((document) => (
+          visibleDocuments.map((document) => (
             <article
               key={document.id}
               className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-center"

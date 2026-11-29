@@ -1,4 +1,11 @@
-export const DOCUMENT_CATEGORIES = ["contract", "quote", "invoice", "receipt", "other"] as const;
+export const DOCUMENT_CATEGORIES = [
+  "contract",
+  "quote",
+  "invoice",
+  "receipt",
+  "payment_confirmation",
+  "other",
+] as const;
 export type DocumentCategory = (typeof DOCUMENT_CATEGORIES)[number];
 export type DocumentFormat = "pdf" | "jpeg" | "png" | "webp";
 
@@ -7,6 +14,7 @@ export const DOCUMENT_CATEGORY_LABELS: Record<DocumentCategory, string> = {
   quote: "הצעת מחיר",
   invoice: "חשבונית",
   receipt: "קבלה",
+  payment_confirmation: "אישור תשלום",
   other: "אחר",
 };
 
@@ -36,6 +44,21 @@ export type LocalDocumentMetadata = {
   fileSize: number;
   format: DocumentFormat;
 };
+
+/** Search only local draft metadata; no file contents are read or uploaded. */
+export function filterLocalDocuments<T extends LocalDocumentMetadata>(
+  documents: readonly T[],
+  filters: { query: string; category: DocumentCategory | "all" },
+): T[] {
+  const query = filters.query.trim().toLocaleLowerCase("he-IL");
+  return documents.filter((document) => {
+    if (filters.category !== "all" && document.category !== filters.category) return false;
+    if (!query) return true;
+    return [document.title, document.fileName, document.note ?? ""].some((value) =>
+      value.toLocaleLowerCase("he-IL").includes(query),
+    );
+  });
+}
 
 function matchesSignature(format: DocumentFormat, bytes: Uint8Array): boolean {
   if (format === "pdf")
