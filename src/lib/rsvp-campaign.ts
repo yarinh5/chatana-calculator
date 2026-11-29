@@ -80,6 +80,7 @@ const TOKENS = {
 } as const;
 
 const CAMPAIGN_TOKEN_PATTERN = /\$[\p{L}\p{N}_]+/gu;
+const SAMPLE_RSVP_LINK = "[קישור אישי ייווצר בעת שליחה]";
 
 export function campaignTemplateTokens(template: string): string[] {
   return [...template.matchAll(CAMPAIGN_TOKEN_PATTERN)].map((match) => match[0]);
@@ -112,6 +113,7 @@ export function prepareCampaignPreview(
   selection: CampaignSelection,
   template: string,
   variables: CampaignVariables,
+  options: { linkMode?: "issued" | "placeholder" } = {},
 ): RecipientPreview[] {
   if (!template.trim()) throw new Error("יש להזין תוכן הודעה");
   const unknownTokens = campaignTemplateTokens(template).filter((token) => !(token in TOKENS));
@@ -142,14 +144,15 @@ export function prepareCampaignPreview(
     if (!firstName) problems.push("missing_name");
     const issuedLink =
       candidate.rsvpLink?.issuedForGuestId === candidate.guestId ? candidate.rsvpLink.url : null;
-    if (!issuedLink) problems.push("missing_link");
+    const previewLink = options.linkMode === "placeholder" ? SAMPLE_RSVP_LINK : issuedLink;
+    if (!previewLink) problems.push("missing_link");
 
     const values: Record<(typeof TOKENS)[keyof typeof TOKENS], string> = {
       firstName,
       coupleNames: variables.coupleNames.trim(),
       weddingDate: variables.weddingDate.trim(),
       venueName: variables.venueName.trim(),
-      rsvpLink: issuedLink ?? "",
+      rsvpLink: previewLink ?? "",
     };
     for (const [token, field] of Object.entries(TOKENS)) {
       if (template.includes(token) && !values[field as keyof typeof values]) {

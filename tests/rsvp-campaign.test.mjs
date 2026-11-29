@@ -85,6 +85,54 @@ test("blocks duplicate phone, invalid phone, and absent RSVP link", () => {
   assert.deepEqual(rows[2].problems, ["invalid_phone", "missing_link"]);
 });
 
+test("previews a whole draft campaign without issuing individual RSVP links", () => {
+  const contacts = Array.from({ length: 100 }, (_, index) =>
+    candidate({
+      guestId: `g${index}`,
+      fullName: `אורח ${index}`,
+      phone: `050${String(1_000_000 + index)}`,
+      rsvpLink: null,
+    }),
+  );
+  const rows = prepareCampaignPreview(
+    contacts,
+    { kind: "all" },
+    "שלום $שם_פרטי, אשרו הגעה: $קישור",
+    variables,
+    { linkMode: "placeholder" },
+  );
+  assert.equal(rows.length, 100);
+  assert.equal(rows.filter((row) => row.problems.length === 0).length, 100);
+  assert.equal(rows[0].message, "שלום אורח, אשרו הגעה: [קישור אישי ייווצר בעת שליחה]");
+  assert.equal(rows[99].message, rows[0].message);
+  assert.equal(
+    contacts.every((contact) => contact.rsvpLink === null),
+    true,
+  );
+});
+
+test("draft campaign preflight still blocks duplicate or invalid phone numbers", () => {
+  const rows = prepareCampaignPreview(
+    [
+      candidate({ guestId: "g1", rsvpLink: null }),
+      candidate({ guestId: "g2", phone: "+972501234567", rsvpLink: null }),
+      candidate({ guestId: "g3", phone: "123", rsvpLink: null }),
+    ],
+    { kind: "all" },
+    "היי $שם_פרטי $קישור",
+    variables,
+    { linkMode: "placeholder" },
+  );
+  assert.deepEqual(
+    rows.map((row) => row.problems),
+    [["duplicate_phone"], ["duplicate_phone"], ["invalid_phone"]],
+  );
+  assert.deepEqual(
+    rows.map((row) => row.message),
+    [null, null, null],
+  );
+});
+
 test("checks duplicate numbers only among the selected recipients", () => {
   const rows = prepareCampaignPreview(
     [

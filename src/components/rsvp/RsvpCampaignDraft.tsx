@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
@@ -65,12 +66,33 @@ export function RsvpCampaignDraft({
   const [senderSource, setSenderSource] = useState<"central" | "couple">("central");
   const previousEventIdRef = useRef(eventId);
   const previousWeddingDateRef = useRef(weddingDate);
-  const [metadataState, setMetadataState] = useState<{
-    eventId: string;
-    values: Record<string, GuestMetadata>;
-    loading: boolean;
-    error: boolean;
-  }>({ eventId, values: {}, loading: canViewGuests, error: false });
+  const metadataQuery = useQuery<Record<string, GuestMetadata>, Error>({
+    queryKey: ["rsvp-campaign-guest-metadata", eventId],
+    enabled: canViewGuests,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
+    queryFn: async () => {
+      const guests = await loadCompleteGuestRows<{
+        id: string;
+        group_category: string | null;
+        side: string | null;
+      }>((from, to) =>
+        supabase
+          .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
+          .select("id,group_category,side")
+          .order("id")
+          .range(from, to),
+      );
+      const values: Record<string, GuestMetadata> = {};
+      for (const guest of guests) {
+        values[guest.id] = {
+          category: guest.group_category ?? null,
+          side: guest.side ?? null,
+        };
+      }
+      return values;
+    },
+  });
 
   useEffect(() => {
     const eventChanged = previousEventIdRef.current !== eventId;
@@ -121,8 +143,8 @@ export function RsvpCampaignDraft({
   }, [eventId]);
 
   const issueLinkForPreview = async (guestId: string, hasActiveLink: boolean) => {
-    if (!rowsSourceReady) {
-      toast.error("רשימת אישורי ההגעה אינה מעודכנת. נסו לרענן לפני הפקת קישור.");
+    if (!selectionSourceReady) {
+      toast.error("נתוני הנמענים אינם מעודכנים. נסו לרענן לפני הפקת קישור.");
       return;
     }
     if (issuingRef.current) return;
@@ -160,42 +182,6 @@ export function RsvpCampaignDraft({
   };
 
   useEffect(() => {
-    let cancelled = false;
-    if (!canViewGuests) return;
-    setMetadataState({ eventId, values: {}, loading: true, error: false });
-    void (async () => {
-      try {
-        const guests = await loadCompleteGuestRows<{
-          id: string;
-          group_category: string | null;
-          side: string | null;
-        }>((from, to) =>
-          supabase
-            .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
-            .select("id,group_category,side")
-            .order("id")
-            .range(from, to),
-        );
-        if (cancelled) return;
-        const values: Record<string, GuestMetadata> = {};
-        for (const guest of guests) {
-          values[guest.id] = {
-            category: guest.group_category ?? null,
-            side: guest.side ?? null,
-          };
-        }
-        setMetadataState({ eventId, values, loading: false, error: false });
-      } catch {
-        if (cancelled) return;
-        setMetadataState({ eventId, values: {}, loading: false, error: true });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [canViewGuests, eventId]);
-
-  useEffect(() => {
     if (!canViewGuests) {
       setSelectionKind((current) =>
         current === "category" || current === "side" ? "all" : current,
@@ -203,15 +189,15 @@ export function RsvpCampaignDraft({
     }
   }, [canViewGuests]);
 
-  const metadata =
-    canViewGuests && metadataState.eventId === eventId && !metadataState.loading
-      ? metadataState.values
-      : EMPTY_METADATA;
+  const metadata = canViewGuests ? (metadataQuery.data ?? EMPTY_METADATA) : EMPTY_METADATA;
   const metadataReady =
-    canViewGuests &&
-    metadataState.eventId === eventId &&
-    !metadataState.loading &&
-    !metadataState.error;
+    canViewGuests && !!metadataQuery.data && !metadataQuery.isFetching && !metadataQuery.error;
+  const metadataSelection = selectionKind === "category" || selectionKind === "side";
+  const selectionSourceReady = rowsSourceReady && (!metadataSelection || metadataReady);
+  const refreshSources = () => {
+    onRetryRows();
+    if (canViewGuests) void metadataQuery.refetch();
+  };
   const categories = useMemo(
     () =>
       [
@@ -290,14 +276,19 @@ export function RsvpCampaignDraft({
       if (!campaignTemplateTokens(template).includes("$קישור")) {
         throw new Error("הודעת אישורי הגעה חייבת לכלול את המשתנה $קישור");
       }
-      const preview = prepareCampaignPreview(candidates, selection, template, {
+      const variables = {
         coupleNames,
         weddingDate: date ? date.split("-").reverse().join("/") : "",
         venueName,
+      };
+      const preflight = prepareCampaignPreview(candidates, selection, template, variables, {
+        linkMode: "placeholder",
       });
-      return { preview, error: null as string | null };
+      const preview = prepareCampaignPreview(candidates, selection, template, variables);
+      return { preflight, preview, error: null as string | null };
     } catch (error) {
       return {
+        preflight: [],
         preview: [],
         error: error instanceof Error ? error.message : "לא ניתן להכין תצוגה מקדימה",
       };
@@ -306,6 +297,8 @@ export function RsvpCampaignDraft({
 
   const ready = result.preview.filter((recipient) => recipient.problems.length === 0);
   const blocked = result.preview.length - ready.length;
+  const draftReady = result.preflight.filter((recipient) => recipient.problems.length === 0);
+  const draftBlocked = result.preflight.length - draftReady.length;
   const countProblem = (problem: keyof typeof PROBLEM_LABELS) =>
     result.preview.filter((recipient) => recipient.problems.includes(problem)).length;
 
@@ -341,7 +334,7 @@ export function RsvpCampaignDraft({
           </span>
           <button
             type="button"
-            onClick={onRetryRows}
+            onClick={refreshSources}
             className="rounded-full bg-card px-3 py-1 text-xs font-semibold text-foreground ring-1 ring-border hover:bg-secondary"
           >
             נסו שוב
@@ -388,10 +381,10 @@ export function RsvpCampaignDraft({
             <option value="not_sent">טרם סומן שנשלח</option>
             <option value="unanswered">טרם השיבו או אישרו חלקית</option>
             <option value="manual">בחירה ידנית</option>
-            {metadataReady && categories.length > 0 && (
+            {canViewGuests && categories.length > 0 && (
               <option value="category">לפי קטגוריה</option>
             )}
-            {metadataReady && <option value="side">לפי צד</option>}
+            {canViewGuests && <option value="side">לפי צד</option>}
           </select>
         </label>
         {selectionKind === "category" && (
@@ -426,15 +419,21 @@ export function RsvpCampaignDraft({
           </label>
         )}
       </div>
-      {canViewGuests && !metadataReady && !metadataState.error && (
+      {canViewGuests && !metadataReady && !metadataQuery.error && (
         <p role="status" className="text-sm text-muted-foreground">
-          טוענים קטגוריות וצדדים של כל קבוצות ההזמנה...
+          מרעננים קטגוריות וצדדים של כל קבוצות ההזמנה...
         </p>
       )}
-      {canViewGuests && metadataState.eventId === eventId && metadataState.error && (
-        <p role="alert" className="text-sm text-destructive">
-          לא נטענו קטגוריות וצדדים. עדיין אפשר לבחור נמענים בדרכים האחרות.
-        </p>
+      {canViewGuests && metadataQuery.error && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 text-sm text-destructive"
+        >
+          <span>קטגוריות וצדדים לא התרעננו. הסינון לפיהם חסום עד לטעינה מוצלחת.</span>
+          <button type="button" onClick={() => void metadataQuery.refetch()} className="underline">
+            נסו שוב
+          </button>
+        </div>
       )}
       {!canViewGuests && (
         <p className="text-xs text-muted-foreground">
@@ -504,15 +503,90 @@ export function RsvpCampaignDraft({
         משתנים זמינים: $שם_פרטי, $שמות_הזוג, $תאריך_החתונה, $שם_האולם, $קישור.
       </p>
 
-      <div className="rounded-xl border border-border p-3">
-        <h3 className="font-semibold">קישורים אישיים לתצוגה מקדימה</h3>
+      {selectionSourceReady ? (
+        <section className="space-y-3 rounded-xl border border-border bg-secondary/30 p-3">
+          <h3 className="font-semibold">בדיקת טיוטה לכל הנמענים שנבחרו</h3>
+          <p className="text-xs text-muted-foreground">
+            אפשר לבדוק את הנוסח ואת פרטי הקבוצות יחד, בלי להפיק קישור לכל אחת. מציין המקום של הקישור
+            בדוגמה אינו קישור אמיתי. הסכמה, עלות, הרשאות ושליחה ייבדקו רק בתהליך שרת מרוכז שטרם
+            חובר.
+          </p>
+          {result.error ? (
+            <p role="alert" className="text-sm text-destructive">
+              {result.error}
+            </p>
+          ) : (
+            <>
+              <div className="grid gap-2 text-sm sm:grid-cols-3">
+                <p className="rounded-xl bg-card p-3">
+                  נבחרו: <strong>{result.preflight.length}</strong>
+                </p>
+                <p className="rounded-xl bg-success/10 p-3">
+                  פרטים תקינים לטיוטה: <strong>{draftReady.length}</strong>
+                </p>
+                <p className="rounded-xl bg-destructive/10 p-3">
+                  דורשים תיקון פרטים: <strong>{draftBlocked}</strong>
+                </p>
+              </div>
+              {draftBlocked > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  טלפונים לא תקינים:{" "}
+                  {result.preflight.filter((row) => row.problems.includes("invalid_phone")).length}
+                  {" · "}מספרים כפולים:{" "}
+                  {
+                    result.preflight.filter((row) => row.problems.includes("duplicate_phone"))
+                      .length
+                  }
+                  {" · "}שמות חסרים:{" "}
+                  {result.preflight.filter((row) => row.problems.includes("missing_name")).length}
+                  {" · "}פרטים חסרים בתבנית:{" "}
+                  {
+                    result.preflight.filter((row) => row.problems.includes("missing_variable"))
+                      .length
+                  }
+                </p>
+              )}
+              {draftReady[0] ? (
+                <div className="rounded-xl border border-border bg-card p-3 text-sm">
+                  <p className="font-medium">
+                    נוסח לדוגמה עבור {draftReady[0].fullName} · לא לשליחה
+                  </p>
+                  <pre className="mt-2 whitespace-pre-wrap break-words font-sans" dir="rtl">
+                    {draftReady[0].message}
+                  </pre>
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  אין כרגע נמען עם פרטים תקינים להצגת נוסח לדוגמה.
+                </p>
+              )}
+            </>
+          )}
+        </section>
+      ) : metadataSelection && rowsSourceReady ? (
+        <p role="status" className="rounded-xl bg-secondary p-3 text-sm text-muted-foreground">
+          בדיקת הטיוטה לפי קטגוריה או צד ממתינה לנתוני מוזמנים מעודכנים.
+        </p>
+      ) : null}
+      {rowsSourceReady && (
+        <button type="button" onClick={refreshSources} className="text-xs underline">
+          {canViewGuests
+            ? "רענן נמענים וקטגוריות לפני בדיקת הקמפיין"
+            : "רענן נמענים לפני בדיקת הקמפיין"}
+        </button>
+      )}
+
+      <details className="rounded-xl border border-border p-3">
+        <summary className="cursor-pointer font-semibold">
+          בדיקת קישור אמיתי לקבוצה מסוימת · אופציונלי
+        </summary>
         <p className="mt-1 text-xs text-muted-foreground">
           כדי למנוע שיוך קישור לקבוצת הזמנה שגויה, אפשר להשתמש רק בקישור שמופק כאן עבור אותה קבוצה.
-          הפקת קישור אישי היא שינוי חי במסד הנתונים; הפקת קישור חדש מבטלת קישור פעיל קודם. אין כאן
-          שליחת הודעות WhatsApp.
+          אין צורך להפיק קישור לכל הנמענים כדי לבדוק את הטיוטה המרוכזת. הפקת קישור אישי היא שינוי חי
+          במסד הנתונים; הפקת קישור חדש מבטלת קישור פעיל קודם. אין כאן שליחת הודעות WhatsApp.
         </p>
         <div className="mt-3 max-h-56 space-y-3 overflow-y-auto">
-          {rowsSourceReady &&
+          {selectionSourceReady &&
             selectedCandidates.map((candidate) => {
               const row = rows.find((item) => item.guest_id === candidate.guestId);
               return (
@@ -528,7 +602,7 @@ export function RsvpCampaignDraft({
                   ) : null}
                   <button
                     type="button"
-                    disabled={!rowsSourceReady || !!issuingGuestId}
+                    disabled={!selectionSourceReady || !!issuingGuestId}
                     onClick={() =>
                       void issueLinkForPreview(
                         candidate.guestId,
@@ -547,63 +621,63 @@ export function RsvpCampaignDraft({
               );
             })}
         </div>
-      </div>
+      </details>
 
-      {rowsSourceReady ? (
-        <>
-          {result.error && (
-            <p role="alert" className="text-sm text-destructive">
-              {result.error}
-            </p>
-          )}
-          <div className="grid gap-2 text-sm sm:grid-cols-3">
-            <p className="rounded-xl bg-secondary p-3">
-              נבחרו: <strong>{selectedCandidates.length}</strong>
-            </p>
-            <p className="rounded-xl bg-success/10 p-3">
-              מוכנים לתצוגה: <strong>{result.error ? "—" : ready.length}</strong>
-            </p>
-            <p className="rounded-xl bg-destructive/10 p-3">
-              חסומים: <strong>{result.error ? "—" : blocked}</strong>
-            </p>
-          </div>
-          {!result.error && (
-            <p className="text-xs text-muted-foreground">
-              טלפונים לא תקינים: {countProblem("invalid_phone")} · מספרים כפולים:{" "}
-              {countProblem("duplicate_phone")} · קישורים חסרים: {countProblem("missing_link")} ·
-              שמות חסרים: {countProblem("missing_name")}
-            </p>
-          )}
-          <div className="max-h-80 space-y-3 overflow-y-auto" aria-live="polite">
-            {result.preview.map((recipient) => (
-              <article
-                key={recipient.guestId}
-                className="rounded-xl border border-border p-3 text-sm"
-              >
-                <h4 className="font-semibold">
-                  {recipient.fullName || "ללא שם"} · {recipient.normalizedPhone ?? "ללא טלפון תקין"}
-                </h4>
-                {recipient.problems.length ? (
-                  <p className="mt-1 text-destructive">
-                    חסום: {recipient.problems.map((problem) => PROBLEM_LABELS[problem]).join(" · ")}
-                  </p>
-                ) : (
-                  <pre className="mt-2 whitespace-pre-wrap break-words font-sans" dir="rtl">
-                    {recipient.message}
-                  </pre>
-                )}
-              </article>
-            ))}
-            {!result.error && result.preview.length === 0 && (
-              <p className="text-sm text-muted-foreground">לא נבחרו קבוצות להצגה.</p>
+      <details className="rounded-xl border border-border p-3">
+        <summary className="cursor-pointer font-semibold">הודעות עם קישורים אמיתיים שהופקו</summary>
+        {selectionSourceReady ? (
+          <>
+            <div className="grid gap-2 text-sm sm:grid-cols-3">
+              <p className="rounded-xl bg-secondary p-3">
+                נבחרו: <strong>{selectedCandidates.length}</strong>
+              </p>
+              <p className="rounded-xl bg-success/10 p-3">
+                מוכנים לתצוגה: <strong>{result.error ? "—" : ready.length}</strong>
+              </p>
+              <p className="rounded-xl bg-destructive/10 p-3">
+                חסומים: <strong>{result.error ? "—" : blocked}</strong>
+              </p>
+            </div>
+            {!result.error && (
+              <p className="text-xs text-muted-foreground">
+                טלפונים לא תקינים: {countProblem("invalid_phone")} · מספרים כפולים:{" "}
+                {countProblem("duplicate_phone")} · קישורים חסרים: {countProblem("missing_link")} ·
+                שמות חסרים: {countProblem("missing_name")}
+              </p>
             )}
-          </div>
-        </>
-      ) : (
-        <p role="status" className="rounded-xl bg-secondary p-3 text-sm text-muted-foreground">
-          תצוגת הנמענים אינה זמינה עד לרענון מוצלח של רשימת אישורי ההגעה.
-        </p>
-      )}
+            <div className="max-h-80 space-y-3 overflow-y-auto" aria-live="polite">
+              {result.preview.map((recipient) => (
+                <article
+                  key={recipient.guestId}
+                  className="rounded-xl border border-border p-3 text-sm"
+                >
+                  <h4 className="font-semibold">
+                    {recipient.fullName || "ללא שם"} ·{" "}
+                    {recipient.normalizedPhone ?? "ללא טלפון תקין"}
+                  </h4>
+                  {recipient.problems.length ? (
+                    <p className="mt-1 text-destructive">
+                      חסום:{" "}
+                      {recipient.problems.map((problem) => PROBLEM_LABELS[problem]).join(" · ")}
+                    </p>
+                  ) : (
+                    <pre className="mt-2 whitespace-pre-wrap break-words font-sans" dir="rtl">
+                      {recipient.message}
+                    </pre>
+                  )}
+                </article>
+              ))}
+              {!result.error && result.preview.length === 0 && (
+                <p className="text-sm text-muted-foreground">לא נבחרו קבוצות להצגה.</p>
+              )}
+            </div>
+          </>
+        ) : (
+          <p role="status" className="rounded-xl bg-secondary p-3 text-sm text-muted-foreground">
+            תצוגת הנמענים אינה זמינה עד לרענון מוצלח של רשימת אישורי ההגעה.
+          </p>
+        )}
+      </details>
       <p className="text-xs font-medium text-muted-foreground">
         לא בוצעה שליחה לאף נמען. התצוגה אינה מסמנת יצירת קשר, תזכורת או שליחה.
       </p>
