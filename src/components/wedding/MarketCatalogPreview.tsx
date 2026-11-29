@@ -122,7 +122,6 @@ export function MarketCatalogPreview({ eventName }: { eventName: string }) {
         <input
           type="file"
           accept=".json,application/json"
-          disabled={reading}
           onChange={(event) => {
             const file = event.target.files?.[0] ?? null;
             event.target.value = "";
@@ -313,6 +312,15 @@ export function MarketCatalogPreview({ eventName }: { eventName: string }) {
             className="sticky bottom-3 rounded-xl border border-border bg-card p-4 shadow-lg"
             role="status"
           >
+            {(reading || error) && (
+              <p
+                role={error ? "alert" : "status"}
+                className="mb-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-950"
+              >
+                {error ? "הקובץ החדש לא נקלט." : "הקובץ החדש עדיין נטען."} בינתיים מוצג מחירון קודם:{" "}
+                {catalog.source}, גרסה {catalog.version}.
+              </p>
+            )}
             {totalError ? (
               <p className="text-sm text-destructive">{totalError}</p>
             ) : (
@@ -332,6 +340,9 @@ export function MarketCatalogPreview({ eventName }: { eventName: string }) {
           <Button
             variant="outline"
             onClick={() => {
+              requestRef.current += 1;
+              setReading(false);
+              setError(null);
               setCatalog(null);
               setSelections({});
             }}
