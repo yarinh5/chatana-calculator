@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CalendarDays, CheckCircle2, Clock3, List, Pencil, Plus, Trash2 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
-import { todayISO } from "@/lib/payments";
+import { israelToday } from "@/lib/dashboard-overview";
 import {
   checklistForWedding,
   daysUntilDate,
@@ -77,8 +77,13 @@ function TaskPlanner({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [month, setMonth] = useState(() => todayISO().slice(0, 7));
-  const today = todayISO();
+  const [today, setToday] = useState(israelToday);
+  const [month, setMonth] = useState(() => today.slice(0, 7));
+  useEffect(() => {
+    const refreshDay = () => setToday(israelToday());
+    const timer = window.setInterval(refreshDay, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const daysToWedding = daysUntilDate(weddingDate, today);
   const summary = summarizeTasks(tasks, today);
   const sorted = useMemo(

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { israelToday } from "../src/lib/dashboard-overview.ts";
 import {
   checklistForWedding,
   daysUntilDate,
@@ -45,6 +46,17 @@ test("summaries exclude completed tasks from overdue and due soon", () => {
     "2027-06-01",
   );
   assert.deepEqual(summary, { total: 3, open: 2, done: 1, overdue: 1, dueSoon: 1 });
+});
+
+test("task deadlines and countdown use the Israeli calendar day across UTC midnight", () => {
+  const beforeIsraelMidnight = israelToday(new Date("2026-06-01T20:59:00Z"));
+  const afterIsraelMidnight = israelToday(new Date("2026-06-01T21:01:00Z"));
+  assert.equal(beforeIsraelMidnight, "2026-06-01");
+  assert.equal(afterIsraelMidnight, "2026-06-02");
+  assert.equal(daysUntilDate("2026-06-03", beforeIsraelMidnight), 2);
+  assert.equal(daysUntilDate("2026-06-03", afterIsraelMidnight), 1);
+  assert.equal(summarizeTasks([task({ dueDate: "2026-06-01" })], beforeIsraelMidnight).overdue, 0);
+  assert.equal(summarizeTasks([task({ dueDate: "2026-06-01" })], afterIsraelMidnight).overdue, 1);
 });
 
 test("validates title, date and duplicate IDs", () => {
