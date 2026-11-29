@@ -1,3 +1,5 @@
+import { SIDES, type GuestSide } from "./guest-domain.ts";
+
 export type RawContact = {
   fullName: string;
   phones: string[];
@@ -195,16 +197,18 @@ export function buildInvitedContactDraft(
   phone: string | null,
   groupSize: number,
   categoryName: string | null,
+  side: GuestSide = "משותף",
 ) {
   if (row.status !== "ready" || !row.fullName.trim()) throw new Error("Contact is not eligible");
   if (!phone || !row.normalizedPhones.includes(phone)) throw new Error("Phone was not selected");
   if (!Number.isSafeInteger(groupSize) || groupSize < 1) throw new Error("Invalid group size");
+  if (!SIDES.includes(side)) throw new Error("Invalid guest side");
   return {
     full_name: row.fullName.trim(),
     phone,
     group_size: groupSize,
     group_category: categoryName?.trim() || null,
-    side: "משותף" as const,
+    side,
   };
 }
 

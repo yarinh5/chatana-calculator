@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { X } from "lucide-react";
-import { SIDES, type GuestSide, type NewGuest } from "@/hooks/useGuests";
+import { type GuestSide, type NewGuest } from "@/hooks/useGuests";
+import { SIDES } from "@/lib/guest-domain";
 
 export function AddGuestModal({
   open,

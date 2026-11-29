@@ -14,7 +14,8 @@ import {
   type GuestAgeGroup,
   type GuestMealPreference,
 } from "@/lib/guest-domain";
-import { SIDES, type Guest, type GuestSide } from "@/hooks/useGuests";
+import { type Guest, type GuestSide } from "@/hooks/useGuests";
+import { SIDES } from "@/lib/guest-domain";
 import type { GuestMember, GuestMemberUpdate, NewGuestMember } from "@/hooks/useGuestMembers";
 
 type MemberDraft = {

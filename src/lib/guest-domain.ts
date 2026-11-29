@@ -1,3 +1,6 @@
+export const SIDES = ["חתן", "כלה", "משותף"] as const;
+export type GuestSide = (typeof SIDES)[number];
+
 export const GUEST_AGE_GROUPS = [
   { value: "adult", label: "מבוגר" },
   { value: "child", label: "ילד" },

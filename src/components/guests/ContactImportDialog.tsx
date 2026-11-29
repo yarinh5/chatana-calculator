@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ArrowLeft, Check, Loader2, RotateCcw, Upload, X } from "lucide-react";
-import type { Guest, NewGuest } from "@/hooks/useGuests";
+import { type Guest, type GuestSide, type NewGuest } from "@/hooks/useGuests";
+import { SIDES } from "@/lib/guest-domain";
 import {
   assignCategoryToPendingInvites,
   buildInvitedContactDraft,
@@ -102,6 +103,7 @@ export function ContactImportDialog({
   const [phones, setPhones] = useState<Record<number, string>>({});
   const [groupSizes, setGroupSizes] = useState<Record<number, string>>({});
   const [categoryIds, setCategoryIds] = useState<Record<number, string>>({});
+  const [sides, setSides] = useState<Record<number, GuestSide>>({});
   const [categories, setCategories] = useState<DraftCategory[]>([]);
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newCategoryColor, setNewCategoryColor] = useState(CATEGORY_COLORS[0]);
@@ -362,6 +364,7 @@ export function ContactImportDialog({
       setPhones({});
       setGroupSizes({});
       setCategoryIds({});
+      setSides({});
       setCategories([]);
       setNewCategoryName("");
       setNewCategoryColor(CATEGORY_COLORS[0]);
@@ -411,6 +414,7 @@ export function ContactImportDialog({
             phone,
             Number(groupSizes[index] ?? "1"),
             categoryName,
+            sides[index] ?? "משותף",
           );
         } catch {
           setError(`בדקו את מספר הטלפון ואת כמות המוזמנים של ${row.fullName}.`);
@@ -955,6 +959,26 @@ export function ContactImportDialog({
                             ))}
                           </select>
                         </label>
+                        <label className="text-sm">
+                          צד באירוע
+                          <select
+                            value={sides[currentIndex] ?? "משותף"}
+                            onChange={(event) =>
+                              setSides((previous) => ({
+                                ...previous,
+                                [currentIndex]: event.target.value as GuestSide,
+                              }))
+                            }
+                            disabled={saving || readOnly}
+                            className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
+                          >
+                            {SIDES.map((side) => (
+                              <option key={side} value={side}>
+                                {side}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
                       </div>
                       <div className="mt-5 grid grid-cols-2 gap-2">
                         <button
@@ -1109,6 +1133,26 @@ export function ContactImportDialog({
                             {categories.map((category) => (
                               <option key={category.id} value={category.id}>
                                 {category.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="text-xs">
+                          צד באירוע
+                          <select
+                            value={sides[index] ?? "משותף"}
+                            onChange={(event) =>
+                              setSides((previous) => ({
+                                ...previous,
+                                [index]: event.target.value as GuestSide,
+                              }))
+                            }
+                            disabled={saving || readOnly || isSaved}
+                            className="mt-1 min-h-9 w-full rounded-lg border border-border bg-card px-2"
+                          >
+                            {SIDES.map((side) => (
+                              <option key={side} value={side}>
+                                {side}
                               </option>
                             ))}
                           </select>

@@ -189,7 +189,7 @@ test("bulk category assignment changes only unsaved invited contacts", () => {
   );
 });
 
-test("builds an invited guest draft with chosen group size and category only", () => {
+test("builds an invited guest draft with chosen group size, category and default side", () => {
   const row = prepareContactPreview([{ fullName: " דנה ", phones: ["0501234567"] }], [])[0];
   assert.deepEqual(buildInvitedContactDraft(row, row.selectedPhone, 3, "חברים"), {
     full_name: "דנה",
@@ -200,6 +200,19 @@ test("builds an invited guest draft with chosen group size and category only", (
   });
   assert.throws(() => buildInvitedContactDraft(row, "+972541234567", 3, null));
   assert.throws(() => buildInvitedContactDraft(row, row.selectedPhone, 0, null));
+});
+
+test("keeps guest side independent of the chosen category", () => {
+  const row = prepareContactPreview([{ fullName: "דנה", phones: ["0501234567"] }], [])[0];
+  assert.deepEqual(buildInvitedContactDraft(row, row.selectedPhone, 2, "חברים", "חתן"), {
+    full_name: "דנה",
+    phone: "+972501234567",
+    group_size: 2,
+    group_category: "חברים",
+    side: "חתן",
+  });
+  assert.equal(buildInvitedContactDraft(row, row.selectedPhone, 2, null, "כלה").side, "כלה");
+  assert.throws(() => buildInvitedContactDraft(row, row.selectedPhone, 2, null, "אחר"));
 });
 
 test("category names reject empty, overlong and duplicate labels", () => {

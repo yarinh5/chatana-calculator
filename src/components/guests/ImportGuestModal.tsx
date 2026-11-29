@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { X, Upload, Loader2, AlertTriangle, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { SIDES, type GuestImportResult, type GuestSide, type NewGuest } from "@/hooks/useGuests";
+import { type GuestImportResult, type GuestSide, type NewGuest } from "@/hooks/useGuests";
+import { SIDES } from "@/lib/guest-domain";
 import { MAX_EXCEL_FILE_BYTES, readGuestSpreadsheetText } from "@/lib/excel-files";
 
 type ParsedGuest = {
@@ -135,7 +136,7 @@ export function ImportGuestModal({
         group_size: Number(g.group_size) > 0 ? Number(g.group_size) : 1,
         phone: g.phone ?? null,
         notes: g.notes ?? null,
-        side: (SIDES as string[]).includes(String(g.side)) ? (g.side as GuestSide) : "משותף",
+        side: SIDES.some((side) => side === String(g.side)) ? (g.side as GuestSide) : "משותף",
       }));
       const clean = parsed.filter((g) => g.full_name);
       if (!clean.length) {

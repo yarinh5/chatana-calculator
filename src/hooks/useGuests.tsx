@@ -3,11 +3,11 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
+import type { GuestSide } from "@/lib/guest-domain";
 
-export type GuestSide = "חתן" | "כלה" | "משותף";
+export type { GuestSide } from "@/lib/guest-domain";
 export type PaymentMethod = "מזומן" | "העברה" | "צ'ק" | "אפליקציה" | "לא ידוע";
 
-export const SIDES: GuestSide[] = ["חתן", "כלה", "משותף"];
 export const PAYMENT_METHODS: PaymentMethod[] = ["מזומן", "העברה", "צ'ק", "אפליקציה", "לא ידוע"];
 
 type GuestRow = Database["public"]["Tables"]["guests"]["Row"];
