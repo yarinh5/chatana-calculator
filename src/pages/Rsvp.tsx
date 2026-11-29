@@ -53,6 +53,7 @@ export default function Rsvp() {
   const [editing, setEditing] = useState<RsvpRow | null>(null);
   const [linkGuest, setLinkGuest] = useState<RsvpRow | null>(null);
   const [showCampaignDraft, setShowCampaignDraft] = useState(false);
+  const [linkMutationVersion, setLinkMutationVersion] = useState(0);
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
   const canView = !!workspace.activeWorkspace && workspace.can("rsvp_view");
   const canEdit = canView && workspace.can("rsvp_edit") && subscription.canEdit;
@@ -141,6 +142,8 @@ export default function Rsvp() {
                   rows={rsvp.rows}
                   canViewGuests={workspace.can("guests_view")}
                   weddingDate={workspace.activeWorkspace?.wedding_date ?? null}
+                  linkMutationVersion={linkMutationVersion}
+                  onIssueLink={rsvp.issueLink}
                   onClose={() => setShowCampaignDraft(false)}
                 />
               ) : (
@@ -284,8 +287,16 @@ export default function Rsvp() {
         readOnly={readOnly}
         onClose={() => setLinkGuest(null)}
         onBlocked={blockEdit}
-        onIssue={async (guestId) => await rsvp.issueLink(guestId)}
-        onRevoke={async (guestId) => await rsvp.revokeLink(guestId)}
+        onIssue={async (guestId) => {
+          const issued = await rsvp.issueLink(guestId);
+          if (issued) setLinkMutationVersion((current) => current + 1);
+          return issued;
+        }}
+        onRevoke={async (guestId) => {
+          const revoked = await rsvp.revokeLink(guestId);
+          if (revoked) setLinkMutationVersion((current) => current + 1);
+          return revoked;
+        }}
       />
       <UpgradeDialog
         open={!!upgradeReason}

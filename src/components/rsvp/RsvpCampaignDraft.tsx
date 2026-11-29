@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
@@ -21,31 +22,21 @@ const PROBLEM_LABELS = {
   missing_variable: "פרט חסר בתבנית",
 } as const;
 
-function isCurrentRsvpLink(value: string) {
-  try {
-    const url = new URL(value);
-    return (
-      url.origin === window.location.origin &&
-      /^\/rsvp\/[^/]+$/u.test(url.pathname) &&
-      !url.search &&
-      !url.hash
-    );
-  } catch {
-    return false;
-  }
-}
-
 export function RsvpCampaignDraft({
   eventId,
   rows,
   canViewGuests,
   weddingDate,
+  linkMutationVersion,
+  onIssueLink,
   onClose,
 }: {
   eventId: string;
   rows: RsvpRow[];
   canViewGuests: boolean;
   weddingDate: string | null;
+  linkMutationVersion: number;
+  onIssueLink: (guestId: string) => Promise<{ token: string; expires_at: string } | null>;
   onClose: () => void;
 }) {
   const [selectionKind, setSelectionKind] = useState<SelectionKind>("all");
@@ -56,7 +47,12 @@ export function RsvpCampaignDraft({
   const [coupleNames, setCoupleNames] = useState("");
   const [venueName, setVenueName] = useState("");
   const [date, setDate] = useState(weddingDate ?? "");
-  const [links, setLinks] = useState<Record<string, string>>({});
+  const [links, setLinks] = useState<Record<string, NonNullable<CampaignCandidate["rsvpLink"]>>>(
+    {},
+  );
+  const [issuingGuestId, setIssuingGuestId] = useState<string | null>(null);
+  const issuingRef = useRef(false);
+  const lifecycleRef = useRef(0);
   const [senderSource, setSenderSource] = useState<"central" | "couple">("central");
   const [metadataState, setMetadataState] = useState<{
     eventId: string;
@@ -76,6 +72,51 @@ export function RsvpCampaignDraft({
     setLinks({});
     setSenderSource("central");
   }, [eventId, weddingDate]);
+
+  useEffect(() => {
+    setLinks({});
+  }, [linkMutationVersion]);
+
+  useEffect(() => {
+    const version = ++lifecycleRef.current;
+    return () => {
+      if (lifecycleRef.current === version) lifecycleRef.current += 1;
+    };
+  }, [eventId]);
+
+  const issueLinkForPreview = async (guestId: string, hasActiveLink: boolean) => {
+    if (issuingRef.current) return;
+    if (hasActiveLink && !window.confirm("יצירת קישור חדש תבטל את הקישור הפעיל הקיים. להמשיך?"))
+      return;
+    if (hasActiveLink) {
+      setLinks((current) => {
+        const next = { ...current };
+        delete next[guestId];
+        return next;
+      });
+    }
+    issuingRef.current = true;
+    setIssuingGuestId(guestId);
+    const version = lifecycleRef.current;
+    try {
+      const issued = await onIssueLink(guestId);
+      if (version !== lifecycleRef.current || !issued?.token) return;
+      setLinks((current) => ({
+        ...current,
+        [guestId]: {
+          issuedForGuestId: guestId,
+          url: `${window.location.origin}/rsvp/${encodeURIComponent(issued.token)}`,
+        },
+      }));
+    } catch {
+      if (version === lifecycleRef.current) {
+        toast.error("לא ניתן לאמת את יצירת הקישור. בדקו את מצב הקבוצה לפני ניסיון נוסף.");
+      }
+    } finally {
+      issuingRef.current = false;
+      if (version === lifecycleRef.current) setIssuingGuestId(null);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -160,10 +201,7 @@ export function RsvpCampaignDraft({
                   ? null
                   : "awaiting",
         lastInvitationSentAt: row.sent_at ?? null,
-        rsvpLink:
-          row.link_active && isCurrentRsvpLink(links[row.guest_id] ?? "")
-            ? links[row.guest_id]
-            : null,
+        rsvpLink: links[row.guest_id] ?? null,
       })),
     [links, metadata, rows],
   );
@@ -239,8 +277,8 @@ export function RsvpCampaignDraft({
         </button>
       </div>
       <p role="note" className="rounded-xl bg-gold/10 p-3 text-sm text-foreground">
-        הטיוטה והקישורים שהודבקו נשמרים בזיכרון המסך בלבד. סגירה, רענון הדף או מעבר סביבת עבודה
-        ימחקו אותם.
+        הטיוטה והקישורים שהופקו כאן נשמרים בזיכרון המסך בלבד. סגירה, רענון הדף או מעבר סביבת עבודה
+        ימחקו אותם. שינוי קישור מחוץ לטיוטה ינקה גם הוא את הקישורים שהופקו כאן.
       </p>
 
       <fieldset className="rounded-xl border border-border p-3">
@@ -401,30 +439,43 @@ export function RsvpCampaignDraft({
       <div className="rounded-xl border border-border p-3">
         <h3 className="font-semibold">קישורים אישיים לתצוגה מקדימה</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          קישור קיים אינו ניתן לשחזור. אפשר להדביק כאן קישור שהופק כעת בחלון הקישור האישי; הוא לא
-          נשמר.
+          כדי למנוע שיוך קישור לקבוצת הזמנה שגויה, אפשר להשתמש רק בקישור שמופק כאן עבור אותה קבוצה.
+          הפקת קישור אישי היא שינוי חי במסד הנתונים; הפקת קישור חדש מבטלת קישור פעיל קודם. אין כאן
+          שליחת הודעות WhatsApp.
         </p>
         <div className="mt-3 max-h-56 space-y-3 overflow-y-auto">
           {selectedCandidates.map((candidate) => {
             const row = rows.find((item) => item.guest_id === candidate.guestId);
             return (
-              <label key={candidate.guestId} className="block text-sm">
-                <span>
+              <div key={candidate.guestId} className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="min-w-0 flex-1">
                   {candidate.fullName || "ללא שם"}
-                  {!row?.link_active ? " · אין קישור פעיל" : ""}
+                  {!row?.link_active && !links[candidate.guestId] ? " · אין קישור פעיל" : ""}
                 </span>
-                <input
-                  type="url"
-                  dir="ltr"
-                  autoComplete="off"
-                  value={links[candidate.guestId] ?? ""}
-                  onChange={(event) =>
-                    setLinks((current) => ({ ...current, [candidate.guestId]: event.target.value }))
+                {links[candidate.guestId] ? (
+                  <span className="text-xs text-success">
+                    קישור הופק לקבוצה זו
+                    {!row?.link_active ? " · סטטוס הרשימה אינו מאומת" : ""}
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={!!issuingGuestId}
+                  onClick={() =>
+                    void issueLinkForPreview(
+                      candidate.guestId,
+                      !!row?.link_active || !!links[candidate.guestId],
+                    )
                   }
-                  placeholder="https://.../rsvp/..."
-                  className="mt-1 min-h-10 w-full rounded-lg border border-input bg-background px-2 text-xs"
-                />
-              </label>
+                  className="min-h-10 rounded-lg border border-border bg-background px-3 text-xs hover:bg-secondary disabled:opacity-50"
+                >
+                  {issuingGuestId === candidate.guestId
+                    ? "מפיקים קישור..."
+                    : row?.link_active || links[candidate.guestId]
+                      ? "הפקת קישור חדש"
+                      : "הפקת קישור אישי"}
+                </button>
+              </div>
             );
           })}
         </div>

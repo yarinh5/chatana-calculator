@@ -131,7 +131,11 @@ export function useRsvp(eventId: string | null | undefined) {
         await refresh();
         return null;
       }
-      await invalidate();
+      try {
+        await invalidate();
+      } catch {
+        toast.warning("הקישור נוצר, אך הרשימה לא התרעננה. בדקו את מצב הקבוצה לפני שימוש.");
+      }
       return row;
     },
     [invalidate, refresh],

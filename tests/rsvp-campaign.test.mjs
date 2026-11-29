@@ -10,7 +10,7 @@ const candidate = (overrides = {}) => ({
   side: "כלה",
   rsvpStatus: "awaiting",
   lastInvitationSentAt: null,
-  rsvpLink: "https://example.test/rsvp/one",
+  rsvpLink: { issuedForGuestId: "g1", url: "https://example.test/rsvp/one" },
   ...overrides,
 });
 const variables = { coupleNames: "דנה ואורי", weddingDate: "12/06/2027", venueName: "גן האירועים" };
@@ -56,7 +56,11 @@ test("blocks duplicate phone, invalid phone, and absent RSVP link", () => {
   const rows = prepareCampaignPreview(
     [
       candidate(),
-      candidate({ guestId: "g2", phone: "+972501234567" }),
+      candidate({
+        guestId: "g2",
+        phone: "+972501234567",
+        rsvpLink: { issuedForGuestId: "g2", url: "https://example.test/rsvp/two" },
+      }),
       candidate({ guestId: "g3", phone: "123", rsvpLink: null }),
     ],
     { kind: "all" },
@@ -82,6 +86,22 @@ test("checks duplicate numbers only among the selected recipients", () => {
   );
   assert.equal(rows.length, 1);
   assert.deepEqual(rows[0].problems, []);
+});
+
+test("a link issued for another guest cannot make a recipient ready", () => {
+  const [recipient] = prepareCampaignPreview(
+    [
+      candidate({
+        guestId: "g2",
+        rsvpLink: { issuedForGuestId: "g1", url: "https://example.test/rsvp/one" },
+      }),
+    ],
+    { kind: "all" },
+    "שלום $שם_פרטי $קישור",
+    variables,
+  );
+  assert.deepEqual(recipient.problems, ["missing_link"]);
+  assert.equal(recipient.message, null);
 });
 
 test("rejects unknown variables and duplicate group IDs", () => {
