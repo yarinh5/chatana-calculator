@@ -2111,6 +2111,15 @@ function Studio({
                   האובייקט חורג מגבולות הסקיצה. שנו מיקום או מידות.
                 </p>
               )}
+              {warnings.some(
+                (warning) =>
+                  warning.kind === "objects_overlap" &&
+                  warning.objectIds.includes(selectedObject.id),
+              ) && (
+                <p role="alert" className="text-destructive">
+                  האובייקט חופף לאובייקט אחר. בדקו את מיקומם בסקיצה.
+                </p>
+              )}
               <div className="flex flex-wrap gap-2 border-t border-border pt-3">
                 <button
                   type="button"
@@ -2909,6 +2918,12 @@ function Studio({
           <p role="alert" className="text-sm text-destructive">
             {seatingSummary.guests.assignmentsWithoutGuest} שיבוצים מפנים לקבוצה שאינה ברשימת
             המוזמנים הנוכחית.
+          </p>
+        )}
+        {warnings.some((warning) => warning.kind === "objects_overlap") && (
+          <p role="alert" className="text-sm text-destructive">
+            {warnings.filter((warning) => warning.kind === "objects_overlap").length} זוגות
+            אובייקטים חופפים בסקיצה.
           </p>
         )}
         {warnings.length > 0 && (

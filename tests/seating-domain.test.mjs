@@ -651,6 +651,48 @@ test("warns when a hall object extends outside the hall without removing it", ()
   assert.equal(plan.objects.length, 1);
 });
 
+test("warns about overlapping physical objects without moving either object", () => {
+  const stage = {
+    id: "stage",
+    kind: "stage",
+    label: "במה",
+    x: 100,
+    y: 100,
+    width: 100,
+    height: 60,
+    rotation: 0,
+    locked: false,
+  };
+  const bar = { ...stage, id: "bar", kind: "bar", x: 145, y: 115, rotation: 45 };
+  const plan = { ...empty, objects: [stage, bar] };
+  assert.deepEqual(assessSeating(plan, guests), [
+    { kind: "objects_overlap", objectIds: ["stage", "bar"] },
+  ]);
+  assert.equal(plan.objects[0], stage);
+  assert.equal(plan.objects[1], bar);
+});
+
+test("touching edges and decorative zones do not produce false overlap warnings", () => {
+  const stage = {
+    id: "stage",
+    kind: "stage",
+    label: "במה",
+    x: 100,
+    y: 100,
+    width: 100,
+    height: 60,
+    rotation: 0,
+    locked: false,
+  };
+  const touching = { ...stage, id: "bar", kind: "bar", x: 200 };
+  const zone = { ...stage, id: "zone", kind: "zone" };
+  assert.deepEqual(assessSeating({ ...empty, objects: [stage, touching, zone] }, guests), []);
+  const wall = { ...stage, id: "wall", kind: "wall" };
+  assert.deepEqual(assessSeating({ ...empty, objects: [wall, stage] }, guests), [
+    { kind: "objects_overlap", objectIds: ["wall", "stage"] },
+  ]);
+});
+
 test("detects a table crossing hall bounds, including rotation", () => {
   assert.equal(isTableInsideHall({ ...table, x: 50, y: 50 }), true);
   assert.equal(isTableInsideHall({ ...table, x: 49, y: 50 }), false);

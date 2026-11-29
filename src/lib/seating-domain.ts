@@ -258,7 +258,50 @@ export type SeatingWarning =
   | { kind: "duplicate_seat"; tableId: string; seatNumber: number }
   | { kind: "invalid_seat"; tableId: string; seatNumber: number }
   | { kind: "unknown_member"; memberId: string }
-  | { kind: "object_out_of_bounds"; objectId: string };
+  | { kind: "object_out_of_bounds"; objectId: string }
+  | { kind: "objects_overlap"; objectIds: readonly [string, string] };
+
+/** Decorative zones may intentionally cover other elements. */
+function physicalObjectCorners(object: HallObject): { x: number; y: number }[] | null {
+  if (
+    object.kind === "zone" ||
+    ![object.x, object.y, object.width, object.height, object.rotation].every(Number.isFinite) ||
+    object.width <= 0 ||
+    object.height <= 0
+  )
+    return null;
+  const radians = (object.rotation * Math.PI) / 180;
+  const cosine = Math.cos(radians);
+  const sine = Math.sin(radians);
+  const centreX = object.x + object.width / 2;
+  const centreY = object.y + object.height / 2;
+  return [
+    [-object.width / 2, -object.height / 2],
+    [object.width / 2, -object.height / 2],
+    [object.width / 2, object.height / 2],
+    [-object.width / 2, object.height / 2],
+  ].map(([x, y]) => ({ x: centreX + x * cosine - y * sine, y: centreY + x * sine + y * cosine }));
+}
+
+function polygonsOverlap(
+  left: readonly { x: number; y: number }[],
+  right: readonly { x: number; y: number }[],
+): boolean {
+  for (const polygon of [left, right]) {
+    for (let index = 0; index < polygon.length; index += 1) {
+      const current = polygon[index];
+      const next = polygon[(index + 1) % polygon.length];
+      const axisX = current.y - next.y;
+      const axisY = next.x - current.x;
+      const project = (points: readonly { x: number; y: number }[]) =>
+        points.map((point) => point.x * axisX + point.y * axisY);
+      const a = project(left);
+      const b = project(right);
+      if (Math.max(...a) <= Math.min(...b) || Math.max(...b) <= Math.min(...a)) return false;
+    }
+  }
+  return true;
+}
 
 function positiveInteger(value: number): boolean {
   return Number.isSafeInteger(value) && value > 0;
@@ -660,6 +703,22 @@ export function assessSeating(
   for (const object of plan.objects) {
     if (!isObjectInsideHall(object, hall)) {
       warnings.push({ kind: "object_out_of_bounds", objectId: object.id });
+    }
+  }
+  const physicalObjects = plan.objects
+    .map((object) => ({ id: object.id, corners: physicalObjectCorners(object) }))
+    .filter(
+      (object): object is { id: string; corners: { x: number; y: number }[] } =>
+        object.corners !== null,
+    );
+  for (let left = 0; left < physicalObjects.length; left += 1) {
+    for (let right = left + 1; right < physicalObjects.length; right += 1) {
+      if (polygonsOverlap(physicalObjects[left].corners, physicalObjects[right].corners)) {
+        warnings.push({
+          kind: "objects_overlap",
+          objectIds: [physicalObjects[left].id, physicalObjects[right].id],
+        });
+      }
     }
   }
   return warnings;
