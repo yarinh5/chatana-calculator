@@ -499,6 +499,12 @@ function Studio({
   const warnings = assessSeating(plan, guestSizes).filter(
     (warning) => guestDataReady || warning.kind !== "group_over_assigned",
   );
+  const overlapWarnings = warnings.filter(
+    (warning) =>
+      warning.kind === "objects_overlap" ||
+      warning.kind === "tables_overlap" ||
+      warning.kind === "table_object_overlap",
+  );
   const outOfBoundsTables = warnings.filter((warning) => warning.kind === "table_out_of_bounds");
   const assignedByGroup = useMemo(() => {
     const totals = new Map<string, number>();
@@ -2120,6 +2126,14 @@ function Studio({
                   האובייקט חופף לאובייקט אחר. בדקו את מיקומם בסקיצה.
                 </p>
               )}
+              {warnings.some(
+                (warning) =>
+                  warning.kind === "table_object_overlap" && warning.objectId === selectedObject.id,
+              ) && (
+                <p role="alert" className="text-destructive">
+                  האובייקט חופף לשולחן. בדקו את מיקומם בסקיצה.
+                </p>
+              )}
               <div className="flex flex-wrap gap-2 border-t border-border pt-3">
                 <button
                   type="button"
@@ -2784,6 +2798,22 @@ function Studio({
                   השולחן חורג מגבולות האולם. הזיזו אותו פנימה או שנו את זווית הסיבוב.
                 </p>
               )}
+              {warnings.some(
+                (warning) =>
+                  warning.kind === "tables_overlap" && warning.tableIds.includes(selected.id),
+              ) && (
+                <p role="alert" className="text-destructive">
+                  השולחן חופף לשולחן אחר. בדקו את מיקומם בסקיצה.
+                </p>
+              )}
+              {warnings.some(
+                (warning) =>
+                  warning.kind === "table_object_overlap" && warning.tableId === selected.id,
+              ) && (
+                <p role="alert" className="text-destructive">
+                  השולחן חופף לאובייקט באולם. בדקו את מיקומם בסקיצה.
+                </p>
+              )}
               {warnings.some((warning) => warning.kind === "group_over_assigned") && (
                 <p role="alert" className="text-destructive">
                   מספר המשובצים בקבוצה אחת או יותר חורג מגודל הקבוצה המעודכן. השיבוצים נשמרו לבדיקה.
@@ -2920,10 +2950,9 @@ function Studio({
             המוזמנים הנוכחית.
           </p>
         )}
-        {warnings.some((warning) => warning.kind === "objects_overlap") && (
+        {overlapWarnings.length > 0 && (
           <p role="alert" className="text-sm text-destructive">
-            {warnings.filter((warning) => warning.kind === "objects_overlap").length} זוגות
-            אובייקטים חופפים בסקיצה.
+            {overlapWarnings.length} זוגות פריטים חופפים בסקיצה.
           </p>
         )}
         {warnings.length > 0 && (

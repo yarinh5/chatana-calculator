@@ -664,7 +664,7 @@ test("warns about overlapping physical objects without moving either object", ()
     locked: false,
   };
   const bar = { ...stage, id: "bar", kind: "bar", x: 145, y: 115, rotation: 45 };
-  const plan = { ...empty, objects: [stage, bar] };
+  const plan = { ...empty, tables: [], objects: [stage, bar] };
   assert.deepEqual(assessSeating(plan, guests), [
     { kind: "objects_overlap", objectIds: ["stage", "bar"] },
   ]);
@@ -684,13 +684,152 @@ test("touching edges and decorative zones do not produce false overlap warnings"
     rotation: 0,
     locked: false,
   };
-  const touching = { ...stage, id: "bar", kind: "bar", x: 200 };
+  const touching = { ...stage, id: "bar", kind: "bar", x: 203 };
   const zone = { ...stage, id: "zone", kind: "zone" };
-  assert.deepEqual(assessSeating({ ...empty, objects: [stage, touching, zone] }, guests), []);
+  assert.deepEqual(
+    assessSeating({ ...empty, tables: [], objects: [stage, touching, zone] }, guests),
+    [],
+  );
   const wall = { ...stage, id: "wall", kind: "wall" };
-  assert.deepEqual(assessSeating({ ...empty, objects: [wall, stage] }, guests), [
+  assert.deepEqual(assessSeating({ ...empty, tables: [], objects: [wall, stage] }, guests), [
     { kind: "objects_overlap", objectIds: ["wall", "stage"] },
   ]);
+});
+
+test("legacy round tables warn only when their visible footprints overlap", () => {
+  const neighbor = { ...table, id: "t2", x: 190 };
+  const plan = { ...empty, tables: [table, neighbor] };
+  assert.deepEqual(assessSeating(plan, guests), [
+    { kind: "tables_overlap", tableIds: ["t1", "t2"] },
+  ]);
+  assert.deepEqual(
+    assessSeating({ ...plan, tables: [table, { ...neighbor, x: 199 }] }, guests),
+    [],
+  );
+  assert.equal(plan.tables[0], table);
+  assert.equal(plan.tables[1], neighbor);
+});
+
+test("round table overlap with a physical object respects edge contact and decorative zones", () => {
+  const object = {
+    id: "bar",
+    kind: "bar",
+    label: "בר",
+    x: 140,
+    y: 80,
+    width: 40,
+    height: 40,
+    rotation: 0,
+    locked: false,
+  };
+  assert.deepEqual(assessSeating({ ...empty, objects: [object] }, guests), [
+    { kind: "table_object_overlap", tableId: "t1", objectId: "bar" },
+  ]);
+  assert.deepEqual(assessSeating({ ...empty, objects: [{ ...object, x: 151 }] }, guests), []);
+  assert.deepEqual(assessSeating({ ...empty, objects: [{ ...object, x: 150.5 }] }, guests), [
+    { kind: "table_object_overlap", tableId: "t1", objectId: "bar" },
+  ]);
+  assert.deepEqual(
+    assessSeating(
+      {
+        ...empty,
+        objects: [{ ...object, x: 145, y: 145, width: 30, height: 30, rotation: 45 }],
+      },
+      guests,
+    ),
+    [],
+  );
+  assert.deepEqual(
+    assessSeating(
+      {
+        ...empty,
+        objects: [{ ...object, x: 125, y: 125, width: 30, height: 30, rotation: 45 }],
+      },
+      guests,
+    ),
+    [{ kind: "table_object_overlap", tableId: "t1", objectId: "bar" }],
+  );
+  assert.deepEqual(assessSeating({ ...empty, objects: [{ ...object, kind: "zone" }] }, guests), []);
+  assert.deepEqual(assessSeating({ ...empty, objects: [{ ...object, kind: "wall" }] }, guests), [
+    { kind: "table_object_overlap", tableId: "t1", objectId: "bar" },
+  ]);
+});
+
+test("rotated rectangular tables use shape intersection rather than overlapping bounding boxes", () => {
+  const long = {
+    ...table,
+    shape: "rectangle",
+    x: 200,
+    y: 200,
+    rotation: 45,
+    widthMeters: 2,
+    depthMeters: 0.4,
+  };
+  const parallel = { ...long, id: "t2", x: 260 };
+  assert.deepEqual(assessSeating({ ...empty, tables: [long, parallel] }, guests), []);
+  const touching = {
+    ...parallel,
+    x: long.x - 23 / Math.SQRT2,
+    y: long.y + 23 / Math.SQRT2,
+  };
+  assert.deepEqual(assessSeating({ ...empty, tables: [long, touching] }, guests), []);
+  const crossing = { ...parallel, x: 215, rotation: -45 };
+  assert.deepEqual(assessSeating({ ...empty, tables: [long, crossing] }, guests), [
+    { kind: "tables_overlap", tableIds: ["t1", "t2"] },
+  ]);
+});
+
+test("rotated rectangle and round table use actual distance, preserving assignments", () => {
+  const rotated = {
+    ...table,
+    shape: "rectangle",
+    x: 200,
+    y: 200,
+    rotation: 45,
+    widthMeters: 2,
+    depthMeters: 0.4,
+  };
+  const circle = { ...table, id: "t2", x: 200, y: 200 };
+  const assignment = slot("a", "g1", 1);
+  const plan = { tables: [rotated, circle], objects: [], assignments: [assignment] };
+  assert.deepEqual(assessSeating(plan, guests), [
+    { kind: "tables_overlap", tableIds: ["t1", "t2"] },
+  ]);
+  assert.equal(plan.assignments[0], assignment);
+});
+
+test("rotated rectangular table warns about a physical hall object but ignores a zone", () => {
+  const rectangular = {
+    ...table,
+    shape: "rectangle",
+    x: 200,
+    y: 200,
+    rotation: 45,
+    widthMeters: 2,
+    depthMeters: 0.4,
+  };
+  const stage = {
+    id: "stage",
+    kind: "stage",
+    label: "במה",
+    x: 185,
+    y: 185,
+    width: 30,
+    height: 30,
+    rotation: -30,
+    locked: false,
+  };
+  assert.deepEqual(
+    assessSeating({ tables: [rectangular], objects: [stage], assignments: [] }, guests),
+    [{ kind: "table_object_overlap", tableId: "t1", objectId: "stage" }],
+  );
+  assert.deepEqual(
+    assessSeating(
+      { tables: [rectangular], objects: [{ ...stage, kind: "zone" }], assignments: [] },
+      guests,
+    ),
+    [],
+  );
 });
 
 test("detects a table crossing hall bounds, including rotation", () => {

@@ -259,10 +259,38 @@ export type SeatingWarning =
   | { kind: "invalid_seat"; tableId: string; seatNumber: number }
   | { kind: "unknown_member"; memberId: string }
   | { kind: "object_out_of_bounds"; objectId: string }
-  | { kind: "objects_overlap"; objectIds: readonly [string, string] };
+  | { kind: "objects_overlap"; objectIds: readonly [string, string] }
+  | { kind: "tables_overlap"; tableIds: readonly [string, string] }
+  | { kind: "table_object_overlap"; tableId: string; objectId: string };
 
-/** Decorative zones may intentionally cover other elements. */
-function physicalObjectCorners(object: HallObject): { x: number; y: number }[] | null {
+type SeatingPoint = { x: number; y: number };
+type SeatingFootprint =
+  | { kind: "circle"; centre: SeatingPoint; radius: number }
+  | { kind: "rectangle"; corners: SeatingPoint[] };
+
+/** SVG units; absorb floating-point noise at rotated edge contact only. */
+const OVERLAP_TOLERANCE = 1e-9;
+
+function rectangleCorners(
+  centreX: number,
+  centreY: number,
+  width: number,
+  height: number,
+  rotation: number,
+): SeatingPoint[] {
+  const radians = (rotation * Math.PI) / 180;
+  const cosine = Math.cos(radians);
+  const sine = Math.sin(radians);
+  return [
+    [-width / 2, -height / 2],
+    [width / 2, -height / 2],
+    [width / 2, height / 2],
+    [-width / 2, height / 2],
+  ].map(([x, y]) => ({ x: centreX + x * cosine - y * sine, y: centreY + x * sine + y * cosine }));
+}
+
+/** Decorative zones may cover elements; physical objects include the 3-unit SVG stroke. */
+function physicalObjectCorners(object: HallObject): SeatingPoint[] | null {
   if (
     object.kind === "zone" ||
     ![object.x, object.y, object.width, object.height, object.rotation].every(Number.isFinite) ||
@@ -270,37 +298,89 @@ function physicalObjectCorners(object: HallObject): { x: number; y: number }[] |
     object.height <= 0
   )
     return null;
-  const radians = (object.rotation * Math.PI) / 180;
-  const cosine = Math.cos(radians);
-  const sine = Math.sin(radians);
-  const centreX = object.x + object.width / 2;
-  const centreY = object.y + object.height / 2;
-  return [
-    [-object.width / 2, -object.height / 2],
-    [object.width / 2, -object.height / 2],
-    [object.width / 2, object.height / 2],
-    [-object.width / 2, object.height / 2],
-  ].map(([x, y]) => ({ x: centreX + x * cosine - y * sine, y: centreY + x * sine + y * cosine }));
+  return rectangleCorners(
+    object.x + object.width / 2,
+    object.y + object.height / 2,
+    object.width + 3,
+    object.height + 3,
+    object.rotation,
+  );
 }
 
-function polygonsOverlap(
-  left: readonly { x: number; y: number }[],
-  right: readonly { x: number; y: number }[],
-): boolean {
+function polygonsOverlap(left: readonly SeatingPoint[], right: readonly SeatingPoint[]): boolean {
   for (const polygon of [left, right]) {
     for (let index = 0; index < polygon.length; index += 1) {
       const current = polygon[index];
       const next = polygon[(index + 1) % polygon.length];
       const axisX = current.y - next.y;
       const axisY = next.x - current.x;
-      const project = (points: readonly { x: number; y: number }[]) =>
+      const project = (points: readonly SeatingPoint[]) =>
         points.map((point) => point.x * axisX + point.y * axisY);
       const a = project(left);
       const b = project(right);
-      if (Math.max(...a) <= Math.min(...b) || Math.max(...b) <= Math.min(...a)) return false;
+      const tolerance = OVERLAP_TOLERANCE * Math.hypot(axisX, axisY);
+      if (
+        Math.max(...a) <= Math.min(...b) + tolerance ||
+        Math.max(...b) <= Math.min(...a) + tolerance
+      )
+        return false;
     }
   }
   return true;
+}
+
+/** Collision footprints follow the drawn 3-unit stroke; hall bounds keep their own 2-unit margin. */
+function tableFootprint(table: SeatingTable): SeatingFootprint | null {
+  const { width, height } = tableDimensions(table);
+  if (
+    ![table.x, table.y, table.rotation, width, height].every(Number.isFinite) ||
+    width <= 0 ||
+    height <= 0
+  )
+    return null;
+  if (table.shape === "round") {
+    return { kind: "circle", centre: { x: table.x, y: table.y }, radius: width / 2 + 1.5 };
+  }
+  return {
+    kind: "rectangle",
+    corners: rectangleCorners(table.x, table.y, width + 3, height + 3, table.rotation),
+  };
+}
+
+function circleRectangleOverlap(
+  circle: Extract<SeatingFootprint, { kind: "circle" }>,
+  corners: readonly SeatingPoint[],
+): boolean {
+  const centreX = (corners[0].x + corners[2].x) / 2;
+  const centreY = (corners[0].y + corners[2].y) / 2;
+  const firstEdgeX = corners[1].x - corners[0].x;
+  const firstEdgeY = corners[1].y - corners[0].y;
+  const secondEdgeX = corners[3].x - corners[0].x;
+  const secondEdgeY = corners[3].y - corners[0].y;
+  const width = Math.hypot(firstEdgeX, firstEdgeY);
+  const height = Math.hypot(secondEdgeX, secondEdgeY);
+  const dx = circle.centre.x - centreX;
+  const dy = circle.centre.y - centreY;
+  const localX = (dx * firstEdgeX + dy * firstEdgeY) / width;
+  const localY = (dx * secondEdgeX + dy * secondEdgeY) / height;
+  const outsideX = Math.max(Math.abs(localX) - width / 2, 0);
+  const outsideY = Math.max(Math.abs(localY) - height / 2, 0);
+  return Math.hypot(outsideX, outsideY) + OVERLAP_TOLERANCE < circle.radius;
+}
+
+function footprintsOverlap(left: SeatingFootprint, right: SeatingFootprint): boolean {
+  if (left.kind === "circle") {
+    if (right.kind === "circle") {
+      return (
+        Math.hypot(left.centre.x - right.centre.x, left.centre.y - right.centre.y) +
+          OVERLAP_TOLERANCE <
+        left.radius + right.radius
+      );
+    }
+    return circleRectangleOverlap(left, right.corners);
+  }
+  if (right.kind === "circle") return circleRectangleOverlap(right, left.corners);
+  return polygonsOverlap(left.corners, right.corners);
 }
 
 function positiveInteger(value: number): boolean {
@@ -717,6 +797,35 @@ export function assessSeating(
         warnings.push({
           kind: "objects_overlap",
           objectIds: [physicalObjects[left].id, physicalObjects[right].id],
+        });
+      }
+    }
+  }
+  const tableFootprints = plan.tables
+    .map((table) => ({ id: table.id, footprint: tableFootprint(table) }))
+    .filter(
+      (table): table is { id: string; footprint: SeatingFootprint } => table.footprint !== null,
+    );
+  for (let left = 0; left < tableFootprints.length; left += 1) {
+    for (let right = left + 1; right < tableFootprints.length; right += 1) {
+      if (footprintsOverlap(tableFootprints[left].footprint, tableFootprints[right].footprint)) {
+        warnings.push({
+          kind: "tables_overlap",
+          tableIds: [tableFootprints[left].id, tableFootprints[right].id],
+        });
+      }
+    }
+    for (const object of physicalObjects) {
+      if (
+        footprintsOverlap(tableFootprints[left].footprint, {
+          kind: "rectangle",
+          corners: object.corners,
+        })
+      ) {
+        warnings.push({
+          kind: "table_object_overlap",
+          tableId: tableFootprints[left].id,
+          objectId: object.id,
         });
       }
     }
