@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Trash2, Check, X, Info } from "lucide-react";
 import { PAYMENT_METHODS, type Guest, type PaymentMethod } from "@/hooks/useGuests";
-import { parseGiftDraft, summarizeGifts, formatGiftAmount } from "@/lib/gifts";
+import {
+  parseGiftDraft,
+  summarizeGifts,
+  formatGiftAmount,
+  storedGiftDraftAmount,
+} from "@/lib/gifts";
 import {
   labelForGuestAgeGroup,
   labelForGuestMealPreference,
@@ -98,7 +103,7 @@ function GiftEditor({
       mountedRef.current = false;
     };
   }, []);
-  const persistedAmount = String(Number(g.gift_amount) || 0);
+  const persistedAmount = storedGiftDraftAmount(g.gift_amount);
   const amount = readOnly || !dirty ? persistedAmount : amountDraft;
   const method = readOnly || !dirty ? (g.payment_method ?? "") : methodDraft;
 

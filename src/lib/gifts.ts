@@ -5,6 +5,11 @@ export type GiftSummaryInput = {
   payment_method: string | null;
 };
 
+/** Preserve a stored invalid amount in the editor so correction is explicit. */
+export function storedGiftDraftAmount(value: number | string | null): string {
+  return String(value ?? 0);
+}
+
 /** Explicit gift save accepts zero to clear a recorded amount; blank input is never a write. */
 export function parseGiftDraft(
   amountText: string,

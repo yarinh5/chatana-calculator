@@ -4,7 +4,7 @@ import { Check, Gift, Search, X } from "lucide-react";
 import { formatILS } from "@/lib/wedding-data";
 import { arrivalPatch, receptionSearchResult, receptionSummary } from "@/lib/wedding-day";
 import { PAYMENT_METHODS, type Guest, type PaymentMethod } from "@/hooks/useGuests";
-import { parseGiftDraft } from "@/lib/gifts";
+import { parseGiftDraft, storedGiftDraftAmount } from "@/lib/gifts";
 
 type GiftDraft = { amount: string; method: string };
 
@@ -65,7 +65,7 @@ export function WeddingDayMode({
     setGiftDrafts((current) => ({
       ...current,
       [guest.id]: {
-        amount: String(Number(guest.gift_amount) || 0),
+        amount: storedGiftDraftAmount(guest.gift_amount),
         method: guest.payment_method ?? "",
       },
     }));
@@ -315,12 +315,11 @@ export function WeddingDayMode({
                       <label className="text-sm">
                         סכום מתנה
                         <input
-                          type="number"
-                          min="0"
+                          type="text"
                           inputMode="decimal"
                           disabled={readOnly || giftsReadOnly || busy}
                           value={
-                            giftDrafts[guest.id]?.amount ?? String(Number(guest.gift_amount) || 0)
+                            giftDrafts[guest.id]?.amount ?? storedGiftDraftAmount(guest.gift_amount)
                           }
                           onChange={(event) =>
                             setGiftDrafts((current) => ({
@@ -345,7 +344,7 @@ export function WeddingDayMode({
                               [guest.id]: {
                                 amount:
                                   current[guest.id]?.amount ??
-                                  String(Number(guest.gift_amount) || 0),
+                                  storedGiftDraftAmount(guest.gift_amount),
                                 method: event.target.value,
                               },
                             }))

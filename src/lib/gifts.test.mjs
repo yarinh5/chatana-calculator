@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { listRecordedGifts, parseGiftDraft, summarizeGifts } from "./gifts.ts";
+import {
+  listRecordedGifts,
+  parseGiftDraft,
+  storedGiftDraftAmount,
+  summarizeGifts,
+} from "./gifts.ts";
+
+test("gift editors preserve invalid stored amounts until explicitly corrected", () => {
+  assert.equal(storedGiftDraftAmount(null), "0");
+  assert.equal(storedGiftDraftAmount(0), "0");
+  assert.equal(storedGiftDraftAmount(12.35), "12.35");
+  assert.equal(storedGiftDraftAmount("NaN"), "NaN");
+  assert.equal(storedGiftDraftAmount(-20), "-20");
+  assert.equal(storedGiftDraftAmount("0.001"), "0.001");
+  assert.throws(() => parseGiftDraft(storedGiftDraftAmount("NaN"), "מזומן", ["מזומן"]));
+  assert.throws(() => parseGiftDraft(storedGiftDraftAmount(-20), "מזומן", ["מזומן"]));
+});
 
 test("requires explicit valid amount and supported method before a gift write", () => {
   const allowed = ["מזומן", "העברה", "צ'ק", "אפליקציה", "לא ידוע"];
