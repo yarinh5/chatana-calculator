@@ -5,6 +5,7 @@ import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
   campaignTemplateTokens,
   matchesCurrentRsvpLink,
+  nextCampaignLinkExpiryDelay,
   prepareCampaignPreview,
   reconcileCampaignDate,
   type CampaignCandidate,
@@ -57,6 +58,7 @@ export function RsvpCampaignDraft({
   const [links, setLinks] = useState<
     Record<string, NonNullable<CampaignCandidate["rsvpLink"]> & { expiresAt: string }>
   >({});
+  const [linkClock, setLinkClock] = useState(() => Date.now());
   const [issuingGuestId, setIssuingGuestId] = useState<string | null>(null);
   const issuingRef = useRef(false);
   const lifecycleRef = useRef(0);
@@ -94,6 +96,22 @@ export function RsvpCampaignDraft({
   useEffect(() => {
     setLinks({});
   }, [linkMutationVersion]);
+
+  useEffect(() => {
+    const delay = nextCampaignLinkExpiryDelay(Object.values(links));
+    const timer = delay === null ? null : window.setTimeout(() => setLinkClock(Date.now()), delay);
+    const recheckOnFocus = () => setLinkClock(Date.now());
+    const recheckOnVisibility = () => {
+      if (document.visibilityState === "visible") recheckOnFocus();
+    };
+    window.addEventListener("focus", recheckOnFocus);
+    document.addEventListener("visibilitychange", recheckOnVisibility);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener("focus", recheckOnFocus);
+      document.removeEventListener("visibilitychange", recheckOnVisibility);
+    };
+  }, [links, linkClock]);
 
   useEffect(() => {
     const version = ++lifecycleRef.current;
@@ -207,12 +225,13 @@ export function RsvpCampaignDraft({
   );
   const currentLinks = useMemo(() => {
     const rowByGuest = new Map(rows.map((row) => [row.guest_id, row]));
+    const nowMs = Math.max(linkClock, Date.now());
     return Object.fromEntries(
       Object.entries(links).filter(([guestId, link]) =>
-        matchesCurrentRsvpLink(link, rowByGuest.get(guestId)),
+        matchesCurrentRsvpLink(link, rowByGuest.get(guestId), nowMs),
       ),
     ) as typeof links;
-  }, [links, rows]);
+  }, [links, rows, linkClock]);
   const candidates = useMemo<CampaignCandidate[]>(
     () =>
       rows.map((row) => ({

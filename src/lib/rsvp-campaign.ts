@@ -56,6 +56,21 @@ export function matchesCurrentRsvpLink(
   return Number.isFinite(expiryMs) && expiryMs > nowMs && issued.expiresAt === row.link_expires_at;
 }
 
+/** Wake the open draft when its earliest in-memory RSVP link expires. */
+export function nextCampaignLinkExpiryDelay(
+  links: readonly { expiresAt: string }[],
+  nowMs = Date.now(),
+): number | null {
+  let nextExpiry = Infinity;
+  for (const link of links) {
+    const expiresAt = Date.parse(link.expiresAt);
+    if (Number.isFinite(expiresAt) && expiresAt > nowMs && expiresAt < nextExpiry) {
+      nextExpiry = expiresAt;
+    }
+  }
+  return Number.isFinite(nextExpiry) ? Math.min(nextExpiry - nowMs + 1, 2_147_483_647) : null;
+}
+
 const TOKENS = {
   $שם_פרטי: "firstName",
   $שמות_הזוג: "coupleNames",

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   matchesCurrentRsvpLink,
+  nextCampaignLinkExpiryDelay,
   prepareCampaignPreview,
   reconcileCampaignDate,
 } from "../src/lib/rsvp-campaign.ts";
@@ -143,6 +144,27 @@ test("a reissued, revoked or expired link cannot make a campaign message ready",
   );
   assert.deepEqual(recipient.problems, ["missing_link"]);
   assert.equal(recipient.message, null);
+});
+
+test("schedules a preview recheck at the next link expiry", () => {
+  const now = Date.parse("2027-01-01T00:00:00Z");
+  assert.equal(
+    nextCampaignLinkExpiryDelay(
+      [
+        { expiresAt: "2026-12-31T23:59:59Z" },
+        { expiresAt: "2027-01-01T00:00:10Z" },
+        { expiresAt: "2027-01-01T00:00:02Z" },
+      ],
+      now,
+    ),
+    2001,
+  );
+  assert.equal(nextCampaignLinkExpiryDelay([{ expiresAt: "2026-12-31T23:59:59Z" }], now), null);
+  assert.equal(nextCampaignLinkExpiryDelay([{ expiresAt: "not-a-date" }], now), null);
+  assert.equal(
+    nextCampaignLinkExpiryDelay([{ expiresAt: "2028-01-01T00:00:00Z" }], now),
+    2_147_483_647,
+  );
 });
 
 test("rejects unknown variables and duplicate group IDs", () => {
