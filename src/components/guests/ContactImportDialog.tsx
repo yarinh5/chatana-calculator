@@ -337,40 +337,17 @@ export function ContactImportDialog({
   };
 
   const readFile = async (file: File) => {
-    if (saving) return;
+    if (saving || saveInFlight.current) return;
     const version = ++fileVersion.current;
-    setRows(null);
-    setChoices({});
-    setPhones({});
-    setGroupSizes({});
-    setCategoryIds({});
-    setCategories([]);
-    setNewCategoryName("");
-    setNewCategoryColor(CATEGORY_COLORS[0]);
-    setPendingDeleteCategoryId(null);
-    setBulkCategoryId("");
-    setBulkMessage("");
-    categorySequence.current = 0;
-    setHistory([]);
-    setSaved([]);
-    setReviewPage(0);
     setError("");
-    setFileName(file.name);
-    const extension = file.name.toLowerCase().split(".").pop();
-    if (extension === "xls") {
-      setError("קובצי XLS ישנים אינם נתמכים. שמרו את הקובץ כ־XLSX או CSV.");
-      return;
-    }
-    if (extension !== "csv" && extension !== "vcf" && extension !== "xlsx") {
-      setError("יש לבחור קובץ XLSX, CSV או VCF.");
-      return;
-    }
-    if (file.size > MAX_FILE_BYTES) {
-      setError("הקובץ גדול מדי. הגודל המרבי הוא 5MB.");
-      return;
-    }
     setReading(true);
     try {
+      const extension = file.name.toLowerCase().split(".").pop();
+      if (extension === "xls")
+        throw new Error("קובצי XLS ישנים אינם נתמכים. שמרו את הקובץ כ־XLSX או CSV.");
+      if (extension !== "csv" && extension !== "vcf" && extension !== "xlsx")
+        throw new Error("יש לבחור קובץ XLSX, CSV או VCF.");
+      if (file.size > MAX_FILE_BYTES) throw new Error("הקובץ גדול מדי. הגודל המרבי הוא 5MB.");
       const contacts =
         extension === "xlsx"
           ? await readContactSpreadsheet(file)
@@ -379,7 +356,23 @@ export function ContactImportDialog({
             : parseContactCsv(await file.text());
       if (!mounted.current || version !== fileVersion.current) return;
       if (!contacts.length) throw new Error("לא נמצאו אנשי קשר בקובץ.");
-      setRows(prepareContactPreview(contacts, existingGuests));
+      const nextRows = prepareContactPreview(contacts, existingGuests);
+      setRows(nextRows);
+      setChoices({});
+      setPhones({});
+      setGroupSizes({});
+      setCategoryIds({});
+      setCategories([]);
+      setNewCategoryName("");
+      setNewCategoryColor(CATEGORY_COLORS[0]);
+      setPendingDeleteCategoryId(null);
+      setBulkCategoryId("");
+      setBulkMessage("");
+      categorySequence.current = 0;
+      setHistory([]);
+      setSaved([]);
+      setReviewPage(0);
+      setFileName(file.name);
     } catch (cause) {
       if (mounted.current && version === fileVersion.current) {
         setError(cause instanceof Error ? cause.message : "לא הצלחנו לקרוא את הקובץ.");
@@ -394,6 +387,7 @@ export function ContactImportDialog({
       !rows ||
       currentIndex >= 0 ||
       !pending.length ||
+      reading ||
       readOnlyRef.current ||
       saveInFlight.current
     )
@@ -1201,7 +1195,7 @@ export function ContactImportDialog({
                 <button
                   type="button"
                   onClick={() => void saveInvited()}
-                  disabled={saving || readOnly || currentIndex >= 0 || !pending.length}
+                  disabled={saving || reading || readOnly || currentIndex >= 0 || !pending.length}
                   className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-rose px-4 text-sm font-medium text-white disabled:opacity-50"
                 >
                   {saving && <Loader2 size={16} className="animate-spin" />}
