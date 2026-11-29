@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Payment } from "@/lib/payments";
+import { loadCompleteFinanceRows, orderPaymentRows } from "@/lib/finance-pagination";
 
 type Row = {
   id: string;
@@ -98,18 +99,21 @@ export function useExpensePayments(eventId: string | null | undefined) {
       error: null,
     }));
     try {
-      const { data, error } = await supabase
-        .from("expense_payments")
-        .select(
-          "id,expense_id,amount,payment_date,payment_type,payment_method,note,expenses!inner(event_id)",
-        )
-        .eq("expenses.event_id", currentEventId)
-        .order("payment_date", { ascending: true });
+      const rows = await loadCompleteFinanceRows<Row>((from, to) =>
+        supabase
+          .from("expense_payments")
+          .select(
+            "id,expense_id,amount,payment_date,payment_type,payment_method,note,expenses!inner(event_id)",
+            { count: "exact" },
+          )
+          .eq("expenses.event_id", currentEventId)
+          .order("id", { ascending: true })
+          .range(from, to),
+      );
       if (!isActive(version, currentEventId) || request !== requestRef.current) return false;
-      if (error) throw error;
       commit(version, currentEventId, () => ({
         version,
-        rows: ((data ?? []) as unknown as Row[]).map(toPayment),
+        rows: orderPaymentRows(rows).map(toPayment),
         loaded: true,
         refreshing: false,
         error: null,

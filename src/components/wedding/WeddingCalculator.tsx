@@ -54,6 +54,7 @@ import { PLAN_CONFIG, upgradeReasonFromError, type UpgradeReason } from "@/lib/s
 import { getEffectivePrice } from "@/lib/expense-pricing";
 import { summarizeGifts } from "@/lib/gifts";
 import { buildPaymentTimeline } from "@/lib/payment-timeline";
+import { loadCompleteFinanceRows, orderExpenseRows } from "@/lib/finance-pagination";
 import type { VendorRow } from "@/lib/vendors";
 
 type Expense = {
@@ -107,6 +108,8 @@ type ExpenseRowDB = {
   vendor_id?: string | null;
 };
 
+type LoadedExpenseRowDB = ExpenseRowDB & { position: number; created_at: string };
+
 type LifecycleContext = {
   eventId: string;
   version: number;
@@ -125,6 +128,21 @@ function rowToExpense(r: ExpenseRowDB): Expense {
     balanceDate: r.balance_date ?? null,
     vendorId: r.vendor_id ?? null,
   };
+}
+
+async function loadEventExpenses(eventId: string): Promise<LoadedExpenseRowDB[]> {
+  const rows = await loadCompleteFinanceRows<LoadedExpenseRowDB>((from, to) =>
+    supabase
+      .from("expenses")
+      .select(
+        "id,name,price,category,meal_price,position,created_at,requires_deposit,deposit_percent,deposit_date,balance_date,vendor_id",
+        { count: "exact" },
+      )
+      .eq("event_id", eventId)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  return orderExpenseRows(rows);
 }
 
 function useMountedRef() {
@@ -180,6 +198,9 @@ export function WeddingCalculator({
   const [loading, setLoading] = useState(true);
   const [expensesDataEventId, setExpensesDataEventId] = useState<string | null>(null);
   const [expensesLoadError, setExpensesLoadError] = useState(false);
+  const [guestSettingsLoadError, setGuestSettingsLoadError] = useState(false);
+  const [expensesRetryKey, setExpensesRetryKey] = useState(0);
+  const resetInFlightRef = useRef<LifecycleContext | null>(null);
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
   const guestsDirty = useRef(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -201,6 +222,7 @@ export function WeddingCalculator({
   const canViewVendors = permissions?.canViewVendors ?? true;
   const canEditVendors = permissions?.canEditVendors ?? true;
   const canViewGifts = permissions?.canViewGifts ?? true;
+  const coreLoadError = expensesLoadError || (canViewBudget && guestSettingsLoadError);
   const expiredReason: UpgradeReason =
     subscription?.status === "premium_expired" ? "premium_expired" : "trial_expired";
   const effectiveReadOnly =
@@ -250,18 +272,14 @@ export function WeddingCalculator({
     setLoading(true);
     setExpensesDataEventId(null);
     setExpensesLoadError(false);
+    setGuestSettingsLoadError(false);
     (async () => {
       const [{ data: exp, error: expErr }, { data: gs, error: gsErr }] = await Promise.all([
         canViewExpenses
-          ? supabase
-              .from("expenses")
-              .select(
-                "id,name,price,category,meal_price,position,created_at,requires_deposit,deposit_percent,deposit_date,balance_date,vendor_id",
-              )
-              .eq("event_id", eventId)
-              .order("position", { ascending: true })
-              .order("created_at", { ascending: true })
-          : Promise.resolve({ data: [], error: null }),
+          ? loadEventExpenses(eventId)
+              .then((data) => ({ data, error: null }))
+              .catch((error: unknown) => ({ data: [] as LoadedExpenseRowDB[], error }))
+          : Promise.resolve({ data: [] as LoadedExpenseRowDB[], error: null }),
         canViewBudget
           ? supabase
               .from("guest_settings")
@@ -275,6 +293,7 @@ export function WeddingCalculator({
       setExpensesLoadError(!!expErr);
       if (!expErr) setExpensesDataEventId(eventId);
       if (gsErr) toast.error("שגיאה בטעינת הגדרות אורחים");
+      setGuestSettingsLoadError(!!gsErr);
 
       setExpenses((exp ?? []).map(rowToExpense));
 
@@ -291,7 +310,7 @@ export function WeddingCalculator({
     return () => {
       cancelled = true;
     };
-  }, [canViewBudget, canViewExpenses, eventId]);
+  }, [canViewBudget, canViewExpenses, eventId, expensesRetryKey]);
 
   // Debounced save of guest settings
   useEffect(() => {
@@ -542,6 +561,10 @@ export function WeddingCalculator({
   }
 
   function ensureEditable(reason: UpgradeReason = "generic") {
+    if (coreLoadError || expensesDataEventId !== eventId) {
+      toast.error("לא ניתן לערוך לפני טעינת כל נתוני התקציב. נסו שוב.");
+      return false;
+    }
     if (readOnly) {
       toast.error("מצב צפייה בלבד");
       return false;
@@ -758,14 +781,46 @@ export function WeddingCalculator({
       return;
     }
     if (!ensureEditable()) return;
-    const { error } = await supabase.from("expenses").delete().eq("event_id", eventId);
-    if (error) {
-      toast.error("איפוס נכשל");
+    const requestContext = createLifecycleContext();
+    if (resetInFlightRef.current && isLifecycleActive(resetInFlightRef.current)) return;
+    const requestEventId = eventId;
+    const visibleIds = expenses.map((expense) => expense.id);
+    if (visibleIds.length === 0) {
+      toast.info("אין הוצאות לאיפוס");
       return;
     }
-    setExpenses([]);
-    await subscription?.refresh();
-    toast.success("כל ההוצאות אופסו");
+    resetInFlightRef.current = requestContext;
+    setLoading(true);
+    try {
+      for (let offset = 0; offset < visibleIds.length; offset += 100) {
+        const ids = visibleIds.slice(offset, offset + 100);
+        const { error, count } = await supabase
+          .from("expenses")
+          .delete({ count: "exact" })
+          .eq("event_id", requestEventId)
+          .in("id", ids);
+        if (!isLifecycleActive(requestContext)) return;
+        if (error || count !== ids.length) {
+          toast.error("לא ניתן לאמת את איפוס כל ההוצאות שהוצגו. טוענים מחדש את המצב השמור.");
+          setExpensesRetryKey((current) => current + 1);
+          return;
+        }
+      }
+      if (!isLifecycleActive(requestContext)) return;
+      setExpensesRetryKey((current) => current + 1);
+      const stillActive = await refreshSubscription(
+        requestContext,
+        "ההוצאות אופסו, אבל רענון מצב המנוי נכשל. נסו לרענן ידנית.",
+      );
+      if (stillActive) toast.success("ההוצאות שהוצגו אופסו. הרשימה נטענת מחדש.");
+    } catch {
+      if (isLifecycleActive(requestContext)) {
+        toast.error("איפוס ההוצאות נקטע. טוענים מחדש את המצב השמור.");
+        setExpensesRetryKey((current) => current + 1);
+      }
+    } finally {
+      if (resetInFlightRef.current === requestContext) resetInFlightRef.current = null;
+    }
   }
 
   function exportJSON() {
@@ -783,6 +838,31 @@ export function WeddingCalculator({
     return (
       <div className="flex min-h-screen items-center justify-center">
         <Loader2 className="size-8 animate-spin text-rose" />
+      </div>
+    );
+  }
+
+  if (coreLoadError || expensesDataEventId !== eventId) {
+    return (
+      <div dir="rtl" className="min-h-screen bg-background text-foreground">
+        {topBar}
+        {banner}
+        <main className="mx-auto max-w-3xl px-4 py-12 md:px-6">
+          <div role="alert" className="rounded-2xl border border-destructive/30 bg-card p-6">
+            <h1 className="font-display text-2xl">לא הצלחנו לטעון את נתוני התקציב</h1>
+            <p className="mt-2 text-sm text-muted-foreground">
+              סיכומי התקציב ופעולות עריכה אינם זמינים עד לטעינת כל ההוצאות וההגדרות הדרושות לחישוב.
+              הנתונים השמורים לא שונו.
+            </p>
+            <button
+              type="button"
+              onClick={() => setExpensesRetryKey((current) => current + 1)}
+              className="mt-4 rounded-full bg-gold/15 px-5 py-2.5 text-sm font-semibold ring-1 ring-gold/40"
+            >
+              נסו לטעון שוב
+            </button>
+          </div>
+        </main>
       </div>
     );
   }
