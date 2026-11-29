@@ -9,7 +9,7 @@ import {
   type PriceCatalog,
 } from "@/lib/market-catalog";
 import { CATEGORIES, type CategoryKey } from "@/lib/wedding-data";
-import { israelToday } from "@/lib/dashboard-overview";
+import { useIsraelToday } from "@/hooks/useIsraelToday";
 
 const formatPrice = (value: number) =>
   `${value.toLocaleString("he-IL", { maximumFractionDigits: 2 })} ₪`;
@@ -33,6 +33,7 @@ const LEGACY_UNIT_LABELS = {
 type Selection = { selected: boolean; quantity: number };
 
 export function MarketCatalogPreview({ eventName }: { eventName: string }) {
+  const today = useIsraelToday();
   const [catalog, setCatalog] = useState<PriceCatalog | null>(null);
   const [selections, setSelections] = useState<Record<string, Selection>>({});
   const [search, setSearch] = useState("");
@@ -83,7 +84,7 @@ export function MarketCatalogPreview({ eventName }: { eventName: string }) {
   }, [catalog, category, search]);
 
   const selectedCount = Object.values(selections).filter((selection) => selection.selected).length;
-  const dateReview = catalog ? reviewCatalogDates(catalog, israelToday()) : null;
+  const dateReview = catalog ? reviewCatalogDates(catalog, today) : null;
   let total = { min: 0, typical: 0, max: 0 } as ReturnType<typeof previewCatalogRange>;
   let totalError: string | null = null;
   if (catalog) {
