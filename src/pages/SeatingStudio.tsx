@@ -61,6 +61,7 @@ import {
   type SeatingCandidateMode,
 } from "@/lib/seating-guest-filter";
 import { reconcileSeatingRsvp } from "@/lib/seating-rsvp";
+import { summarizeSeatingPlan } from "@/lib/seating-summary";
 
 type History = { past: SeatingPlan[]; present: SeatingPlan; future: SeatingPlan[] };
 type LayoutDraft = { id: string; name: string; history: History };
@@ -493,7 +494,11 @@ function Studio({
       })),
     [guestSource.allGuests, memberSource.loading, memberSource.error, memberSource.membersByGuest],
   );
-  const warnings = assessSeating(plan, guestSizes);
+  const guestDataReady = canViewGuests && !guestSource.loading && !guestSource.error;
+  const seatingSummary = summarizeSeatingPlan(plan, guestDataReady ? guestSizes : null);
+  const warnings = assessSeating(plan, guestSizes).filter(
+    (warning) => guestDataReady || warning.kind !== "group_over_assigned",
+  );
   const outOfBoundsTables = warnings.filter((warning) => warning.kind === "table_out_of_bounds");
   const assignedByGroup = useMemo(() => {
     const totals = new Map<string, number>();
@@ -525,11 +530,15 @@ function Studio({
   );
   const requiresRsvp = candidateMode === "confirmed" || candidateMode === "awaiting";
   const rsvpReady =
-    canViewRsvp && !rsvpSource.loading && !rsvpSource.error && !rsvpSource.rowsRefreshError;
+    canViewRsvp &&
+    guestDataReady &&
+    !rsvpSource.loading &&
+    !rsvpSource.error &&
+    !rsvpSource.rowsRefreshError;
   const rsvpReconciliation = reconcileSeatingRsvp(
     guestSizes,
     plan.assignments,
-    rsvpReady && !guestSource.loading && !guestSource.error ? rsvpSource.rows : null,
+    rsvpReady ? rsvpSource.rows : null,
   );
   const candidateValue =
     candidateMode === "category"
@@ -612,7 +621,6 @@ function Studio({
     requiresRsvp && rsvpReady
       ? guestSource.allGuests.filter((guest) => !rsvpGuestIds.has(guest.id)).length
       : 0;
-  const totalOccupied = plan.assignments.reduce((sum, item) => sum + item.count, 0);
   const selectedAssignments = selected
     ? plan.assignments.filter((item) => item.tableId === selected.id)
     : [];
@@ -2841,13 +2849,78 @@ function Studio({
           {error && <p className="mt-3 text-sm text-destructive">{error}</p>}
         </aside>
       </div>
-      <p className="mt-4 text-sm text-muted-foreground print:hidden">
-        {plan.tables.length} שולחנות · {plan.tables.reduce((sum, table) => sum + table.capacity, 0)}{" "}
-        מקומות ישיבה · {plan.objects.length} אובייקטים · {layoutState.drafts.length} חלופות ·{" "}
-        {totalOccupied} משובצים ·{" "}
-        {Math.max(0, guestSizes.reduce((sum, guest) => sum + guest.groupSize, 0) - totalOccupied)}{" "}
-        טרם שובצו · הסקיצה אינה תוכנית הנדסית מאושרת של האולם.
-      </p>
+      <section aria-label="סיכום הושבה" className="mt-4 space-y-2 print:hidden">
+        <div className="grid grid-cols-2 gap-2 rounded-xl bg-card p-3 text-sm ring-1 ring-border sm:grid-cols-4">
+          <p>
+            <strong className="block text-lg">{seatingSummary.tableCount}</strong> שולחנות
+          </p>
+          <p>
+            <strong className="block text-lg">{seatingSummary.seatCapacity}</strong> מקומות ישיבה
+          </p>
+          <p>
+            <strong className="block text-lg">{seatingSummary.occupiedPlaces}</strong> משובצים
+          </p>
+          <p>
+            <strong className="block text-lg">{seatingSummary.vacantPlaces}</strong> מקומות פנויים
+          </p>
+          {seatingSummary.guests && (
+            <>
+              <p>
+                <strong className="block text-lg">{seatingSummary.guests.invited}</strong> מוזמנים
+              </p>
+              <p>
+                <strong className="block text-lg">{seatingSummary.guests.unseated}</strong> טרם
+                שובצו
+              </p>
+            </>
+          )}
+        </div>
+        {!seatingSummary.guests && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {!canViewGuests
+              ? "נתוני מוזמנים אינם זמינים ללא הרשאת צפייה."
+              : guestSource.error
+                ? "נתוני מוזמנים לא נטענו; סיכום המוזמנים והשיבוצים אינו זמין."
+                : "טוענים את המוזמנים לסיכום השיבוצים..."}
+          </p>
+        )}
+        {seatingSummary.emptyTableIds.length > 0 && (
+          <p className="text-xs text-muted-foreground">
+            {seatingSummary.emptyTableIds.length} שולחנות ריקים בטיוטה.
+          </p>
+        )}
+        {seatingSummary.guests && seatingSummary.guests.seatShortage > 0 && (
+          <p role="alert" className="text-sm text-destructive">
+            חסרים {seatingSummary.guests.seatShortage} מקומות אם כל המוזמנים יגיעו.
+          </p>
+        )}
+        {seatingSummary.guests && seatingSummary.guests.splitGuestIds.length > 0 && (
+          <p role="status" className="text-sm text-amber-800">
+            {seatingSummary.guests.splitGuestIds.length} קבוצות פוצלו בין שולחנות. בדקו את השיבוץ
+            לפני האירוע.
+          </p>
+        )}
+        {seatingSummary.assignmentsWithoutTable > 0 && (
+          <p role="alert" className="text-sm text-destructive">
+            {seatingSummary.assignmentsWithoutTable} שיבוצים מפנים לשולחן שאינו בטיוטה.
+          </p>
+        )}
+        {seatingSummary.guests && seatingSummary.guests.assignmentsWithoutGuest > 0 && (
+          <p role="alert" className="text-sm text-destructive">
+            {seatingSummary.guests.assignmentsWithoutGuest} שיבוצים מפנים לקבוצה שאינה ברשימת
+            המוזמנים הנוכחית.
+          </p>
+        )}
+        {warnings.length > 0 && (
+          <p role="alert" className="text-sm text-destructive">
+            {warnings.length} חריגות שיבוץ או מיקום דורשות בדיקה. השיבוצים לא השתנו אוטומטית.
+          </p>
+        )}
+        <p className="text-xs text-muted-foreground">
+          {plan.objects.length} אובייקטים · {layoutState.drafts.length} חלופות · הסקיצה אינה תוכנית
+          הנדסית מאושרת של האולם.
+        </p>
+      </section>
       {canViewRsvp && (
         <section aria-label="התאמת הושבה לאישורי הגעה" className="mt-2 print:hidden">
           {rsvpReconciliation ? (
