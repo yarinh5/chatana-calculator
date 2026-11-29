@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
   prepareCampaignPreview,
   type CampaignCandidate,
@@ -60,8 +61,9 @@ export function RsvpCampaignDraft({
   const [metadataState, setMetadataState] = useState<{
     eventId: string;
     values: Record<string, GuestMetadata>;
+    loading: boolean;
     error: boolean;
-  }>({ eventId, values: {}, error: false });
+  }>({ eventId, values: {}, loading: canViewGuests, error: false });
 
   useEffect(() => {
     setSelectionKind("all");
@@ -78,21 +80,33 @@ export function RsvpCampaignDraft({
   useEffect(() => {
     let cancelled = false;
     if (!canViewGuests) return;
+    setMetadataState({ eventId, values: {}, loading: true, error: false });
     void (async () => {
-      const { data, error } = await supabase.rpc("list_workspace_guests", { _event_id: eventId });
-      if (cancelled) return;
-      if (error) {
-        setMetadataState({ eventId, values: {}, error: true });
-        return;
+      try {
+        const guests = await loadCompleteGuestRows<{
+          id: string;
+          group_category: string | null;
+          side: string | null;
+        }>((from, to) =>
+          supabase
+            .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
+            .select("id,group_category,side")
+            .order("id")
+            .range(from, to),
+        );
+        if (cancelled) return;
+        const values: Record<string, GuestMetadata> = {};
+        for (const guest of guests) {
+          values[guest.id] = {
+            category: guest.group_category ?? null,
+            side: guest.side ?? null,
+          };
+        }
+        setMetadataState({ eventId, values, loading: false, error: false });
+      } catch {
+        if (cancelled) return;
+        setMetadataState({ eventId, values: {}, loading: false, error: true });
       }
-      const values: Record<string, GuestMetadata> = {};
-      for (const guest of data ?? []) {
-        values[guest.id] = {
-          category: guest.group_category ?? null,
-          side: guest.side ?? null,
-        };
-      }
-      setMetadataState({ eventId, values, error: false });
     })();
     return () => {
       cancelled = true;
@@ -108,7 +122,14 @@ export function RsvpCampaignDraft({
   }, [canViewGuests]);
 
   const metadata =
-    canViewGuests && metadataState.eventId === eventId ? metadataState.values : EMPTY_METADATA;
+    canViewGuests && metadataState.eventId === eventId && !metadataState.loading
+      ? metadataState.values
+      : EMPTY_METADATA;
+  const metadataReady =
+    canViewGuests &&
+    metadataState.eventId === eventId &&
+    !metadataState.loading &&
+    !metadataState.error;
   const categories = useMemo(
     () =>
       [
@@ -261,10 +282,10 @@ export function RsvpCampaignDraft({
             <option value="not_sent">טרם סומן שנשלח</option>
             <option value="unanswered">טרם השיבו או אישרו חלקית</option>
             <option value="manual">בחירה ידנית</option>
-            {canViewGuests && categories.length > 0 && (
+            {metadataReady && categories.length > 0 && (
               <option value="category">לפי קטגוריה</option>
             )}
-            {canViewGuests && <option value="side">לפי צד</option>}
+            {metadataReady && <option value="side">לפי צד</option>}
           </select>
         </label>
         {selectionKind === "category" && (
@@ -299,6 +320,11 @@ export function RsvpCampaignDraft({
           </label>
         )}
       </div>
+      {canViewGuests && !metadataReady && !metadataState.error && (
+        <p role="status" className="text-sm text-muted-foreground">
+          טוענים קטגוריות וצדדים של כל קבוצות ההזמנה...
+        </p>
+      )}
       {canViewGuests && metadataState.eventId === eventId && metadataState.error && (
         <p role="alert" className="text-sm text-destructive">
           לא נטענו קטגוריות וצדדים. עדיין אפשר לבחור נמענים בדרכים האחרות.
