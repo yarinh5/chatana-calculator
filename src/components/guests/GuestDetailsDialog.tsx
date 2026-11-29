@@ -31,6 +31,8 @@ type Props = {
   open: boolean;
   readOnly?: boolean;
   loadingMembers?: boolean;
+  membersError?: string | null;
+  onRetryMembers?: () => void;
   onClose: () => void;
   onUpdateGuest: (id: string, updates: Partial<Guest>) => boolean | Promise<boolean>;
   onAddMember: (guestId: string, values: NewGuestMember) => Promise<boolean>;
@@ -66,6 +68,8 @@ export function GuestDetailsDialog({
   open,
   readOnly,
   loadingMembers,
+  membersError,
+  onRetryMembers,
   onClose,
   onUpdateGuest,
   onAddMember,
@@ -356,11 +360,29 @@ export function GuestDetailsDialog({
             <div>
               <h3 className="text-sm font-semibold text-foreground">פירוט אישי</h3>
               <p className="text-xs text-muted-foreground">
-                {members.length} מתוך {guest.group_size} משתתפים פורטו.
+                {membersError
+                  ? "הפירוט האישי אינו זמין כרגע."
+                  : loadingMembers
+                    ? "טוענים את הפירוט האישי..."
+                    : `${members.length} מתוך ${guest.group_size} משתתפים פורטו.`}
               </p>
             </div>
 
-            {loadingMembers ? (
+            {membersError ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+              >
+                <span>לא הצלחנו לטעון את הפירוט האישי. העריכה חסומה עד לטעינה מוצלחת.</span>
+                <button
+                  type="button"
+                  onClick={onRetryMembers}
+                  className="rounded-full bg-card px-3 py-1 text-xs font-semibold text-foreground ring-1 ring-border hover:bg-secondary"
+                >
+                  נסה שוב
+                </button>
+              </div>
+            ) : loadingMembers ? (
               <div className="flex min-h-20 items-center justify-center">
                 <Loader2 className="size-5 animate-spin text-rose" />
               </div>

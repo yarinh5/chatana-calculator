@@ -17,6 +17,7 @@ export function useGuestMembers(eventId: string | null) {
   const [members, setMembers] = useState<GuestMember[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadedEventId, setLoadedEventId] = useState<string | null>(null);
   const loadSeq = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -25,6 +26,7 @@ export function useGuestMembers(eventId: string | null) {
       setMembers([]);
       setLoading(false);
       setError(null);
+      setLoadedEventId(null);
       return;
     }
 
@@ -43,6 +45,7 @@ export function useGuestMembers(eventId: string | null) {
     }
 
     setMembers((data ?? []) as GuestMember[]);
+    setLoadedEventId(eventId);
     setLoading(false);
   }, [eventId]);
 
@@ -136,6 +139,7 @@ export function useGuestMembers(eventId: string | null) {
     membersByGuest,
     loading,
     error,
+    loadedEventId,
     refresh,
     addMember,
     updateMember,

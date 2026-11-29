@@ -196,14 +196,22 @@ export default function GuestList({
   }, [loadEvent]);
 
   const guestMembers = useGuestMembers(eventId);
+  const memberDataReady =
+    !!eventId &&
+    guestMembers.loadedEventId === eventId &&
+    !guestMembers.loading &&
+    !guestMembers.error;
   const memberSearchByGuestId = useMemo(
     () =>
-      guestMembers.members.reduce<Record<string, string>>((acc, member) => {
-        const current = acc[member.guest_id] ?? "";
-        acc[member.guest_id] = [current, member.full_name].filter(Boolean).join(" ");
-        return acc;
-      }, {}),
-    [guestMembers.members],
+      (memberDataReady ? guestMembers.members : []).reduce<Record<string, string>>(
+        (acc, member) => {
+          const current = acc[member.guest_id] ?? "";
+          acc[member.guest_id] = [current, member.full_name].filter(Boolean).join(" ");
+          return acc;
+        },
+        {},
+      ),
+    [guestMembers.members, memberDataReady],
   );
   const guestEventId = adminView || eventId === workspace.activeEventId ? eventId : null;
 
@@ -223,6 +231,7 @@ export default function GuestList({
     deleteGuest,
     importGuests,
   } = useGuests(guestEventId, effectiveReadOnly, memberSearchByGuestId);
+  const guestListReadOnly = effectiveReadOnly || !!guestsError;
 
   useEffect(() => {
     if (!canViewAttendance && ["arrived", "not_arrived", "pending"].includes(String(filter))) {
@@ -258,6 +267,16 @@ export default function GuestList({
   const openBlocked = (reason: UpgradeReason = "generic") => {
     setUpgradeReason(subscription.isExpired ? expiredReason : reason);
   };
+  const blockStaleGuestList = () => {
+    if (!guestsError) return false;
+    toast.error("רשימת המוזמנים לא עודכנה. טענו אותה מחדש לפני עריכה.");
+    return true;
+  };
+  const blockIncompleteMembers = () => {
+    if (memberDataReady) return false;
+    toast.error("הפירוט האישי לא נטען. נסו שוב לפני עריכת משתתפים.");
+    return true;
+  };
   const visibleFilters = useMemo(
     () =>
       FILTERS.filter((filterOption) =>
@@ -269,6 +288,7 @@ export default function GuestList({
   );
 
   const handleUpdateGuest = async (id: string, updates: Partial<Guest>) => {
+    if (blockStaleGuestList()) return false;
     const touchesAttendance = updates.arrived !== undefined || updates.arrived_count !== undefined;
     const touchesGift = updates.gift_amount !== undefined || updates.payment_method !== undefined;
     if (effectiveReadOnly) {
@@ -287,6 +307,7 @@ export default function GuestList({
   };
 
   const handleDeleteGuest = async (id: string) => {
+    if (blockStaleGuestList()) return false;
     if (effectiveReadOnly) {
       openBlocked(subscription.isExpired ? expiredReason : "generic");
       return false;
@@ -300,6 +321,7 @@ export default function GuestList({
   };
 
   const handleAddGuest = async (...args: Parameters<typeof addGuest>) => {
+    if (blockStaleGuestList()) return false;
     if (effectiveReadOnly) {
       openBlocked(subscription.isExpired ? expiredReason : "generic");
       return false;
@@ -308,6 +330,7 @@ export default function GuestList({
   };
 
   const handleImportGuests = async (...args: Parameters<typeof importGuests>) => {
+    if (blockStaleGuestList()) return { status: "denied" as const, savedCount: 0 };
     if (effectiveReadOnly) {
       openBlocked(subscription.isExpired ? expiredReason : "generic");
       return { status: "denied" as const, savedCount: 0 };
@@ -434,13 +457,33 @@ export default function GuestList({
           )}
         </header>
 
-        {!canViewGuests ? null : dayMode ? (
+        {canViewGuests && guestsError && (
+          <div
+            role="alert"
+            className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+          >
+            <span>
+              {allGuests.length
+                ? "רשימת המוזמנים המוצגת עשויה להיות ישנה. עריכה וייצוא חסומים עד לטעינה מוצלחת."
+                : "רשימת המוזמנים לא נטענה. הנתונים אינם זמינים כרגע."}
+            </span>
+            <button
+              type="button"
+              onClick={() => void reloadGuests()}
+              className="rounded-full bg-card px-3 py-1 text-xs font-semibold text-foreground ring-1 ring-border hover:bg-secondary"
+            >
+              נסה שוב
+            </button>
+          </div>
+        )}
+
+        {!canViewGuests || (guestsError && allGuests.length === 0) ? null : dayMode ? (
           <WeddingDayMode
             key={eventId}
             guests={allGuests}
             stats={dayStats}
             onUpdate={handleUpdateGuest}
-            readOnly={effectiveReadOnly}
+            readOnly={guestListReadOnly}
             attendanceLocked={attendanceLocked}
             onAttendanceBlocked={() => openBlocked("attendance")}
             canViewGifts={canViewGifts}
@@ -567,7 +610,8 @@ export default function GuestList({
                     onClick={() =>
                       effectiveReadOnly ? openBlocked(expiredReason) : setShowAdd(true)
                     }
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-rose px-4 text-sm font-medium text-white hover:bg-rose/90"
+                    disabled={!!guestsError}
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-rose px-4 text-sm font-medium text-white hover:bg-rose/90 disabled:opacity-50"
                   >
                     <UserPlus size={16} /> הוסף אורח
                   </button>
@@ -575,7 +619,8 @@ export default function GuestList({
                     onClick={() =>
                       effectiveReadOnly ? openBlocked(expiredReason) : setShowImport(true)
                     }
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-border bg-card px-4 text-sm hover:bg-secondary"
+                    disabled={!!guestsError}
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-border bg-card px-4 text-sm hover:bg-secondary disabled:opacity-50"
                   >
                     <Upload size={16} /> ייבוא רשימה
                   </button>
@@ -591,14 +636,36 @@ export default function GuestList({
                   </button>
                 </>
               )}
-              <div className="ms-auto">
-                <ExportMenu
-                  guests={allGuests}
-                  membersByGuest={guestMembers.membersByGuest}
-                  canViewGifts={canViewGifts}
-                  canViewAttendance={canViewAttendance}
-                />
-              </div>
+              {!guestsError && (
+                <div className="ms-auto">
+                  {guestMembers.error ? (
+                    <div
+                      role="alert"
+                      className="flex flex-wrap items-center gap-2 text-sm text-destructive"
+                    >
+                      <span>הייצוא אינו זמין עד לטעינה חוזרת של הפירוט האישי.</span>
+                      <button
+                        type="button"
+                        onClick={() => void guestMembers.refresh()}
+                        className="rounded-full bg-card px-3 py-1 text-xs font-semibold text-foreground ring-1 ring-border hover:bg-secondary"
+                      >
+                        נסה שוב
+                      </button>
+                    </div>
+                  ) : !memberDataReady ? (
+                    <span role="status" className="text-sm text-muted-foreground">
+                      טוענים פירוט אישי לפני ייצוא...
+                    </span>
+                  ) : (
+                    <ExportMenu
+                      guests={allGuests}
+                      membersByGuest={guestMembers.membersByGuest}
+                      canViewGifts={canViewGifts}
+                      canViewAttendance={canViewAttendance}
+                    />
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -625,41 +692,13 @@ export default function GuestList({
               </div>
             </div>
 
-            {guestMembers.error && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">
-                <span>לא הצלחנו לטעון את הפירוט האישי של המוזמנים.</span>
-                <button
-                  type="button"
-                  onClick={() => void guestMembers.refresh()}
-                  className="rounded-full bg-card px-3 py-1 text-xs font-semibold text-foreground ring-1 ring-border hover:bg-secondary"
-                >
-                  נסה שוב
-                </button>
-              </div>
-            )}
-
-            {guestsError && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">
-                <span>
-                  לא הצלחנו לטעון את רשימת המוזמנים. ייבוא אנשי קשר חסום עד לטעינה מוצלחת.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void reloadGuests()}
-                  className="rounded-full bg-card px-3 py-1 text-xs font-semibold text-foreground ring-1 ring-border hover:bg-secondary"
-                >
-                  נסה שוב
-                </button>
-              </div>
-            )}
-
             <GuestTable
               guests={guests}
-              membersByGuest={guestMembers.membersByGuest}
+              membersByGuest={memberDataReady ? guestMembers.membersByGuest : {}}
               onUpdate={handleUpdateGuest}
               onDelete={handleDeleteGuest}
               onOpenDetails={(guest) => setSelectedGuestId(guest.id)}
-              readOnly={effectiveReadOnly}
+              readOnly={guestListReadOnly}
               attendanceLocked={attendanceLocked}
               onAttendanceBlocked={() => openBlocked("attendance")}
               canViewGifts={canViewGifts}
@@ -690,12 +729,20 @@ export default function GuestList({
       <GuestDetailsDialog
         open={!!selectedGuest}
         guest={selectedGuest}
-        members={selectedGuest ? (guestMembers.membersByGuest[selectedGuest.id] ?? []) : []}
-        loadingMembers={guestMembers.loading}
-        readOnly={effectiveReadOnly}
+        members={
+          memberDataReady && selectedGuest
+            ? (guestMembers.membersByGuest[selectedGuest.id] ?? [])
+            : []
+        }
+        loadingMembers={!memberDataReady && !guestMembers.error}
+        membersError={guestMembers.error}
+        onRetryMembers={() => void guestMembers.refresh()}
+        readOnly={guestListReadOnly || !memberDataReady}
         onClose={() => setSelectedGuestId(null)}
         onUpdateGuest={handleUpdateGuest}
         onAddMember={async (guestId, values) => {
+          if (blockStaleGuestList()) return false;
+          if (blockIncompleteMembers()) return false;
           if (effectiveReadOnly) {
             openBlocked(subscription.isExpired ? expiredReason : "generic");
             return false;
@@ -703,6 +750,8 @@ export default function GuestList({
           return await guestMembers.addMember(guestId, values);
         }}
         onUpdateMember={async (id, updates) => {
+          if (blockStaleGuestList()) return false;
+          if (blockIncompleteMembers()) return false;
           if (effectiveReadOnly) {
             openBlocked(subscription.isExpired ? expiredReason : "generic");
             return false;
@@ -710,6 +759,8 @@ export default function GuestList({
           return await guestMembers.updateMember(id, updates);
         }}
         onDeleteMember={async (id) => {
+          if (blockStaleGuestList()) return false;
+          if (blockIncompleteMembers()) return false;
           if (effectiveReadOnly) {
             openBlocked(subscription.isExpired ? expiredReason : "generic");
             return false;
