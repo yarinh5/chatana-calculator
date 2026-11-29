@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { FileText, Image, Plus, Trash2 } from "lucide-react";
+import { Download, ExternalLink, FileText, Image, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DOCUMENT_CATEGORIES,
@@ -12,7 +12,7 @@ import {
 } from "@/lib/document-draft";
 
 export type VendorOption = { id: string; name: string };
-type DraftDocument = LocalDocumentMetadata & { id: string; previewUrl: string | null };
+type DraftDocument = LocalDocumentMetadata & { id: string; fileUrl: string };
 
 /** In-memory prototype. Nothing here calls Storage or persists document metadata. */
 export function DocumentPrototype({
@@ -63,8 +63,9 @@ export function DocumentPrototype({
       );
       const format = await validateDocumentFile(file);
       if (!mountedRef.current) return;
-      const previewUrl = format === "pdf" ? null : URL.createObjectURL(file);
-      if (previewUrl) urlsRef.current.add(previewUrl);
+      const mime = format === "pdf" ? "application/pdf" : `image/${format}`;
+      const fileUrl = URL.createObjectURL(file.type ? file : new Blob([file], { type: mime }));
+      urlsRef.current.add(fileUrl);
       setDocuments((current) => [
         {
           ...metadata,
@@ -72,7 +73,7 @@ export function DocumentPrototype({
           fileName: file.name,
           fileSize: file.size,
           format,
-          previewUrl,
+          fileUrl,
         },
         ...current,
       ]);
@@ -93,10 +94,8 @@ export function DocumentPrototype({
 
   const removeDraft = (document: DraftDocument) => {
     if (!canEdit) return;
-    if (document.previewUrl) {
-      URL.revokeObjectURL(document.previewUrl);
-      urlsRef.current.delete(document.previewUrl);
-    }
+    URL.revokeObjectURL(document.fileUrl);
+    urlsRef.current.delete(document.fileUrl);
     setDocuments((current) => current.filter((item) => item.id !== document.id));
   };
 
@@ -262,9 +261,9 @@ export function DocumentPrototype({
               key={document.id}
               className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-center"
             >
-              {document.previewUrl ? (
+              {document.format !== "pdf" ? (
                 <img
-                  src={document.previewUrl}
+                  src={document.fileUrl}
                   alt={`תצוגה מקדימה: ${document.title}`}
                   className="h-20 w-20 rounded-lg object-cover"
                 />
@@ -289,22 +288,35 @@ export function DocumentPrototype({
                 {document.note && <p className="break-words">{document.note}</p>}
                 <p className="font-medium text-amber-700">לא נשמר</p>
               </div>
-              {canEdit && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => removeDraft(document)}
-                  aria-label={`הסר את ${document.title} מהטיוטה`}
-                >
-                  <Trash2 size={16} /> הסר
+              <div className="flex flex-wrap gap-2">
+                <Button asChild variant="outline">
+                  <a href={document.fileUrl} target="_blank" rel="noopener noreferrer">
+                    <ExternalLink size={16} /> פתח קובץ
+                  </a>
                 </Button>
-              )}
+                <Button asChild variant="outline">
+                  <a href={document.fileUrl} download={document.fileName}>
+                    <Download size={16} /> הורד
+                  </a>
+                </Button>
+                {canEdit && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => removeDraft(document)}
+                    aria-label={`הסר את ${document.title} מהטיוטה`}
+                  >
+                    <Trash2 size={16} /> הסר
+                  </Button>
+                )}
+              </div>
             </article>
           ))
         )}
       </section>
       <p className="flex items-center gap-2 text-xs text-muted-foreground">
-        <Image size={14} /> תצוגה מקדימה מוצגת לתמונות בלבד. קובצי PDF אינם נפתחים בתוך הדף.
+        <Image size={14} /> תמונות מוצגות כתמונה ממוזערת. קובצי PDF נפתחים רק בלחיצה בדפדפן, ללא
+        העלאה לשרת.
       </p>
     </div>
   );

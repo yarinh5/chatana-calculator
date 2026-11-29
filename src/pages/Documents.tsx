@@ -3,6 +3,7 @@ import { AppTopBar } from "@/components/AppTopBar";
 import { DocumentPrototype } from "@/components/documents/DocumentPrototype";
 import { Button } from "@/components/ui/button";
 import { useSubscription } from "@/hooks/useSubscription";
+import { useVendors } from "@/hooks/useVendors";
 import { useWorkspace } from "@/hooks/useWorkspace";
 
 export default function Documents() {
@@ -11,6 +12,8 @@ export default function Documents() {
   const subscription = useSubscription(eventId, { includeExpenseCount: false });
   const canView = !!workspace.activeWorkspace && workspace.can("documents_view");
   const canEdit = canView && workspace.can("documents_edit") && subscription.canEdit;
+  const canViewVendors = canView && workspace.can("vendors_view");
+  const vendors = useVendors(eventId, { canView: canViewVendors, canEdit: false });
   const [loadedEventId, setLoadedEventId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -60,10 +63,26 @@ export default function Documents() {
                 </Button>
               </div>
             )}
+            {canViewVendors && vendors.error && (
+              <div
+                role="alert"
+                className="mb-4 rounded-xl border border-border bg-secondary p-4 text-sm"
+              >
+                לא הצלחנו לטעון ספקים. אפשר להמשיך בטיוטת מסמכים בלי קישור לספק.
+                <Button variant="outline" className="mr-3" onClick={() => void vendors.refresh()}>
+                  נסה שוב
+                </Button>
+              </div>
+            )}
             <DocumentPrototype
               key={eventId}
               eventName={workspace.activeWorkspace!.event_name}
               canEdit={canEdit}
+              vendorOptions={
+                canViewVendors && !vendors.loading && !vendors.error
+                  ? vendors.vendors.map((vendor) => ({ id: vendor.id, name: vendor.business_name }))
+                  : undefined
+              }
             />
           </>
         )}
