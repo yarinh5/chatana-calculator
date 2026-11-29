@@ -95,7 +95,13 @@ export function computeFinance(
   const remaining = round2(Math.max(0, total - totalPaid));
   const overpaid = round2(Math.max(0, totalPaid - total));
   const percentPaid =
-    total > 0 ? Math.min(100, Math.round((totalPaid / total) * 100)) : totalPaid > 0 ? 100 : 0;
+    total > 0
+      ? remaining === 0
+        ? 100
+        : Math.min(99, Math.round((totalPaid / total) * 100))
+      : totalPaid > 0
+        ? 100
+        : 0;
 
   const depositAmount = deposit.requiresDeposit
     ? round2((total * (Number(deposit.depositPercent) || 0)) / 100)
@@ -114,7 +120,7 @@ export function computeFinance(
 
   const partStatus = (due: number, paid: number): PaymentStatus => {
     if (due <= 0) return "לא שולם";
-    if (paid >= due - 0.01) return "שולם במלואו";
+    if (paid >= due) return "שולם במלואו";
     if (paid > 0) return "שולם חלקית";
     return "לא שולם";
   };
@@ -160,7 +166,7 @@ export function computeFinance(
   overdueAmount = Math.min(remaining, overdueAmount);
 
   let status: PaymentStatus;
-  if (total > 0 && totalPaid >= total - 0.01) status = "שולם במלואו";
+  if (total > 0 && remaining === 0) status = "שולם במלואו";
   else if (overdueAmount > 0) status = "באיחור";
   else if (deposit.requiresDeposit && depositStatus === "שולם במלואו") status = "שולמה מקדמה";
   else if (totalPaid > 0) status = "שולם חלקית";

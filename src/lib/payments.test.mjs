@@ -63,6 +63,36 @@ test("a fully paid expense has no next due payment even when payments have anoth
   assert.equal(finance.nextDueAmount, 0);
 });
 
+test("one unpaid agora does not mark the expense or balance as fully paid", () => {
+  const payment = {
+    id: "payment-1",
+    expenseId: "expense-1",
+    amount: 99.99,
+    paymentDate: "2026-11-20",
+    paymentType: "יתרה",
+    paymentMethod: "מזומן",
+    note: null,
+  };
+  const deposit = {
+    requiresDeposit: false,
+    depositPercent: 0,
+    depositDate: null,
+    balanceDate: "2026-11-28",
+  };
+  const partial = computeFinance(100, [payment], deposit, "2026-11-29");
+  assert.equal(partial.remaining, 0.01);
+  assert.equal(partial.balanceStatus, "שולם חלקית");
+  assert.equal(partial.status, "באיחור");
+  assert.equal(partial.percentPaid, 99);
+  assert.equal(partial.overdueAmount, 0.01);
+
+  const exact = computeFinance(100, [{ ...payment, amount: 100 }], deposit, "2026-11-29");
+  assert.equal(exact.remaining, 0);
+  assert.equal(exact.balanceStatus, "שולם במלואו");
+  assert.equal(exact.status, "שולם במלואו");
+  assert.equal(exact.percentPaid, 100);
+});
+
 test("due and overdue amounts cannot exceed the actual outstanding balance", () => {
   const finance = computeFinance(
     1000,
