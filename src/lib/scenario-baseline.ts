@@ -18,7 +18,12 @@ export type ScenarioExpense = {
   vendor_id?: string | null;
 };
 
-export type ScenarioGroup = { group_size: number | null };
+export type ScenarioGroup = {
+  group_size: number | null;
+  arrived?: boolean | null;
+  arrived_count?: number | null;
+  can_view_attendance?: boolean | null;
+};
 
 export type BaselineField = {
   value: number | null;
@@ -47,6 +52,7 @@ export function buildScenarioBaseline(input: {
   settings: ScenarioSource<ScenarioSettings | null>;
   expenses: ScenarioSource<ScenarioExpense[]>;
   groups: ScenarioSource<ScenarioGroup[]>;
+  attendanceAllowed?: boolean;
 }): ScenarioBaseline {
   const { settings, expenses, groups } = input;
   const savedSettings = settings.status === "ready" ? settings.data : null;
@@ -78,6 +84,52 @@ export function buildScenarioBaseline(input: {
     invitedGuests = known(0, "רשימת המוזמנים ריקה ואין הגדרת כמות שמורה");
   } else {
     invitedGuests = unknown(groups.reason);
+  }
+
+  let actualGuests = unknown("נתוני ההגעה אינם זמינים בהרשאה ובמסלול הנוכחיים");
+  if (input.attendanceAllowed) {
+    if (groups.status === "unavailable") {
+      actualGuests = unknown(groups.reason);
+    } else if (groups.data.length === 0) {
+      actualGuests = unknown("אין קבוצות הזמנה עם רישום הגעה");
+    } else if (groups.data.some((group) => group.can_view_attendance !== true)) {
+      actualGuests = unknown("אין הרשאה לצפייה בנתוני הגעה");
+    } else if (
+      groups.data.some(
+        (group) =>
+          !Number.isSafeInteger(group.group_size) ||
+          group.group_size === null ||
+          group.group_size < 1,
+      )
+    ) {
+      actualGuests = unknown("גדלי קבוצות ההזמנה אינם תקינים");
+    } else if (groups.data.some((group) => typeof group.arrived !== "boolean")) {
+      actualGuests = unknown("לא כל קבוצות ההזמנה סומנו כהגיעו או לא הגיעו");
+    } else {
+      let arrivedTotal = 0;
+      let valid = true;
+      for (const group of groups.data) {
+        const count = group.arrived_count;
+        if (
+          (count !== null &&
+            count !== undefined &&
+            (!Number.isSafeInteger(count) || count < 0 || count > Number(group.group_size))) ||
+          (group.arrived === true && count === 0) ||
+          (group.arrived === false && count !== null && count !== undefined && count !== 0)
+        ) {
+          valid = false;
+          break;
+        }
+        arrivedTotal += group.arrived ? (count ?? Number(group.group_size)) : 0;
+        if (!Number.isSafeInteger(arrivedTotal)) {
+          valid = false;
+          break;
+        }
+      }
+      actualGuests = valid
+        ? known(arrivedTotal, "רישום הגעה שמור · כל קבוצות ההזמנה סומנו")
+        : unknown("נתוני ההגעה אינם עקביים");
+    }
   }
 
   const attendanceRate =
@@ -138,7 +190,7 @@ export function buildScenarioBaseline(input: {
   return {
     invitedGuests,
     attendanceRate,
-    actualGuests: unknown("אין במסד שדה שמייצג הגעה בפועל; RSVP אינו הגעה בפועל"),
+    actualGuests,
     mealPrice,
     reserveGuests,
     extraCostPerAttendee,

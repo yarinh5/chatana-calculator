@@ -135,3 +135,65 @@ test("missing reserve blocks the variable-cost scenario when per-guest costs are
   assert.equal(baseline.fixedCosts.value, 0);
   assert.equal(baseline.attendanceRate.value, null);
 });
+
+test("uses recorded arrivals only after every invitation group has an attendance decision", () => {
+  const baseline = buildScenarioBaseline({
+    settings: ready(settings),
+    expenses: ready([]),
+    groups: ready([
+      { group_size: 2, arrived: true, arrived_count: 1, can_view_attendance: true },
+      { group_size: 3, arrived: true, arrived_count: null, can_view_attendance: true },
+      { group_size: 2, arrived: false, arrived_count: 0, can_view_attendance: true },
+    ]),
+    attendanceAllowed: true,
+  });
+  assert.equal(baseline.actualGuests.value, 4);
+  assert.match(baseline.actualGuests.source, /רישום הגעה שמור/);
+  assert.equal(baseline.invitedGuests.value, 7);
+});
+
+test("does not infer actual guests from incomplete, empty, masked or trial attendance", () => {
+  const complete = [
+    { group_size: 2, arrived: true, arrived_count: 1, can_view_attendance: true },
+    { group_size: 3, arrived: false, arrived_count: 0, can_view_attendance: true },
+  ];
+  const baseline = (groups, attendanceAllowed = true) =>
+    buildScenarioBaseline({
+      settings: ready(settings),
+      expenses: ready([]),
+      groups,
+      attendanceAllowed,
+    });
+  assert.equal(baseline(ready(complete), false).actualGuests.value, null);
+  assert.equal(
+    baseline(ready([{ ...complete[0], arrived: null }, complete[1]])).actualGuests.value,
+    null,
+  );
+  assert.equal(
+    baseline(ready([{ ...complete[0], can_view_attendance: false }, complete[1]])).actualGuests
+      .value,
+    null,
+  );
+  assert.equal(baseline(ready([])).actualGuests.value, null);
+  assert.equal(baseline(denied()).actualGuests.value, null);
+  assert.equal(baseline(ready(complete), false).invitedGuests.value, 5);
+});
+
+test("rejects inconsistent attendance rather than showing a partial actual total", () => {
+  const baseline = (group) =>
+    buildScenarioBaseline({
+      settings: ready(settings),
+      expenses: ready([]),
+      groups: ready([group]),
+      attendanceAllowed: true,
+    });
+  const visible = { group_size: 2, can_view_attendance: true };
+  for (const group of [
+    { ...visible, arrived: true, arrived_count: 3 },
+    { ...visible, arrived: true, arrived_count: 0 },
+    { ...visible, arrived: false, arrived_count: 1 },
+    { ...visible, group_size: 0, arrived: true, arrived_count: 1 },
+  ]) {
+    assert.equal(baseline(group).actualGuests.value, null);
+  }
+});

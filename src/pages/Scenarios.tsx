@@ -212,7 +212,7 @@ function ResultCard({
         <dl className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
           <div>
             <dt className="text-muted-foreground">
-              {actualGuestsEntered ? "אורחים בפועל שהוזנו" : "מגיעים לפי שיעור ההגעה"}
+              {actualGuestsEntered ? "אורחים בפועל" : "מגיעים לפי שיעור ההגעה"}
             </dt>
             <dd className="font-semibold tabular-nums">{result.expectedAttendees}</dd>
           </div>
@@ -309,8 +309,10 @@ function ScenarioEditor({
     <div className="space-y-5">
       <p role="note" className="rounded-2xl bg-gold/10 p-4 text-sm text-foreground">
         בסיס התרחיש נבנה מנתונים שמורים בהרשאות שלך. שדה חסר נשאר לא ידוע עד להזנה ידנית; מסגרת
-        תקציב כוללת והגעה בפועל אינן שמורות במודל הזה. השינויים כאן היפותטיים בלבד ואינם נשמרים או
-        משנים את האירוע. מעבר לאירוע אחר יתחיל טיוטה חדשה.
+        תקציב כוללת אינה שמורה במודל הזה. מספר המגיעים בפועל נטען מרישום ההגעה רק ב־Premium, עם
+        הרשאת צפייה, ולאחר שכל הקבוצות סומנו. עד אז אפשר להזין אותו ידנית; RSVP אינו רישום הגעה.
+        השינויים כאן היפותטיים בלבד ואינם נשמרים או משנים את האירוע. מעבר לאירוע אחר יתחיל טיוטה
+        חדשה.
       </p>
       {loading && (
         <p role="status" className="text-sm text-muted-foreground">
@@ -474,6 +476,13 @@ export default function Scenarios() {
     expensesView: canView && workspace.can("expenses_view"),
     guestsView: canView && workspace.can("guests_view"),
     vendorsView: canView && workspace.can("vendors_view"),
+    attendanceView:
+      canView &&
+      workspace.can("guests_view") &&
+      workspace.can("wedding_day_view") &&
+      subscription.plan === "premium" &&
+      !subscription.loading &&
+      !subscription.error,
   });
 
   return (

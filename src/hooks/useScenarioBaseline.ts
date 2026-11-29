@@ -15,6 +15,7 @@ type Permissions = {
   expensesView: boolean;
   guestsView: boolean;
   vendorsView: boolean;
+  attendanceView: boolean;
 };
 
 function source<T>(
@@ -104,11 +105,32 @@ export function useScenarioBaseline(
   });
 
   const groups = useQuery<ScenarioGroup[], Error>({
-    queryKey: [...prefix, "groups"],
+    queryKey: [...prefix, "groups", permissions.attendanceView ? "with-attendance" : "counts-only"],
     enabled: groupsEnabled,
     refetchOnWindowFocus: true,
     queryFn: async () => {
       if (!eventId) throw new Error("Missing event");
+      if (permissions.attendanceView) {
+        const rows = await loadCompleteGuestRows<{
+          id: string;
+          group_size: number | null;
+          arrived: boolean | null;
+          arrived_count: number | null;
+          can_view_attendance: boolean;
+        }>((from, to) =>
+          supabase
+            .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
+            .select("id,group_size,arrived,arrived_count,can_view_attendance")
+            .order("id")
+            .range(from, to),
+        );
+        return rows.map(({ group_size, arrived, arrived_count, can_view_attendance }) => ({
+          group_size,
+          arrived,
+          arrived_count,
+          can_view_attendance,
+        }));
+      }
       const rows = await loadCompleteGuestRows<{ id: string; group_size: number | null }>(
         (from, to) =>
           supabase
@@ -125,6 +147,7 @@ export function useScenarioBaseline(
     settings: source(settingsEnabled, settings),
     expenses: source(expensesEnabled, expenses),
     groups: source(groupsEnabled, groups),
+    attendanceAllowed: permissions.attendanceView,
   });
   const loading = [
     settingsEnabled && settings.isPending,
