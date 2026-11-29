@@ -112,20 +112,20 @@ export function buildPaymentTimeline(
 
   for (const expense of expenses) {
     const { finance } = expense;
-    const price = cents(finance.price, `price ${expense.id}`);
-    const paid = cents(finance.totalPaid, `total paid ${expense.id}`);
-    const remaining = cents(finance.remaining, `remaining ${expense.id}`);
-    const overpaid = cents(finance.overpaid, `overpaid ${expense.id}`);
-    const depositAmount = cents(finance.depositAmount, `deposit ${expense.id}`);
-    const balanceAmount = cents(finance.balanceAmount, `balance ${expense.id}`);
-    const depositPaid = cents(finance.depositPaid, `deposit paid ${expense.id}`);
-    const balancePaid = cents(finance.balancePaid, `balance paid ${expense.id}`);
+    const price = cents(finance.price, `price ${expense.id}`, true);
+    const paid = cents(finance.totalPaid, `total paid ${expense.id}`, true);
+    const remaining = cents(finance.remaining, `remaining ${expense.id}`, true);
+    const overpaid = cents(finance.overpaid, `overpaid ${expense.id}`, true);
+    const depositAmount = cents(finance.depositAmount, `deposit ${expense.id}`, true);
+    const balanceAmount = cents(finance.balanceAmount, `balance ${expense.id}`, true);
+    const depositPaid = cents(finance.depositPaid, `deposit paid ${expense.id}`, true);
+    const balancePaid = cents(finance.balancePaid, `balance paid ${expense.id}`, true);
     if (
       paid !== (paidByExpense.get(expense.id) ?? 0) ||
-      Math.abs(add(depositAmount, balanceAmount) - price) > 1 ||
-      Math.abs(add(depositPaid, balancePaid) - paid) > 1 ||
-      Math.abs(remaining - Math.max(0, price - paid)) > 1 ||
-      Math.abs(overpaid - Math.max(0, paid - price)) > 1
+      add(depositAmount, balanceAmount) !== price ||
+      add(depositPaid, balancePaid) !== paid ||
+      remaining !== Math.max(0, price - paid) ||
+      overpaid !== Math.max(0, paid - price)
     ) {
       throw new Error(`Inconsistent finance for expense ${expense.id}`);
     }

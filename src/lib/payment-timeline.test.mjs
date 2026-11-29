@@ -122,6 +122,25 @@ test("records overpayment without a false open obligation", () => {
   assert.equal(timeline.months[0].openDue, 0);
 });
 
+test("one-agora obligations remain visible and one-agora stale finance is rejected", () => {
+  const due = expense("e1", 100, [payment("p1", "e1", 99.99, "2026-11-28", "יתרה")], {
+    balanceDate: "2026-12-10",
+  });
+  const rows = [payment("p1", "e1", 99.99, "2026-11-28", "יתרה")];
+  const timeline = buildPaymentTimeline([due], rows);
+  assert.equal(timeline.totalRemaining, 0.01);
+  assert.equal(timeline.totalScheduled, 0.01);
+  assert.equal(timeline.dueItems[0].amount, 0.01);
+
+  const unpaid = expense("e2", 100, [], { balanceDate: "2026-12-10" });
+  assert.throws(() =>
+    buildPaymentTimeline([{ ...unpaid, finance: { ...unpaid.finance, remaining: 99.99 } }], []),
+  );
+  assert.throws(() =>
+    buildPaymentTimeline([{ ...unpaid, finance: { ...unpaid.finance, price: 100.001 } }], []),
+  );
+});
+
 test("rejects invalid dates, amounts, duplicate or cross-expense rows, and stale finance", () => {
   const base = expense("e1", 100, [], { balanceDate: "2026-12-10" });
   assert.throws(() => buildPaymentTimeline([{ ...base, balanceDate: "2026-02-30" }], []));
