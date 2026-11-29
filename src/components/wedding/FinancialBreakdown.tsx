@@ -8,6 +8,13 @@ function formatMaybeAmount(value: number | null, emptyText = "לא זמין") {
   return value === null ? emptyText : formatILS(value);
 }
 
+function formatVariance(value: number | null) {
+  if (value === null) return "טרם הוגדר";
+  if (value < 0) return `חריגה מהיעד ${formatILS(-value)}`;
+  if (value > 0) return `מתחת ליעד ${formatILS(value)}`;
+  return "לפי היעד";
+}
+
 function BreakdownTable({ title, rows }: { title: string; rows: GroupRow[] }) {
   return (
     <div className="min-w-0 rounded-2xl bg-card p-4 ring-1 ring-border">
@@ -16,14 +23,17 @@ function BreakdownTable({ title, rows }: { title: string; rows: GroupRow[] }) {
         <p className="mt-3 text-sm text-muted-foreground">אין הוצאות להצגה.</p>
       ) : (
         <div className="mt-3 overflow-x-auto">
-          <table className="w-full min-w-[540px] text-right text-sm">
+          <table className="w-full min-w-[640px] text-right text-sm">
             <thead className="border-b border-border text-xs text-muted-foreground">
               <tr>
-                <th className="py-2">{title === "לפי קטגוריה" ? "קטגוריה" : "ספק"}</th>
+                <th className="py-2">
+                  {title === "לפי קטגוריה" ? "קטגוריה" : title === "לפי ספק" ? "ספק" : "הוצאה"}
+                </th>
                 <th>תכנון</th>
                 <th>התחייבות</th>
                 <th>שולם</th>
                 <th>נותר</th>
+                <th>פער מהיעד</th>
               </tr>
             </thead>
             <tbody>
@@ -38,6 +48,7 @@ function BreakdownTable({ title, rows }: { title: string; rows: GroupRow[] }) {
                   <td className="tabular-nums">{formatILS(row.amounts.committed)}</td>
                   <td className="tabular-nums">{formatMaybeAmount(row.amounts.paid)}</td>
                   <td className="tabular-nums">{formatMaybeAmount(row.amounts.remaining)}</td>
+                  <td className="tabular-nums">{formatVariance(row.amounts.variance)}</td>
                 </tr>
               ))}
             </tbody>
@@ -51,10 +62,19 @@ function BreakdownTable({ title, rows }: { title: string; rows: GroupRow[] }) {
 export function FinancialBreakdown({
   snapshot,
   vendors,
+  expenses,
 }: {
   snapshot: FinancialSnapshot;
   vendors: VendorRow[] | null;
+  expenses: { id: string; name: string }[];
 }) {
+  const expenseRows: GroupRow[] = [...snapshot.expenses]
+    .map(([key, amounts]) => ({
+      key,
+      label: expenses.find((expense) => expense.id === key)?.name ?? "הוצאה לא זמינה",
+      amounts,
+    }))
+    .sort((a, b) => b.amounts.committed - a.amounts.committed);
   const categoryRows: GroupRow[] = [...snapshot.categories]
     .map(([key, amounts]) => ({
       key,
@@ -83,13 +103,12 @@ export function FinancialBreakdown({
       <div className="rounded-2xl bg-card p-4 ring-1 ring-border">
         <h3 className="font-display text-lg text-foreground">תמונת מצב כספית</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          התחייבות מחושבת ממחירי ההוצאות הקיימים. סכומי תכנון טרם הוגדרו במערכת; הפירוט הוא לצפייה
-          בלבד.
+          התחייבות מחושבת מההוצאות השמורות. יעדי התכנון הם טיוטה מקומית בלבד ואינם נשמרים.
         </p>
-        <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+        <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3 lg:grid-cols-5">
           <div>
             <span className="block text-muted-foreground">תכנון</span>
-            <strong>טרם הוגדר</strong>
+            <strong>{formatMaybeAmount(snapshot.event.planned, "טרם הוגדר")}</strong>
           </div>
           <div>
             <span className="block text-muted-foreground">התחייבות</span>
@@ -102,6 +121,10 @@ export function FinancialBreakdown({
           <div>
             <span className="block text-muted-foreground">נותר</span>
             <strong>{formatMaybeAmount(snapshot.event.remaining)}</strong>
+          </div>
+          <div>
+            <span className="block text-muted-foreground">פער מהיעד</span>
+            <strong>{formatVariance(snapshot.event.variance)}</strong>
           </div>
         </div>
         {snapshot.event.overpaid !== null && snapshot.event.overpaid > 0 && (
@@ -177,6 +200,7 @@ export function FinancialBreakdown({
           </div>
         )}
       </div>
+      <BreakdownTable title="לפי הוצאה" rows={expenseRows} />
       {vendors === null && (
         <p className="text-xs text-muted-foreground">
           פירוט לפי ספק מוצג כאשר קיימת הרשאת צפייה ונתוני הספקים זמינים.

@@ -33,7 +33,7 @@ import { cn } from "@/lib/utils";
 import { useGuests } from "@/hooks/useGuests";
 import { useExpensePayments } from "@/hooks/useExpensePayments";
 import { useVendors } from "@/hooks/useVendors";
-import { FinancialBreakdown } from "@/components/wedding/FinancialBreakdown";
+import { FinancialPlanPreview } from "@/components/wedding/FinancialPlanPreview";
 import { PaymentTimeline } from "@/components/wedding/PaymentTimeline";
 import type { SubscriptionState } from "@/hooks/useSubscription";
 import {
@@ -51,7 +51,6 @@ import {
   type Payment,
 } from "@/lib/payments";
 import { PLAN_CONFIG, upgradeReasonFromError, type UpgradeReason } from "@/lib/subscription";
-import { buildFinancialSnapshot } from "@/lib/financial-domain";
 import { getEffectivePrice } from "@/lib/expense-pricing";
 import { summarizeGifts } from "@/lib/gifts";
 import { buildPaymentTimeline } from "@/lib/payment-timeline";
@@ -445,49 +444,6 @@ export function WeddingCalculator({
     }
     return map;
   }, [expenses, byExpense, totalGuestsForCost, canOpenPayments, paymentsLoaded]);
-
-  const financialBreakdown = useMemo(() => {
-    if (
-      !canViewExpenses ||
-      loading ||
-      expensesLoadError ||
-      expensesDataEventId !== eventId ||
-      (canOpenPayments && (!paymentsLoaded || paymentsError))
-    )
-      return { snapshot: null, error: false };
-    try {
-      return {
-        snapshot: buildFinancialSnapshot(
-          expenses.map((expense) => ({
-            id: expense.id,
-            category: expense.category,
-            vendorId: canViewVendors ? expense.vendorId : null,
-            plannedCost: null,
-            committedCost: getEffectivePrice(expense, totalGuestsForCost),
-            payments: canOpenPayments
-              ? (byExpense.get(expense.id) ?? []).map((payment) => payment.amount)
-              : null,
-          })),
-        ),
-        error: false,
-      };
-    } catch {
-      return { snapshot: null, error: true };
-    }
-  }, [
-    byExpense,
-    canOpenPayments,
-    canViewExpenses,
-    canViewVendors,
-    eventId,
-    expenses,
-    expensesDataEventId,
-    expensesLoadError,
-    loading,
-    paymentsError,
-    paymentsLoaded,
-    totalGuestsForCost,
-  ]);
 
   const paymentKpis = useMemo(() => {
     const today = todayISO();
@@ -908,17 +864,15 @@ export function WeddingCalculator({
             error={!!paymentsError || !!expensesLoadError || paymentTimeline.error}
           />
         )}
-        {financialBreakdown.error && (
-          <p
-            role="alert"
-            className="mt-4 rounded-xl bg-destructive/10 p-3 text-sm text-destructive"
-          >
-            לא ניתן להציג את הפירוט הכספי בגלל נתון סכום לא תקין. בדקו את ההוצאות והתשלומים.
-          </p>
-        )}
-        {financialBreakdown.snapshot && (
-          <FinancialBreakdown
-            snapshot={financialBreakdown.snapshot}
+        {canViewExpenses && !loading && !expensesLoadError && expensesDataEventId === eventId && (
+          <FinancialPlanPreview
+            key={eventId}
+            expenses={expenses}
+            guestCount={totalGuestsForCost}
+            paymentsByExpense={
+              canOpenPayments && paymentsLoaded && !paymentsError ? byExpense : null
+            }
+            canViewVendors={canViewVendors}
             vendors={canViewVendors && !vendors.loading && !vendors.error ? vendors.vendors : null}
           />
         )}
