@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
+  campaignTemplateTokens,
   matchesCurrentRsvpLink,
   prepareCampaignPreview,
   reconcileCampaignDate,
@@ -267,7 +268,7 @@ export function RsvpCampaignDraft({
 
   const result = useMemo(() => {
     try {
-      if (![...template.matchAll(/\$[\p{L}_]+/gu)].some((match) => match[0] === "$קישור")) {
+      if (!campaignTemplateTokens(template).includes("$קישור")) {
         throw new Error("הודעת אישורי הגעה חייבת לכלול את המשתנה $קישור");
       }
       const preview = prepareCampaignPreview(candidates, selection, template, {
@@ -538,20 +539,22 @@ export function RsvpCampaignDraft({
           )}
           <div className="grid gap-2 text-sm sm:grid-cols-3">
             <p className="rounded-xl bg-secondary p-3">
-              נבחרו: <strong>{result.preview.length}</strong>
+              נבחרו: <strong>{selectedCandidates.length}</strong>
             </p>
             <p className="rounded-xl bg-success/10 p-3">
-              מוכנים לתצוגה: <strong>{ready.length}</strong>
+              מוכנים לתצוגה: <strong>{result.error ? "—" : ready.length}</strong>
             </p>
             <p className="rounded-xl bg-destructive/10 p-3">
-              חסומים: <strong>{blocked}</strong>
+              חסומים: <strong>{result.error ? "—" : blocked}</strong>
             </p>
           </div>
-          <p className="text-xs text-muted-foreground">
-            טלפונים לא תקינים: {countProblem("invalid_phone")} · מספרים כפולים:{" "}
-            {countProblem("duplicate_phone")} · קישורים חסרים: {countProblem("missing_link")} · שמות
-            חסרים: {countProblem("missing_name")}
-          </p>
+          {!result.error && (
+            <p className="text-xs text-muted-foreground">
+              טלפונים לא תקינים: {countProblem("invalid_phone")} · מספרים כפולים:{" "}
+              {countProblem("duplicate_phone")} · קישורים חסרים: {countProblem("missing_link")} ·
+              שמות חסרים: {countProblem("missing_name")}
+            </p>
+          )}
           <div className="max-h-80 space-y-3 overflow-y-auto" aria-live="polite">
             {result.preview.map((recipient) => (
               <article

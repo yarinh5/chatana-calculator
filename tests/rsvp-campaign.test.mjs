@@ -152,6 +152,11 @@ test("rejects unknown variables and duplicate group IDs", () => {
   );
   assert.throws(
     () =>
+      prepareCampaignPreview([candidate()], { kind: "all" }, "היי $שם_פרטי $קישור123", variables),
+    /לא מוכר/,
+  );
+  assert.throws(
+    () =>
       prepareCampaignPreview(
         [candidate(), candidate()],
         { kind: "all" },

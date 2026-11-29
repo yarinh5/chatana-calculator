@@ -64,6 +64,12 @@ const TOKENS = {
   $קישור: "rsvpLink",
 } as const;
 
+const CAMPAIGN_TOKEN_PATTERN = /\$[\p{L}\p{N}_]+/gu;
+
+export function campaignTemplateTokens(template: string): string[] {
+  return [...template.matchAll(CAMPAIGN_TOKEN_PATTERN)].map((match) => match[0]);
+}
+
 function matches(candidate: CampaignCandidate, selection: CampaignSelection): boolean {
   switch (selection.kind) {
     case "all":
@@ -93,9 +99,7 @@ export function prepareCampaignPreview(
   variables: CampaignVariables,
 ): RecipientPreview[] {
   if (!template.trim()) throw new Error("יש להזין תוכן הודעה");
-  const unknownTokens = [...template.matchAll(/\$[\p{L}_]+/gu)]
-    .map((match) => match[0])
-    .filter((token) => !(token in TOKENS));
+  const unknownTokens = campaignTemplateTokens(template).filter((token) => !(token in TOKENS));
   if (unknownTokens.length) throw new Error(`משתנה הודעה לא מוכר: ${unknownTokens[0]}`);
 
   const selected = candidates.filter((candidate) => matches(candidate, selection));
@@ -139,7 +143,10 @@ export function prepareCampaignPreview(
     }
     const message = problems.length
       ? null
-      : template.replace(/\$[\p{L}_]+/gu, (token) => values[TOKENS[token as keyof typeof TOKENS]]);
+      : template.replace(
+          CAMPAIGN_TOKEN_PATTERN,
+          (token) => values[TOKENS[token as keyof typeof TOKENS]],
+        );
     return {
       guestId: candidate.guestId,
       fullName: candidate.fullName,
