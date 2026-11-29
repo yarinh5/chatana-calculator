@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { arrivalPatch, receptionSearch, receptionSummary } from "../src/lib/wedding-day.ts";
+import {
+  arrivalPatch,
+  receptionSearch,
+  receptionSearchResult,
+  receptionSummary,
+} from "../src/lib/wedding-day.ts";
 
 const guests = [
   {
@@ -45,6 +50,24 @@ test("reception search matches name or digits despite phone punctuation", () => 
     receptionSearch(guests, "").map((guest) => guest.id),
     ["a", "b"],
   );
+});
+
+test("reception search makes matches beyond the first 40 reachable in bounded steps", () => {
+  const many = Array.from({ length: 105 }, (_, index) => ({
+    ...guests[1],
+    id: `guest-${index}`,
+    full_name: `משפחת כהן ${index}`,
+  }));
+  const first = receptionSearchResult(many, "כהן", 40);
+  assert.equal(first.total, 105);
+  assert.equal(first.rows.length, 40);
+  assert.equal(first.rows.at(-1).id, "guest-39");
+  const second = receptionSearchResult(many, "כהן", 80);
+  assert.equal(second.rows.at(-1).id, "guest-79");
+  const last = receptionSearchResult(many, "כהן", 120);
+  assert.equal(last.rows.length, 105);
+  assert.equal(last.rows.at(-1).id, "guest-104");
+  assert.throws(() => receptionSearchResult(many, "", -1), /page size/);
 });
 
 test("arrival totals include partial groups and cannot exceed invited", () => {

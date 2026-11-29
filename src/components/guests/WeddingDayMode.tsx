@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, Gift, Search, X } from "lucide-react";
 import { formatILS } from "@/lib/wedding-data";
-import { arrivalPatch, receptionSearch, receptionSummary } from "@/lib/wedding-day";
+import { arrivalPatch, receptionSearchResult, receptionSummary } from "@/lib/wedding-day";
 import { PAYMENT_METHODS, type Guest, type PaymentMethod } from "@/hooks/useGuests";
 import { parseGiftDraft } from "@/lib/gifts";
 
@@ -30,6 +30,7 @@ export function WeddingDayMode({
   canViewSeating?: boolean;
 }) {
   const [term, setTerm] = useState("");
+  const [visibleLimit, setVisibleLimit] = useState(40);
   const [openId, setOpenId] = useState<string | null>(null);
   const [arrivalDrafts, setArrivalDrafts] = useState<Record<string, string>>({});
   const [giftDrafts, setGiftDrafts] = useState<Record<string, GiftDraft>>({});
@@ -45,7 +46,11 @@ export function WeddingDayMode({
     };
   }, []);
 
-  const results = useMemo(() => receptionSearch(guests, term), [guests, term]);
+  const search = useMemo(
+    () => receptionSearchResult(guests, term, visibleLimit),
+    [guests, term, visibleLimit],
+  );
+  const results = search.rows;
   const calculated = useMemo(() => receptionSummary(guests), [guests]);
   const arrivedCount = calculated.arrived;
   const invitedCount = calculated.invited;
@@ -198,12 +203,20 @@ export function WeddingDayMode({
           <input
             autoFocus
             value={term}
-            onChange={(event) => setTerm(event.target.value)}
+            onChange={(event) => {
+              setTerm(event.target.value);
+              setVisibleLimit(40);
+            }}
             placeholder="חיפוש מהיר לפי שם או טלפון..."
             className="min-h-12 w-full bg-transparent text-base outline-none"
           />
         </label>
       </div>
+      {search.total > results.length && (
+        <p role="status" className="text-xs text-muted-foreground">
+          מוצגות {results.length} מתוך {search.total} קבוצות מתאימות. חדדו את החיפוש או הציגו עוד.
+        </p>
+      )}
       <div className="space-y-3">
         {results.map((guest) => {
           const open = openId === guest.id;
@@ -371,6 +384,15 @@ export function WeddingDayMode({
           <div className="rounded-2xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
             לא נמצאו קבוצות מוזמנים.
           </div>
+        )}
+        {search.total > results.length && (
+          <button
+            type="button"
+            onClick={() => setVisibleLimit((current) => current + 40)}
+            className="w-full rounded-xl border border-border bg-card px-4 py-3 text-sm font-medium"
+          >
+            הציגו עוד קבוצות ({search.total - results.length} נותרו)
+          </button>
         )}
       </div>
     </div>

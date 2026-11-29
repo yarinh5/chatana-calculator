@@ -7,27 +7,34 @@ export type ReceptionGuest = {
   group_size: number;
 };
 
+export function receptionSearchResult<T extends ReceptionGuest>(
+  guests: readonly T[],
+  term: string,
+  limit = 40,
+): { rows: T[]; total: number } {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("Invalid reception page size");
+  const text = term.trim().toLocaleLowerCase("he-IL");
+  const digits = text.replace(/\D/g, "");
+  const rows: T[] = [];
+  let total = 0;
+  for (const guest of guests) {
+    const matches = text
+      ? guest.full_name.toLocaleLowerCase("he-IL").includes(text) ||
+        (digits.length >= 3 && (guest.phone ?? "").replace(/\D/g, "").includes(digits))
+      : guest.arrived !== true || (guest.arrived_count ?? guest.group_size) < guest.group_size;
+    if (!matches) continue;
+    total += 1;
+    if (rows.length < limit) rows.push(guest);
+  }
+  return { rows, total };
+}
+
 export function receptionSearch<T extends ReceptionGuest>(
   guests: readonly T[],
   term: string,
   limit = 40,
 ): T[] {
-  const text = term.trim().toLocaleLowerCase("he-IL");
-  if (!text)
-    return guests
-      .filter(
-        (guest) =>
-          guest.arrived !== true || (guest.arrived_count ?? guest.group_size) < guest.group_size,
-      )
-      .slice(0, limit);
-  const digits = text.replace(/\D/g, "");
-  return guests
-    .filter(
-      (guest) =>
-        guest.full_name.toLocaleLowerCase("he-IL").includes(text) ||
-        (digits.length >= 3 && (guest.phone ?? "").replace(/\D/g, "").includes(digits)),
-    )
-    .slice(0, limit);
+  return receptionSearchResult(guests, term, limit).rows;
 }
 
 export function arrivalPatch(
