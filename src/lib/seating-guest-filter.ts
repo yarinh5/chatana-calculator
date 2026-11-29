@@ -1,0 +1,96 @@
+export type SeatingCandidateMode =
+  "all" | "confirmed" | "awaiting" | "unassigned" | "category" | "side";
+
+export type SeatingCandidateGuest = {
+  id: string;
+  group_size: number;
+  group_category: string | null;
+  side: string | null;
+};
+
+export type SeatingCandidateRsvp = {
+  guest_id: string;
+  status: string;
+  confirmed_count: number | null;
+};
+
+/** A filter changes who may be newly seated, never existing assignments. */
+export function remainingSeatingCandidateCount(
+  guest: Pick<SeatingCandidateGuest, "id" | "group_size">,
+  assignedCount: number,
+  mode: SeatingCandidateMode,
+  rsvpRows?: readonly SeatingCandidateRsvp[],
+): number {
+  if (
+    !Number.isSafeInteger(guest.group_size) ||
+    guest.group_size < 1 ||
+    !Number.isSafeInteger(assignedCount) ||
+    assignedCount < 0
+  )
+    throw new Error("נתוני קבוצת ההזמנה אינם תקינים");
+  let limit = guest.group_size;
+  if (mode === "confirmed") {
+    if (!rsvpRows) throw new Error("נתוני אישורי ההגעה אינם זמינים לסינון");
+    const rsvp = rsvpRows.find((row) => row.guest_id === guest.id);
+    if (
+      rsvp?.confirmed_count !== null &&
+      rsvp?.confirmed_count !== undefined &&
+      (!Number.isSafeInteger(rsvp.confirmed_count) || rsvp.confirmed_count < 0)
+    )
+      throw new Error("מספר המאשרים ב־RSVP אינו תקין");
+    if (rsvp?.status === "confirmed")
+      limit = Math.min(limit, rsvp.confirmed_count ?? guest.group_size);
+    else if (rsvp?.status === "partially_confirmed")
+      limit = Math.min(limit, rsvp.confirmed_count ?? 0);
+    else limit = 0;
+  }
+  return Math.max(0, limit - assignedCount);
+}
+
+export function assertSeatingCandidateCount(
+  guest: Pick<SeatingCandidateGuest, "id" | "group_size">,
+  assignedCount: number,
+  requestedCount: number,
+  mode: SeatingCandidateMode,
+  rsvpRows?: readonly SeatingCandidateRsvp[],
+): void {
+  if (!Number.isSafeInteger(requestedCount) || requestedCount < 1)
+    throw new Error("יש להזין מספר מוזמנים חיובי ושלם");
+  if (requestedCount > remainingSeatingCandidateCount(guest, assignedCount, mode, rsvpRows))
+    throw new Error("מספר המוזמנים לשיבוץ חורג מהמקומות הזמינים במסנן הנוכחי");
+}
+
+export function filterSeatingCandidates<T extends SeatingCandidateGuest>(
+  guests: readonly T[],
+  assignments: readonly { guestId: string; count: number }[],
+  mode: SeatingCandidateMode,
+  value = "",
+  rsvpRows?: readonly SeatingCandidateRsvp[],
+): T[] {
+  if ((mode === "confirmed" || mode === "awaiting") && !rsvpRows)
+    throw new Error("נתוני אישורי ההגעה אינם זמינים לסינון");
+
+  const assigned = new Map<string, number>();
+  for (const item of assignments)
+    assigned.set(item.guestId, (assigned.get(item.guestId) ?? 0) + item.count);
+  const rsvpByGuest = new Map(rsvpRows?.map((row) => [row.guest_id, row]));
+
+  return guests.filter((guest) => {
+    if (mode === "all") return true;
+    if (mode === "unassigned") return (assigned.get(guest.id) ?? 0) < guest.group_size;
+    if (mode === "category") return value !== "" && guest.group_category?.trim() === value;
+    if (mode === "side") return value !== "" && guest.side === value;
+    const rsvp = rsvpByGuest.get(guest.id);
+    if (!rsvp) return false;
+    if (mode === "confirmed")
+      return (
+        rsvp.status === "confirmed" ||
+        (rsvp.status === "partially_confirmed" && (rsvp.confirmed_count ?? 0) > 0)
+      );
+    if (mode === "awaiting")
+      return (
+        rsvp.status === "not_sent" || rsvp.status === "sent" || rsvp.status === "awaiting_response"
+      );
+    return false;
+  });
+}

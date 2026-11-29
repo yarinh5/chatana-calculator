@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  assertSeatingCandidateCount,
+  filterSeatingCandidates,
+  remainingSeatingCandidateCount,
+} from "../src/lib/seating-guest-filter.ts";
+
+const guests = [
+  { id: "a", group_size: 4, group_category: "משפחה", side: "כלה" },
+  { id: "b", group_size: 2, group_category: "חברים", side: "חתן" },
+  { id: "c", group_size: 1, group_category: null, side: null },
+  { id: "d", group_size: 3, group_category: " משפחה ", side: "משותף" },
+];
+const assignments = [
+  { guestId: "a", count: 2 },
+  { guestId: "b", count: 2 },
+];
+const rsvps = [
+  { guest_id: "a", status: "partially_confirmed", confirmed_count: 2 },
+  { guest_id: "b", status: "confirmed", confirmed_count: 2 },
+  { guest_id: "c", status: "not_sent", confirmed_count: null },
+  // d intentionally has no RSVP row; it must not be inferred as awaiting.
+];
+
+const ids = (rows) => rows.map((row) => row.id);
+
+test("default and local filters use guest fields without requiring RSVP access", () => {
+  assert.deepEqual(ids(filterSeatingCandidates(guests, assignments, "all")), ["a", "b", "c", "d"]);
+  assert.deepEqual(ids(filterSeatingCandidates(guests, assignments, "unassigned")), [
+    "a",
+    "c",
+    "d",
+  ]);
+  assert.deepEqual(ids(filterSeatingCandidates(guests, assignments, "category", "משפחה")), [
+    "a",
+    "d",
+  ]);
+  assert.deepEqual(ids(filterSeatingCandidates(guests, assignments, "side", "חתן")), ["b"]);
+});
+
+test("RSVP filters require actual rows and never classify a missing guest row", () => {
+  assert.throws(() => filterSeatingCandidates(guests, assignments, "awaiting"), /אינם זמינים/);
+  assert.deepEqual(ids(filterSeatingCandidates(guests, assignments, "confirmed", "", rsvps)), [
+    "a",
+    "b",
+  ]);
+  assert.deepEqual(ids(filterSeatingCandidates(guests, assignments, "awaiting", "", rsvps)), ["c"]);
+  assert.deepEqual(ids(filterSeatingCandidates(guests, assignments, "awaiting", "", [])), []);
+});
+
+test("candidate filtering does not mutate guests, assignments, or RSVP rows", () => {
+  const filtered = filterSeatingCandidates(guests, assignments, "unassigned");
+  assert.notEqual(filtered, guests);
+  assert.equal(guests.length, 4);
+  assert.equal(assignments.length, 2);
+  assert.equal(rsvps.length, 3);
+  assert.equal(guests[0].group_size, 4);
+});
+
+test("partial RSVP 2/4 with one already seated permits only one new place", () => {
+  const guest = guests[0];
+  const existingAssignments = [{ guestId: guest.id, count: 1 }];
+  const assignedCount = existingAssignments.reduce((sum, item) => sum + item.count, 0);
+  const partial = [{ guest_id: guest.id, status: "partially_confirmed", confirmed_count: 2 }];
+  assert.equal(remainingSeatingCandidateCount(guest, assignedCount, "all"), 3);
+  assert.equal(remainingSeatingCandidateCount(guest, assignedCount, "confirmed", partial), 1);
+  assert.doesNotThrow(() =>
+    assertSeatingCandidateCount(guest, assignedCount, 1, "confirmed", partial),
+  );
+  assert.throws(
+    () => assertSeatingCandidateCount(guest, assignedCount, 2, "confirmed", partial),
+    /חורג/,
+  );
+  // A later RSVP reduction prevents new seating but leaves the existing assignment untouched.
+  const reduced = [{ guest_id: guest.id, status: "partially_confirmed", confirmed_count: 1 }];
+  assert.equal(remainingSeatingCandidateCount(guest, assignedCount, "confirmed", reduced), 0);
+  assert.deepEqual(existingAssignments, [{ guestId: guest.id, count: 1 }]);
+});
+
+test("switching from all to confirmed cannot reuse the larger group-size quota", () => {
+  const guest = guests[0];
+  const partial = [{ guest_id: guest.id, status: "partially_confirmed", confirmed_count: 2 }];
+  assert.doesNotThrow(() => assertSeatingCandidateCount(guest, 1, 2, "all"));
+  assert.throws(() => assertSeatingCandidateCount(guest, 1, 2, "confirmed", partial), /חורג/);
+  assert.throws(() => assertSeatingCandidateCount(guest, 1, 1, "confirmed"), /אינם זמינים/);
+});

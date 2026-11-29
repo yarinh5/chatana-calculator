@@ -21,6 +21,7 @@ import { SeatDiagram } from "@/components/seating/SeatDiagram";
 import { LargeTableSeatEditor } from "@/components/seating/LargeTableSeatEditor";
 import { useGuests } from "@/hooks/useGuests";
 import { useGuestMembers } from "@/hooks/useGuestMembers";
+import { useRsvp } from "@/hooks/useRsvp";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import {
@@ -53,6 +54,12 @@ import {
   type SeatingAlignment,
   type SeatingTable,
 } from "@/lib/seating-domain";
+import {
+  assertSeatingCandidateCount,
+  filterSeatingCandidates,
+  remainingSeatingCandidateCount,
+  type SeatingCandidateMode,
+} from "@/lib/seating-guest-filter";
 
 type History = { past: SeatingPlan[]; present: SeatingPlan; future: SeatingPlan[] };
 type LayoutDraft = { id: string; name: string; history: History };
@@ -148,6 +155,7 @@ export default function SeatingStudio() {
   const canView = !!workspace.activeWorkspace && workspace.can("seating_view");
   const canEdit = canView && workspace.can("seating_edit") && subscription.canEdit;
   const canViewGuests = canView && workspace.can("guests_view");
+  const canViewRsvp = canViewGuests && workspace.can("rsvp_view");
 
   if (workspace.loading) return <PageState title="טוענים את סביבת העבודה" />;
   if (workspace.error) return <PageState title="לא הצלחנו לטעון את סביבת העבודה" />;
@@ -164,6 +172,7 @@ export default function SeatingStudio() {
         eventId={workspace.activeWorkspace.event_id}
         canEdit={canEdit}
         canViewGuests={canViewGuests}
+        canViewRsvp={canViewRsvp}
         permissionChecking={subscription.loading}
         permissionError={!!subscription.error}
       />
@@ -323,6 +332,7 @@ function Studio({
   eventId,
   canEdit,
   canViewGuests,
+  canViewRsvp,
   permissionChecking,
   permissionError,
 }: {
@@ -331,6 +341,7 @@ function Studio({
   eventId: string;
   canEdit: boolean;
   canViewGuests: boolean;
+  canViewRsvp: boolean;
   permissionChecking: boolean;
   permissionError: boolean;
 }) {
@@ -372,6 +383,9 @@ function Studio({
   );
   const [error, setError] = useState<string | null>(null);
   const [selectedGuestId, setSelectedGuestId] = useState("");
+  const [candidateMode, setCandidateMode] = useState<SeatingCandidateMode>("all");
+  const [candidateCategory, setCandidateCategory] = useState("");
+  const [candidateSide, setCandidateSide] = useState("");
   const [guestCount, setGuestCount] = useState(1);
   const [selectedMemberId, setSelectedMemberId] = useState("");
   const [seatChoice, setSeatChoice] = useState<{
@@ -388,6 +402,7 @@ function Studio({
   const canvasClipId = useId().replace(/:/g, "");
   const guestSource = useGuests(canViewGuests ? eventId : null, true);
   const memberSource = useGuestMembers(canViewGuests ? eventId : null);
+  const rsvpSource = useRsvp(canViewRsvp ? eventId : null);
   const dragRef = useRef<Drag | null>(null);
   const touchPointersRef = useRef(new Map<number, { x: number; y: number }>());
   const pinchingRef = useRef(false);
@@ -485,6 +500,111 @@ function Studio({
       totals.set(assignment.guestId, (totals.get(assignment.guestId) ?? 0) + assignment.count);
     return totals;
   }, [plan.assignments]);
+  const categoryOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          guestSource.allGuests
+            .map((guest) => guest.group_category?.trim())
+            .filter((value): value is string => !!value),
+        ),
+      ).sort((a, b) => a.localeCompare(b, "he")),
+    [guestSource.allGuests],
+  );
+  const sideOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          guestSource.allGuests
+            .map((guest) => guest.side)
+            .filter((value): value is NonNullable<typeof value> => !!value),
+        ),
+      ),
+    [guestSource.allGuests],
+  );
+  const requiresRsvp = candidateMode === "confirmed" || candidateMode === "awaiting";
+  const rsvpReady = canViewRsvp && !rsvpSource.loading && !rsvpSource.error;
+  const candidateValue =
+    candidateMode === "category"
+      ? candidateCategory
+      : candidateMode === "side"
+        ? candidateSide
+        : "";
+  const candidateGuests = useMemo(
+    () =>
+      requiresRsvp && !rsvpReady
+        ? []
+        : filterSeatingCandidates(
+            guestSource.allGuests,
+            plan.assignments,
+            candidateMode,
+            candidateValue,
+            requiresRsvp ? rsvpSource.rows : undefined,
+          ),
+    [
+      requiresRsvp,
+      rsvpReady,
+      guestSource.allGuests,
+      plan.assignments,
+      candidateMode,
+      candidateValue,
+      rsvpSource.rows,
+    ],
+  );
+  const candidateIds = useMemo(
+    () => new Set(candidateGuests.map((guest) => guest.id)),
+    [candidateGuests],
+  );
+  const selectedCandidateId = candidateIds.has(selectedGuestId) ? selectedGuestId : "";
+  const selectedCandidate = candidateGuests.find((guest) => guest.id === selectedCandidateId);
+  const candidateRemaining = selectedCandidate
+    ? remainingSeatingCandidateCount(
+        selectedCandidate,
+        assignedByGroup.get(selectedCandidate.id) ?? 0,
+        candidateMode,
+        requiresRsvp ? rsvpSource.rows : undefined,
+      )
+    : 0;
+  const availableMembers = useMemo(
+    () =>
+      memberSource.members.filter((member) => {
+        const guest = guestSource.allGuests.find((item) => item.id === member.guest_id);
+        return (
+          !!guest &&
+          candidateIds.has(guest.id) &&
+          !plan.assignments.some((assignment) => assignment.memberId === member.id) &&
+          remainingSeatingCandidateCount(
+            guest,
+            assignedByGroup.get(guest.id) ?? 0,
+            candidateMode,
+            requiresRsvp ? rsvpSource.rows : undefined,
+          ) > 0
+        );
+      }),
+    [
+      memberSource.members,
+      guestSource.allGuests,
+      candidateIds,
+      plan.assignments,
+      assignedByGroup,
+      candidateMode,
+      requiresRsvp,
+      rsvpSource.rows,
+    ],
+  );
+  const selectedCandidateMemberId = availableMembers.some(
+    (member) => member.id === selectedMemberId,
+  )
+    ? selectedMemberId
+    : "";
+  const rsvpGuestIds = useMemo(
+    () => new Set(rsvpSource.rows.map((row) => row.guest_id)),
+    [rsvpSource.rows],
+  );
+  const missingRsvpCount =
+    requiresRsvp && rsvpReady
+      ? guestSource.allGuests.filter((guest) => !rsvpGuestIds.has(guest.id)).length
+      : 0;
   const totalOccupied = plan.assignments.reduce((sum, item) => sum + item.count, 0);
   const selectedAssignments = selected
     ? plan.assignments.filter((item) => item.tableId === selected.id)
@@ -952,12 +1072,19 @@ function Studio({
       guestSource.error
     )
       return;
-    const guest = guestSource.allGuests.find((item) => item.id === selectedGuestId);
+    const guest = candidateGuests.find((item) => item.id === selectedCandidateId);
     if (!guest) {
       setError("בחרו קבוצת הזמנה לשיבוץ");
       return;
     }
     try {
+      assertSeatingCandidateCount(
+        guest,
+        assignedByGroup.get(guest.id) ?? 0,
+        guestCount,
+        candidateMode,
+        requiresRsvp ? rsvpSource.rows : undefined,
+      );
       const next = addSeatingAssignment(plan, guestSizes, {
         id: crypto.randomUUID(),
         tableId: selected.id,
@@ -985,8 +1112,9 @@ function Studio({
       memberSource.error
     )
       return;
-    const member = memberSource.members.find((item) => item.id === selectedMemberId);
-    if (!member || !guestSource.allGuests.some((guest) => guest.id === member.guest_id)) {
+    const member = availableMembers.find((item) => item.id === selectedCandidateMemberId);
+    const memberGuest = guestSource.allGuests.find((guest) => guest.id === member?.guest_id);
+    if (!member || !memberGuest) {
       setError("בחרו משתתף מקבוצת הזמנה קיימת");
       return;
     }
@@ -995,6 +1123,13 @@ function Studio({
       return;
     }
     try {
+      assertSeatingCandidateCount(
+        memberGuest,
+        assignedByGroup.get(memberGuest.id) ?? 0,
+        1,
+        candidateMode,
+        requiresRsvp ? rsvpSource.rows : undefined,
+      );
       const next = addSeatingAssignment(plan, guestSizes, {
         id: crypto.randomUUID(),
         tableId: selected.id,
@@ -2211,48 +2346,185 @@ function Studio({
                   <p className="text-muted-foreground">אין קבוצות הזמנה לשיבוץ.</p>
                 ) : (
                   <>
+                    <div className="space-y-2 rounded-lg border border-border bg-background p-3">
+                      <label className="block">
+                        הצגת מועמדים לשיבוץ
+                        <select
+                          value={candidateMode}
+                          onChange={(event) => {
+                            const mode = event.target.value as SeatingCandidateMode;
+                            setCandidateMode(mode);
+                            setSelectedGuestId("");
+                            setSelectedMemberId("");
+                            setGuestCount(1);
+                            if (mode === "category") setCandidateCategory(categoryOptions[0] ?? "");
+                            if (mode === "side") setCandidateSide(sideOptions[0] ?? "");
+                          }}
+                          className="mt-1 w-full rounded-lg border border-border bg-card px-2 py-2"
+                        >
+                          <option value="all">כל המוזמנים</option>
+                          <option value="confirmed" disabled={!canViewRsvp}>
+                            אישרו הגעה
+                          </option>
+                          <option value="awaiting" disabled={!canViewRsvp}>
+                            ממתינים לתשובה
+                          </option>
+                          <option value="unassigned">טרם שובצו במלואם</option>
+                          <option value="category" disabled={!categoryOptions.length}>
+                            לפי קטגוריה
+                          </option>
+                          <option value="side" disabled={!sideOptions.length}>
+                            לפי צד
+                          </option>
+                        </select>
+                      </label>
+                      {candidateMode === "category" && (
+                        <label className="block">
+                          קטגוריה
+                          <select
+                            value={candidateCategory}
+                            onChange={(event) => {
+                              setCandidateCategory(event.target.value);
+                              setSelectedGuestId("");
+                              setSelectedMemberId("");
+                              setGuestCount(1);
+                            }}
+                            className="mt-1 w-full rounded-lg border border-border bg-card px-2 py-2"
+                          >
+                            {categoryOptions.map((value) => (
+                              <option key={value} value={value}>
+                                {value}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      {candidateMode === "side" && (
+                        <label className="block">
+                          צד
+                          <select
+                            value={candidateSide}
+                            onChange={(event) => {
+                              setCandidateSide(event.target.value);
+                              setSelectedGuestId("");
+                              setSelectedMemberId("");
+                              setGuestCount(1);
+                            }}
+                            className="mt-1 w-full rounded-lg border border-border bg-card px-2 py-2"
+                          >
+                            {sideOptions.map((value) => (
+                              <option key={value} value={value}>
+                                {value}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      {!canViewRsvp && (
+                        <p className="text-xs text-muted-foreground">
+                          סינון לפי אישורי הגעה דורש הרשאת RSVP. שאר המסננים זמינים.
+                        </p>
+                      )}
+                      {requiresRsvp && canViewRsvp && rsvpSource.loading && (
+                        <p role="status">טוענים נתוני אישורי הגעה לסינון...</p>
+                      )}
+                      {requiresRsvp && (
+                        <p className="text-xs text-muted-foreground">
+                          סטטוס RSVP הוא ברמת קבוצת הזמנה; אין כאן אישור אישי לכל משתתף.
+                        </p>
+                      )}
+                      {requiresRsvp && canViewRsvp && rsvpSource.error && (
+                        <div role="alert" className="text-destructive">
+                          <p>נתוני אישורי ההגעה לא נטענו. אי אפשר לסנן לפיהם כרגע.</p>
+                          <button
+                            type="button"
+                            onClick={() => void rsvpSource.refresh()}
+                            className="underline"
+                          >
+                            נסו שוב
+                          </button>
+                        </div>
+                      )}
+                      {missingRsvpCount > 0 && (
+                        <p role="status" className="text-xs text-destructive">
+                          {missingRsvpCount} קבוצות חסרות בתשובת RSVP ולכן אינן מסווגות במסנן זה.
+                        </p>
+                      )}
+                      <p className="text-xs text-muted-foreground" aria-live="polite">
+                        {requiresRsvp && !rsvpReady
+                          ? "המסנן ממתין לנתוני RSVP"
+                          : `${candidateGuests.length} קבוצות מתאימות. שיבוצים קיימים נשארים מוצגים.`}
+                      </p>
+                    </div>
                     {canEdit && !selected.locked && (
                       <div className="space-y-2">
                         <label className="block">
                           קבוצת הזמנה
                           <select
-                            value={selectedGuestId}
-                            onChange={(event) => setSelectedGuestId(event.target.value)}
+                            value={selectedCandidateId}
+                            onChange={(event) => {
+                              setSelectedGuestId(event.target.value);
+                              setGuestCount(1);
+                            }}
                             className="mt-1 w-full rounded-lg border border-border bg-background px-2 py-2"
                           >
                             <option value="">בחרו קבוצה</option>
-                            {guestSource.allGuests.map((guest) => {
-                              const free = Math.max(
-                                0,
-                                guest.group_size - (assignedByGroup.get(guest.id) ?? 0),
+                            {candidateGuests.map((guest) => {
+                              const free = remainingSeatingCandidateCount(
+                                guest,
+                                assignedByGroup.get(guest.id) ?? 0,
+                                candidateMode,
+                                requiresRsvp ? rsvpSource.rows : undefined,
                               );
                               return (
                                 <option key={guest.id} value={guest.id} disabled={free === 0}>
-                                  {guest.full_name} · {free} טרם שובצו
+                                  {guest.full_name} · {free}{" "}
+                                  {candidateMode === "confirmed"
+                                    ? "מאשרים זמינים לשיבוץ"
+                                    : "טרם שובצו"}
                                 </option>
                               );
                             })}
                           </select>
                         </label>
+                        {candidateGuests.length === 0 && !guestSource.loading && (
+                          <p className="text-xs text-muted-foreground">
+                            אין קבוצות הזמנה במסנן הנוכחי.
+                          </p>
+                        )}
                         <label className="block">
                           מספר אנשים מהקבוצה
                           <input
                             type="number"
                             min="1"
-                            max={Math.max(
-                              1,
-                              guestSource.allGuests.find((guest) => guest.id === selectedGuestId)
-                                ?.group_size ?? 1,
-                            )}
+                            max={candidateRemaining || 1}
                             value={guestCount}
+                            disabled={!selectedCandidateId || candidateRemaining === 0}
                             onChange={(event) => setGuestCount(Number(event.target.value))}
                             className="mt-1 w-full rounded-lg border border-border bg-background px-2 py-2"
                           />
                         </label>
+                        {selectedCandidateId && (
+                          <p className="text-xs text-muted-foreground">
+                            אפשר לשבץ כעת עד {candidateRemaining} נוספים מהקבוצה
+                            {candidateMode === "confirmed" ? " לפי מספר המאשרים." : "."}
+                          </p>
+                        )}
+                        {selectedCandidateId && guestCount > candidateRemaining && (
+                          <p role="alert" className="text-xs text-destructive">
+                            הכמות שבחרתם גבוהה ממספר המקומות הזמינים במסנן.
+                          </p>
+                        )}
                         <button
                           type="button"
                           onClick={assignGuest}
-                          disabled={!selectedGuestId}
+                          disabled={
+                            !selectedCandidateId ||
+                            candidateRemaining === 0 ||
+                            !Number.isSafeInteger(guestCount) ||
+                            guestCount < 1 ||
+                            guestCount > candidateRemaining
+                          }
                           className="rounded-lg bg-gold/20 px-3 py-2 font-semibold ring-1 ring-gold/40 disabled:opacity-40"
                         >
                           שבצו לשולחן
@@ -2280,34 +2552,21 @@ function Studio({
                           <label className="block">
                             משתתף
                             <select
-                              value={selectedMemberId}
+                              value={selectedCandidateMemberId}
                               onChange={(event) => setSelectedMemberId(event.target.value)}
                               className="mt-1 w-full rounded-lg border border-border bg-background px-2 py-2"
                             >
                               <option value="">בחרו משתתף</option>
-                              {memberSource.members
-                                .filter((member) => {
-                                  const guest = guestSource.allGuests.find(
-                                    (item) => item.id === member.guest_id,
-                                  );
-                                  return (
-                                    guest &&
-                                    !plan.assignments.some(
-                                      (assignment) => assignment.memberId === member.id,
-                                    ) &&
-                                    (assignedByGroup.get(guest.id) ?? 0) < guest.group_size
-                                  );
-                                })
-                                .map((member) => (
-                                  <option key={member.id} value={member.id}>
-                                    {member.full_name?.trim() || "משתתף ללא שם"} ·{" "}
-                                    {
-                                      guestSource.allGuests.find(
-                                        (guest) => guest.id === member.guest_id,
-                                      )?.full_name
-                                    }
-                                  </option>
-                                ))}
+                              {availableMembers.map((member) => (
+                                <option key={member.id} value={member.id}>
+                                  {member.full_name?.trim() || "משתתף ללא שם"} ·{" "}
+                                  {
+                                    guestSource.allGuests.find(
+                                      (guest) => guest.id === member.guest_id,
+                                    )?.full_name
+                                  }
+                                </option>
+                              ))}
                             </select>
                           </label>
                           <label className="block">
@@ -2363,7 +2622,7 @@ function Studio({
                           <button
                             type="button"
                             onClick={assignNamedMember}
-                            disabled={!selectedMemberId}
+                            disabled={!selectedCandidateMemberId}
                             className="rounded-lg bg-gold/20 px-3 py-2 font-semibold ring-1 ring-gold/40 disabled:opacity-40"
                           >
                             שבצו משתתף
