@@ -48,4 +48,6 @@
 
 עדכון חבילה 48: בדיקת API מקומית הפעילה שני clients מחוברים בנפרד לאותו אירוע ב־Premium. המפעיל השני קרא מצב הגעה לפני עדכון המפעיל הראשון, ואז קרא מחדש וקיבל את המצב המעודכן. זו ראיה למסלול הרענון דרך ה־RPC הקיים ולמסד bootstrap מקומי עם 29 migrations; היא אינה בדיקת שני דפדפנים, סנכרון אוטומטי או QA מול Wedding Production. משתמשי QA ונתוני האירועים נוקו.
 
+עדכון חבילה 49: ייצוא סקיצת האולם כולל כעת מקרא מספר–שם לכל שולחן, כך שגם `סקיצה בלבד` מציגה את השם שהוגדר. השמות נצפו בתבנית ההדפסה בדפדפן עם שני שולחנות בטיוטה מקומית. PDF חדש לא הופק דרך הדפדפן המובנה, ולכן עימוד וחיתוך בקובץ בפועל עדיין דורשים בדיקה.
+
 ה־Goal פעיל. העבודה בענף `codex/wedding-os-offline`; אין חיבור ניהולי מאומת ל־Wedding ולכן אין migrations/Storage/Auth/Edge deploy או QA מחובר מול Production. פרטי המשך ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md), [EXTERNAL-INTEGRATIONS-PENDING.md](EXTERNAL-INTEGRATIONS-PENDING.md) ו־[QA-REPORT.md](QA-REPORT.md).

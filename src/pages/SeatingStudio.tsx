@@ -3658,6 +3658,10 @@ export function SeatingPrintSheet({
           .seating-print-title { margin: 0 0 2mm; font-size: 22pt; font-weight: 700; }
           .seating-print-meta { margin: 0 0 2mm; font-size: 11pt; }
           .seating-print-note { margin: 0; font-size: 9pt; color: #475569; }
+          .seating-print-table-legend { margin-top: 3mm; }
+          .seating-print-table-legend h2 { margin: 0 0 1mm; font-size: 11pt; }
+          .seating-print-table-legend ol { margin: 0; padding: 0; list-style: none; column-count: ${orientation === "portrait" ? 2 : 3}; column-gap: 5mm; }
+          .seating-print-table-legend li { break-inside: avoid; page-break-inside: avoid; overflow-wrap: anywhere; font-size: 9pt; line-height: 1.3; }
           .seating-print-list-title { margin: 0 0 4mm; font-size: 18pt; font-weight: 700; }
           .seating-print-grid { display: grid; grid-template-columns: repeat(${listColumns}, minmax(0, 1fr)); gap: 4mm; }
           .seating-print-table { border: 1px solid #94a3b8; border-radius: 3mm; padding: 3mm; break-inside: avoid; page-break-inside: avoid; }
@@ -3835,6 +3839,18 @@ export function SeatingPrintSheet({
           <p className="seating-print-note">
             מקרא: עיגול / ריבוע / מלבן = צורת שולחן · 8/10 = 8 משובצים מתוך 10 מקומות.
           </p>
+          {plan.tables.length > 0 && (
+            <div className="seating-print-table-legend">
+              <h2>מקרא שמות שולחנות</h2>
+              <ol>
+                {plan.tables.map((table, index) => (
+                  <li key={table.id}>
+                    שולחן {index + 1} — {table.name}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
         </div>
       )}
       {content !== "map" && (
