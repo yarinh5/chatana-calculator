@@ -327,3 +327,23 @@ test("maps only selected name and telephone data from the browser contact picker
     ],
   );
 });
+
+test("keeps a selected contact image only in the local preview, not in the guest draft", () => {
+  const photo = new Blob(["image"], { type: "image/png" });
+  const svg = new Blob(["<svg />"], { type: "image/svg+xml" });
+  const picked = fromPickedContacts([
+    { name: ["דנה"], tel: ["0501234567"], icon: [svg, photo] },
+    { name: ["אורי"], tel: ["0521234567"], icon: [svg] },
+  ]);
+  assert.equal(picked[0].photo, photo);
+  assert.equal("photo" in picked[1], false);
+  const preview = prepareContactPreview(picked, []);
+  assert.equal(preview[0].photo, photo);
+  assert.deepEqual(buildInvitedContactDraft(preview[0], preview[0].selectedPhone, 1, null), {
+    full_name: "דנה",
+    phone: "+972501234567",
+    group_size: 1,
+    group_category: null,
+    side: "משותף",
+  });
+});

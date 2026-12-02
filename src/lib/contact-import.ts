@@ -3,19 +3,32 @@ import { SIDES, type GuestSide } from "./guest-domain.ts";
 export type RawContact = {
   fullName: string;
   phones: string[];
+  photo?: Blob;
 };
 
 export type PickedContact = {
   name?: readonly string[];
   tel?: readonly string[];
+  icon?: readonly Blob[];
 };
 
 /** Keep only the fields the person explicitly shared through Contact Picker. */
 export function fromPickedContacts(contacts: readonly PickedContact[]): RawContact[] {
-  return contacts.map((contact) => ({
-    fullName: contact.name?.[0]?.trim() ?? "",
-    phones: (contact.tel ?? []).map((phone) => phone.trim()).filter(Boolean),
-  }));
+  return contacts.map((contact) => {
+    const photo = contact.icon?.find(
+      (icon) =>
+        typeof Blob !== "undefined" &&
+        icon instanceof Blob &&
+        icon.size > 0 &&
+        icon.type.startsWith("image/") &&
+        icon.type !== "image/svg+xml",
+    );
+    return {
+      fullName: contact.name?.[0]?.trim() ?? "",
+      phones: (contact.tel ?? []).map((phone) => phone.trim()).filter(Boolean),
+      ...(photo ? { photo } : {}),
+    };
+  });
 }
 
 export type ContactPreviewStatus =

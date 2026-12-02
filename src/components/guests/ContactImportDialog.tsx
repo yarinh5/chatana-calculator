@@ -91,6 +91,51 @@ function browserContacts(): BrowserContacts | null {
   return manager ?? null;
 }
 
+function ContactAvatar({ photo, fullName }: { photo?: Blob; fullName: string }) {
+  const [image, setImage] = useState<{ source: Blob; url: string } | null>(null);
+  const [failedPhoto, setFailedPhoto] = useState<Blob | null>(null);
+  useEffect(() => {
+    setFailedPhoto(null);
+    if (!photo) {
+      setImage(null);
+      return;
+    }
+    let url: string;
+    try {
+      url = URL.createObjectURL(photo);
+    } catch {
+      setImage(null);
+      return;
+    }
+    setImage({ source: photo, url });
+    return () => URL.revokeObjectURL(url);
+  }, [photo]);
+
+  if (photo && image?.source === photo && failedPhoto !== photo) {
+    return (
+      <img
+        src={image.url}
+        alt=""
+        onError={() => setFailedPhoto(photo)}
+        className="h-12 w-12 shrink-0 rounded-full object-cover"
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-rose/10 text-base font-semibold text-rose"
+    >
+      {fullName
+        .trim()
+        .split(/\s+/u)
+        .slice(0, 2)
+        .map((part) => part[0])
+        .join("")}
+    </span>
+  );
+}
+
 export function ContactImportDialog({
   scopeId,
   existingGuests,
@@ -123,6 +168,7 @@ export function ContactImportDialog({
   const [pickerSupported, setPickerSupported] = useState<boolean | null>(() =>
     browserContacts() ? null : false,
   );
+  const pickerHasIcon = useRef(false);
   const [manualName, setManualName] = useState("");
   const [manualPhone, setManualPhone] = useState("");
   const fileVersion = useRef(0);
@@ -149,16 +195,23 @@ export function ContactImportDialog({
   useEffect(() => {
     const manager = browserContacts();
     if (!manager) {
+      pickerHasIcon.current = false;
       setPickerSupported(false);
       return;
     }
     let active = true;
     void manager.getProperties().then(
       (properties) => {
-        if (active) setPickerSupported(properties.includes("name") && properties.includes("tel"));
+        if (active) {
+          pickerHasIcon.current = properties.includes("icon");
+          setPickerSupported(properties.includes("name") && properties.includes("tel"));
+        }
       },
       () => {
-        if (active) setPickerSupported(false);
+        if (active) {
+          pickerHasIcon.current = false;
+          setPickerSupported(false);
+        }
       },
     );
     return () => {
@@ -335,7 +388,10 @@ export function ContactImportDialog({
     setError("");
     try {
       // select() must be called directly from this click; permission is per use.
-      const selected = await manager.select(["name", "tel"], { multiple: true });
+      const selected = await manager.select(
+        pickerHasIcon.current ? ["name", "tel", "icon"] : ["name", "tel"],
+        { multiple: true },
+      );
       if (!mounted.current || version !== fileVersion.current) return;
       if (selected.length) appendContacts(fromPickedContacts(selected));
     } catch (cause) {
@@ -518,14 +574,19 @@ export function ContactImportDialog({
               בודקים אם אפשר לבחור אנשי קשר מהמכשיר…
             </p>
           ) : pickerSupported ? (
-            <button
-              type="button"
-              onClick={() => void pickContacts()}
-              disabled={saving || reading || readOnly}
-              className="min-h-11 rounded-xl border border-border px-4 text-sm hover:bg-secondary disabled:opacity-50"
-            >
-              בחרו אנשי קשר מהמכשיר
-            </button>
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => void pickContacts()}
+                disabled={saving || reading || readOnly}
+                className="min-h-11 w-full rounded-xl border border-border px-4 text-sm hover:bg-secondary disabled:opacity-50"
+              >
+                בחרו אנשי קשר מהמכשיר
+              </button>
+              <p className="text-xs text-muted-foreground">
+                תמונות שתבחרו לשתף יוצגו רק בטיוטה ולא יישמרו עם המוזמנים.
+              </p>
+            </div>
           ) : (
             <p className="rounded-xl bg-secondary/50 p-3 text-xs text-muted-foreground">
               בחירת אנשי קשר מהמכשיר דורשת דפדפן תומך וחיבור מאובטח (HTTPS). בכתובת מקומית ב־HTTP
@@ -957,17 +1018,7 @@ export function ContactImportDialog({
                           איש קשר {currentIndex + 1} מתוך {rows.length}
                         </p>
                         <div className="mt-3 flex items-center gap-3">
-                          <span
-                            aria-hidden="true"
-                            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-rose/10 text-base font-semibold text-rose"
-                          >
-                            {current.fullName
-                              .trim()
-                              .split(/\s+/u)
-                              .slice(0, 2)
-                              .map((part) => part[0])
-                              .join("")}
-                          </span>
+                          <ContactAvatar photo={current.photo} fullName={current.fullName} />
                           <h3 className="font-display text-xl">{current.fullName}</h3>
                         </div>
                         {current.normalizedPhones.length > 1 ? (
