@@ -64,6 +64,19 @@ test("flags missing pickup and preserves over-capacity after capacity reduction"
   assert.equal(changed.assignments.length, 1);
 });
 
+test("updated guest group size keeps a draft assignment and exposes over-capacity", () => {
+  const assigned = assignTransportGroup(plan, guests, "g1", routes[0].id);
+  const refreshed = guests.map((guest) => (guest.id === "g1" ? { ...guest, groupSize: 4 } : guest));
+  assert.deepEqual(assessTransport(assigned, refreshed).overCapacity, [
+    { routeId: routes[0].id, excess: 1 },
+  ]);
+  assert.equal(assigned.assignments.length, 1);
+  assert.throws(
+    () => assignTransportGroup(assigned, refreshed, "g2", routes[0].id),
+    /אין מספיק מקומות/,
+  );
+});
+
 test("a vehicle cannot be assigned to two draft routes without scheduling", () => {
   const secondRoute = { id: "north", label: "צפון", pickupLocation: "חיפה", vehicleId: null };
   assert.throws(

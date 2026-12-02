@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bus, Plus, Trash2 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
@@ -75,6 +75,36 @@ function Planner({
   const [vehicleCapacity, setVehicleCapacity] = useState(20);
   const [selectedByRoute, setSelectedByRoute] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const [sourceRefreshFailed, setSourceRefreshFailed] = useState(false);
+  const sourceRefreshPendingRef = useRef(false);
+  const reloadGuests = guests.reload;
+  const refreshGuests = useCallback(async () => {
+    if (guests.loading || sourceRefreshPendingRef.current) return;
+    sourceRefreshPendingRef.current = true;
+    setSourceRefreshFailed(false);
+    try {
+      setSourceRefreshFailed(!(await reloadGuests()));
+    } catch {
+      setSourceRefreshFailed(true);
+    } finally {
+      sourceRefreshPendingRef.current = false;
+    }
+  }, [guests.loading, reloadGuests]);
+  useEffect(() => {
+    const refreshIfVisible = () => {
+      if (!document.hidden) void refreshGuests();
+    };
+    window.addEventListener("focus", refreshIfVisible);
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    const interval = window.setInterval(refreshIfVisible, 60_000);
+    return () => {
+      window.removeEventListener("focus", refreshIfVisible);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+      window.clearInterval(interval);
+    };
+  }, [refreshGuests]);
+  const guestSourceReady =
+    !guests.loading && !guests.refreshing && !guests.error && !sourceRefreshFailed;
   const transportGuests = useMemo<TransportGuest[]>(
     () =>
       guests.allGuests
@@ -120,7 +150,7 @@ function Planner({
   }
 
   function addPickupRoutes() {
-    if (!canEdit || guests.loading || guests.error) return;
+    if (!canEdit || !guestSourceReady || sourceRefreshPendingRef.current) return;
     const additions = routesForPickupLocations(transportGuests, planRef.current.routes);
     if (!additions.length) {
       setError("כבר קיימים מסלולים לכל נקודות האיסוף שהוגדרו.");
@@ -141,7 +171,7 @@ function Planner({
   }
 
   function addGroup(routeId: string) {
-    if (!canEdit || guests.loading || guests.error) return;
+    if (!canEdit || !guestSourceReady || sourceRefreshPendingRef.current) return;
     try {
       updatePlan((current) =>
         assignTransportGroup(current, transportGuests, selectedByRoute[routeId], routeId),
@@ -168,6 +198,22 @@ function Planner({
         זו טיוטת הסעות מקומית בלבד. מסלולים, רכבים ושיבוצים אינם נשמרים או משותפים, ויימחקו כשתעזבו
         את העמוד. אין כאן ניווט, תזמון נסיעות או הזמנת רכב אמיתית.
       </div>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card p-3 text-sm">
+        <span>קבוצות המוזמנים עשויות להשתנות בזמן שהטיוטה פתוחה. רעננו לפני שיבוץ נוסף.</span>
+        <button
+          type="button"
+          onClick={() => void refreshGuests()}
+          disabled={guests.loading || guests.refreshing}
+          className="min-h-10 rounded-lg border border-border px-3 font-medium disabled:opacity-50"
+        >
+          {guests.refreshing ? "מרעננים..." : "רענון נתוני מוזמנים"}
+        </button>
+      </div>
+      {guests.refreshing && !guests.loading && (
+        <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm">
+          מרעננים קבוצות מוזמנים. יצירת מסלולים ושיבוץ קבוצות ממתינים לנתונים מעודכנים.
+        </p>
+      )}
       {!canEdit && (
         <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm">
           {loadingPermission
@@ -179,10 +225,10 @@ function Planner({
       )}
       {guests.loading ? (
         <p className="rounded-xl bg-card p-4 text-sm">טוענים קבוצות מוזמנים...</p>
-      ) : guests.error ? (
+      ) : guests.error || sourceRefreshFailed ? (
         <div role="alert" className="rounded-xl bg-destructive/10 p-4 text-sm text-destructive">
-          <p>{guests.error}</p>
-          <button type="button" onClick={() => void guests.reload()} className="underline">
+          <p>רשימת המוזמנים אינה מעודכנת. הטיוטה נשמרה, והשיבוץ חסום עד לרענון מוצלח.</p>
+          <button type="button" onClick={() => void refreshGuests()} className="underline">
             נסו שוב
           </button>
         </div>
@@ -327,7 +373,7 @@ function Planner({
               <h2 className="font-semibold">מסלולים לפי נקודת איסוף</h2>
               <button
                 type="button"
-                disabled={!canEdit || !transportGuests.length}
+                disabled={!canEdit || !guestSourceReady || !transportGuests.length}
                 onClick={addPickupRoutes}
                 className="rounded-full border border-border px-3 py-2 text-sm disabled:opacity-40"
               >
@@ -405,7 +451,8 @@ function Planner({
                     </div>
                     {overflow && (
                       <p role="alert" className="mt-2 text-sm text-destructive">
-                        חריגה של {overflow.excess} מקומות אחרי שינוי קיבולת. השיבוצים נשמרו לטיפול.
+                        חריגה של {overflow.excess} מקומות אחרי שינוי קיבולת או כמות מוזמנים.
+                        השיבוצים נשמרו לטיפול.
                       </p>
                     )}
                     {!route.vehicleId && routeAssignments.length > 0 && (
@@ -437,7 +484,9 @@ function Planner({
                         </label>
                         <button
                           type="button"
-                          disabled={!selectedByRoute[route.id] || !route.vehicleId}
+                          disabled={
+                            !guestSourceReady || !selectedByRoute[route.id] || !route.vehicleId
+                          }
                           onClick={() => addGroup(route.id)}
                           className="rounded-lg bg-gold/20 px-3 py-2 text-sm ring-1 ring-gold/40 disabled:opacity-40"
                         >
