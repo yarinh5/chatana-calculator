@@ -1,12 +1,14 @@
 # DB Integration Pending — Wedding בלבד
 
-יעד יחיד: `Wedding / ehafotldengktjwzjkch`. חיבור ניהולי למסד אינו מאומת כרגע. אין להשתמש בפרויקט `Character`, להחיל migration, לשנות RLS/Auth/Storage או לייצר types מרחוק עד אימות ה־ref.
+יעד יחיד: `Wedding / ehafotldengktjwzjkch`. ב־2026-12-03 החיבור הניהולי אומת דרך חשבון `wedd`: `list_projects` החזיר במפורש את Wedding, וקריאות הסכמה, היסטוריית המיגרציות ושאילתות SQL לקריאה בלבד הצליחו מול אותו ref. אין להשתמש בפרויקט `Character` או בפרויקט אחר.
 
 בדיקת `list_projects` במחבר Supabase ב־2026-11-29 החזירה רק את הפרויקטים `character` ו־`character-load-v3-2`; ה־ref של Wedding לא הופיע. לא בוצעה קריאת SQL או פעולת שינוי מול אף אחד מהם.
 
-בדיקה חוזרת ב־2026-12-02 החזירה שוב רק את שני פרויקטי Character. לכן לא הורצו שאילתות נגד מסד מרוחק. עבור DB-01 הוכנו [שאילתות סכמה והרשאות](qa/phase4a1-payments-schema.sql) ו[שאילתות פרופיל נתונים מצרפי](qa/phase4a1-payments-data.sql), שתיהן `READ ONLY`. הן רצו בהצלחה על שרשרת 29 המיגרציות המקומית, שבה אין נתוני legacy; זו בדיקת תחביר ובסיס מקומי בלבד.
+בדיקה חוזרת ב־2026-12-02 החזירה שוב רק את שני פרויקטי Character; מצב זה השתנה ב־2026-12-03. עבור DB-01 הוכנו [שאילתות סכמה והרשאות](qa/phase4a1-payments-schema.sql) ו[שאילתות פרופיל נתונים מצרפי](qa/phase4a1-payments-data.sql), שתיהן `READ ONLY`. חלקי הסכמה והפרופיל הורצו כעת מול Wedding Production; פרטי הראיות ב־[QA-REPORT.md](QA-REPORT.md). בדיקות Runtime RLS עם שחקני Trial/Premium/Expired עדיין פתוחות.
 
-סדר ביצוע DB-01 לאחר חיבור: לאמת ב־connector שה־ref הוא `ehafotldengktjwzjkch`; להריץ תחילה שאילתות סכמה; להשוות את כל העמודות, constraints, indexes, triggers, policies, grants, functions ו־Realtime למיגרציות; לקרוא רשימת migrations ו־Security/Performance Advisors; להריץ את פרופיל הנתונים רק אם `expense_payments` קיימת והעמודות תואמות; לבצע בדיקות RLS טרנזקציוניות ל־Trial/Premium/Expired, `payments_view/edit`, cross-tenant ושינוי `expense_id`. רק לאחר מיפוי כל ערך חריג ומבחן rollback אפשר להציע migration ל־DB-02. `sum(payments) > expenses.price` הוא חשד בלבד עבור הוצאות במחיר קבוע; `meal_price` תלוי בכמות אורחים ואינו ניתן להשוואה ישירה.
+השלב הבא ב־DB-01: להשלים אימות `pg_get_functiondef` ו־Runtime RLS טרנזקציוני ל־Trial/Premium/Expired, `payments_view/edit`, cross-tenant ושינוי `expense_id`. לאחר מכן להכין DB-02 לפי הנתונים שנמצאו. `sum(payments) > expenses.price` הוא חשד בלבד עבור הוצאות במחיר קבוע; `meal_price` תלוי בכמות אורחים ואינו ניתן להשוואה ישירה.
+
+ממצא אבטחה רוחבי שכבר תוקן: טבלאות ליבה ישנות ירשו ל־`anon`/`authenticated` הרשאות `TRUNCATE`, `REFERENCES`, `TRIGGER` ו־`MAINTAIN`. שתי מיגרציות `20261202221244` ו־`20261202221433` הוחלו ב־Wedding, מסירות אותן מכל טבלאות `public` ומשנות את ברירת המחדל של יוצר המיגרציות `postgres`. ב־Production נבדקו `0` טבלאות עם הרשאות אלו לאחר ההחלה, CRUD הרגיל ו־`service_role` נשמרו, וספירות הנתונים לא השתנו. ברירות המחדל של `supabase_admin` לא שונו כי החיבור אינו חבר בתפקיד זה; טבלאות חדשות של יוצר אחר מחייבות ביקורת ACL נפרדת.
 
 | מזהה  | צורך                                             | בדיקת Production לפני כתיבה                                                                                                | המשך אחרי חיבור                                                                      |
 | ----- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -26,9 +28,9 @@
 
 ריצה מקומית נוספת הרחיבה את בדיקות ה־API לספקים, קישור ספק להוצאה, הזמנות Workspace ומטריצת capabilities ל־viewer/event_manager. גם בדפדפן מקומי אומתו יצירת ספק, קבלת הזמנה ובחירת Workspace. כל נתוני ה־QA נמחקו והמופע הזמני נעצר. ראיות אלה אינן מחליפות את בדיקות Production של DB-02 ו־DB-09.
 
-בדיקת API מקומית נוספת הרחיבה את מטריצת התפקידים ל־`gifts_view/edit` ו־`rsvp_view/edit`, לרבות RPC מוזמנים ממוסך, תשובת RSVP חלקית כ־anon, שינוי ידני, תזכורת, הגדרות וחסימה לאחר פקיעת מנוי. הסביבה המקומית נוקתה ונעצרה. נדרשת בדיקה חוזרת מול Wedding Production לאחר אימות ה־ref וה־schema בפועל.
+בדיקת API מקומית נוספת הרחיבה את מטריצת התפקידים ל־`gifts_view/edit` ו־`rsvp_view/edit`, לרבות RPC מוזמנים ממוסך, תשובת RSVP חלקית כ־anon, שינוי ידני, תזכורת, הגדרות וחסימה לאחר פקיעת מנוי. הסביבה המקומית נוקתה ונעצרה. ה־ref וה־schema של Wedding אומתו בהמשך; בדיקת Runtime RLS מול משתמשי Production עדיין נדרשת.
 
-בדיקת PostgREST מקומית לאימות התראות תשלום הפעילה את שאילתות `expenses` ו־`expense_payments` עם ספירה, דפדוף וקישור לאירוע. Owner ראה את התשלום, ומשתמש רגיל שאינו חבר באירוע לא קיבל נתונים. זה מאמת את שרשרת המיגרציות המקומית בלבד; `expense_payments` ונתוני ה־legacy ב־Wedding Production עדיין דורשים את DB-01/02.
+בדיקת PostgREST מקומית לאימות התראות תשלום הפעילה את שאילתות `expenses` ו־`expense_payments` עם ספירה, דפדוף וקישור לאירוע. Owner ראה את התשלום, ומשתמש רגיל שאינו חבר באירוע לא קיבל נתונים. זו בדיקה מקומית בלבד; ב־Wedding אומתו בהמשך הסכמה ופרופיל נתונים מצרפי ל־`expense_payments`, אך בדיקת Runtime RLS ו־DB-02 עדיין פתוחות.
 
 ## חוזים שיש לאמת לפני migration
 

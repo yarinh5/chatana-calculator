@@ -1,6 +1,6 @@
 # Product Status
 
-עודכן: 2026-12-02. סטטוסים מותרים: `NOT_STARTED`, `IN_PROGRESS`, `IMPLEMENTED_OFFLINE`, `LOCAL_QA_PASSED`, `DB_INTEGRATION_PENDING`, `EXTERNAL_PROVIDER_PENDING`, `CONNECTED_QA_PASSED`, `PRODUCT_ACCEPTED`.
+עודכן: 2026-12-03. סטטוסים מותרים: `NOT_STARTED`, `IN_PROGRESS`, `IMPLEMENTED_OFFLINE`, `LOCAL_QA_PASSED`, `DB_INTEGRATION_PENDING`, `EXTERNAL_PROVIDER_PENDING`, `CONNECTED_QA_PASSED`, `PRODUCT_ACCEPTED`.
 
 `LOCAL_QA_PASSED` מתייחס רק לחלק שנבדק מקומית. אין מודול במצב `PRODUCT_ACCEPTED` ללא בדיקות מחוברות, אבטחה ומוכנות Production.
 
@@ -102,4 +102,6 @@
 
 עדכון חבילה 77: למפת ההושבה המודפסת נוסף מקרא צבעי תפוסה עם תיאור טקסטואלי לריק, פנוי חלקית, מלא וחריגה מקיבולת. נוכחות המקרא וערכי הצבע נבדקו בדפדפן בתצוגת ההדפסה; חלון ההדפסה לא נפתח בכלי הבדיקה ולכן PDF חדש עדיין לא אומת.
 
-ה־Goal פעיל. העבודה בענף `codex/wedding-os-offline`; אין חיבור ניהולי מאומת ל־Wedding ולכן אין migrations/Storage/Auth/Edge deploy או QA מחובר מול Production. פרטי המשך ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md), [EXTERNAL-INTEGRATIONS-PENDING.md](EXTERNAL-INTEGRATIONS-PENDING.md) ו־[QA-REPORT.md](QA-REPORT.md).
+עדכון חבילה 78: חיבור Supabase לחשבון `wedd` מציג כעת את פרויקט Wedding המדויק. היסטוריית 29 המיגרציות הישנות תאמה לריפו, ונבדקו סכמה, תשלומים, פונקציות ואזהרות Advisors. נמצאה הרשאת טבלה רחבה על טבלאות ליבה: `TRUNCATE`, `REFERENCES`, `TRIGGER` ו־`MAINTAIN` היו זמינות ל־`anon` או ל־`authenticated` למרות RLS. שתי מיגרציות מצמצמות הוחלו ב־Wedding לאחר bootstrap מקומי, ונבדקו `0` טבלאות שנותרו עם ההרשאות האלה. ספירות הנתונים לא השתנו. DB-01 עדיין דורש Runtime RLS QA, ו־DB-02 טרם הוחל.
+
+ה־Goal פעיל. העבודה בענף `codex/wedding-os-offline`; חיבור ניהולי ל־Wedding אומת ב־2026-12-03, אך Storage/Auth/Edge וספקים חיצוניים לא חוברו. אין עדיין QA מחובר מלא או אישור מוצר. פרטי המשך ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md), [EXTERNAL-INTEGRATIONS-PENDING.md](EXTERNAL-INTEGRATIONS-PENDING.md) ו־[QA-REPORT.md](QA-REPORT.md).
