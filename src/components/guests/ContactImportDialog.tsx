@@ -516,7 +516,8 @@ export function ContactImportDialog({
             </button>
           ) : (
             <p className="rounded-xl bg-secondary/50 p-3 text-xs text-muted-foreground">
-              בחירת אנשי קשר מהמכשיר אינה זמינה בדפדפן הזה. אפשר לבחור קובץ או להזין ידנית.
+              בחירת אנשי קשר מהמכשיר דורשת דפדפן תומך וחיבור מאובטח (HTTPS). בכתובת מקומית ב־HTTP
+              אפשר לייבא קובץ VCF, CSV או Excel, או להזין אנשי קשר ידנית.
             </p>
           )}
           <div className="grid gap-2 rounded-xl border border-border p-3 sm:col-span-2 sm:grid-cols-[1fr_1fr_auto]">
