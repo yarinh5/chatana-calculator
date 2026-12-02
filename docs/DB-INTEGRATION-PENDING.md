@@ -4,6 +4,10 @@
 
 בדיקת `list_projects` במחבר Supabase ב־2026-11-29 החזירה רק את הפרויקטים `character` ו־`character-load-v3-2`; ה־ref של Wedding לא הופיע. לא בוצעה קריאת SQL או פעולת שינוי מול אף אחד מהם.
 
+בדיקה חוזרת ב־2026-12-02 החזירה שוב רק את שני פרויקטי Character. לכן לא הורצו שאילתות נגד מסד מרוחק. עבור DB-01 הוכנו [שאילתות סכמה והרשאות](qa/phase4a1-payments-schema.sql) ו[שאילתות פרופיל נתונים מצרפי](qa/phase4a1-payments-data.sql), שתיהן `READ ONLY`. הן רצו בהצלחה על שרשרת 29 המיגרציות המקומית, שבה אין נתוני legacy; זו בדיקת תחביר ובסיס מקומי בלבד.
+
+סדר ביצוע DB-01 לאחר חיבור: לאמת ב־connector שה־ref הוא `ehafotldengktjwzjkch`; להריץ תחילה שאילתות סכמה; להשוות את כל העמודות, constraints, indexes, triggers, policies, grants, functions ו־Realtime למיגרציות; לקרוא רשימת migrations ו־Security/Performance Advisors; להריץ את פרופיל הנתונים רק אם `expense_payments` קיימת והעמודות תואמות; לבצע בדיקות RLS טרנזקציוניות ל־Trial/Premium/Expired, `payments_view/edit`, cross-tenant ושינוי `expense_id`. רק לאחר מיפוי כל ערך חריג ומבחן rollback אפשר להציע migration ל־DB-02. `sum(payments) > expenses.price` הוא חשד בלבד עבור הוצאות במחיר קבוע; `meal_price` תלוי בכמות אורחים ואינו ניתן להשוואה ישירה.
+
 | מזהה  | צורך                                             | בדיקת Production לפני כתיבה                                                                                                | המשך אחרי חיבור                                                                      |
 | ----- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | DB-01 | Phase 4A.1: `expense_payments` ומקדמות           | schema מלא, defaults, checks, triggers, policies, grants, rows חריגים, payment values, orphan/overpayment, migration drift | דוח ראיות ו־data mapping; ללא SQL עיוור                                              |
