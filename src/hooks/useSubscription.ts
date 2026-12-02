@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import {
@@ -6,6 +6,7 @@ import {
   currentExpiry,
   daysRemaining as getDaysRemaining,
   deriveStatus,
+  nextSubscriptionClockTickMs,
   type SubscriptionRow,
   type SubscriptionStatus,
 } from "@/lib/subscription";
@@ -46,6 +47,7 @@ export function useSubscription(
 ): SubscriptionState {
   const queryClient = useQueryClient();
   const includeExpenseCount = options.includeExpenseCount ?? true;
+  const [clockNow, setClockNow] = useState(Date.now);
 
   const query = useQuery<SubscriptionData, Error>({
     queryKey: subscriptionQueryKey(eventId, includeExpenseCount),
@@ -89,12 +91,28 @@ export function useSubscription(
     });
   }, [eventId, includeExpenseCount, queryClient]);
 
+  const expiry = currentExpiry(query.data?.subscription ?? null);
+  useEffect(() => {
+    const advanceClock = () => setClockNow(Date.now());
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") advanceClock();
+    };
+    const delay = nextSubscriptionClockTickMs(expiry);
+    const timeout = delay === null ? null : window.setTimeout(advanceClock, delay);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      if (timeout !== null) window.clearTimeout(timeout);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [expiry, clockNow]);
+
   return useMemo<SubscriptionState>(() => {
     const subscription = query.data?.subscription ?? null;
     const currentExpenseCount = query.data?.expenseCount ?? 0;
-    const status = deriveStatus(subscription);
+    const now = Math.max(Date.now(), clockNow);
+    const status = deriveStatus(subscription, now);
     const expiresAt = currentExpiry(subscription);
-    const remainingDays = getDaysRemaining(expiresAt);
+    const remainingDays = getDaysRemaining(expiresAt, now);
     const isTrialActive = status === "trial_active";
     const isPremiumActive = status === "premium_active";
     const isExpired = status === "trial_expired" || status === "premium_expired";
@@ -121,5 +139,5 @@ export function useSubscription(
       error: query.error ?? null,
       refresh,
     };
-  }, [query.data, query.error, query.isLoading, refresh]);
+  }, [query.data, query.error, query.isLoading, refresh, clockNow]);
 }

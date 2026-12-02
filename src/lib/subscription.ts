@@ -70,6 +70,18 @@ export function daysRemaining(iso: string | null, now: number = Date.now()): num
   return Math.max(0, Math.ceil((Date.parse(iso) - now) / 86400000));
 }
 
+/** Next moment when the displayed day count or active status can change. */
+export function nextSubscriptionClockTickMs(
+  iso: string | null,
+  now: number = Date.now(),
+): number | null {
+  if (!iso) return null;
+  const remaining = Date.parse(iso) - now;
+  if (!Number.isFinite(remaining) || remaining <= 0) return null;
+  // Wake just after the boundary so a timer rounded early cannot preserve stale Math.ceil output.
+  return (remaining % 86400000 || 86400000) + 1;
+}
+
 export function formatDateHe(iso: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
