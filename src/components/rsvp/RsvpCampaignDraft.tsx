@@ -153,13 +153,6 @@ export function RsvpCampaignDraft({
     if (issuingRef.current) return;
     if (hasActiveLink && !window.confirm("יצירת קישור חדש תבטל את הקישור הפעיל הקיים. להמשיך?"))
       return;
-    if (hasActiveLink) {
-      setLinks((current) => {
-        const next = { ...current };
-        delete next[guestId];
-        return next;
-      });
-    }
     issuingRef.current = true;
     setIssuingGuestId(guestId);
     const version = lifecycleRef.current;
