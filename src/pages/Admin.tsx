@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Loader2, UserPlus, Mail, Trash2, Eye, KeyRound, ArrowRight, Pencil } from "lucide-react";
 import { toast } from "sonner";
@@ -24,13 +24,17 @@ import {
   daysRemaining,
   deriveStatus,
   formatDateHe,
+  nextSubscriptionClockTickMs,
   type SubscriptionRow,
   type SubscriptionStatus,
 } from "@/lib/subscription";
 
-type AdminSubscriptionView = {
+type AdminSubscriptionRecord = {
   eventId: string;
   subscription: SubscriptionRow | null;
+};
+
+type AdminSubscriptionView = AdminSubscriptionRecord & {
   status: SubscriptionStatus;
   expiresAt: string | null;
   daysRemaining: number;
@@ -53,10 +57,45 @@ export default function Admin() {
   const [viewEventId, setViewEventId] = useState<string | null>(null);
   const [viewUser, setViewUser] = useState<AdminUser | null>(null);
   const [subscriptionsByUser, setSubscriptionsByUser] = useState<
-    Record<string, AdminSubscriptionView>
+    Record<string, AdminSubscriptionRecord>
   >({});
+  const [subscriptionNow, setSubscriptionNow] = useState(Date.now);
   const [subscriptionBusy, setSubscriptionBusy] = useState<string | null>(null);
   const queryClient = useQueryClient();
+
+  useEffect(() => {
+    const advanceClock = () => setSubscriptionNow(Date.now());
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") advanceClock();
+    };
+    const delays = Object.values(subscriptionsByUser)
+      .map(({ subscription }) => nextSubscriptionClockTickMs(currentExpiry(subscription)))
+      .filter((delay): delay is number => delay !== null);
+    const timeout = delays.length ? window.setTimeout(advanceClock, Math.min(...delays)) : null;
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      if (timeout !== null) window.clearTimeout(timeout);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [subscriptionsByUser, subscriptionNow]);
+
+  const liveSubscriptionsByUser = useMemo<Record<string, AdminSubscriptionView>>(() => {
+    const now = Math.max(Date.now(), subscriptionNow);
+    return Object.fromEntries(
+      Object.entries(subscriptionsByUser).map(([userId, value]) => {
+        const expiresAt = currentExpiry(value.subscription);
+        return [
+          userId,
+          {
+            ...value,
+            status: deriveStatus(value.subscription, now),
+            expiresAt,
+            daysRemaining: daysRemaining(expiresAt, now),
+          },
+        ];
+      }),
+    );
+  }, [subscriptionsByUser, subscriptionNow]);
 
   const refreshSubscriptions = useCallback(async (nextUsers: AdminUser[]) => {
     if (nextUsers.length === 0) {
@@ -72,7 +111,7 @@ export default function Admin() {
       toast.error("טעינת נתוני המנויים נכשלה");
       return;
     }
-    const map: Record<string, AdminSubscriptionView> = {};
+    const map: Record<string, AdminSubscriptionRecord> = {};
     (data ?? []).forEach((row) => {
       const eventRow = row as unknown as {
         id: string;
@@ -82,14 +121,9 @@ export default function Admin() {
       const subscription = Array.isArray(eventRow.subscriptions)
         ? (eventRow.subscriptions[0] ?? null)
         : eventRow.subscriptions;
-      const status = deriveStatus(subscription);
-      const expiresAt = currentExpiry(subscription);
       map[eventRow.owner_id] = {
         eventId: eventRow.id,
         subscription,
-        status,
-        expiresAt,
-        daysRemaining: daysRemaining(expiresAt),
       };
     });
     setSubscriptionsByUser(map);
@@ -341,7 +375,7 @@ export default function Admin() {
                         </td>
                         <td className="px-3 py-3">
                           <SubscriptionCell
-                            value={subscriptionsByUser[u.id]}
+                            value={liveSubscriptionsByUser[u.id]}
                             busy={subscriptionBusy === subscriptionsByUser[u.id]?.eventId}
                             onAction={setSubscription}
                           />
@@ -454,7 +488,7 @@ export default function Admin() {
                   </div>
                   <div className="mt-3 border-t border-border pt-3">
                     <SubscriptionCell
-                      value={subscriptionsByUser[u.id]}
+                      value={liveSubscriptionsByUser[u.id]}
                       busy={subscriptionBusy === subscriptionsByUser[u.id]?.eventId}
                       onAction={setSubscription}
                     />
