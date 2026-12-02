@@ -11,3 +11,5 @@
 | EXT-07 | Email/Push notifications                                | ספק, הסכמה, מדיניות תדירות ואימות delivery                                                                     | אין להציג שליחה ללא backend מחובר                                                                                                                                     |
 
 אין להמציא מחיר WhatsApp, לאשר הוצאה, או לשמור סודות בריפו.
+
+בדיקה חוזרת ב־2026-12-02: חיפוש Vercel connector לפי `wed-calculator` ולפי URL הריפו החזיר 0 פרויקטים. אין יעד hosting מאומת לשינוי משתנים או Auth redirects.

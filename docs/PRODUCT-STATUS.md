@@ -80,4 +80,6 @@
 
 עדכון חבילה 65: ייבוא אנשי קשר בכתובת רשת מקומית ב־HTTP מציג הסבר מפורש ש־Contact Picker דורש חיבור HTTPS ודפדפן תומך, יחד עם אפשרויות VCF/CSV/Excel והזנה ידנית. זהו תיקון הסבר בלבד; Contact Picker במכשיר ובסביבת HTTPS עדיין דורש QA מחובר.
 
+עדכון חבילה 66: בזמן בדיקת תמיכת Contact Picker מוצגת הודעת בדיקה במקום הודעת אי־זמינות מוקדמת; בדפדפן או חיבור שלא מאפשרים את ה־picker החלופות נשארות זמינות מיד. בדיקת picker במכשיר ו־HTTPS עדיין פתוחה.
+
 ה־Goal פעיל. העבודה בענף `codex/wedding-os-offline`; אין חיבור ניהולי מאומת ל־Wedding ולכן אין migrations/Storage/Auth/Edge deploy או QA מחובר מול Production. פרטי המשך ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md), [EXTERNAL-INTEGRATIONS-PENDING.md](EXTERNAL-INTEGRATIONS-PENDING.md) ו־[QA-REPORT.md](QA-REPORT.md).

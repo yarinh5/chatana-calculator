@@ -120,7 +120,9 @@ export function ContactImportDialog({
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [pickerSupported, setPickerSupported] = useState(false);
+  const [pickerSupported, setPickerSupported] = useState<boolean | null>(() =>
+    browserContacts() ? null : false,
+  );
   const [manualName, setManualName] = useState("");
   const [manualPhone, setManualPhone] = useState("");
   const fileVersion = useRef(0);
@@ -146,7 +148,10 @@ export function ContactImportDialog({
 
   useEffect(() => {
     const manager = browserContacts();
-    if (!manager) return;
+    if (!manager) {
+      setPickerSupported(false);
+      return;
+    }
     let active = true;
     void manager.getProperties().then(
       (properties) => {
@@ -505,7 +510,14 @@ export function ContactImportDialog({
         </label>
 
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          {pickerSupported ? (
+          {pickerSupported === null ? (
+            <p
+              role="status"
+              className="rounded-xl bg-secondary/50 p-3 text-xs text-muted-foreground"
+            >
+              בודקים אם אפשר לבחור אנשי קשר מהמכשיר…
+            </p>
+          ) : pickerSupported ? (
             <button
               type="button"
               onClick={() => void pickContacts()}

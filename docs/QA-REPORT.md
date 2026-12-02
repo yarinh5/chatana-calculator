@@ -488,3 +488,8 @@
 - הפער: `ContactImportDialog` משבית את Contact Picker כאשר `window.isSecureContext` אינו מתקיים, אך הודעת ה־fallback ייחסה את אי־הזמינות לדפדפן בלבד. באתר המקומי שנפתח דרך כתובת רשת ב־HTTP ההסבר הזה עלול להטעות משתמש בטלפון.
 - הודעת ה־fallback מציינת כעת שצריך גם דפדפן תומך וגם HTTPS, ומפנה במפורש לייבוא VCF/CSV/Excel או להזנה ידנית. לא שונתה בדיקת ההרשאה או פעולת ה־picker.
 - כתובת הרשת המקומית נפתחה בדפדפן המובנה, והשרת בפורט 8080 החזיר `200`; לא בוצעה בדיקה במכשיר טלפון אמיתי או בדיקת Contact Picker על HTTPS. `npx tsc --noEmit`, `npm run build`, ESLint ו־Prettier ממוקדים ו־`git diff --check` עברו. ב־build נשארה אזהרת chunk מעל 500KB.
+
+## חבילה 66 — מצב ביניים בבדיקת Contact Picker
+
+- סיבת הפער: `pickerSupported` התחיל ב־`false`, בעוד `getProperties()` בודק תמיכה באופן אסינכרוני. בדפדפן נתמך הוצגה הודעת אי־זמינות עד לסיום הבדיקה. כעת מצב `null` מציג הודעת בדיקה; כאשר Contact Picker אינו נגיש כבר בתחילת הטעינה, הודעת החלופות מוצגת מיד. לאחר תשובת `getProperties()` מוצגים כפתור הבחירה או החלופות.
+- `npx tsc --noEmit`, `npm run build`, ESLint ו־Prettier ממוקדים ו־`git diff --check` עברו לאחר תיקון formatting. ב־build נשארה אזהרת chunk מעל 500KB. לא נבדק Contact Picker חי בדפדפן תומך או במכשיר טלפון. בדיקה חוזרת של Vercel connector לא מצאה פרויקט `wed-calculator` או קישור לריפו, ו־Supabase connector עדיין מציג רק פרויקטי Character; לא בוצעו שינויי hosting או DB.
