@@ -427,13 +427,15 @@ export function prepareContactPreview(
     ];
     const existingGuestId = normalizedPhones.map((phone) => existing.get(phone)).find(Boolean);
     const importedDuplicate = normalizedPhones.some((phone) => seen.has(phone));
-    normalizedPhones.forEach((phone) => seen.add(phone));
     let status: ContactPreviewStatus = "ready";
     if (!contact.fullName.trim()) status = "missing_name";
     else if (!contact.phones.length) status = "missing_phone";
     else if (!normalizedPhones.length) status = "invalid_phone";
     else if (existingGuestId) status = "existing_guest";
     else if (importedDuplicate) status = "duplicate_import";
+    if (status !== "missing_name" && status !== "missing_phone" && status !== "invalid_phone") {
+      normalizedPhones.forEach((phone) => seen.add(phone));
+    }
 
     return {
       ...contact,

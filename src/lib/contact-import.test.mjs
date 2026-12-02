@@ -286,6 +286,35 @@ test("flags duplicate imported and existing guest numbers before any save", () =
   assert.equal(rows[2].existingGuestId, "guest-1");
 });
 
+test("an unusable contact does not reserve its phone against a later valid contact", () => {
+  const rows = prepareContactPreview(
+    [
+      { fullName: "", phones: ["0501234567"] },
+      { fullName: "דנה", phones: ["+972501234567"] },
+      { fullName: "דנה נוספת", phones: ["0501234567"] },
+    ],
+    [],
+  );
+  assert.deepEqual(
+    rows.map((row) => row.status),
+    ["missing_name", "ready", "duplicate_import"],
+  );
+});
+
+test("an existing guest still reserves all imported phones for duplicate detection", () => {
+  const rows = prepareContactPreview(
+    [
+      { fullName: "דנה קיימת", phones: ["0501234567", "0521234567"] },
+      { fullName: "דנה כפולה", phones: ["0521234567"] },
+    ],
+    [{ id: "guest-1", phone: "0501234567" }],
+  );
+  assert.deepEqual(
+    rows.map((row) => row.status),
+    ["existing_guest", "duplicate_import"],
+  );
+});
+
 test("maps only selected name and telephone data from the browser contact picker", () => {
   assert.deepEqual(
     fromPickedContacts([
