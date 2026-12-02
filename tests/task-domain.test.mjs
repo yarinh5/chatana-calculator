@@ -38,6 +38,12 @@ test("generates deterministic checklist once and computes dates from wedding day
   assert.equal(generated.length, 7);
   assert.equal(generated.find((item) => item.templateKey === "final")?.dueDate, "2027-06-03");
   assert.deepEqual(checklistForWedding("2027-06-10", generated), []);
+  assert.equal(
+    checklistForWedding("2027-06-10", [
+      { ...generated[0], templateKey: null, title: "לבדוק\u00a0 ולבחור אולם" },
+    ]).some((item) => item.templateKey === "venue"),
+    false,
+  );
 });
 
 test("summaries exclude completed tasks from overdue and due soon", () => {
@@ -118,6 +124,13 @@ test("validates title, date and duplicate IDs", () => {
   assert.throws(
     () => validateTask(task({ id: "y", title: " לתאם ספק " }), [task()]),
     /כבר קיימת משימה/,
+  );
+  assert.throws(
+    () => validateTask(task({ id: "z", title: "לתאם\u00a0 \tספק" }), [task()]),
+    /כבר קיימת משימה/,
+  );
+  assert.doesNotThrow(() =>
+    validateTask(task({ id: "z", title: "לתאם ספק", dueDate: "2027-06-02" }), [task()]),
   );
 });
 

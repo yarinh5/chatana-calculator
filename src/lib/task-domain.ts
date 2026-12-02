@@ -79,6 +79,11 @@ function compareTaskTitle(a: WeddingTask, b: WeddingTask): number {
   return a.title.localeCompare(b.title, "he") || a.id.localeCompare(b.id);
 }
 
+/** Compare titles without treating repeated Unicode whitespace as a different task. */
+function taskTitleKey(title: string): string {
+  return title.trim().replace(/\s+/gu, " ").toLocaleLowerCase("he-IL");
+}
+
 type ChecklistTemplate = { key: string; title: string; category: string; daysBefore: number };
 const CHECKLIST: readonly ChecklistTemplate[] = [
   { key: "venue", title: "לבדוק ולבחור אולם", category: "מקום", daysBefore: 365 },
@@ -114,8 +119,7 @@ export function checklistForWedding(
       (templateTask) =>
         !existing.some(
           (task) =>
-            task.title.trim().toLocaleLowerCase("he-IL") ===
-              templateTask.title.toLocaleLowerCase("he-IL") &&
+            taskTitleKey(task.title) === taskTitleKey(templateTask.title) &&
             task.dueDate === templateTask.dueDate,
         ),
     );
@@ -130,8 +134,7 @@ export function validateTask(task: WeddingTask, existing: readonly WeddingTask[]
   if (
     existing.some(
       (item) =>
-        item.title.trim().toLocaleLowerCase("he-IL") ===
-          task.title.trim().toLocaleLowerCase("he-IL") && item.dueDate === task.dueDate,
+        taskTitleKey(item.title) === taskTitleKey(task.title) && item.dueDate === task.dueDate,
     )
   ) {
     throw new Error("כבר קיימת משימה עם אותו שם ותאריך יעד");
