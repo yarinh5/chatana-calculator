@@ -1,4 +1,4 @@
-import type { FinancialSnapshot } from "./financial-domain.ts";
+import type { FinancialAmounts, FinancialSnapshot } from "./financial-domain.ts";
 import type { ScenarioResult } from "./scenario-domain.ts";
 import { HEALTH_AREAS, type HealthArea, type HealthScoreResult } from "./health-score.ts";
 
@@ -11,25 +11,20 @@ export type AdvisorQuestionIntent =
   | { kind: "guest_count_impact" }
   | { kind: "break_even_gift" };
 
+type BudgetEvidence = Pick<FinancialAmounts, "planned" | "committed" | "variance">;
+type PaymentEvidence = Pick<FinancialAmounts, "committed" | "paid" | "remaining" | "overpaid">;
+type GuestImpactEvidence = Pick<
+  ScenarioResult,
+  "expectedAttendees" | "expectedExpenses" | "expectedGiftIncome" | "expectedProfit"
+>;
+type SavingScenarioEvidence = Pick<ScenarioResult, "expectedExpenses" | "expectedProfit">;
+type BreakEvenEvidence = Pick<ScenarioResult, "breakEvenGift">;
+
 export type AdvisorRequest = {
-  version: 2;
+  version: 3;
   intent: AdvisorQuestionIntent;
-  finance: {
-    planned: number | null;
-    committed: number;
-    paid: number | null;
-    remaining: number | null;
-    overpaid: number | null;
-    variance: number | null;
-  } | null;
-  scenario: {
-    expectedAttendees: number;
-    expectedExpenses: number;
-    expectedGiftIncome: number;
-    expectedProfit: number;
-    budgetVariance: number;
-    breakEvenGift: number | null;
-  } | null;
+  finance: BudgetEvidence | PaymentEvidence | null;
+  scenario: GuestImpactEvidence | SavingScenarioEvidence | BreakEvenEvidence | null;
   health: {
     score: number | null;
     coveragePercent: number;
@@ -110,40 +105,41 @@ export function buildAdvisorRequest(input: {
   const event = input.financial?.event;
   const scenario = input.scenario;
   const health = input.health;
-  const needsFinance =
-    intent.kind === "budget_review" ||
-    intent.kind === "payment_risks" ||
-    intent.kind === "saving_target";
-  const needsScenario =
-    intent.kind === "guest_count_impact" ||
-    intent.kind === "break_even_gift" ||
-    intent.kind === "saving_target";
   const needsHealth = intent.kind === "planning_gaps";
   const request: AdvisorRequest = {
-    version: 2,
+    version: 3,
     intent,
     finance:
-      needsFinance && event
+      (intent.kind === "budget_review" || intent.kind === "saving_target") && event
         ? {
             planned: event.planned,
             committed: event.committed,
-            paid: event.paid,
-            remaining: event.remaining,
-            overpaid: event.overpaid,
             variance: event.variance,
           }
-        : null,
+        : intent.kind === "payment_risks" && event
+          ? {
+              committed: event.committed,
+              paid: event.paid,
+              remaining: event.remaining,
+              overpaid: event.overpaid,
+            }
+          : null,
     scenario:
-      needsScenario && scenario
+      intent.kind === "guest_count_impact" && scenario
         ? {
             expectedAttendees: scenario.expectedAttendees,
             expectedExpenses: scenario.expectedExpenses,
             expectedGiftIncome: scenario.expectedGiftIncome,
             expectedProfit: scenario.expectedProfit,
-            budgetVariance: scenario.budgetVariance,
-            breakEvenGift: scenario.breakEvenGift,
           }
-        : null,
+        : intent.kind === "saving_target" && scenario
+          ? {
+              expectedExpenses: scenario.expectedExpenses,
+              expectedProfit: scenario.expectedProfit,
+            }
+          : intent.kind === "break_even_gift" && scenario
+            ? { breakEvenGift: scenario.breakEvenGift }
+            : null,
     health:
       needsHealth && health
         ? {
@@ -176,7 +172,7 @@ const boundedScore = (value: unknown) =>
 export function validateAdvisorRequest(value: unknown): value is AdvisorRequest {
   if (!record(value) || !exactKeys(value, ["version", "intent", "finance", "scenario", "health"]))
     return false;
-  if (value.version !== 2 || (!value.finance && !value.scenario && !value.health)) return false;
+  if (value.version !== 3 || (!value.finance && !value.scenario && !value.health)) return false;
   if (!record(value.intent) || typeof value.intent.kind !== "string") return false;
   switch (value.intent.kind) {
     case "budget_review":
@@ -215,44 +211,50 @@ export function validateAdvisorRequest(value: unknown): value is AdvisorRequest 
     return false;
 
   if (value.finance !== null) {
-    if (
-      !record(value.finance) ||
-      !exactKeys(value.finance, [
-        "planned",
-        "committed",
-        "paid",
-        "remaining",
-        "overpaid",
-        "variance",
-      ]) ||
+    if (!record(value.finance) || !nonnegativeAmount(value.finance.committed)) return false;
+    if (value.intent.kind === "payment_risks") {
+      if (
+        !exactKeys(value.finance, ["committed", "paid", "remaining", "overpaid"]) ||
+        !nullableNonnegativeAmount(value.finance.paid) ||
+        !nullableNonnegativeAmount(value.finance.remaining) ||
+        !nullableNonnegativeAmount(value.finance.overpaid)
+      )
+        return false;
+    } else if (
+      !exactKeys(value.finance, ["planned", "committed", "variance"]) ||
       !nullableNonnegativeAmount(value.finance.planned) ||
-      !nonnegativeAmount(value.finance.committed) ||
-      !nullableNonnegativeAmount(value.finance.paid) ||
-      !nullableNonnegativeAmount(value.finance.remaining) ||
-      !nullableNonnegativeAmount(value.finance.overpaid) ||
       !nullableAmount(value.finance.variance)
     )
       return false;
   }
 
   if (value.scenario !== null) {
-    if (
-      !record(value.scenario) ||
+    if (!record(value.scenario)) return false;
+    if (value.intent.kind === "break_even_gift") {
+      if (
+        !exactKeys(value.scenario, ["breakEvenGift"]) ||
+        !nullableNonnegativeAmount(value.scenario.breakEvenGift)
+      )
+        return false;
+    } else if (value.intent.kind === "saving_target") {
+      if (
+        !exactKeys(value.scenario, ["expectedExpenses", "expectedProfit"]) ||
+        !nonnegativeAmount(value.scenario.expectedExpenses) ||
+        !amount(value.scenario.expectedProfit)
+      )
+        return false;
+    } else if (
       !exactKeys(value.scenario, [
         "expectedAttendees",
         "expectedExpenses",
         "expectedGiftIncome",
         "expectedProfit",
-        "budgetVariance",
-        "breakEvenGift",
       ]) ||
       !nonnegativeAmount(value.scenario.expectedAttendees) ||
       !Number.isSafeInteger(value.scenario.expectedAttendees) ||
       !nonnegativeAmount(value.scenario.expectedExpenses) ||
       !nonnegativeAmount(value.scenario.expectedGiftIncome) ||
-      !amount(value.scenario.expectedProfit) ||
-      !amount(value.scenario.budgetVariance) ||
-      !nullableNonnegativeAmount(value.scenario.breakEvenGift)
+      !amount(value.scenario.expectedProfit)
     )
       return false;
   }

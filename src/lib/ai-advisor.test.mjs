@@ -49,9 +49,13 @@ const budgetQuestion = "איך כדאי לבחון את התקציב?";
 test("sends only the aggregate evidence needed for the recognized question", () => {
   const request = buildAdvisorRequest({ question: budgetQuestion, financial, scenario, health });
   assert.equal(validateAdvisorRequest(request), true);
-  assert.equal(request.version, 2);
+  assert.equal(request.version, 3);
   assert.deepEqual(request.intent, { kind: "budget_review" });
-  assert.deepEqual(request.finance, financial.event);
+  assert.deepEqual(request.finance, {
+    planned: financial.event.planned,
+    committed: financial.event.committed,
+    variance: financial.event.variance,
+  });
   assert.equal(request.scenario, null);
   assert.equal(request.health, null);
   const serialized = JSON.stringify(request);
@@ -100,7 +104,7 @@ test("unconfigured provider is unavailable and never called", async () => {
       called = true;
       return {};
     },
-    { version: 2, intent: { kind: "budget_review" }, finance: null, scenario: null, health: null },
+    { version: 3, intent: { kind: "budget_review" }, finance: null, scenario: null, health: null },
   );
   assert.deepEqual(invalid, { ok: false, error: "invalid_request" });
   assert.equal(called, false);
@@ -188,8 +192,56 @@ test("recognized questions become bounded intents without exposing the original 
     health,
   });
   assert.equal(guestImpact.finance, null);
-  assert.deepEqual(guestImpact.scenario, scenario);
+  assert.deepEqual(guestImpact.scenario, {
+    expectedAttendees: scenario.expectedAttendees,
+    expectedExpenses: scenario.expectedExpenses,
+    expectedGiftIncome: scenario.expectedGiftIncome,
+    expectedProfit: scenario.expectedProfit,
+  });
   assert.equal(guestImpact.health, null);
+});
+
+test("each question sends only its needed aggregate fields", () => {
+  const payment = buildAdvisorRequest({
+    question: "על מה כדאי לשים לב לפני סגירת תשלומים?",
+    financial,
+    scenario,
+    health,
+  });
+  assert.deepEqual(Object.keys(payment.finance).sort(), [
+    "committed",
+    "overpaid",
+    "paid",
+    "remaining",
+  ]);
+  assert.equal(validateAdvisorRequest({ ...payment, finance: financial.event }), false);
+
+  const breakEven = buildAdvisorRequest({
+    question: "כמה צריכה להיות המעטפה הממוצעת כדי שלא נפסיד?",
+    financial,
+    scenario,
+    health,
+  });
+  assert.deepEqual(breakEven.scenario, { breakEvenGift: scenario.breakEvenGift });
+  assert.equal(
+    validateAdvisorRequest({
+      ...breakEven,
+      scenario: { ...breakEven.scenario, expectedProfit: 1 },
+    }),
+    false,
+  );
+
+  const saving = buildAdvisorRequest({
+    question: "איך אפשר להוריד את עלות החתונה ב־15,000 ₪?",
+    financial,
+    scenario,
+    health,
+  });
+  assert.deepEqual(saving.scenario, {
+    expectedExpenses: scenario.expectedExpenses,
+    expectedProfit: scenario.expectedProfit,
+  });
+  assert.deepEqual(Object.keys(saving.finance).sort(), ["committed", "planned", "variance"]);
 });
 
 test("unsupported or identifying drafts are rejected before provider input", async () => {
