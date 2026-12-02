@@ -8,6 +8,40 @@ export type CampaignSelection =
   | { kind: "unanswered" }
   | { kind: "manual"; guestIds: ReadonlySet<string> };
 
+/** Keep a manual selection through failed refreshes, then prune IDs absent from verified rows. */
+export function reconcileManualCampaignGuestIds(
+  selected: ReadonlySet<string>,
+  currentGuestIds: ReadonlySet<string>,
+  rowsSourceReady: boolean,
+): ReadonlySet<string> {
+  if (!rowsSourceReady) return selected;
+  const available = new Set([...selected].filter((guestId) => currentGuestIds.has(guestId)));
+  return available.size === selected.size ? selected : available;
+}
+
+export function campaignEmptySelectionMessage(
+  selection: CampaignSelection,
+  availableGuestCount: number,
+): string {
+  if (availableGuestCount === 0) return "אין קבוצות הזמנה באירוע הזה להכנת טיוטת קמפיין.";
+  switch (selection.kind) {
+    case "manual":
+      return "לא נבחרו קבוצות הזמנה. בחרו לפחות קבוצה אחת כדי להכין טיוטת קמפיין.";
+    case "category":
+      return selection.value
+        ? "אין קבוצות הזמנה בקטגוריה שנבחרה. בחרו קטגוריה אחרת."
+        : "בחרו קטגוריה כדי לראות קבוצות הזמנה בטיוטה.";
+    case "side":
+      return "אין קבוצות הזמנה בצד שנבחר. בחרו צד אחר.";
+    case "not_sent":
+      return "אין קבוצות הזמנה שטרם סומנו כנשלחו.";
+    case "unanswered":
+      return "אין קבוצות הזמנה שממתינות לתשובה או אישרו חלקית.";
+    case "all":
+      return "אין קבוצות הזמנה להצגה בטיוטה.";
+  }
+}
+
 export type CampaignCandidate = {
   guestId: string;
   fullName: string;
@@ -35,6 +69,31 @@ export type RecipientPreview = {
     "invalid_phone" | "duplicate_phone" | "missing_name" | "missing_link" | "missing_variable"
   )[];
 };
+
+export type CampaignDraftRecipientSummary = {
+  selectedCount: number;
+  eligibleCount: number;
+  blockedCount: number;
+  state: "empty" | "all_blocked" | "partially_valid" | "all_valid";
+};
+
+/** Describes preview eligibility only; consent, price and delivery remain server concerns. */
+export function summarizeCampaignDraftRecipients(
+  recipients: readonly RecipientPreview[],
+): CampaignDraftRecipientSummary {
+  const selectedCount = recipients.length;
+  const eligibleCount = recipients.filter((recipient) => recipient.problems.length === 0).length;
+  const blockedCount = selectedCount - eligibleCount;
+  const state =
+    selectedCount === 0
+      ? "empty"
+      : eligibleCount === 0
+        ? "all_blocked"
+        : blockedCount > 0
+          ? "partially_valid"
+          : "all_valid";
+  return { selectedCount, eligibleCount, blockedCount, state };
+}
 
 /** Keep a manually edited campaign date when workspace metadata refreshes. */
 export function reconcileCampaignDate(

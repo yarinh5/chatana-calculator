@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  campaignEmptySelectionMessage,
   matchesCurrentRsvpLink,
   nextCampaignLinkExpiryDelay,
   prepareCampaignPreview,
   reconcileCampaignDate,
+  reconcileManualCampaignGuestIds,
+  summarizeCampaignDraftRecipients,
 } from "../src/lib/rsvp-campaign.ts";
 
 const candidate = (overrides = {}) => ({
@@ -109,6 +112,105 @@ test("previews a whole draft campaign without issuing individual RSVP links", ()
     contacts.every((contact) => contact.rsvpLink === null),
     true,
   );
+});
+
+test("distinguishes an empty or stale selection from selected recipients who are blocked", () => {
+  const empty = prepareCampaignPreview(
+    [candidate({ rsvpLink: null })],
+    { kind: "manual", guestIds: new Set(["removed-guest"]) },
+    "שלום $שם_פרטי $קישור",
+    variables,
+    { linkMode: "placeholder" },
+  );
+  const missingCategory = prepareCampaignPreview(
+    [candidate({ rsvpLink: null })],
+    { kind: "category", value: "קטגוריה שנמחקה" },
+    "שלום $שם_פרטי $קישור",
+    variables,
+    { linkMode: "placeholder" },
+  );
+  for (const rows of [empty, missingCategory]) {
+    assert.deepEqual(summarizeCampaignDraftRecipients(rows), {
+      selectedCount: 0,
+      eligibleCount: 0,
+      blockedCount: 0,
+      state: "empty",
+    });
+  }
+
+  const blocked = prepareCampaignPreview(
+    [candidate({ phone: "123", rsvpLink: null })],
+    { kind: "all" },
+    "שלום $שם_פרטי $קישור",
+    variables,
+    { linkMode: "placeholder" },
+  );
+  assert.deepEqual(summarizeCampaignDraftRecipients(blocked), {
+    selectedCount: 1,
+    eligibleCount: 0,
+    blockedCount: 1,
+    state: "all_blocked",
+  });
+});
+
+test("manual campaign IDs persist through a failed refresh and prune only against ready rows", () => {
+  const original = new Set(["g1", "deleted-guest"]);
+  const current = new Set(["g1", "g2"]);
+  assert.equal(reconcileManualCampaignGuestIds(original, current, false), original);
+  const verified = reconcileManualCampaignGuestIds(original, current, true);
+  assert.deepEqual([...verified], ["g1"]);
+  assert.deepEqual([...original], ["g1", "deleted-guest"]);
+  assert.equal(reconcileManualCampaignGuestIds(verified, current, true), verified);
+
+  const rows = prepareCampaignPreview(
+    [candidate(), candidate({ guestId: "g2", phone: "0521234567" })],
+    { kind: "manual", guestIds: verified },
+    "שלום $שם_פרטי $קישור",
+    variables,
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].guestId, "g1");
+});
+
+test("empty campaign copy reflects no guests, no manual choice, and unmatched filters", () => {
+  assert.match(campaignEmptySelectionMessage({ kind: "all" }, 0), /אין קבוצות הזמנה באירוע/);
+  assert.match(
+    campaignEmptySelectionMessage({ kind: "manual", guestIds: new Set() }, 2),
+    /לא נבחרו קבוצות/,
+  );
+  assert.match(campaignEmptySelectionMessage({ kind: "category", value: "" }, 2), /בחרו קטגוריה/);
+  assert.match(
+    campaignEmptySelectionMessage({ kind: "category", value: "משפחה" }, 2),
+    /אין קבוצות הזמנה בקטגוריה/,
+  );
+  assert.match(
+    campaignEmptySelectionMessage({ kind: "side", value: "חתן" }, 2),
+    /אין קבוצות הזמנה בצד/,
+  );
+  assert.match(campaignEmptySelectionMessage({ kind: "not_sent" }, 2), /שטרם סומנו/);
+  assert.match(campaignEmptySelectionMessage({ kind: "unanswered" }, 2), /ממתינות לתשובה/);
+});
+
+test("only a nonempty fully valid selection receives the all-valid preview state", () => {
+  const selected = prepareCampaignPreview(
+    [candidate({ rsvpLink: null }), candidate({ guestId: "g2", phone: "123", rsvpLink: null })],
+    { kind: "all" },
+    "שלום $שם_פרטי $קישור",
+    variables,
+    { linkMode: "placeholder" },
+  );
+  assert.deepEqual(summarizeCampaignDraftRecipients(selected), {
+    selectedCount: 2,
+    eligibleCount: 1,
+    blockedCount: 1,
+    state: "partially_valid",
+  });
+  assert.deepEqual(summarizeCampaignDraftRecipients([selected[0]]), {
+    selectedCount: 1,
+    eligibleCount: 1,
+    blockedCount: 0,
+    state: "all_valid",
+  });
 });
 
 test("draft campaign preflight still blocks duplicate or invalid phone numbers", () => {

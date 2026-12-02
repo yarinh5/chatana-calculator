@@ -4,11 +4,14 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
+  campaignEmptySelectionMessage,
   campaignTemplateTokens,
   matchesCurrentRsvpLink,
   nextCampaignLinkExpiryDelay,
   prepareCampaignPreview,
   reconcileCampaignDate,
+  reconcileManualCampaignGuestIds,
+  summarizeCampaignDraftRecipients,
   type CampaignCandidate,
   type CampaignSelection,
 } from "@/lib/rsvp-campaign";
@@ -242,10 +245,22 @@ export function RsvpCampaignDraft({
     [currentLinks, metadata, rows],
   );
 
+  const currentGuestIds = useMemo(() => new Set(rows.map((row) => row.guest_id)), [rows]);
+  const effectiveManualIds = useMemo(
+    () => reconcileManualCampaignGuestIds(manualIds, currentGuestIds, rowsSourceReady),
+    [manualIds, currentGuestIds, rowsSourceReady],
+  );
+  useEffect(() => {
+    if (!rowsSourceReady) return;
+    setManualIds((current) =>
+      reconcileManualCampaignGuestIds(current, currentGuestIds, rowsSourceReady),
+    );
+  }, [currentGuestIds, rowsSourceReady]);
+
   const selection = useMemo<CampaignSelection>(
     () =>
       selectionKind === "manual"
-        ? { kind: "manual", guestIds: manualIds }
+        ? { kind: "manual", guestIds: effectiveManualIds }
         : selectionKind === "category"
           ? { kind: "category", value: category }
           : selectionKind === "side"
@@ -255,7 +270,7 @@ export function RsvpCampaignDraft({
               : selectionKind === "unanswered"
                 ? { kind: "unanswered" }
                 : { kind: "all" },
-    [category, manualIds, selectionKind, side],
+    [category, effectiveManualIds, selectionKind, side],
   );
 
   const selectedCandidates = candidates.filter((candidate) => {
@@ -297,8 +312,8 @@ export function RsvpCampaignDraft({
 
   const ready = result.preview.filter((recipient) => recipient.problems.length === 0);
   const blocked = result.preview.length - ready.length;
-  const draftReady = result.preflight.filter((recipient) => recipient.problems.length === 0);
-  const draftBlocked = result.preflight.length - draftReady.length;
+  const draftSummary = summarizeCampaignDraftRecipients(result.preflight);
+  const draftExample = result.preflight.find((recipient) => recipient.problems.length === 0);
   const countProblem = (problem: keyof typeof PROBLEM_LABELS) =>
     result.preview.filter((recipient) => recipient.problems.includes(problem)).length;
 
@@ -443,18 +458,22 @@ export function RsvpCampaignDraft({
       {selectionKind === "manual" && (
         <fieldset className="max-h-52 space-y-2 overflow-y-auto rounded-xl border border-border p-3">
           <legend className="px-1 text-sm font-medium">
-            קבוצות הזמנה שנבחרו: {manualIds.size}
+            קבוצות הזמנה שנבחרו: {effectiveManualIds.size}
           </legend>
           {rows.map((row) => (
             <label key={row.guest_id} className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
-                checked={manualIds.has(row.guest_id)}
+                checked={effectiveManualIds.has(row.guest_id)}
                 onChange={(event) => {
-                  const next = new Set(manualIds);
-                  if (event.target.checked) next.add(row.guest_id);
-                  else next.delete(row.guest_id);
-                  setManualIds(next);
+                  setManualIds((current) => {
+                    const next = new Set(
+                      reconcileManualCampaignGuestIds(current, currentGuestIds, rowsSourceReady),
+                    );
+                    if (event.target.checked) next.add(row.guest_id);
+                    else next.delete(row.guest_id);
+                    return next;
+                  });
                 }}
               />
               <span>{row.guest_name || "ללא שם"}</span>
@@ -519,16 +538,31 @@ export function RsvpCampaignDraft({
             <>
               <div className="grid gap-2 text-sm sm:grid-cols-3">
                 <p className="rounded-xl bg-card p-3">
-                  נבחרו: <strong>{result.preflight.length}</strong>
+                  נבחרו: <strong>{draftSummary.selectedCount}</strong>
                 </p>
                 <p className="rounded-xl bg-success/10 p-3">
-                  פרטים תקינים לטיוטה: <strong>{draftReady.length}</strong>
+                  פרטים תקינים לטיוטה: <strong>{draftSummary.eligibleCount}</strong>
                 </p>
                 <p className="rounded-xl bg-destructive/10 p-3">
-                  דורשים תיקון פרטים: <strong>{draftBlocked}</strong>
+                  דורשים תיקון פרטים: <strong>{draftSummary.blockedCount}</strong>
                 </p>
               </div>
-              {draftBlocked > 0 && (
+              {draftSummary.state === "empty" && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {campaignEmptySelectionMessage(selection, candidates.length)}
+                </p>
+              )}
+              {draftSummary.state === "all_blocked" && (
+                <p role="alert" className="text-sm text-destructive">
+                  כל הנמענים שנבחרו דורשים תיקון פרטים. אין כרגע נמען תקין לטיוטת ההודעה.
+                </p>
+              )}
+              {draftSummary.state === "partially_valid" && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  חלק מהנמענים דורשים תיקון פרטים. הטיוטה מציגה דוגמה בלבד ואינה שולחת הודעות.
+                </p>
+              )}
+              {draftSummary.blockedCount > 0 && (
                 <p className="text-xs text-muted-foreground">
                   טלפונים לא תקינים:{" "}
                   {result.preflight.filter((row) => row.problems.includes("invalid_phone")).length}
@@ -546,20 +580,20 @@ export function RsvpCampaignDraft({
                   }
                 </p>
               )}
-              {draftReady[0] ? (
+              {draftExample ? (
                 <div className="rounded-xl border border-border bg-card p-3 text-sm">
                   <p className="font-medium">
-                    נוסח לדוגמה עבור {draftReady[0].fullName} · לא לשליחה
+                    נוסח לדוגמה עבור {draftExample.fullName} · לא לשליחה
                   </p>
                   <pre className="mt-2 whitespace-pre-wrap break-words font-sans" dir="rtl">
-                    {draftReady[0].message}
+                    {draftExample.message}
                   </pre>
                 </div>
-              ) : (
+              ) : draftSummary.state !== "empty" && draftSummary.state !== "all_blocked" ? (
                 <p className="text-sm text-muted-foreground">
                   אין כרגע נמען עם פרטים תקינים להצגת נוסח לדוגמה.
                 </p>
-              )}
+              ) : null}
             </>
           )}
         </section>
