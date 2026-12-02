@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { computeFinance, parsePaymentAmount, todayISO } from "./payments.ts";
+import { computeFinance, parseDepositPercent, parsePaymentAmount, todayISO } from "./payments.ts";
 
 test("payment dates and due status follow the calendar day in Israel", () => {
   const beforeMidnight = todayISO(new Date("2026-06-01T20:30:00Z"));
@@ -28,6 +28,16 @@ test("accepts positive payment amounts in whole agorot", () => {
 test("rejects fractions of an agora and unsafe or ambiguous amounts", () => {
   for (const value of ["0", "0.001", "12.345", "1e3", "12,34", "", "-1", "90071992547410"]) {
     assert.equal(parsePaymentAmount(value), null, value);
+  }
+});
+
+test("a deposit percentage is validated as one complete edit before saving", () => {
+  assert.equal(parseDepositPercent("0"), 0);
+  assert.equal(parseDepositPercent("25"), 25);
+  assert.equal(parseDepositPercent(" 15 "), 15);
+  assert.equal(parseDepositPercent("100"), 100);
+  for (const value of ["", " ", "-1", "15.5", "100.01", "1e2", "12,5", "abc"]) {
+    assert.equal(parseDepositPercent(value), null, value);
   }
 });
 

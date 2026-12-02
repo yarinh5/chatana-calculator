@@ -6,6 +6,7 @@ import {
   PAYMENT_METHODS,
   PAYMENT_TYPES,
   formatDate,
+  parseDepositPercent,
   parsePaymentAmount,
   statusTone,
   todayISO,
@@ -56,6 +57,20 @@ type FormState = {
   note: string;
 };
 
+type DepositDraft = {
+  requiresDeposit: boolean;
+  depositPercent: string;
+  depositDate: string;
+  balanceDate: string;
+};
+
+const depositDraftFromExpense = (expense: DialogExpense): DepositDraft => ({
+  requiresDeposit: expense.requiresDeposit,
+  depositPercent: String(expense.depositPercent),
+  depositDate: expense.depositDate ?? "",
+  balanceDate: expense.balanceDate ?? "",
+});
+
 const emptyForm = (): FormState => ({
   amount: "",
   paymentDate: todayISO(),
@@ -93,8 +108,18 @@ export function ExpensePaymentDialog({
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [editingDeposit, setEditingDeposit] = useState(false);
+  const [depositDraft, setDepositDraft] = useState<DepositDraft>(() =>
+    depositDraftFromExpense(expense),
+  );
+  const [depositBaseline, setDepositBaseline] = useState<DepositDraft>(() =>
+    depositDraftFromExpense(expense),
+  );
+  const [depositError, setDepositError] = useState<string | null>(null);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
+  const expenseRef = useRef(expense);
+  expenseRef.current = expense;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -103,17 +128,34 @@ export function ExpensePaymentDialog({
     };
   }, []);
 
-  async function runMutation(action: () => Promise<boolean>, failureMessage: string) {
+  useEffect(() => {
+    setEditingDeposit(false);
+    setDepositError(null);
+    const current = depositDraftFromExpense(expenseRef.current);
+    setDepositDraft(current);
+    setDepositBaseline(current);
+  }, [expense.id]);
+
+  useEffect(() => {
+    if (readOnly) setEditingDeposit(false);
+  }, [readOnly]);
+
+  async function runMutation(
+    action: () => Promise<boolean>,
+    failureMessage: string,
+    errorTarget: "payment" | "deposit" = "payment",
+  ) {
     if (readOnly || busyRef.current) return false;
+    const reportError = errorTarget === "deposit" ? setDepositError : setFormError;
     busyRef.current = true;
     setBusy(true);
-    setFormError(null);
+    reportError(null);
     try {
       const success = await action();
-      if (mountedRef.current && !success) setFormError(failureMessage);
+      if (mountedRef.current && !success) reportError(failureMessage);
       return success;
     } catch {
-      if (mountedRef.current) setFormError(failureMessage);
+      if (mountedRef.current) reportError(failureMessage);
       return false;
     } finally {
       busyRef.current = false;
@@ -121,8 +163,35 @@ export function ExpensePaymentDialog({
     }
   }
 
-  async function saveDeposit(patch: Partial<DialogExpense>) {
-    await runMutation(() => onUpdateExpense(patch), "שמירת פרטי המקדמה נכשלה. נסו שוב.");
+  async function saveDeposit() {
+    if (readOnly || busyRef.current || !editingDeposit) return;
+    const percent = depositDraft.requiresDeposit
+      ? parseDepositPercent(depositDraft.depositPercent)
+      : null;
+    if (depositDraft.requiresDeposit && percent === null) {
+      setDepositError("יש להזין אחוז מקדמה בין 0 ל־100.");
+      return;
+    }
+    const patch: Partial<DialogExpense> = {};
+    if (depositDraft.requiresDeposit !== depositBaseline.requiresDeposit)
+      patch.requiresDeposit = depositDraft.requiresDeposit;
+    if (percent !== null && percent !== Number(depositBaseline.depositPercent))
+      patch.depositPercent = percent;
+    if (depositDraft.depositDate !== depositBaseline.depositDate)
+      patch.depositDate = depositDraft.depositDate || null;
+    if (depositDraft.balanceDate !== depositBaseline.balanceDate)
+      patch.balanceDate = depositDraft.balanceDate || null;
+    if (Object.keys(patch).length === 0) {
+      setEditingDeposit(false);
+      setDepositError(null);
+      return;
+    }
+    const success = await runMutation(
+      () => onUpdateExpense(patch),
+      "שמירת פרטי המקדמה נכשלה. הפרטים שהזנת נשארו בטופס.",
+      "deposit",
+    );
+    if (success && mountedRef.current) setEditingDeposit(false);
   }
 
   async function removePayment(id: string) {
@@ -228,58 +297,115 @@ export function ExpensePaymentDialog({
           </div>
         )}
 
-        {!readOnly && (
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={expense.requiresDeposit}
-                disabled={busy}
-                onChange={(e) => {
-                  void saveDeposit({ requiresDeposit: e.target.checked });
-                }}
-              />
-              נדרשת מקדמה
-            </label>
-            {expense.requiresDeposit && (
-              <>
-                <Field label="אחוז מקדמה">
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={expense.depositPercent}
-                    disabled={busy}
-                    onChange={(e) => {
-                      void saveDeposit({ depositPercent: Number(e.target.value) });
-                    }}
-                    className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm"
-                  />
-                </Field>
-                <Field label="תאריך מקדמה">
-                  <input
-                    type="date"
-                    value={expense.depositDate ?? ""}
-                    disabled={busy}
-                    onChange={(e) => {
-                      void saveDeposit({ depositDate: e.target.value || null });
-                    }}
-                    className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm"
-                  />
-                </Field>
-              </>
+        {!readOnly && !editingDeposit && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              const current = depositDraftFromExpense(expense);
+              setDepositDraft(current);
+              setDepositBaseline(current);
+              setDepositError(null);
+              setEditingDeposit(true);
+            }}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-sm disabled:opacity-50"
+          >
+            <Pencil size={15} /> עריכת פרטי מקדמה ויתרה
+          </button>
+        )}
+        {!readOnly && editingDeposit && (
+          <div className="mt-4 rounded-2xl border border-border p-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={depositDraft.requiresDeposit}
+                  disabled={busy}
+                  onChange={(e) =>
+                    setDepositDraft((current) => ({
+                      ...current,
+                      requiresDeposit: e.target.checked,
+                    }))
+                  }
+                />
+                נדרשת מקדמה
+              </label>
+              {depositDraft.requiresDeposit && (
+                <>
+                  <Field label="אחוז מקדמה">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={depositDraft.depositPercent}
+                      disabled={busy}
+                      onChange={(e) =>
+                        setDepositDraft((current) => ({
+                          ...current,
+                          depositPercent: e.target.value,
+                        }))
+                      }
+                      className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm"
+                    />
+                  </Field>
+                  <Field label="תאריך מקדמה">
+                    <input
+                      type="date"
+                      value={depositDraft.depositDate}
+                      disabled={busy}
+                      onChange={(e) =>
+                        setDepositDraft((current) => ({
+                          ...current,
+                          depositDate: e.target.value,
+                        }))
+                      }
+                      className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm"
+                    />
+                  </Field>
+                </>
+              )}
+              <Field label="תאריך יתרה">
+                <input
+                  type="date"
+                  value={depositDraft.balanceDate}
+                  disabled={busy}
+                  onChange={(e) =>
+                    setDepositDraft((current) => ({
+                      ...current,
+                      balanceDate: e.target.value,
+                    }))
+                  }
+                  className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm"
+                />
+              </Field>
+            </div>
+            {depositError && (
+              <p role="alert" className="mt-3 text-sm text-destructive">
+                {depositError}
+              </p>
             )}
-            <Field label="תאריך יתרה">
-              <input
-                type="date"
-                value={expense.balanceDate ?? ""}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
                 disabled={busy}
-                onChange={(e) => {
-                  void saveDeposit({ balanceDate: e.target.value || null });
+                onClick={() => void saveDeposit()}
+                className="rounded-xl bg-rose px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {busy ? "שומרים..." : "שמור פרטי מקדמה"}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setEditingDeposit(false);
+                  setDepositError(null);
                 }}
-                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm"
-              />
-            </Field>
+                className="rounded-xl border border-border px-4 py-2 text-sm disabled:opacity-50"
+              >
+                ביטול
+              </button>
+            </div>
           </div>
         )}
 

@@ -14,6 +14,14 @@ export function parsePaymentAmount(raw: string): number | null {
   return amount > 0 && Number.isSafeInteger(Math.round(amount * 100)) ? amount : null;
 }
 
+/** A deposit percentage must be a complete decimal value within the supported range. */
+export function parseDepositPercent(raw: string): number | null {
+  const value = raw.trim();
+  if (!/^\d+$/.test(value)) return null;
+  const percent = Number(value);
+  return Number.isSafeInteger(percent) && percent >= 0 && percent <= 100 ? percent : null;
+}
+
 export type Payment = {
   id: string;
   expenseId: string;
