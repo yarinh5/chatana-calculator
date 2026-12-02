@@ -44,6 +44,8 @@ export function campaignEmptySelectionMessage(
 
 export type CampaignCandidate = {
   guestId: string;
+  /** Explicitly confirmed greeting name; the invitation group title is not a personal name. */
+  firstName: string | null;
   fullName: string;
   phone: string | null;
   category: string | null;
@@ -141,6 +143,15 @@ const TOKENS = {
 const CAMPAIGN_TOKEN_PATTERN = /\$[\p{L}\p{N}_]+/gu;
 const SAMPLE_RSVP_LINK = "[קישור אישי ייווצר בעת שליחה]";
 
+export function normalizeCampaignFirstName(value: string | null): string | null {
+  const name = value?.trim().replace(/\s+/gu, " ").normalize("NFC") ?? "";
+  return name.length > 0 &&
+    name.length <= 40 &&
+    /^[\p{L}\p{M}]+(?:[ '\-־][\p{L}\p{M}]+)*$/u.test(name)
+    ? name
+    : null;
+}
+
 export function campaignTemplateTokens(template: string): string[] {
   return [...template.matchAll(CAMPAIGN_TOKEN_PATTERN)].map((match) => match[0]);
 }
@@ -195,12 +206,13 @@ export function prepareCampaignPreview(
     }
   }
 
+  const needsFirstName = campaignTemplateTokens(template).includes("$שם_פרטי");
   return selectedWithPhones.map(({ candidate, normalizedPhone }) => {
-    const firstName = candidate.fullName.trim().split(/\s+/u)[0] ?? "";
+    const firstName = normalizeCampaignFirstName(candidate.firstName) ?? "";
     const problems: RecipientPreview["problems"][number][] = [];
     if (!normalizedPhone) problems.push("invalid_phone");
     else if ((phoneCounts.get(normalizedPhone) ?? 0) > 1) problems.push("duplicate_phone");
-    if (!firstName) problems.push("missing_name");
+    if (needsFirstName && !firstName) problems.push("missing_name");
     const issuedLink =
       candidate.rsvpLink?.issuedForGuestId === candidate.guestId ? candidate.rsvpLink.url : null;
     const previewLink = options.linkMode === "placeholder" ? SAMPLE_RSVP_LINK : issuedLink;

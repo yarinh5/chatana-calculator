@@ -4,6 +4,7 @@ import {
   campaignEmptySelectionMessage,
   matchesCurrentRsvpLink,
   nextCampaignLinkExpiryDelay,
+  normalizeCampaignFirstName,
   prepareCampaignPreview,
   reconcileCampaignDate,
   reconcileManualCampaignGuestIds,
@@ -12,6 +13,7 @@ import {
 
 const candidate = (overrides = {}) => ({
   guestId: "g1",
+  firstName: "דנה",
   fullName: "דנה כהן",
   phone: "0501234567",
   category: "משפחה",
@@ -92,6 +94,7 @@ test("previews a whole draft campaign without issuing individual RSVP links", ()
   const contacts = Array.from({ length: 100 }, (_, index) =>
     candidate({
       guestId: `g${index}`,
+      firstName: "אורח",
       fullName: `אורח ${index}`,
       phone: `050${String(1_000_000 + index)}`,
       rsvpLink: null,
@@ -151,6 +154,38 @@ test("distinguishes an empty or stale selection from selected recipients who are
     blockedCount: 1,
     state: "all_blocked",
   });
+});
+
+test("a group title is never inferred as a personal greeting name", () => {
+  const family = candidate({ fullName: "משפחת לוי", firstName: null });
+  const [personal] = prepareCampaignPreview(
+    [family],
+    { kind: "all" },
+    "היי $שם_פרטי, אשרו הגעה: $קישור",
+    variables,
+  );
+  assert.deepEqual(personal.problems, ["missing_name"]);
+  assert.equal(personal.message, null);
+
+  const [generic] = prepareCampaignPreview(
+    [family],
+    { kind: "all" },
+    "שלום, אשרו הגעה: $קישור",
+    variables,
+  );
+  assert.deepEqual(generic.problems, []);
+  assert.equal(generic.message, "שלום, אשרו הגעה: https://example.test/rsvp/one");
+
+  const [confirmed] = prepareCampaignPreview(
+    [{ ...family, firstName: "נועה" }],
+    { kind: "all" },
+    "היי $שם_פרטי, אשרו הגעה: $קישור",
+    variables,
+  );
+  assert.deepEqual(confirmed.problems, []);
+  assert.match(confirmed.message, /^היי נועה,/u);
+  assert.equal(normalizeCampaignFirstName("0501234567"), null);
+  assert.equal(normalizeCampaignFirstName("דנה@example.com"), null);
 });
 
 test("manual campaign IDs persist through a failed refresh and prune only against ready rows", () => {

@@ -20,12 +20,14 @@ import type { RsvpRow } from "@/lib/rsvp";
 type GuestMetadata = { category: string | null; side: string | null };
 type SelectionKind = "all" | "not_sent" | "unanswered" | "manual" | "category" | "side";
 
-const DEFAULT_TEMPLATE = "היי $שם_פרטי, נשמח לראות אותך בחתונה שלנו 💍\nנא לאשר הגעה כאן: $קישור";
+const DEFAULT_TEMPLATE = "שלום, נשמח לראות אתכם בחתונה שלנו 💍\nנא לאשר הגעה כאן: $קישור";
+const PERSONAL_TEMPLATE = "היי $שם_פרטי, נשמח לראות אותך בחתונה שלנו 💍\nנא לאשר הגעה כאן: $קישור";
+const NAME_PAGE_SIZE = 50;
 const EMPTY_METADATA: Record<string, GuestMetadata> = {};
 const PROBLEM_LABELS = {
   invalid_phone: "מספר טלפון חסר או לא תקין",
   duplicate_phone: "מספר טלפון כפול",
-  missing_name: "שם חסר",
+  missing_name: "שם פנייה אישי חסר או לא תקין",
   missing_link: "קישור RSVP אישי חסר או לא תקין",
   missing_variable: "פרט חסר בתבנית",
 } as const;
@@ -56,6 +58,8 @@ export function RsvpCampaignDraft({
   const [side, setSide] = useState<"חתן" | "כלה" | "משותף">("משותף");
   const [manualIds, setManualIds] = useState<ReadonlySet<string>>(new Set());
   const [template, setTemplate] = useState(DEFAULT_TEMPLATE);
+  const [firstNames, setFirstNames] = useState<Record<string, string>>({});
+  const [namePage, setNamePage] = useState(0);
   const [coupleNames, setCoupleNames] = useState("");
   const [venueName, setVenueName] = useState("");
   const [date, setDate] = useState(weddingDate ?? "");
@@ -108,6 +112,8 @@ export function RsvpCampaignDraft({
       setSide("משותף");
       setManualIds(new Set());
       setTemplate(DEFAULT_TEMPLATE);
+      setFirstNames({});
+      setNamePage(0);
       setCoupleNames("");
       setVenueName("");
       setDate(weddingDate ?? "");
@@ -218,6 +224,7 @@ export function RsvpCampaignDraft({
     () =>
       rows.map((row) => ({
         guestId: row.guest_id,
+        firstName: firstNames[row.guest_id] ?? null,
         fullName: row.guest_name ?? "",
         phone: row.guest_phone ?? null,
         category: metadata[row.guest_id]?.category ?? null,
@@ -235,8 +242,19 @@ export function RsvpCampaignDraft({
         lastInvitationSentAt: row.sent_at ?? null,
         rsvpLink: currentLinks[row.guest_id] ?? null,
       })),
-    [currentLinks, metadata, rows],
+    [currentLinks, firstNames, metadata, rows],
   );
+
+  useEffect(() => {
+    if (!rowsSourceReady) return;
+    const validIds = new Set(rows.map((row) => row.guest_id));
+    setFirstNames((current) => {
+      const retained = Object.entries(current).filter(([id]) => validIds.has(id));
+      return retained.length === Object.keys(current).length
+        ? current
+        : Object.fromEntries(retained);
+    });
+  }, [rows, rowsSourceReady]);
 
   const currentGuestIds = useMemo(() => new Set(rows.map((row) => row.guest_id)), [rows]);
   const effectiveManualIds = useMemo(
@@ -278,6 +296,13 @@ export function RsvpCampaignDraft({
       candidate.rsvpStatus === "partial"
     );
   });
+  const needsFirstName = campaignTemplateTokens(template).includes("$שם_פרטי");
+  const lastNamePage = Math.max(0, Math.ceil(selectedCandidates.length / NAME_PAGE_SIZE) - 1);
+  const visibleNamePage = Math.min(namePage, lastNamePage);
+  const visibleNameCandidates = selectedCandidates.slice(
+    visibleNamePage * NAME_PAGE_SIZE,
+    (visibleNamePage + 1) * NAME_PAGE_SIZE,
+  );
 
   const result = useMemo(() => {
     try {
@@ -514,6 +539,82 @@ export function RsvpCampaignDraft({
       <p className="text-xs text-muted-foreground">
         משתנים זמינים: $שם_פרטי, $שמות_הזוג, $תאריך_החתונה, $שם_האולם, $קישור.
       </p>
+      <div className="flex flex-wrap gap-2 text-xs">
+        <button
+          type="button"
+          onClick={() => setTemplate(DEFAULT_TEMPLATE)}
+          className="rounded-full border border-border px-3 py-1.5 hover:bg-secondary"
+        >
+          נוסח כללי
+        </button>
+        <button
+          type="button"
+          onClick={() => setTemplate(PERSONAL_TEMPLATE)}
+          className="rounded-full border border-border px-3 py-1.5 hover:bg-secondary"
+        >
+          נוסח עם שם פרטי
+        </button>
+      </div>
+      {needsFirstName && (
+        <details className="rounded-xl border border-border p-3">
+          <summary className="cursor-pointer font-semibold">
+            שמות פנייה אישיים ·{" "}
+            {result.preflight.filter((row) => row.problems.includes("missing_name")).length} דורשים
+            אימות
+          </summary>
+          <p className="mt-2 text-xs text-muted-foreground">
+            שם קבוצת ההזמנה אינו מוכיח מי בעל המספר. הזינו שם פנייה מאומת לכל קבוצה שבה משתמשים
+            במשתנה $שם_פרטי. השמות נשמרים רק בטיוטה המקומית ונמחקים בסגירתה.
+          </p>
+          <div className="mt-3 max-h-64 space-y-2 overflow-y-auto">
+            {visibleNameCandidates.map((candidate) => (
+              <label
+                key={candidate.guestId}
+                className="block rounded-lg bg-secondary/40 p-2 text-xs"
+              >
+                <span className="block font-medium">
+                  {candidate.fullName || "קבוצת הזמנה ללא שם"}
+                </span>
+                <span className="block text-muted-foreground">שם פרטי לפנייה</span>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  maxLength={40}
+                  value={firstNames[candidate.guestId] ?? ""}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setFirstNames((current) => ({ ...current, [candidate.guestId]: value }));
+                  }}
+                  className="mt-1 min-h-10 w-full rounded-lg border border-input bg-background px-3"
+                />
+              </label>
+            ))}
+          </div>
+          {selectedCandidates.length > NAME_PAGE_SIZE && (
+            <div className="mt-3 flex items-center gap-3 text-xs">
+              <button
+                type="button"
+                disabled={visibleNamePage === 0}
+                onClick={() => setNamePage(visibleNamePage - 1)}
+                className="rounded-lg border border-border px-3 py-1.5 disabled:opacity-50"
+              >
+                הקודם
+              </button>
+              <span>
+                עמוד {visibleNamePage + 1} מתוך {lastNamePage + 1}
+              </span>
+              <button
+                type="button"
+                disabled={visibleNamePage === lastNamePage}
+                onClick={() => setNamePage(visibleNamePage + 1)}
+                className="rounded-lg border border-border px-3 py-1.5 disabled:opacity-50"
+              >
+                הבא
+              </button>
+            </div>
+          )}
+        </details>
+      )}
 
       {selectionSourceReady ? (
         <section className="space-y-3 rounded-xl border border-border bg-secondary/30 p-3">
