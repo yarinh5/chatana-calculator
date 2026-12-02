@@ -67,6 +67,22 @@ export function routeOccupancy(
     .reduce((sum, assignment) => sum + (size.get(assignment.guestId) ?? 0), 0);
 }
 
+/** Current candidates for a route; a stored UI selection must be checked against this list. */
+export function availableTransportGuestsForRoute(
+  route: TransportRoute,
+  plan: TransportPlan,
+  guests: readonly TransportGuest[],
+): TransportGuest[] {
+  const pickup = normalizePickup(route.pickupLocation)?.toLocaleLowerCase("he-IL");
+  if (!pickup) return [];
+  const assigned = new Set(plan.assignments.map((item) => item.guestId));
+  return guests.filter(
+    (guest) =>
+      normalizePickup(guest.pickupLocation)?.toLocaleLowerCase("he-IL") === pickup &&
+      !assigned.has(guest.id),
+  );
+}
+
 export function setRouteVehicle(
   plan: TransportPlan,
   routeId: string,

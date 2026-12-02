@@ -4,6 +4,7 @@ import {
   addPickupRoutesToPlan,
   assignTransportGroup,
   assessTransport,
+  availableTransportGuestsForRoute,
   routeOccupancy,
   routesForPickupLocations,
   setRouteVehicle,
@@ -100,4 +101,26 @@ test("detects assignments made stale by changed guest data without deleting them
     1,
   );
   assert.equal(assigned.assignments.length, 1);
+});
+
+test("route candidates follow refreshed guests and keep only eligible selections", () => {
+  const route = plan.routes[0];
+  const candidates = (currentGuests) =>
+    availableTransportGuestsForRoute(route, plan, currentGuests).map((guest) => guest.id);
+  assert.deepEqual(candidates(guests), ["g1", "g2"]);
+  assert.deepEqual(candidates(guests.filter((guest) => guest.id !== "g1")), ["g2"]);
+  assert.deepEqual(
+    candidates(
+      guests.map((guest) => (guest.id === "g1" ? { ...guest, pickupLocation: "חיפה" } : guest)),
+    ),
+    ["g2"],
+  );
+  assert.deepEqual(
+    availableTransportGuestsForRoute(
+      route,
+      { ...plan, assignments: [{ guestId: "g1", routeId: route.id }] },
+      guests,
+    ).map((guest) => guest.id),
+    ["g2"],
+  );
 });

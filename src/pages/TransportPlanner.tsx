@@ -9,7 +9,7 @@ import {
   addPickupRoutesToPlan,
   assessTransport,
   assignTransportGroup,
-  normalizePickup,
+  availableTransportGuestsForRoute,
   routeOccupancy,
   routesForPickupLocations,
   setRouteVehicle,
@@ -117,6 +117,26 @@ function Planner({
         })),
     [guests.allGuests],
   );
+  useEffect(() => {
+    if (!guestSourceReady) return;
+    setSelectedByRoute((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const [routeId, guestId] of Object.entries(current)) {
+        const route = plan.routes.find((item) => item.id === routeId);
+        if (
+          !route ||
+          !availableTransportGuestsForRoute(route, plan, transportGuests).some(
+            (guest) => guest.id === guestId,
+          )
+        ) {
+          delete next[routeId];
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [guestSourceReady, plan, transportGuests]);
   const summary = assessTransport(plan, transportGuests);
   const transportPeople = transportGuests.reduce((sum, guest) => sum + guest.groupSize, 0);
   const assignedPeople =
@@ -391,12 +411,12 @@ function Planner({
                 const routeAssignments = plan.assignments.filter(
                   (item) => item.routeId === route.id,
                 );
-                const options = transportGuests.filter(
-                  (guest) =>
-                    normalizePickup(guest.pickupLocation)?.toLocaleLowerCase("he-IL") ===
-                      normalizePickup(route.pickupLocation)?.toLocaleLowerCase("he-IL") &&
-                    !plan.assignments.some((item) => item.guestId === guest.id),
-                );
+                const options = availableTransportGuestsForRoute(route, plan, transportGuests);
+                const selectedGuestId = options.some(
+                  (guest) => guest.id === selectedByRoute[route.id],
+                )
+                  ? selectedByRoute[route.id]
+                  : "";
                 const overflow = summary.overCapacity.find((item) => item.routeId === route.id);
                 return (
                   <article key={route.id} className="rounded-2xl border border-border bg-card p-4">
@@ -465,7 +485,7 @@ function Planner({
                         <label className="min-w-[170px] flex-1 text-sm">
                           קבוצת הזמנה
                           <select
-                            value={selectedByRoute[route.id] ?? ""}
+                            value={selectedGuestId}
                             onChange={(event) =>
                               setSelectedByRoute((current) => ({
                                 ...current,
@@ -484,9 +504,7 @@ function Planner({
                         </label>
                         <button
                           type="button"
-                          disabled={
-                            !guestSourceReady || !selectedByRoute[route.id] || !route.vehicleId
-                          }
+                          disabled={!guestSourceReady || !selectedGuestId || !route.vehicleId}
                           onClick={() => addGroup(route.id)}
                           className="rounded-lg bg-gold/20 px-3 py-2 text-sm ring-1 ring-gold/40 disabled:opacity-40"
                         >
