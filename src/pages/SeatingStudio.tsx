@@ -1425,6 +1425,7 @@ function Studio({
         seatNumber: null,
       });
       commit(next);
+      if (guestCount >= candidateRemaining) setSelectedGuestId("");
       setGuestCount(1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "השיבוץ נכשל");

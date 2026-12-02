@@ -1,6 +1,6 @@
 # Product Status
 
-עודכן: 2026-11-29. סטטוסים מותרים: `NOT_STARTED`, `IN_PROGRESS`, `IMPLEMENTED_OFFLINE`, `LOCAL_QA_PASSED`, `DB_INTEGRATION_PENDING`, `EXTERNAL_PROVIDER_PENDING`, `CONNECTED_QA_PASSED`, `PRODUCT_ACCEPTED`.
+עודכן: 2026-12-02. סטטוסים מותרים: `NOT_STARTED`, `IN_PROGRESS`, `IMPLEMENTED_OFFLINE`, `LOCAL_QA_PASSED`, `DB_INTEGRATION_PENDING`, `EXTERNAL_PROVIDER_PENDING`, `CONNECTED_QA_PASSED`, `PRODUCT_ACCEPTED`.
 
 `LOCAL_QA_PASSED` מתייחס רק לחלק שנבדק מקומית. אין מודול במצב `PRODUCT_ACCEPTED` ללא בדיקות מחוברות, אבטחה ומוכנות Production.
 
@@ -81,5 +81,7 @@
 עדכון חבילה 65: ייבוא אנשי קשר בכתובת רשת מקומית ב־HTTP מציג הסבר מפורש ש־Contact Picker דורש חיבור HTTPS ודפדפן תומך, יחד עם אפשרויות VCF/CSV/Excel והזנה ידנית. זהו תיקון הסבר בלבד; Contact Picker במכשיר ובסביבת HTTPS עדיין דורש QA מחובר.
 
 עדכון חבילה 66: בזמן בדיקת תמיכת Contact Picker מוצגת הודעת בדיקה במקום הודעת אי־זמינות מוקדמת; בדפדפן או חיבור שלא מאפשרים את ה־picker החלופות נשארות זמינות מיד. בדיקת picker במכשיר ו־HTTPS עדיין פתוחה.
+
+עדכון חבילה 67: בדפדפן מחובר למסד מקומי נבדקו דשבורד ועוד 12 מסכים ב־390×844 ללא overflow אופקי. קבוצת מוזמנים בגודל 3 נוצרה במובייל ושובצה לשולחן דרך טופס הבחירה, ללא גרירה. בדיקה זו גילתה שהשלמת שיבוץ השאירה קבוצה עם אפס מקומות זמינים נבחרת והציגה אזהרת כמות שגויה; הבחירה מתנקה כעת רק כשכל המקומות הזמינים שובצו, בעוד שיבוץ חלקי שומר אותה. שני המסלולים אומתו בדפדפן. הטיוטה המקומית אינה נשמרת או משותפת; מכשיר מגע אמיתי ו־Wedding Production עדיין לא נבדקו.
 
 ה־Goal פעיל. העבודה בענף `codex/wedding-os-offline`; אין חיבור ניהולי מאומת ל־Wedding ולכן אין migrations/Storage/Auth/Edge deploy או QA מחובר מול Production. פרטי המשך ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md), [EXTERNAL-INTEGRATIONS-PENDING.md](EXTERNAL-INTEGRATIONS-PENDING.md) ו־[QA-REPORT.md](QA-REPORT.md).
