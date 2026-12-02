@@ -2,8 +2,18 @@ import type { FinancialSnapshot } from "./financial-domain.ts";
 import type { ScenarioResult } from "./scenario-domain.ts";
 import { HEALTH_AREAS, type HealthArea, type HealthScoreResult } from "./health-score.ts";
 
+/** A bounded request topic. Free-text questions never cross the provider boundary. */
+export type AdvisorQuestionIntent =
+  | { kind: "budget_review" }
+  | { kind: "payment_risks" }
+  | { kind: "planning_gaps" }
+  | { kind: "saving_target"; targetAmount: number }
+  | { kind: "guest_count_impact" }
+  | { kind: "break_even_gift" };
+
 export type AdvisorRequest = {
-  version: 1;
+  version: 2;
+  intent: AdvisorQuestionIntent;
   finance: {
     planned: number | null;
     committed: number;
@@ -52,56 +62,103 @@ export type AdvisorResult =
     };
 
 export type AdvisorProvider = (request: AdvisorRequest) => Promise<unknown>;
+export const ADVISOR_QUESTION_MAX_LENGTH = 300;
 
-/** Local composer validation only. The question is never part of AdvisorRequest. */
-export function validateLocalAdvisorQuestion(value: string): "empty" | "too_long" | null {
+/** Recognize only fixed aggregate questions; unknown text may contain private details. */
+export function parseAdvisorQuestionIntent(value: string): AdvisorQuestionIntent | null {
+  const question = value.trim();
+  switch (question) {
+    case "איך כדאי לבחון את התקציב?":
+      return { kind: "budget_review" };
+    case "על מה כדאי לשים לב לפני סגירת תשלומים?":
+      return { kind: "payment_risks" };
+    case "אילו פערים בתכנון כדאי לבדוק?":
+      return { kind: "planning_gaps" };
+    case "האם כדאי להקטין את רשימת המוזמנים?":
+      return { kind: "guest_count_impact" };
+    case "כמה צריכה להיות המעטפה הממוצעת כדי שלא נפסיד?":
+      return { kind: "break_even_gift" };
+  }
+  const savings = /^איך אפשר להוריד את עלות החתונה ב[־-]?\s*([0-9][0-9,]*)\s*₪\?$/u.exec(question);
+  if (!savings) return null;
+  const rawAmount = savings[1];
+  if (!/^(?:[1-9]\d{0,6}|[1-9]\d{0,2}(?:,\d{3}){1,2})$/u.test(rawAmount)) return null;
+  const targetAmount = Number(rawAmount.replaceAll(",", ""));
+  return targetAmount <= 1_000_000 ? { kind: "saving_target", targetAmount } : null;
+}
+
+export function validateLocalAdvisorQuestion(
+  value: string,
+): "empty" | "too_long" | "unsupported" | null {
   const length = value.trim().length;
   if (!length) return "empty";
-  if (length > 300) return "too_long";
-  return null;
+  if (length > ADVISOR_QUESTION_MAX_LENGTH) return "too_long";
+  return parseAdvisorQuestionIntent(value) ? null : "unsupported";
 }
 
 /** Select aggregate fields only; never serialize expense/vendor IDs or personal records. */
 export function buildAdvisorRequest(input: {
+  question: string;
   financial?: FinancialSnapshot | null;
   scenario?: ScenarioResult | null;
   health?: HealthScoreResult | null;
 }): AdvisorRequest {
+  const intent = parseAdvisorQuestionIntent(input.question);
+  if (!intent || validateLocalAdvisorQuestion(input.question) !== null) {
+    throw new RangeError("Unsupported advisor question");
+  }
   const event = input.financial?.event;
   const scenario = input.scenario;
   const health = input.health;
-  return {
-    version: 1,
-    finance: event
-      ? {
-          planned: event.planned,
-          committed: event.committed,
-          paid: event.paid,
-          remaining: event.remaining,
-          overpaid: event.overpaid,
-          variance: event.variance,
-        }
-      : null,
-    scenario: scenario
-      ? {
-          expectedAttendees: scenario.expectedAttendees,
-          expectedExpenses: scenario.expectedExpenses,
-          expectedGiftIncome: scenario.expectedGiftIncome,
-          expectedProfit: scenario.expectedProfit,
-          budgetVariance: scenario.budgetVariance,
-          breakEvenGift: scenario.breakEvenGift,
-        }
-      : null,
-    health: health
-      ? {
-          score: health.score,
-          coveragePercent: health.coverage.weightedPercent,
-          areaScores: Object.fromEntries(
-            HEALTH_AREAS.map((name) => [name, health.areas[name]?.score ?? null]),
-          ) as Record<HealthArea, number | null>,
-        }
-      : null,
+  const needsFinance =
+    intent.kind === "budget_review" ||
+    intent.kind === "payment_risks" ||
+    intent.kind === "saving_target";
+  const needsScenario =
+    intent.kind === "guest_count_impact" ||
+    intent.kind === "break_even_gift" ||
+    intent.kind === "saving_target";
+  const needsHealth = intent.kind === "planning_gaps";
+  const request: AdvisorRequest = {
+    version: 2,
+    intent,
+    finance:
+      needsFinance && event
+        ? {
+            planned: event.planned,
+            committed: event.committed,
+            paid: event.paid,
+            remaining: event.remaining,
+            overpaid: event.overpaid,
+            variance: event.variance,
+          }
+        : null,
+    scenario:
+      needsScenario && scenario
+        ? {
+            expectedAttendees: scenario.expectedAttendees,
+            expectedExpenses: scenario.expectedExpenses,
+            expectedGiftIncome: scenario.expectedGiftIncome,
+            expectedProfit: scenario.expectedProfit,
+            budgetVariance: scenario.budgetVariance,
+            breakEvenGift: scenario.breakEvenGift,
+          }
+        : null,
+    health:
+      needsHealth && health
+        ? {
+            score: health.score,
+            coveragePercent: health.coverage.weightedPercent,
+            areaScores: Object.fromEntries(
+              HEALTH_AREAS.map((name) => [name, health.areas[name]?.score ?? null]),
+            ) as Record<HealthArea, number | null>,
+          }
+        : null,
   };
+  if (!validateAdvisorRequest(request)) {
+    throw new RangeError("Advisor question requires matching aggregate data");
+  }
+  return request;
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -117,9 +174,45 @@ const boundedScore = (value: unknown) =>
   value === null || (amount(value) && value >= 0 && value <= 100);
 
 export function validateAdvisorRequest(value: unknown): value is AdvisorRequest {
-  if (!record(value) || !exactKeys(value, ["version", "finance", "scenario", "health"]))
+  if (!record(value) || !exactKeys(value, ["version", "intent", "finance", "scenario", "health"]))
     return false;
-  if (value.version !== 1 || (!value.finance && !value.scenario && !value.health)) return false;
+  if (value.version !== 2 || (!value.finance && !value.scenario && !value.health)) return false;
+  if (!record(value.intent) || typeof value.intent.kind !== "string") return false;
+  switch (value.intent.kind) {
+    case "budget_review":
+    case "payment_risks":
+    case "planning_gaps":
+    case "guest_count_impact":
+    case "break_even_gift":
+      if (!exactKeys(value.intent, ["kind"])) return false;
+      break;
+    case "saving_target":
+      if (
+        !exactKeys(value.intent, ["kind", "targetAmount"]) ||
+        !Number.isSafeInteger(value.intent.targetAmount) ||
+        (value.intent.targetAmount as number) < 1 ||
+        (value.intent.targetAmount as number) > 1_000_000
+      )
+        return false;
+      break;
+    default:
+      return false;
+  }
+  const needsFinance =
+    value.intent.kind === "budget_review" ||
+    value.intent.kind === "payment_risks" ||
+    value.intent.kind === "saving_target";
+  const needsScenario =
+    value.intent.kind === "guest_count_impact" ||
+    value.intent.kind === "break_even_gift" ||
+    value.intent.kind === "saving_target";
+  const needsHealth = value.intent.kind === "planning_gaps";
+  if (
+    Boolean(value.finance) !== needsFinance ||
+    Boolean(value.scenario) !== needsScenario ||
+    Boolean(value.health) !== needsHealth
+  )
+    return false;
 
   if (value.finance !== null) {
     if (

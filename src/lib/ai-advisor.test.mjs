@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildAdvisorRequest,
+  parseAdvisorQuestionIntent,
   requestAdvisorAdvice,
   validateAdvisorRequest,
   validateAdvisorResponse,
@@ -43,23 +44,34 @@ const health = calculateHealthScore({
   seating: { guestCount: 10, seatedCount: 8 },
   documents: { requiredCount: 1, completeCount: 1 },
 });
+const budgetQuestion = "איך כדאי לבחון את התקציב?";
 
-test("builds only aggregate financial, scenario and health data from deterministic domains", () => {
-  const request = buildAdvisorRequest({ financial, scenario, health });
+test("sends only the aggregate evidence needed for the recognized question", () => {
+  const request = buildAdvisorRequest({ question: budgetQuestion, financial, scenario, health });
   assert.equal(validateAdvisorRequest(request), true);
+  assert.equal(request.version, 2);
+  assert.deepEqual(request.intent, { kind: "budget_review" });
   assert.deepEqual(request.finance, financial.event);
-  assert.deepEqual(request.scenario, scenario);
-  assert.equal(request.health.score, health.score);
+  assert.equal(request.scenario, null);
+  assert.equal(request.health, null);
   const serialized = JSON.stringify(request);
   assert.equal(serialized.includes("private-expense-id"), false);
   assert.equal(serialized.includes("private-vendor-id"), false);
   assert.equal(serialized.includes("private-category"), false);
-  assert.deepEqual(Object.keys(request), ["version", "finance", "scenario", "health"]);
+  assert.equal(serialized.includes(budgetQuestion), false);
+  assert.deepEqual(Object.keys(request), ["version", "intent", "finance", "scenario", "health"]);
 });
 
 test("request validation rejects extra personal fields and absent evidence", () => {
-  const request = buildAdvisorRequest({ financial });
+  const request = buildAdvisorRequest({ question: budgetQuestion, financial });
   assert.equal(validateAdvisorRequest({ ...request, guestName: "דנה" }), false);
+  assert.equal(validateAdvisorRequest({ ...request, question: "דנה" }), false);
+  assert.equal(
+    validateAdvisorRequest({ ...request, intent: { kind: "budget_review", name: "דנה" } }),
+    false,
+  );
+  assert.equal(validateAdvisorRequest({ ...request, intent: { kind: "unknown" } }), false);
+  assert.equal(validateAdvisorRequest({ ...request, version: 1 }), false);
   assert.equal(
     validateAdvisorRequest({ ...request, finance: { ...request.finance, email: "a@example.com" } }),
     false,
@@ -68,21 +80,27 @@ test("request validation rejects extra personal fields and absent evidence", () 
     validateAdvisorRequest({ ...request, finance: { ...request.finance, planned: -1 } }),
     false,
   );
-  assert.equal(validateAdvisorRequest(buildAdvisorRequest({})), false);
+  assert.throws(() => buildAdvisorRequest({ question: budgetQuestion }), /matching aggregate data/);
+  assert.equal(validateAdvisorRequest({ ...request, finance: null }), false);
+  assert.equal(validateAdvisorRequest({ ...request, scenario }), false);
+  assert.equal(validateAdvisorRequest({ ...request, health: { score: health.score } }), false);
 });
 
 test("unconfigured provider is unavailable and never called", async () => {
-  assert.deepEqual(await requestAdvisorAdvice(null, buildAdvisorRequest({ financial })), {
-    ok: false,
-    error: "unavailable",
-  });
+  assert.deepEqual(
+    await requestAdvisorAdvice(null, buildAdvisorRequest({ question: budgetQuestion, financial })),
+    {
+      ok: false,
+      error: "unavailable",
+    },
+  );
   let called = false;
   const invalid = await requestAdvisorAdvice(
     async () => {
       called = true;
       return {};
     },
-    { version: 1, finance: null, scenario: null, health: null },
+    { version: 2, intent: { kind: "budget_review" }, finance: null, scenario: null, health: null },
   );
   assert.deepEqual(invalid, { ok: false, error: "invalid_request" });
   assert.equal(called, false);
@@ -97,7 +115,7 @@ test("response validation accepts a bounded structured result and rejects arbitr
   assert.equal(validateAdvisorResponse(response), true);
   const result = await requestAdvisorAdvice(
     async () => response,
-    buildAdvisorRequest({ financial }),
+    buildAdvisorRequest({ question: budgetQuestion, financial }),
   );
   assert.deepEqual(result, { ok: true, response });
   assert.equal(validateAdvisorResponse({ ...response, rawHtml: "<script>" }), false);
@@ -111,7 +129,7 @@ test("response validation accepts a bounded structured result and rejects arbitr
   assert.deepEqual(
     await requestAdvisorAdvice(
       async () => ({ answer: "טקסט חופשי" }),
-      buildAdvisorRequest({ financial }),
+      buildAdvisorRequest({ question: budgetQuestion, financial }),
     ),
     {
       ok: false,
@@ -121,16 +139,83 @@ test("response validation accepts a bounded structured result and rejects arbitr
 });
 
 test("provider errors are contained without showing a fabricated answer", async () => {
-  const result = await requestAdvisorAdvice(async () => {
-    throw new Error("provider unavailable");
-  }, buildAdvisorRequest({ financial }));
+  const result = await requestAdvisorAdvice(
+    async () => {
+      throw new Error("provider unavailable");
+    },
+    buildAdvisorRequest({ question: budgetQuestion, financial }),
+  );
   assert.deepEqual(result, { ok: false, error: "provider_error" });
 });
 
-test("local question composer validates empty and overlong drafts without sending them", () => {
+test("recognized questions become bounded intents without exposing the original text", () => {
+  assert.deepEqual(parseAdvisorQuestionIntent("אילו פערים בתכנון כדאי לבדוק?"), {
+    kind: "planning_gaps",
+  });
+  assert.deepEqual(parseAdvisorQuestionIntent("האם כדאי להקטין את רשימת המוזמנים?"), {
+    kind: "guest_count_impact",
+  });
+  assert.deepEqual(parseAdvisorQuestionIntent("כמה צריכה להיות המעטפה הממוצעת כדי שלא נפסיד?"), {
+    kind: "break_even_gift",
+  });
+  assert.deepEqual(parseAdvisorQuestionIntent("איך אפשר להוריד את עלות החתונה ב־15,000 ₪?"), {
+    kind: "saving_target",
+    targetAmount: 15000,
+  });
+  assert.equal(
+    validateAdvisorRequest(
+      buildAdvisorRequest({
+        question: "איך אפשר להוריד את עלות החתונה ב־15,000 ₪?",
+        financial,
+        scenario,
+      }),
+    ),
+    true,
+  );
+  const planning = buildAdvisorRequest({
+    question: "אילו פערים בתכנון כדאי לבדוק?",
+    financial,
+    scenario,
+    health,
+  });
+  assert.equal(planning.finance, null);
+  assert.equal(planning.scenario, null);
+  assert.equal(planning.health.score, health.score);
+  const guestImpact = buildAdvisorRequest({
+    question: "האם כדאי להקטין את רשימת המוזמנים?",
+    financial,
+    scenario,
+    health,
+  });
+  assert.equal(guestImpact.finance, null);
+  assert.deepEqual(guestImpact.scenario, scenario);
+  assert.equal(guestImpact.health, null);
+});
+
+test("unsupported or identifying drafts are rejected before provider input", async () => {
   assert.equal(validateLocalAdvisorQuestion("   "), "empty");
-  assert.equal(validateLocalAdvisorQuestion("מה כדאי לבדוק?"), null);
+  assert.equal(validateLocalAdvisorQuestion(budgetQuestion), null);
+  assert.equal(validateLocalAdvisorQuestion("מה כדאי לבדוק?"), "unsupported");
+  assert.equal(validateLocalAdvisorQuestion(`${budgetQuestion} דנה`), "unsupported");
+  assert.equal(validateLocalAdvisorQuestion(`${budgetQuestion} dana@example.com`), "unsupported");
+  assert.equal(
+    validateLocalAdvisorQuestion("איך אפשר להוריד את עלות החתונה ב־0501234567 ₪?"),
+    "unsupported",
+  );
   assert.equal(validateLocalAdvisorQuestion("א".repeat(301)), "too_long");
-  const request = buildAdvisorRequest({ financial });
-  assert.equal(JSON.stringify(request).includes("מה כדאי לבדוק?"), false);
+  assert.throws(
+    () => buildAdvisorRequest({ question: `${budgetQuestion} דנה`, financial }),
+    /Unsupported advisor question/,
+  );
+  const request = buildAdvisorRequest({ question: budgetQuestion, financial });
+  assert.equal(JSON.stringify(request).includes(budgetQuestion), false);
+  let called = false;
+  const invalid = await requestAdvisorAdvice(
+    async () => {
+      called = true;
+    },
+    { ...request, intent: { kind: "saving_target", targetAmount: "דנה" } },
+  );
+  assert.deepEqual(invalid, { ok: false, error: "invalid_request" });
+  assert.equal(called, false);
 });
