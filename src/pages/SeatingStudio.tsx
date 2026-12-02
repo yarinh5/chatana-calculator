@@ -3810,6 +3810,8 @@ export function SeatingPrintSheet({
           .seating-print-title { margin: 0 0 2mm; font-size: 22pt; font-weight: 700; }
           .seating-print-meta { margin: 0 0 2mm; font-size: 11pt; }
           .seating-print-note { margin: 0; font-size: 9pt; color: #475569; }
+          .seating-print-occupancy-legend { display: flex; flex-wrap: wrap; gap: 1mm 4mm; margin-top: 2mm; font-size: 9pt; }
+          .seating-print-occupancy-legend span { display: inline-flex; align-items: center; gap: 1mm; white-space: nowrap; }
           .seating-print-table-legend { margin-top: 3mm; }
           .seating-print-table-legend h2 { margin: 0 0 1mm; font-size: 11pt; }
           .seating-print-table-legend ol { margin: 0; padding: 0; list-style: none; column-count: ${orientation === "portrait" ? 2 : 3}; column-gap: 5mm; }
@@ -3993,6 +3995,25 @@ export function SeatingPrintSheet({
           <p className="seating-print-note">
             מקרא: עיגול / ריבוע / מלבן = צורת שולחן · 8/10 = 8 משובצים מתוך 10 מקומות.
           </p>
+          <div className="seating-print-occupancy-legend" aria-label="מקרא צבעי תפוסת שולחנות">
+            {OCCUPANCY_STATES.map((state) => {
+              const presentation = OCCUPANCY_PRESENTATION[state];
+              return (
+                <span key={state}>
+                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                    <circle
+                      cx="6"
+                      cy="6"
+                      r="5"
+                      fill={presentation.fill}
+                      stroke={presentation.stroke}
+                    />
+                  </svg>
+                  {presentation.label}
+                </span>
+              );
+            })}
+          </div>
           {plan.tables.length > 0 && (
             <div className="seating-print-table-legend">
               <h2>מקרא שמות שולחנות</h2>
