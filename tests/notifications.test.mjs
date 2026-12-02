@@ -1,6 +1,44 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createNotices, resolvePaymentNoticeTarget } from "../src/lib/notifications.ts";
+import {
+  createNotices,
+  projectNoticesForDisplay,
+  resolvePaymentNoticeTarget,
+} from "../src/lib/notifications.ts";
+
+test("temporary category preferences filter cards and unread count without changing read state", () => {
+  const notices = createNotices({
+    today: "2026-11-27",
+    weddingDate: "2026-12-04",
+    rsvp: { totalGroups: 10, unansweredGroups: 3 },
+    payments: [{ id: "p1", name: "צלם", dueDate: "2026-11-26", dueAmount: 100 }],
+  });
+  const readIds = new Set(
+    notices.filter((item) => item.category === "payment").map((item) => item.id),
+  );
+  const enabled = new Set(["payment", "rsvp", "wedding"]);
+  const initial = projectNoticesForDisplay(notices, enabled, readIds, "all", false);
+  assert.equal(initial.unreadCount, 2);
+  assert.deepEqual(initial.visible.map((item) => item.category).sort(), ["rsvp", "wedding"]);
+
+  enabled.delete("rsvp");
+  const hidden = projectNoticesForDisplay(notices, enabled, readIds, "all", false);
+  assert.equal(hidden.unreadCount, 1);
+  assert.deepEqual(
+    hidden.visible.map((item) => item.category),
+    ["wedding"],
+  );
+
+  enabled.add("rsvp");
+  const restored = projectNoticesForDisplay(notices, enabled, readIds, "payment", true);
+  assert.equal(restored.unreadCount, 2);
+  assert.deepEqual(
+    restored.visible.map((item) => item.category),
+    ["payment"],
+  );
+  assert.equal(readIds.size, 1);
+  assert.equal(notices.length, 3);
+});
 
 test("only known sources create notices and duplicate source IDs collapse", () => {
   const notices = createNotices({

@@ -8,7 +8,7 @@ import { useRsvp } from "@/hooks/useRsvp";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { israelToday } from "@/lib/dashboard-overview";
-import { createNotices, type NoticeCategory } from "@/lib/notifications";
+import { createNotices, projectNoticesForDisplay, type NoticeCategory } from "@/lib/notifications";
 import { derivePaymentDueItems } from "@/lib/payment-notices";
 
 const CATEGORY_LABELS: Record<NoticeCategory, string> = {
@@ -19,6 +19,7 @@ const CATEGORY_LABELS: Record<NoticeCategory, string> = {
   wedding: "יום החתונה",
   subscription: "מנוי",
 };
+const PREFERENCE_CATEGORIES = ["subscription", "payment", "rsvp", "wedding"] as const;
 
 export default function Notifications() {
   const { session } = useAuth();
@@ -92,6 +93,9 @@ function NotificationList({
   const [readIds, setReadIds] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState<NoticeCategory | "all">("all");
   const [showRead, setShowRead] = useState(true);
+  const [enabledCategories, setEnabledCategories] = useState<ReadonlySet<NoticeCategory>>(
+    () => new Set(PREFERENCE_CATEGORIES),
+  );
   const [today, setToday] = useState(israelToday);
   useEffect(() => {
     const timer = window.setInterval(() => setToday(israelToday()), 60_000);
@@ -137,11 +141,13 @@ function NotificationList({
     today,
     weddingDate,
   ]);
-  const visible = notices.filter(
-    (notice) =>
-      (filter === "all" || notice.category === filter) && (showRead || !readIds.has(notice.id)),
+  const { enabled, visible, unreadCount } = projectNoticesForDisplay(
+    notices,
+    enabledCategories,
+    readIds,
+    filter,
+    showRead,
   );
-  const unreadCount = notices.filter((notice) => !readIds.has(notice.id)).length;
   const loadingSources =
     (subscription.loading && !subscription.subscription) ||
     (canViewRsvp && rsvp.loading) ||
@@ -162,7 +168,9 @@ function NotificationList({
         </div>
         <button
           type="button"
-          onClick={() => setReadIds(new Set(notices.map((notice) => notice.id)))}
+          onClick={() =>
+            setReadIds((current) => new Set([...current, ...enabled.map((notice) => notice.id)]))
+          }
           disabled={!unreadCount}
           className="inline-flex items-center gap-2 rounded-full border border-border px-4 py-2 text-sm disabled:opacity-40"
         >
@@ -194,6 +202,37 @@ function NotificationList({
           בהתראות התשלום.
         </p>
       )}
+      <fieldset className="mb-5 rounded-xl border border-border bg-card p-4">
+        <legend className="px-2 text-sm font-semibold">העדפות תצוגה זמניות</legend>
+        <p className="mb-3 text-xs text-muted-foreground">
+          בחרו אילו התראות יופיעו כאן. הבחירה והמיון כנקרא תקפים למסך הנוכחי בלבד ויתאפסו ברענון;
+          אין שינוי בהרשאות או שליחת הודעות.
+        </p>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {PREFERENCE_CATEGORIES.filter(
+            (category) =>
+              (category !== "payment" || canViewPaymentNotices) &&
+              (category !== "rsvp" || canViewRsvp),
+          ).map((category) => (
+            <label key={category} className="flex min-h-10 items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={enabledCategories.has(category)}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  setEnabledCategories((current) => {
+                    const next = new Set(current);
+                    if (checked) next.add(category);
+                    else next.delete(category);
+                    return next;
+                  });
+                }}
+              />
+              {CATEGORY_LABELS[category]}
+            </label>
+          ))}
+        </div>
+      </fieldset>
       <div className="mb-5 flex flex-wrap items-center gap-3">
         <label className="text-sm">
           סוג התראה{" "}
@@ -221,7 +260,13 @@ function NotificationList({
       </div>
       {!visible.length ? (
         <div className="rounded-2xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-          {loadingSources ? "טוענים התראות ממקורות זמינים..." : "אין התראות מאומתות לתצוגה הזו."}
+          {loadingSources
+            ? "טוענים התראות ממקורות זמינים..."
+            : !enabled.length && notices.length
+              ? "כל ההתראות הזמינות כבויות בהעדפות התצוגה הזמניות."
+              : filter !== "all" && !enabledCategories.has(filter)
+                ? "סוג ההתראה הזה כבוי בהעדפות התצוגה הזמניות."
+                : "אין התראות מאומתות לתצוגה הזו."}
         </div>
       ) : (
         <ul className="space-y-3">

@@ -12,6 +12,25 @@ export type Notice = {
   expenseId?: string;
 };
 
+/** A session-only view preference; source notices and read state stay intact. */
+export function projectNoticesForDisplay(
+  notices: readonly Notice[],
+  enabledCategories: ReadonlySet<NoticeCategory>,
+  readIds: ReadonlySet<string>,
+  filter: NoticeCategory | "all",
+  showRead: boolean,
+) {
+  const enabled = notices.filter((notice) => enabledCategories.has(notice.category));
+  return {
+    enabled,
+    visible: enabled.filter(
+      (notice) =>
+        (filter === "all" || notice.category === filter) && (showRead || !readIds.has(notice.id)),
+    ),
+    unreadCount: enabled.filter((notice) => !readIds.has(notice.id)).length,
+  };
+}
+
 /** Route state is only a navigation request. The destination checks its own access and data. */
 export function resolvePaymentNoticeTarget(
   state: unknown,
