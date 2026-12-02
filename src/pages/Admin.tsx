@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Loader2, UserPlus, Mail, Trash2, Eye, KeyRound, ArrowRight, Pencil } from "lucide-react";
 import { toast } from "sonner";
@@ -18,6 +18,7 @@ import {
 } from "@/lib/admin-api";
 import { WeddingCalculator } from "@/components/wedding/WeddingCalculator";
 import { useIsraelToday } from "@/hooks/useIsraelToday";
+import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 import GuestList from "@/pages/GuestList";
 import {
   currentExpiry,
@@ -25,14 +26,13 @@ import {
   deriveStatus,
   formatDateHe,
   nextSubscriptionClockTickMs,
-  type SubscriptionRow,
   type SubscriptionStatus,
 } from "@/lib/subscription";
-
-type AdminSubscriptionRecord = {
-  eventId: string;
-  subscription: SubscriptionRow | null;
-};
+import {
+  groupAdminSubscriptions,
+  type AdminEventSubscriptionRow,
+  type AdminSubscriptionRecord,
+} from "@/lib/admin-subscriptions";
 
 type AdminSubscriptionView = AdminSubscriptionRecord & {
   status: SubscriptionStatus;
@@ -48,19 +48,25 @@ export default function Admin() {
   const today = useIsraelToday();
   const [params] = useSearchParams();
   const view = params.get("view") ?? "";
+  const requestedEventId = params.get("event");
   const viewSection = params.get("section") === "guests" ? "guests" : "budget";
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [busy, setBusy] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
   const [showInvite, setShowInvite] = useState(false);
   const [editUser, setEditUser] = useState<AdminUser | null>(null);
-  const [viewEventId, setViewEventId] = useState<string | null>(null);
+  const [viewSelection, setViewSelection] = useState<{
+    userId: string;
+    eventId: string;
+  } | null>(null);
+  const viewEventId = viewSelection?.userId === view ? viewSelection.eventId : null;
   const [viewUser, setViewUser] = useState<AdminUser | null>(null);
   const [subscriptionsByUser, setSubscriptionsByUser] = useState<
-    Record<string, AdminSubscriptionRecord>
+    Record<string, AdminSubscriptionRecord[]>
   >({});
   const [subscriptionNow, setSubscriptionNow] = useState(Date.now);
-  const [subscriptionBusy, setSubscriptionBusy] = useState<string | null>(null);
+  const [subscriptionBusy, setSubscriptionBusy] = useState<Set<string>>(() => new Set());
+  const pendingSubscriptionsRef = useRef(new Set<string>());
   const queryClient = useQueryClient();
 
   useEffect(() => {
@@ -69,7 +75,9 @@ export default function Admin() {
       if (document.visibilityState === "visible") advanceClock();
     };
     const delays = Object.values(subscriptionsByUser)
-      .map(({ subscription }) => nextSubscriptionClockTickMs(currentExpiry(subscription)))
+      .flatMap((events) =>
+        events.map(({ subscription }) => nextSubscriptionClockTickMs(currentExpiry(subscription))),
+      )
       .filter((delay): delay is number => delay !== null);
     const timeout = delays.length ? window.setTimeout(advanceClock, Math.min(...delays)) : null;
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -79,21 +87,21 @@ export default function Admin() {
     };
   }, [subscriptionsByUser, subscriptionNow]);
 
-  const liveSubscriptionsByUser = useMemo<Record<string, AdminSubscriptionView>>(() => {
+  const liveSubscriptionsByUser = useMemo<Record<string, AdminSubscriptionView[]>>(() => {
     const now = Math.max(Date.now(), subscriptionNow);
     return Object.fromEntries(
-      Object.entries(subscriptionsByUser).map(([userId, value]) => {
-        const expiresAt = currentExpiry(value.subscription);
-        return [
-          userId,
-          {
+      Object.entries(subscriptionsByUser).map(([userId, events]) => [
+        userId,
+        events.map((value) => {
+          const expiresAt = currentExpiry(value.subscription);
+          return {
             ...value,
             status: deriveStatus(value.subscription, now),
             expiresAt,
             daysRemaining: daysRemaining(expiresAt, now),
-          },
-        ];
-      }),
+          };
+        }),
+      ]),
     );
   }, [subscriptionsByUser, subscriptionNow]);
 
@@ -102,31 +110,21 @@ export default function Admin() {
       setSubscriptionsByUser({});
       return;
     }
-    const { data, error } = await supabase
-      .from("events")
-      .select(
-        "id,owner_id,subscriptions(id,event_id,plan,trial_started_at,trial_expires_at,premium_started_at,premium_expires_at)",
+    try {
+      const rows = await loadCompleteFinanceRows((from, to) =>
+        supabase
+          .from("events")
+          .select(
+            "id,owner_id,event_name,wedding_date,subscriptions(id,event_id,plan,trial_started_at,trial_expires_at,premium_started_at,premium_expires_at)",
+            { count: "exact" },
+          )
+          .order("id")
+          .range(from, to),
       );
-    if (error) {
+      setSubscriptionsByUser(groupAdminSubscriptions(rows as AdminEventSubscriptionRow[]));
+    } catch {
       toast.error("טעינת נתוני המנויים נכשלה");
-      return;
     }
-    const map: Record<string, AdminSubscriptionRecord> = {};
-    (data ?? []).forEach((row) => {
-      const eventRow = row as unknown as {
-        id: string;
-        owner_id: string;
-        subscriptions: SubscriptionRow | SubscriptionRow[] | null;
-      };
-      const subscription = Array.isArray(eventRow.subscriptions)
-        ? (eventRow.subscriptions[0] ?? null)
-        : eventRow.subscriptions;
-      map[eventRow.owner_id] = {
-        eventId: eventRow.id,
-        subscription,
-      };
-    });
-    setSubscriptionsByUser(map);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -148,21 +146,33 @@ export default function Admin() {
 
   useEffect(() => {
     if (!view) {
-      setViewEventId(null);
+      setViewSelection(null);
       setViewUser(null);
       return;
     }
+    const u = users.find((x) => x.id === view);
+    setViewUser(u ?? null);
+    if (requestedEventId) {
+      setViewSelection(
+        subscriptionsByUser[view]?.some((event) => event.eventId === requestedEventId)
+          ? { userId: view, eventId: requestedEventId }
+          : null,
+      );
+      return;
+    }
+    let active = true;
     (async () => {
-      const u = users.find((x) => x.id === view);
-      if (u) setViewUser(u);
       try {
         const ev = await adminGetUserEventId({ userId: view });
-        if (ev) setViewEventId(ev.id);
+        if (active) setViewSelection(ev ? { userId: view, eventId: ev.id } : null);
       } catch (e: unknown) {
-        toast.error(errorMessage(e));
+        if (active) toast.error(errorMessage(e));
       }
     })();
-  }, [view, users]);
+    return () => {
+      active = false;
+    };
+  }, [view, requestedEventId, users, subscriptionsByUser]);
 
   async function toggleActive(u: AdminUser) {
     try {
@@ -202,6 +212,7 @@ export default function Admin() {
     action: "grant_premium" | "extend_premium" | "reset_trial" | "revoke_premium",
     options: { months?: number; customExpires?: string } = {},
   ) {
+    if (pendingSubscriptionsRef.current.has(eventId)) return;
     if (
       action === "revoke_premium" &&
       !confirm("לבטל את ה-Premium? החשבון יעבור מיד למצב קריאה בלבד.")
@@ -215,7 +226,8 @@ export default function Admin() {
       return;
     }
 
-    setSubscriptionBusy(eventId);
+    pendingSubscriptionsRef.current.add(eventId);
+    setSubscriptionBusy(new Set(pendingSubscriptionsRef.current));
     try {
       const rpcArgs: {
         _event_id: string;
@@ -242,19 +254,22 @@ export default function Admin() {
     } catch (e: unknown) {
       toast.error(errorMessage(e));
     } finally {
-      setSubscriptionBusy(null);
+      pendingSubscriptionsRef.current.delete(eventId);
+      setSubscriptionBusy(new Set(pendingSubscriptionsRef.current));
     }
   }
 
-  if (view && viewEventId) {
-    const viewTitle = `צפייה בחשבון של ${viewUser?.full_name ?? viewUser?.email ?? "משתמש"}`;
+  if (view && viewEventId && (!requestedEventId || requestedEventId === viewEventId)) {
+    const selectedEvent = subscriptionsByUser[view]?.find((event) => event.eventId === viewEventId);
+    const viewTitle = `צפייה בחשבון של ${viewUser?.full_name ?? viewUser?.email ?? "משתמש"}${selectedEvent ? ` · ${selectedEvent.eventName}` : ""}`;
+    const viewQuery = `view=${encodeURIComponent(view)}${requestedEventId ? `&event=${encodeURIComponent(requestedEventId)}` : ""}`;
     const viewBanner = (
       <div className="no-print bg-gold/20 text-foreground">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs md:px-6">
           <span>👁 אתה צופה בחשבון של {viewUser?.email}</span>
           <div className="flex flex-wrap items-center gap-2">
             <Link
-              to={`/admin?view=${view}&section=budget`}
+              to={`/admin?${viewQuery}&section=budget`}
               className={`rounded-full px-3 py-1 font-medium ${
                 viewSection === "budget" ? "bg-rose text-white" : "bg-card hover:bg-secondary"
               }`}
@@ -262,7 +277,7 @@ export default function Admin() {
               תקציב
             </Link>
             <Link
-              to={`/admin?view=${view}&section=guests`}
+              to={`/admin?${viewQuery}&section=guests`}
               className={`rounded-full px-3 py-1 font-medium ${
                 viewSection === "guests" ? "bg-rose text-white" : "bg-card hover:bg-secondary"
               }`}
@@ -314,6 +329,14 @@ export default function Admin() {
       <AppTopBar />
       <div className="mx-auto max-w-6xl px-4 py-6 md:px-6 md:py-8">
         <h1 className="font-display text-2xl text-foreground sm:text-3xl">ניהול משתמשים</h1>
+        {view && requestedEventId && !busy && !viewEventId && (
+          <p
+            role="alert"
+            className="mt-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive"
+          >
+            האירוע המבוקש אינו משויך למשתמש הזה או שאינו זמין לצפייה.
+          </p>
+        )}
 
         <div className="mt-5 grid grid-cols-3 gap-2 sm:gap-3">
           <Stat label="סה״כ משתמשים" value={users.length} />
@@ -374,9 +397,10 @@ export default function Admin() {
                           )}
                         </td>
                         <td className="px-3 py-3">
-                          <SubscriptionCell
-                            value={liveSubscriptionsByUser[u.id]}
-                            busy={subscriptionBusy === subscriptionsByUser[u.id]?.eventId}
+                          <SubscriptionList
+                            values={liveSubscriptionsByUser[u.id]}
+                            viewUserId={u.id}
+                            busyEventIds={subscriptionBusy}
                             onAction={setSubscription}
                           />
                         </td>
@@ -487,9 +511,10 @@ export default function Admin() {
                     )}
                   </div>
                   <div className="mt-3 border-t border-border pt-3">
-                    <SubscriptionCell
-                      value={liveSubscriptionsByUser[u.id]}
-                      busy={subscriptionBusy === subscriptionsByUser[u.id]?.eventId}
+                    <SubscriptionList
+                      values={liveSubscriptionsByUser[u.id]}
+                      viewUserId={u.id}
+                      busyEventIds={subscriptionBusy}
                       onAction={setSubscription}
                     />
                   </div>
@@ -703,21 +728,55 @@ function Stat({
   );
 }
 
+type AdminSubscriptionAction = (
+  eventId: string,
+  action: "grant_premium" | "extend_premium" | "reset_trial" | "revoke_premium",
+  options?: { months?: number; customExpires?: string },
+) => Promise<void>;
+
+function SubscriptionList({
+  values,
+  viewUserId,
+  busyEventIds,
+  onAction,
+}: {
+  values?: AdminSubscriptionView[];
+  viewUserId: string;
+  busyEventIds: ReadonlySet<string>;
+  onAction: AdminSubscriptionAction;
+}) {
+  if (!values?.length) return <span className="text-xs text-muted-foreground">אין נתון</span>;
+  return (
+    <div className="space-y-2">
+      {values.map((value) => (
+        <div key={value.eventId} className="rounded-xl border border-border p-2">
+          <Link
+            to={`/admin?view=${encodeURIComponent(viewUserId)}&event=${encodeURIComponent(value.eventId)}`}
+            className="mb-2 inline-block text-xs font-semibold text-rose underline"
+          >
+            צפה באירוע
+          </Link>
+          <SubscriptionCell
+            value={value}
+            busy={busyEventIds.has(value.eventId)}
+            onAction={onAction}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function SubscriptionCell({
   value,
   busy,
   onAction,
 }: {
-  value?: AdminSubscriptionView;
+  value: AdminSubscriptionView;
   busy: boolean;
-  onAction: (
-    eventId: string,
-    action: "grant_premium" | "extend_premium" | "reset_trial" | "revoke_premium",
-    options?: { months?: number; customExpires?: string },
-  ) => Promise<void>;
+  onAction: AdminSubscriptionAction;
 }) {
   const [customDate, setCustomDate] = useState("");
-  if (!value) return <span className="text-xs text-muted-foreground">אין נתון</span>;
   const label =
     value.status === "premium_active"
       ? "Premium פעיל"
@@ -735,6 +794,14 @@ function SubscriptionCell({
 
   return (
     <div className="min-w-32 text-xs">
+      <div className="mb-1 font-semibold text-foreground">
+        {value.eventName?.trim() || "אירוע ללא שם"}
+        {value.weddingDate && (
+          <span className="mr-1 font-normal text-muted-foreground">
+            · {formatDateHe(value.weddingDate)}
+          </span>
+        )}
+      </div>
       <span className={`inline-flex rounded-full px-2 py-0.5 font-semibold ring-1 ${tone}`}>
         {label}
       </span>
