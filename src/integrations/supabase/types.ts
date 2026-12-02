@@ -1,8 +1,46 @@
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];
 
 export type Database = {
+  // Allows to automatically instantiate createClient with right options
+  // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
+  __InternalSupabase: {
+    PostgrestVersion: "14.17";
+  };
   public: {
     Tables: {
+      event_budget_plans: {
+        Row: {
+          amount: number;
+          created_at: string;
+          event_id: string;
+          updated_at: string;
+          version: number;
+        };
+        ComputedFields: never;
+        Insert: {
+          amount: number;
+          created_at?: string;
+          event_id: string;
+          updated_at?: string;
+          version?: number;
+        };
+        Update: {
+          amount?: number;
+          created_at?: string;
+          event_id?: string;
+          updated_at?: string;
+          version?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "event_budget_plans_event_id_fkey";
+            columns: ["event_id"];
+            isOneToOne: true;
+            referencedRelation: "events";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       event_invitations: {
         Row: {
           accepted_at: string | null;
@@ -19,6 +57,7 @@ export type Database = {
           token_hash: string;
           updated_at: string;
         };
+        ComputedFields: never;
         Insert: {
           accepted_at?: string | null;
           accepted_by?: string | null;
@@ -83,6 +122,7 @@ export type Database = {
           updated_at: string;
           user_id: string;
         };
+        ComputedFields: never;
         Insert: {
           created_at?: string;
           event_id: string;
@@ -134,6 +174,7 @@ export type Database = {
           updated_at: string;
           wedding_date: string | null;
         };
+        ComputedFields: never;
         Insert: {
           created_at?: string;
           event_name?: string;
@@ -160,6 +201,39 @@ export type Database = {
           },
         ];
       };
+      expense_budget_targets: {
+        Row: {
+          amount: number;
+          created_at: string;
+          expense_id: string;
+          updated_at: string;
+          version: number;
+        };
+        ComputedFields: never;
+        Insert: {
+          amount: number;
+          created_at?: string;
+          expense_id: string;
+          updated_at?: string;
+          version?: number;
+        };
+        Update: {
+          amount?: number;
+          created_at?: string;
+          expense_id?: string;
+          updated_at?: string;
+          version?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "expense_budget_targets_expense_id_fkey";
+            columns: ["expense_id"];
+            isOneToOne: true;
+            referencedRelation: "expenses";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       expense_payments: {
         Row: {
           amount: number;
@@ -172,6 +246,7 @@ export type Database = {
           payment_type: string;
           updated_at: string;
         };
+        ComputedFields: never;
         Insert: {
           amount?: number;
           created_at?: string;
@@ -221,6 +296,7 @@ export type Database = {
           updated_at: string;
           vendor_id: string | null;
         };
+        ComputedFields: never;
         Insert: {
           balance_date?: string | null;
           category: string;
@@ -283,6 +359,7 @@ export type Database = {
           position: number;
           updated_at: string;
         };
+        ComputedFields: never;
         Insert: {
           accessibility_notes?: string | null;
           age_group?: string | null;
@@ -322,7 +399,7 @@ export type Database = {
           action: string;
           actor_id: string | null;
           created_at: string;
-          details: Json;
+          details: NonNullable<Json>;
           event_id: string;
           guest_id: string | null;
           id: string;
@@ -332,11 +409,12 @@ export type Database = {
           previous_status: Database["public"]["Enums"]["rsvp_status"] | null;
           source: string;
         };
+        ComputedFields: never;
         Insert: {
           action: string;
           actor_id?: string | null;
           created_at?: string;
-          details?: Json;
+          details?: NonNullable<Json>;
           event_id: string;
           guest_id?: string | null;
           id?: string;
@@ -350,7 +428,7 @@ export type Database = {
           action?: string;
           actor_id?: string | null;
           created_at?: string;
-          details?: Json;
+          details?: NonNullable<Json>;
           event_id?: string;
           guest_id?: string | null;
           id?: string;
@@ -396,6 +474,7 @@ export type Database = {
           token_hash: string;
           updated_at: string;
         };
+        ComputedFields: never;
         Insert: {
           created_at?: string;
           created_by?: string | null;
@@ -449,6 +528,7 @@ export type Database = {
           status: Database["public"]["Enums"]["rsvp_status"];
           updated_at: string;
         };
+        ComputedFields: never;
         Insert: {
           confirmed_count?: number | null;
           created_at?: string;
@@ -496,6 +576,7 @@ export type Database = {
           total_invited: number;
           updated_at: string;
         };
+        ComputedFields: never;
         Insert: {
           attendance_rate?: number;
           avg_envelope_price?: number;
@@ -547,6 +628,7 @@ export type Database = {
           side: string | null;
           updated_at: string;
         };
+        ComputedFields: never;
         Insert: {
           arrived?: boolean | null;
           arrived_count?: number | null;
@@ -608,6 +690,7 @@ export type Database = {
           last_login: string | null;
           updated_at: string;
         };
+        ComputedFields: never;
         Insert: {
           created_at?: string;
           email: string;
@@ -643,15 +726,16 @@ export type Database = {
           action: string;
           actor_id: string | null;
           created_at: string;
-          details: Json;
+          details: NonNullable<Json>;
           event_id: string;
           id: string;
         };
+        ComputedFields: never;
         Insert: {
           action: string;
           actor_id?: string | null;
           created_at?: string;
-          details?: Json;
+          details?: NonNullable<Json>;
           event_id: string;
           id?: string;
         };
@@ -659,7 +743,7 @@ export type Database = {
           action?: string;
           actor_id?: string | null;
           created_at?: string;
-          details?: Json;
+          details?: NonNullable<Json>;
           event_id?: string;
           id?: string;
         };
@@ -688,6 +772,7 @@ export type Database = {
           trial_started_at: string;
           updated_at: string;
         };
+        ComputedFields: never;
         Insert: {
           created_at?: string;
           currency?: string;
@@ -733,6 +818,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"];
           user_id: string;
         };
+        ComputedFields: never;
         Insert: {
           created_at?: string;
           id?: string;
@@ -752,16 +838,17 @@ export type Database = {
           action: Database["public"]["Enums"]["vendor_event_action"];
           actor_user_id: string | null;
           created_at: string;
-          details: Json;
+          details: NonNullable<Json>;
           event_id: string;
           id: string;
           vendor_id: string;
         };
+        ComputedFields: never;
         Insert: {
           action: Database["public"]["Enums"]["vendor_event_action"];
           actor_user_id?: string | null;
           created_at?: string;
-          details?: Json;
+          details?: NonNullable<Json>;
           event_id: string;
           id?: string;
           vendor_id: string;
@@ -770,7 +857,7 @@ export type Database = {
           action?: Database["public"]["Enums"]["vendor_event_action"];
           actor_user_id?: string | null;
           created_at?: string;
-          details?: Json;
+          details?: NonNullable<Json>;
           event_id?: string;
           id?: string;
           vendor_id?: string;
@@ -803,6 +890,7 @@ export type Database = {
           website: string | null;
           whatsapp_phone: string | null;
         };
+        ComputedFields: never;
         Insert: {
           business_name: string;
           category: string;
@@ -852,17 +940,18 @@ export type Database = {
           action: Database["public"]["Enums"]["workspace_permission_action"];
           actor_id: string | null;
           created_at: string;
-          details: Json;
+          details: NonNullable<Json>;
           event_id: string;
           id: string;
           invitation_id: string | null;
           subject_user_id: string | null;
         };
+        ComputedFields: never;
         Insert: {
           action: Database["public"]["Enums"]["workspace_permission_action"];
           actor_id?: string | null;
           created_at?: string;
-          details?: Json;
+          details?: NonNullable<Json>;
           event_id: string;
           id?: string;
           invitation_id?: string | null;
@@ -872,7 +961,7 @@ export type Database = {
           action?: Database["public"]["Enums"]["workspace_permission_action"];
           actor_id?: string | null;
           created_at?: string;
-          details?: Json;
+          details?: NonNullable<Json>;
           event_id?: string;
           id?: string;
           invitation_id?: string | null;
@@ -1059,7 +1148,7 @@ export type Database = {
         }[];
       };
       list_my_workspace_access: {
-        Args: never;
+        Args: Record<PropertyKey, never>;
         Returns: {
           effective_capabilities: Database["public"]["Enums"]["workspace_capability"][];
           event_id: string;
@@ -1071,7 +1160,7 @@ export type Database = {
         }[];
       };
       list_my_workspaces: {
-        Args: never;
+        Args: Record<PropertyKey, never>;
         Returns: {
           event_id: string;
           event_name: string;

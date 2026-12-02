@@ -1,6 +1,6 @@
 # Wedding Budget IL — Master Roadmap
 
-מקור הדרישות: GOAL מ־2026-11-27. עבודה זו מתבצעת בענף `codex/wedding-os-offline`; אין חיבור ניהולי מאומת לפרויקט Supabase `ehafotldengktjwzjkch`. אין להחיל migrations או לפרוס יכולות שאינן מחוברות.
+מקור הדרישות: GOAL מ־2026-11-27. העבודה מתבצעת בענף `codex/wedding-os-offline`. ב־2026-12-03 אומת חיבור ניהולי לפרויקט Wedding המדויק `ehafotldengktjwzjkch`. migrations נבדקות ב־bootstrap מקומי לפני החלה; פיצ'רים שתלויים בספקים חיצוניים נשארים ללא הפעלה עד לחיבור מאושר.
 
 ## סדר ותלויות
 
@@ -13,26 +13,26 @@
 
 ## מפת מודולים בתחילת Goal
 
-| מזהה | מודול | ראיה בקוד | מצב נוכחי |
-| --- | --- | --- | --- |
-| 1 | מוזמנים מתקדמים | `useGuestMembers`, `GuestDetailsDialog`, migrations | ממומש בקוד; E2E מחובר ממתין |
-| 1C | יבוא אנשי קשר וסווייפ | אין מודול | NOT_STARTED |
-| 2 | RSVP | `useRsvp`, `Rsvp`, `PublicRsvp`, RPC migrations | ממומש בקוד; E2E מחובר ממתין |
-| 2C | קמפייני WhatsApp | קישור ידני לנמען בודד בלבד | NOT_STARTED |
-| 3 | ספקים | `useVendors`, `Vendors`, migrations | ממומש בקוד; E2E מחובר ממתין |
-| 4 | תשלומים ומקדמות | `useExpensePayments`, `ExpensePaymentDialog` | IN_PROGRESS; 4A.1/4B ממתינים למסד |
-| 5 | Planned vs Actual | חישובי תשלום חלקיים ב־`payments.ts` | NOT_STARTED |
-| 6 | Workspace והרשאות | `useWorkspace`, `Workspace`, migrations | ממומש בקוד; E2E מחובר ממתין |
-| 7 | הושבה וסקיצת אולם | permission scaffolding בלבד | NOT_STARTED |
-| 8 | Timeline ומשימות | אין מודול | NOT_STARTED |
-| 9 | מתנות 2.0 | שדות מתנה ב־`guests` | NOT_STARTED להרחבה |
-| 10 | מסמכים וחוזים | permission scaffolding בלבד | NOT_STARTED |
-| 11 | Wedding Day 2.0 | `WeddingDayMode` בסיסי | NOT_STARTED להרחבה |
-| 12 | מחירון שוק דינמי | `MARKET_ITEMS` קשיח | NOT_STARTED להחלפה |
-| 13 | Dashboard 2.0 | `Dashboard` בסיסי | NOT_STARTED להרחבה |
-| 14 | מרכז התראות | אין מודול | NOT_STARTED |
-| 15 | Wedding Health Score | אין מודול | NOT_STARTED |
-| 16 | סימולטור תרחישים | אין מודול | NOT_STARTED |
-| 17 | AI Budget Advisor | אין מודול | NOT_STARTED |
+| מזהה | מודול                 | ראיה בקוד                                           | מצב נוכחי                         |
+| ---- | --------------------- | --------------------------------------------------- | --------------------------------- |
+| 1    | מוזמנים מתקדמים       | `useGuestMembers`, `GuestDetailsDialog`, migrations | ממומש בקוד; E2E מחובר ממתין       |
+| 1C   | יבוא אנשי קשר וסווייפ | אין מודול                                           | NOT_STARTED                       |
+| 2    | RSVP                  | `useRsvp`, `Rsvp`, `PublicRsvp`, RPC migrations     | ממומש בקוד; E2E מחובר ממתין       |
+| 2C   | קמפייני WhatsApp      | קישור ידני לנמען בודד בלבד                          | NOT_STARTED                       |
+| 3    | ספקים                 | `useVendors`, `Vendors`, migrations                 | ממומש בקוד; E2E מחובר ממתין       |
+| 4    | תשלומים ומקדמות       | `useExpensePayments`, `ExpensePaymentDialog`        | IN_PROGRESS; 4A.1/4B ממתינים למסד |
+| 5    | Planned vs Actual     | חישובי תשלום חלקיים ב־`payments.ts`                 | NOT_STARTED                       |
+| 6    | Workspace והרשאות     | `useWorkspace`, `Workspace`, migrations             | ממומש בקוד; E2E מחובר ממתין       |
+| 7    | הושבה וסקיצת אולם     | permission scaffolding בלבד                         | NOT_STARTED                       |
+| 8    | Timeline ומשימות      | אין מודול                                           | NOT_STARTED                       |
+| 9    | מתנות 2.0             | שדות מתנה ב־`guests`                                | NOT_STARTED להרחבה                |
+| 10   | מסמכים וחוזים         | permission scaffolding בלבד                         | NOT_STARTED                       |
+| 11   | Wedding Day 2.0       | `WeddingDayMode` בסיסי                              | NOT_STARTED להרחבה                |
+| 12   | מחירון שוק דינמי      | `MARKET_ITEMS` קשיח                                 | NOT_STARTED להחלפה                |
+| 13   | Dashboard 2.0         | `Dashboard` בסיסי                                   | NOT_STARTED להרחבה                |
+| 14   | מרכז התראות           | אין מודול                                           | NOT_STARTED                       |
+| 15   | Wedding Health Score  | אין מודול                                           | NOT_STARTED                       |
+| 16   | סימולטור תרחישים      | אין מודול                                           | NOT_STARTED                       |
+| 17   | AI Budget Advisor     | אין מודול                                           | NOT_STARTED                       |
 
 סטטוסים מפורטים, ראיות ובדיקות מתעדכנים ב־[PRODUCT-STATUS.md](PRODUCT-STATUS.md). מפת תלויות DB נמצאת ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md).
