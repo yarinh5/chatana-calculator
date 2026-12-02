@@ -240,6 +240,80 @@ try {
     "cross-tenant expense update blocked",
   );
 
+  const eventPlan = expectSuccess(
+    await owner.client
+      .from("event_budget_plans")
+      .insert({ event_id: owner.eventId, amount: 0 })
+      .select("event_id,amount,version")
+      .single(),
+    "owner saves explicit zero event target",
+  );
+  assert.equal(Number(eventPlan.amount), 0);
+  assert.equal(eventPlan.version, 1);
+  const expensePlan = expectSuccess(
+    await owner.client
+      .from("expense_budget_targets")
+      .insert({ expense_id: expenseIds[0], amount: 250.5 })
+      .select("expense_id,amount,version")
+      .single(),
+    "owner saves expense target",
+  );
+  assert.equal(Number(expensePlan.amount), 250.5);
+  const joinedExpensePlans = await owner.client
+    .from("expense_budget_targets")
+    .select("expense_id,amount,version,expenses!inner(event_id)", { count: "exact" })
+    .eq("expenses.event_id", owner.eventId)
+    .order("expense_id")
+    .range(0, 499);
+  expectSuccess(joinedExpensePlans, "owner loads joined expense targets");
+  assert.equal(joinedExpensePlans.count, 1);
+  assert.equal(joinedExpensePlans.data[0].expenses.event_id, owner.eventId);
+  const updatedPlan = expectSuccess(
+    await owner.client
+      .from("event_budget_plans")
+      .update({ amount: 1000 })
+      .eq("event_id", owner.eventId)
+      .eq("version", 1)
+      .select("amount,version")
+      .single(),
+    "owner updates event target with version",
+  );
+  assert.equal(updatedPlan.version, 2);
+  assert.equal(
+    expectSuccess(
+      await owner.client
+        .from("event_budget_plans")
+        .update({ amount: 2000 })
+        .eq("event_id", owner.eventId)
+        .eq("version", 1)
+        .select("event_id"),
+      "stale target update returns no rows",
+    ).length,
+    0,
+  );
+  expectBlocked(
+    await owner.client
+      .from("expense_budget_targets")
+      .update({ amount: 1.001 })
+      .eq("expense_id", expenseIds[0])
+      .select("expense_id"),
+    "fractional agora target blocked",
+  );
+  assert.equal(
+    expectSuccess(
+      await stranger.client.from("event_budget_plans").select("event_id"),
+      "outsider event targets",
+    ).length,
+    0,
+  );
+  assert.equal(
+    expectSuccess(
+      await stranger.client.from("expense_budget_targets").select("expense_id"),
+      "outsider expense targets",
+    ).length,
+    0,
+  );
+
   const vendor = expectSuccess(
     await owner.client
       .from("vendors")
@@ -342,6 +416,42 @@ try {
   assert.ok(!workspaceAccess.effective_capabilities.includes("gifts_edit"));
   assert.ok(workspaceAccess.effective_capabilities.includes("rsvp_view"));
   assert.ok(!workspaceAccess.effective_capabilities.includes("rsvp_edit"));
+  assert.equal(
+    expectSuccess(
+      await stranger.client
+        .from("event_budget_plans")
+        .select("amount")
+        .eq("event_id", owner.eventId),
+      "viewer reads event target",
+    ).length,
+    1,
+  );
+  assert.equal(
+    expectSuccess(
+      await stranger.client
+        .from("expense_budget_targets")
+        .select("amount")
+        .eq("expense_id", expenseIds[0]),
+      "viewer reads expense target",
+    ).length,
+    1,
+  );
+  const viewerJoinedPlans = await stranger.client
+    .from("expense_budget_targets")
+    .select("expense_id,amount,version,expenses!inner(event_id)", { count: "exact" })
+    .eq("expenses.event_id", owner.eventId)
+    .order("expense_id")
+    .range(0, 499);
+  expectSuccess(viewerJoinedPlans, "viewer loads joined expense targets");
+  assert.equal(viewerJoinedPlans.count, 1);
+  expectBlocked(
+    await stranger.client
+      .from("event_budget_plans")
+      .update({ amount: 3000 })
+      .eq("event_id", owner.eventId)
+      .select("event_id"),
+    "viewer cannot change event target",
+  );
   const viewerGuest = expectSuccess(
     await stranger.client.rpc("list_workspace_guests", { _event_id: owner.eventId }),
     "viewer reads gift through masked guest RPC",
@@ -436,6 +546,26 @@ try {
   assert.ok(managerAccess.effective_capabilities.includes("rsvp_edit"));
   assert.ok(!managerAccess.effective_capabilities.includes("gifts_view"));
   assert.ok(!managerAccess.effective_capabilities.includes("gifts_edit"));
+  assert.equal(
+    expectSuccess(
+      await stranger.client
+        .from("event_budget_plans")
+        .select("event_id")
+        .eq("event_id", owner.eventId),
+      "event manager cannot read event target",
+    ).length,
+    0,
+  );
+  assert.equal(
+    expectSuccess(
+      await stranger.client
+        .from("expense_budget_targets")
+        .select("expense_id")
+        .eq("expense_id", expenseIds[0]),
+      "event manager cannot read expense target",
+    ).length,
+    0,
+  );
   const managerGuest = expectSuccess(
     await stranger.client.rpc("list_workspace_guests", { _event_id: owner.eventId }),
     "event manager guest RPC masks gifts",
@@ -727,6 +857,21 @@ try {
   assert.equal(visibleExpenses.length, 6, "expired event remains readable");
   assert.equal(
     expectSuccess(
+      await owner.client.from("event_budget_plans").select("amount").eq("event_id", owner.eventId),
+      "expired plan remains readable",
+    ).length,
+    1,
+  );
+  expectBlocked(
+    await owner.client
+      .from("event_budget_plans")
+      .update({ amount: 4000 })
+      .eq("event_id", owner.eventId)
+      .select("event_id"),
+    "expired plan update blocked",
+  );
+  assert.equal(
+    expectSuccess(
       await owner.client.rpc("list_workspace_rsvps", { _event_id: owner.eventId }),
       "expired RSVP remains readable",
     ).find((row) => row.guest_id === guestId)?.status,
@@ -786,8 +931,20 @@ try {
     if (removed.error) cleanupErrors.push(`user cleanup: ${removed.error.message}`);
   }
   assert.deepEqual(cleanupErrors, [], "local QA users must be removed");
+  assert.equal(
+    expectSuccess(await admin.from("event_budget_plans").select("event_id"), "event plan cleanup")
+      .length,
+    0,
+  );
+  assert.equal(
+    expectSuccess(
+      await admin.from("expense_budget_targets").select("expense_id"),
+      "expense plan cleanup",
+    ).length,
+    0,
+  );
 }
 
 console.log(
-  "Local Supabase API QA passed: Trial, Premium, Expired, cross-tenant, gifts, RSVP status and role capabilities, vendors, workspace invitations, two-client reception refresh",
+  "Local Supabase API QA passed: Trial, Premium, Expired, cross-tenant, financial plans, gifts, RSVP status and role capabilities, vendors, workspace invitations, two-client reception refresh",
 );

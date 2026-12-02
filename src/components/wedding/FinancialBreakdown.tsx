@@ -103,7 +103,7 @@ export function FinancialBreakdown({
       <div className="rounded-2xl bg-card p-4 ring-1 ring-border">
         <h3 className="font-display text-lg text-foreground">תמונת מצב כספית</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          התחייבות מחושבת מההוצאות השמורות. יעדי התכנון הם טיוטה מקומית בלבד ואינם נשמרים.
+          התחייבות מחושבת מההוצאות השמורות. יעדי התכנון מוצגים מהנתונים שנשמרו בסביבת העבודה.
         </p>
         <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3 lg:grid-cols-5">
           <div>

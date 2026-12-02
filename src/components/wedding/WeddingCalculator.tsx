@@ -1050,18 +1050,26 @@ export function WeddingCalculator({
             error={!!paymentsError || !!expensesLoadError || paymentTimeline.error}
           />
         )}
-        {canViewExpenses && !loading && !expensesLoadError && expensesDataEventId === eventId && (
-          <FinancialPlanPreview
-            key={eventId}
-            expenses={expenses}
-            guestCount={totalGuestsForCost}
-            paymentsByExpense={
-              canOpenPayments && paymentsLoaded && !paymentsError ? byExpense : null
-            }
-            canViewVendors={canViewVendors}
-            vendors={canViewVendors && !vendors.loading && !vendors.error ? vendors.vendors : null}
-          />
-        )}
+        {canViewBudget &&
+          canViewExpenses &&
+          !loading &&
+          !expensesLoadError &&
+          expensesDataEventId === eventId && (
+            <FinancialPlanPreview
+              key={eventId}
+              eventId={eventId}
+              canEditPlan={canEditBudget && !effectiveReadOnly}
+              expenses={expenses}
+              guestCount={totalGuestsForCost}
+              paymentsByExpense={
+                canOpenPayments && paymentsLoaded && !paymentsError ? byExpense : null
+              }
+              canViewVendors={canViewVendors}
+              vendors={
+                canViewVendors && !vendors.loading && !vendors.error ? vendors.vendors : null
+              }
+            />
+          )}
 
         <GuestSettingsPanel
           guests={guests}

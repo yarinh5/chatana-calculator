@@ -1,4 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Loader2, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
+import { useFinancialPlans, type SavedPlanTarget } from "@/hooks/useFinancialPlans";
+import { editPlanDraft, planDraftChanged, type PlanDraft } from "@/lib/financial-plan-draft";
 import {
   buildPlanPreviewSnapshot,
   parseOptionalPlanTarget,
@@ -9,6 +13,8 @@ import type { VendorRow } from "@/lib/vendors";
 import { FinancialBreakdown } from "./FinancialBreakdown";
 
 type Props = {
+  eventId: string;
+  canEditPlan: boolean;
   expenses: readonly (PlanPreviewExpense & { name: string })[];
   guestCount: number;
   paymentsByExpense: ReadonlyMap<string, Payment[]> | null;
@@ -16,21 +22,80 @@ type Props = {
   vendors: VendorRow[] | null;
 };
 
+function currentText(target: SavedPlanTarget | null) {
+  return target === null ? "" : String(target.amount);
+}
+
 export function FinancialPlanPreview({
+  eventId,
+  canEditPlan,
   expenses,
   guestCount,
   paymentsByExpense,
   canViewVendors,
   vendors,
 }: Props) {
-  const [eventDraft, setEventDraft] = useState("");
-  const [expenseDrafts, setExpenseDrafts] = useState<Record<string, string>>({});
-  const eventTarget = parseOptionalPlanTarget(eventDraft);
+  const { plan, loading, refreshing, error, refresh, saveEvent, saveExpense } = useFinancialPlans(
+    eventId,
+    canEditPlan,
+  );
+  const [eventDraft, setEventDraft] = useState<PlanDraft | null>(null);
+  const [expenseDrafts, setExpenseDrafts] = useState<Record<string, PlanDraft>>({});
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+  const savingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const saveDraft = async (key: string, draft: PlanDraft, saved: SavedPlanTarget | null) => {
+    const amount = parseOptionalPlanTarget(draft.text);
+    if (
+      !canEditPlan ||
+      savingRef.current ||
+      amount === undefined ||
+      !planDraftChanged(draft, saved)
+    )
+      return;
+    savingRef.current = true;
+    setSavingKey(key);
+    const base =
+      draft.baseVersion === null
+        ? null
+        : { amount: saved?.amount ?? 0, version: draft.baseVersion };
+    try {
+      const ok =
+        key === "event"
+          ? await saveEvent(amount, base)
+          : await saveExpense(key.slice("expense:".length), amount, base);
+      if (!mountedRef.current) return;
+      if (!ok) {
+        toast.error(
+          "היעד לא נשמר. ייתכן שהשתנה במקום אחר או שאין הרשאה. רעננו את הנתונים, בטלו את השינוי והזינו אותו מחדש.",
+        );
+        return;
+      }
+      if (key === "event") setEventDraft(null);
+      else
+        setExpenseDrafts((previous) => {
+          const next = { ...previous };
+          delete next[key.slice("expense:".length)];
+          return next;
+        });
+      toast.success("יעד התכנון נשמר");
+    } finally {
+      savingRef.current = false;
+      if (mountedRef.current) setSavingKey(null);
+    }
+  };
+
   const targets = new Map<string, number | null>();
-  for (const expense of expenses) {
-    const parsed = parseOptionalPlanTarget(expenseDrafts[expense.id] ?? "");
-    targets.set(expense.id, parsed === undefined ? null : parsed);
-  }
+  for (const expense of expenses)
+    targets.set(expense.id, plan.expenses.get(expense.id)?.amount ?? null);
   const amountsByExpense =
     paymentsByExpense === null
       ? null
@@ -40,108 +105,210 @@ export function FinancialPlanPreview({
             payments.map((payment) => payment.amount),
           ]),
         );
-
   let snapshot = null;
   let sourceError = false;
-  try {
-    snapshot = buildPlanPreviewSnapshot(
-      expenses,
-      guestCount,
-      targets,
-      eventTarget === undefined ? null : eventTarget,
-      amountsByExpense,
-      canViewVendors,
-    );
-  } catch {
-    sourceError = true;
+  if (!loading && !error) {
+    try {
+      snapshot = buildPlanPreviewSnapshot(
+        expenses,
+        guestCount,
+        targets,
+        plan.event?.amount ?? null,
+        amountsByExpense,
+        canViewVendors,
+      );
+    } catch {
+      sourceError = true;
+    }
   }
 
   return (
     <div dir="rtl" className="mt-6 space-y-3">
       <details className="rounded-2xl bg-card p-4 ring-1 ring-border">
-        <summary className="cursor-pointer font-semibold text-foreground">תכנון תקציב זמני</summary>
+        <summary className="cursor-pointer font-semibold text-foreground">תכנון תקציב</summary>
         <p className="mt-2 text-sm text-muted-foreground">
-          הזינו יעדים להשוואה מול ההוצאות השמורות. היעדים נשארים בדף הזה בלבד ונמחקים במעבר אירוע או
-          ביציאה; הם אינם נשמרים במסד.
+          היעדים נשמרים בסביבת העבודה ומשותפים למי שמורשה לצפות בתקציב. הסיכום למטה מבוסס על יעדים
+          שנשמרו.
         </p>
-        <div className="mt-4 max-w-xs">
-          <label htmlFor="event-plan-preview" className="mb-1 block text-sm font-medium">
-            יעד לכל האירוע (₪)
-          </label>
-          <input
-            id="event-plan-preview"
-            type="text"
-            inputMode="decimal"
-            dir="ltr"
-            value={eventDraft}
-            onChange={(event) => setEventDraft(event.target.value)}
-            placeholder="למשל 120000"
-            aria-invalid={eventTarget === undefined}
-            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-left tabular-nums"
-          />
-          {eventTarget === undefined && (
-            <p role="alert" className="mt-1 text-xs text-destructive">
-              הזינו סכום לא שלילי עם עד שתי ספרות אחרי הנקודה. היעד הזה אינו נכלל בחישוב.
-            </p>
-          )}
-        </div>
-        {expenses.length > 0 && (
-          <div className="mt-4">
-            <h4 className="font-medium">יעדים לפי הוצאה (לא חובה)</h4>
-            <p className="mt-1 text-xs text-muted-foreground">
-              יעד חסר אינו נחשב לאפס. סיכום קטגוריה או ספק יופיע רק אם הוגדר יעד לכל ההוצאות שבו.
-            </p>
-            <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {expenses.map((expense) => {
-                const value = expenseDrafts[expense.id] ?? "";
-                const invalid = parseOptionalPlanTarget(value) === undefined;
-                return (
-                  <div key={expense.id}>
-                    <label
-                      htmlFor={`plan-preview-${expense.id}`}
-                      className="mb-1 block truncate text-sm font-medium"
-                      title={expense.name}
-                    >
-                      {expense.name} (₪)
-                    </label>
-                    <input
-                      id={`plan-preview-${expense.id}`}
-                      type="text"
-                      inputMode="decimal"
-                      dir="ltr"
-                      value={value}
-                      onChange={(event) =>
-                        setExpenseDrafts((current) => ({
-                          ...current,
-                          [expense.id]: event.target.value,
-                        }))
-                      }
-                      placeholder="לא הוגדר"
-                      aria-invalid={invalid}
-                      className="w-full rounded-lg border border-border bg-background px-3 py-2 text-left tabular-nums"
-                    />
-                    {invalid && (
-                      <p role="alert" className="mt-1 text-xs text-destructive">
-                        סכום לא תקין; היעד אינו נכלל בחישוב.
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-        {(eventDraft || Object.values(expenseDrafts).some(Boolean)) && (
+        {!loading && !error && (
           <button
             type="button"
-            onClick={() => {
-              setEventDraft("");
-              setExpenseDrafts({});
-            }}
-            className="mt-4 text-sm font-medium text-primary underline"
+            onClick={() => void refresh()}
+            disabled={refreshing || savingKey !== null}
+            className="mt-2 inline-flex items-center gap-1 text-xs text-primary underline disabled:opacity-50"
           >
-            נקו את יעדי הטיוטה
+            <RefreshCw size={13} /> רעננו יעדים שמורים
           </button>
+        )}
+        {!canEditPlan && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            אפשר לצפות ביעדים, אך אין הרשאה לערוך אותם כרגע.
+          </p>
+        )}
+        {loading && (
+          <p role="status" className="mt-3 flex items-center gap-2 text-sm">
+            <Loader2 className="size-4 animate-spin" /> טוענים יעדי תכנון…
+          </p>
+        )}
+        {error && (
+          <div
+            role="alert"
+            className="mt-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive"
+          >
+            לא הצלחנו לטעון יעדי תכנון. הסיכום לא מוצג עד שהנתונים ייטענו.
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              className="ms-2 inline-flex items-center gap-1 underline"
+            >
+              <RefreshCw size={14} /> נסו שוב
+            </button>
+          </div>
+        )}
+        {!loading && !error && (
+          <>
+            {refreshing && (
+              <p role="status" className="mt-2 text-xs text-muted-foreground">
+                מרעננים יעדים שמורים…
+              </p>
+            )}
+            <div className="mt-4 max-w-xs">
+              <label htmlFor="event-plan" className="mb-1 block text-sm font-medium">
+                יעד לכל האירוע (₪)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="event-plan"
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
+                  value={eventDraft?.text ?? currentText(plan.event)}
+                  onChange={(event) =>
+                    setEventDraft((current) =>
+                      editPlanDraft(current, plan.event, event.target.value),
+                    )
+                  }
+                  placeholder="לא הוגדר"
+                  disabled={!canEditPlan || savingKey !== null}
+                  aria-invalid={
+                    parseOptionalPlanTarget(eventDraft?.text ?? currentText(plan.event)) ===
+                    undefined
+                  }
+                  className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-left tabular-nums disabled:opacity-60"
+                />
+                {canEditPlan && (
+                  <button
+                    type="button"
+                    onClick={() => eventDraft && void saveDraft("event", eventDraft, plan.event)}
+                    disabled={!planDraftChanged(eventDraft, plan.event) || savingKey !== null}
+                    className="rounded-lg bg-rose px-3 text-sm font-medium text-white disabled:opacity-50"
+                  >
+                    {savingKey === "event" ? "שומרים…" : "שמור"}
+                  </button>
+                )}
+              </div>
+              {parseOptionalPlanTarget(eventDraft?.text ?? currentText(plan.event)) ===
+                undefined && (
+                <p role="alert" className="mt-1 text-xs text-destructive">
+                  הזינו סכום לא שלילי עם עד שתי ספרות אחרי הנקודה.
+                </p>
+              )}
+              {eventDraft && (
+                <button
+                  type="button"
+                  onClick={() => setEventDraft(null)}
+                  disabled={savingKey !== null}
+                  className="mt-1 text-xs text-primary underline"
+                >
+                  בטל שינוי
+                </button>
+              )}
+            </div>
+            {expenses.length > 0 && (
+              <div className="mt-4">
+                <h4 className="font-medium">יעדים לפי הוצאה (לא חובה)</h4>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  יעד חסר אינו נחשב לאפס. סיכום קטגוריה או ספק יופיע רק אם הוגדר יעד לכל ההוצאות
+                  שבו.
+                </p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  {expenses.map((expense) => {
+                    const saved = plan.expenses.get(expense.id) ?? null;
+                    const draft = expenseDrafts[expense.id] ?? null;
+                    const value = draft?.text ?? currentText(saved);
+                    const invalid = parseOptionalPlanTarget(value) === undefined;
+                    return (
+                      <div key={expense.id}>
+                        <label
+                          htmlFor={`plan-${expense.id}`}
+                          className="mb-1 block truncate text-sm font-medium"
+                          title={expense.name}
+                        >
+                          {expense.name} (₪)
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            id={`plan-${expense.id}`}
+                            type="text"
+                            inputMode="decimal"
+                            dir="ltr"
+                            value={value}
+                            onChange={(event) =>
+                              setExpenseDrafts((current) => ({
+                                ...current,
+                                [expense.id]: editPlanDraft(
+                                  current[expense.id] ?? null,
+                                  saved,
+                                  event.target.value,
+                                ),
+                              }))
+                            }
+                            placeholder="לא הוגדר"
+                            disabled={!canEditPlan || savingKey !== null}
+                            aria-invalid={invalid}
+                            className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-left tabular-nums disabled:opacity-60"
+                          />
+                          {canEditPlan && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                draft && void saveDraft(`expense:${expense.id}`, draft, saved)
+                              }
+                              disabled={!planDraftChanged(draft, saved) || savingKey !== null}
+                              className="rounded-lg bg-rose px-3 text-sm font-medium text-white disabled:opacity-50"
+                            >
+                              {savingKey === `expense:${expense.id}` ? "שומרים…" : "שמור"}
+                            </button>
+                          )}
+                        </div>
+                        {invalid && (
+                          <p role="alert" className="mt-1 text-xs text-destructive">
+                            סכום לא תקין.
+                          </p>
+                        )}
+                        {draft && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpenseDrafts((current) => {
+                                const next = { ...current };
+                                delete next[expense.id];
+                                return next;
+                              })
+                            }
+                            disabled={savingKey !== null}
+                            className="mt-1 text-xs text-primary underline"
+                          >
+                            בטל שינוי
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </details>
       {sourceError && (
