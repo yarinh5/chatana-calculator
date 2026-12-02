@@ -592,6 +592,57 @@ export function snapTablePosition(
   return isTableInsideHall({ ...table, ...snapped }, hall) ? snapped : bounded;
 }
 
+/** Search vacant grid positions outward from the requested point; never move existing items. */
+export function findVacantTablePosition(
+  plan: SeatingPlan,
+  table: SeatingTable,
+  preferred: SeatingPoint,
+  snap: boolean,
+): SeatingPoint {
+  if (plan.tables.some((item) => item.id === table.id)) throw new Error("השולחן כבר קיים בסקיצה");
+  const hall = hallForPlan(plan);
+  const bounded = clampTablePosition(table, preferred.x, preferred.y, hall);
+  const obstacles: SeatingFootprint[] = [
+    ...plan.tables.map(tableFootprint).filter((item): item is SeatingFootprint => item !== null),
+    ...plan.objects
+      .map(physicalObjectCorners)
+      .filter((item): item is SeatingPoint[] => item !== null)
+      .map((corners) => ({ kind: "rectangle" as const, corners })),
+  ];
+  const isVacant = (point: SeatingPoint) => {
+    const placed = { ...table, ...point };
+    if (!isTableInsideHall(placed, hall)) return false;
+    const footprint = tableFootprint(placed);
+    return footprint !== null && obstacles.every((item) => !footprintsOverlap(footprint, item));
+  };
+
+  if (!snap && isVacant(bounded)) return bounded;
+  const anchor = snapHallPoint(bounded.x, bounded.y);
+  const size = hallCanvasSize(hall);
+  const step = SEATING_GRID_STEP;
+  const maxRing = Math.ceil(
+    Math.max(anchor.x, size.width - anchor.x, anchor.y, size.height - anchor.y) / step,
+  );
+  for (let ring = 0; ring <= maxRing; ring += 1) {
+    for (let offset = -ring; offset <= ring; offset += 1) {
+      const top = { x: anchor.x + offset * step, y: anchor.y - ring * step };
+      if (isVacant(top)) return top;
+      if (ring > 0) {
+        const bottom = { x: top.x, y: anchor.y + ring * step };
+        if (isVacant(bottom)) return bottom;
+      }
+    }
+    for (let offset = -ring + 1; offset < ring; offset += 1) {
+      const left = { x: anchor.x - ring * step, y: anchor.y + offset * step };
+      if (isVacant(left)) return left;
+      const right = { x: anchor.x + ring * step, y: left.y };
+      if (isVacant(right)) return right;
+    }
+  }
+  if (snap && isVacant(bounded)) return bounded;
+  throw new Error("אין מקום פנוי מתאים לשולחן באולם. פנו מקום או הגדילו את האולם");
+}
+
 function isObjectInsideHall(object: HallObject, hall: SeatingHall): boolean {
   if (
     !Number.isFinite(object.width) ||

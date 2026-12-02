@@ -12,6 +12,7 @@ import {
   changeSeatingTableNumber,
   clampTablePosition,
   DEFAULT_HALL,
+  findVacantTablePosition,
   hallCanvasSize,
   hallDisplayLength,
   hallMetersFromDisplay,
@@ -26,6 +27,167 @@ import {
   tableDimensions,
   translateSeatingItems,
 } from "../src/lib/seating-domain.ts";
+
+test("new table placement avoids earlier tables for every shape", () => {
+  const shapes = ["round", "square", "rectangle"];
+  let plan = { tables: [], objects: [], assignments: [], hall: DEFAULT_HALL };
+  for (const [index, shape] of shapes.entries()) {
+    const table = {
+      id: `new-${shape}`,
+      number: index + 1,
+      name: "",
+      shape,
+      capacity: 10,
+      x: 500,
+      y: 325,
+      rotation: 0,
+      locked: false,
+      widthMeters: shape === "rectangle" ? 2.6 : 1.92,
+      depthMeters: shape === "rectangle" ? 1.68 : 1.92,
+    };
+    const position = findVacantTablePosition(plan, table, { x: 500, y: 325 }, false);
+    plan = { ...plan, tables: [...plan.tables, { ...table, ...position }] };
+    assert.equal(
+      assessSeating(plan, []).some((warning) => warning.kind === "tables_overlap"),
+      false,
+    );
+  }
+  assert.deepEqual(
+    plan.tables.map((table) => table.number),
+    [1, 2, 3],
+  );
+  assert.deepEqual(plan.tables[0].x, 500);
+});
+
+test("duplicate placement finds a free nearby location without moving source", () => {
+  const source = {
+    id: "source",
+    number: 1,
+    name: "",
+    shape: "round",
+    capacity: 10,
+    x: 500,
+    y: 325,
+    rotation: 0,
+    locked: true,
+    widthMeters: 1.92,
+    depthMeters: 1.92,
+  };
+  const plan = { tables: [source], objects: [], assignments: [], hall: DEFAULT_HALL };
+  const duplicate = { ...source, id: "copy", number: 2, locked: false };
+  const location = findVacantTablePosition(plan, duplicate, { x: 530, y: 355 }, true);
+  assert.equal(location.x % SEATING_GRID_STEP, 0);
+  assert.equal(location.y % SEATING_GRID_STEP, 0);
+  assert.deepEqual(plan.tables, [source]);
+  assert.equal(
+    assessSeating({ ...plan, tables: [source, { ...duplicate, ...location }] }, []).some(
+      (warning) => warning.kind === "tables_overlap",
+    ),
+    false,
+  );
+});
+
+test("placement respects snapping and keeps a precise preferred point when snap is off", () => {
+  const table = {
+    id: "t",
+    number: 1,
+    name: "",
+    shape: "square",
+    capacity: 8,
+    x: 533,
+    y: 327,
+    rotation: 0,
+    locked: false,
+    widthMeters: 1.92,
+    depthMeters: 1.92,
+  };
+  const plan = { tables: [], objects: [], assignments: [], hall: DEFAULT_HALL };
+  assert.deepEqual(findVacantTablePosition(plan, table, { x: 533, y: 327 }, false), {
+    x: 533,
+    y: 327,
+  });
+  assert.deepEqual(findVacantTablePosition(plan, table, { x: 533, y: 327 }, true), {
+    x: 525,
+    y: 325,
+  });
+});
+
+test("placement avoids physical objects but permits decorative zones", () => {
+  const table = {
+    id: "new",
+    number: 1,
+    name: "",
+    shape: "round",
+    capacity: 8,
+    x: 500,
+    y: 325,
+    rotation: 0,
+    locked: false,
+    widthMeters: 1.92,
+  };
+  const object = {
+    id: "stage",
+    kind: "stage",
+    label: "במה",
+    x: 450,
+    y: 275,
+    width: 100,
+    height: 100,
+    rotation: 0,
+    locked: true,
+  };
+  const plan = { tables: [], objects: [object], assignments: [], hall: DEFAULT_HALL };
+  const location = findVacantTablePosition(plan, table, { x: 500, y: 325 }, false);
+  assert.equal(
+    assessSeating({ ...plan, tables: [{ ...table, ...location }] }, []).some(
+      (warning) => warning.kind === "table_object_overlap",
+    ),
+    false,
+  );
+  const zone = { ...object, kind: "zone" };
+  assert.deepEqual(
+    findVacantTablePosition({ ...plan, objects: [zone] }, table, { x: 500, y: 325 }, false),
+    { x: 500, y: 325 },
+  );
+});
+
+test("no available table location throws without mutating a full or too-small hall", () => {
+  const table = {
+    id: "first",
+    number: 1,
+    name: "",
+    shape: "round",
+    capacity: 8,
+    x: 50,
+    y: 50,
+    rotation: 0,
+    locked: false,
+    widthMeters: 1.92,
+  };
+  const full = {
+    tables: [table],
+    objects: [],
+    assignments: [],
+    hall: { ...DEFAULT_HALL, widthMeters: 2, lengthMeters: 2 },
+  };
+  const before = JSON.stringify(full);
+  assert.throws(
+    () =>
+      findVacantTablePosition(full, { ...table, id: "second", number: 2 }, { x: 50, y: 50 }, false),
+    /אין מקום פנוי/,
+  );
+  assert.equal(JSON.stringify(full), before);
+  assert.throws(
+    () =>
+      findVacantTablePosition(
+        { ...full, tables: [], hall: { ...DEFAULT_HALL, widthMeters: 1, lengthMeters: 1 } },
+        table,
+        { x: 25, y: 25 },
+        false,
+      ),
+    /אינו נכנס/,
+  );
+});
 
 test("table numbers stay stable through deletion, replacement and custom labels", () => {
   const table = (id, number, name = "") => ({

@@ -37,6 +37,7 @@ import {
   changeSeatingTableNumber,
   clampTablePosition,
   DEFAULT_HALL,
+  findVacantTablePosition,
   hallCanvasSize,
   hallDisplayLength,
   hallForPlan,
@@ -945,7 +946,7 @@ function Studio({
       depthMeters: shape === "rectangle" ? 1.68 : 1.92,
     };
     try {
-      const position = placeTable(table, table.x, table.y);
+      const position = findVacantTablePosition(plan, table, table, snapEnabled);
       commit({ ...plan, tables: [...plan.tables, { ...table, ...position }] });
       selectItem(`table:${id}`);
     } catch (reason) {
@@ -3502,7 +3503,12 @@ function Studio({
                         y: selected.y + 30,
                         locked: false,
                       };
-                      const position = placeTable(duplicate, duplicate.x, duplicate.y);
+                      const position = findVacantTablePosition(
+                        plan,
+                        duplicate,
+                        duplicate,
+                        snapEnabled,
+                      );
                       commit({ ...plan, tables: [...plan.tables, { ...duplicate, ...position }] });
                       selectItem(`table:${id}`);
                     } catch (reason) {
