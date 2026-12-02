@@ -236,8 +236,16 @@ export function ContactImportDialog({
     [choices, rows, saved],
   );
   const invitedByCategory = useMemo(
-    () => summarizeInvitedByCategory(rows ?? [], choices, categoryIds, categories, new Set(saved)),
-    [categoryIds, categories, choices, rows, saved],
+    () =>
+      summarizeInvitedByCategory(
+        rows ?? [],
+        choices,
+        categoryIds,
+        categories,
+        new Set(saved),
+        new Set(uncertain),
+      ),
+    [categoryIds, categories, choices, rows, saved, uncertain],
   );
   const current = currentIndex >= 0 ? rows?.[currentIndex] : null;
   const reviewWindow = getContactReviewWindow(rows?.length ?? 0, reviewPage, REVIEW_PAGE_SIZE);
@@ -727,6 +735,7 @@ export function ContactImportDialog({
                       <span>
                         {category.count} קבוצות · {category.saved} נשמרו · {category.pending}{" "}
                         ממתינות לשמירה
+                        {category.uncertain > 0 && ` · ${category.uncertain} דורשות אימות`}
                       </span>
                     </li>
                   ))}

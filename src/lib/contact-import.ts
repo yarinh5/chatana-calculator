@@ -164,6 +164,7 @@ export type InvitedCategorySummary = {
   name: string;
   count: number;
   saved: number;
+  uncertain: number;
   pending: number;
 };
 
@@ -173,6 +174,7 @@ export function summarizeInvitedByCategory(
   categoryIds: Readonly<Record<number, string>>,
   categories: readonly { id: string; name: string }[],
   saved: ReadonlySet<number>,
+  uncertain: ReadonlySet<number> = new Set(),
 ): InvitedCategorySummary[] {
   const summary = new Map<string, InvitedCategorySummary>();
   for (const category of categories) {
@@ -181,6 +183,7 @@ export function summarizeInvitedByCategory(
       name: category.name,
       count: 0,
       saved: 0,
+      uncertain: 0,
       pending: 0,
     });
   }
@@ -189,6 +192,7 @@ export function summarizeInvitedByCategory(
     name: "ללא קטגוריה",
     count: 0,
     saved: 0,
+    uncertain: 0,
     pending: 0,
   };
   rows.forEach((row, index) => {
@@ -196,6 +200,7 @@ export function summarizeInvitedByCategory(
     const category = summary.get(categoryIds[index]) ?? unassigned;
     category.count += 1;
     if (saved.has(index)) category.saved += 1;
+    else if (uncertain.has(index)) category.uncertain += 1;
     else category.pending += 1;
   });
   return [...summary.values(), unassigned].filter((category) => category.count > 0);

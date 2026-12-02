@@ -166,11 +166,39 @@ test("invited category summary follows draft order and separates saved from pend
       new Set([0]),
     ),
     [
-      { categoryId: "family", name: "משפחה", count: 1, saved: 0, pending: 1 },
-      { categoryId: "friends", name: "חברים", count: 1, saved: 1, pending: 0 },
-      { categoryId: null, name: "ללא קטגוריה", count: 1, saved: 0, pending: 1 },
+      { categoryId: "family", name: "משפחה", count: 1, saved: 0, uncertain: 0, pending: 1 },
+      { categoryId: "friends", name: "חברים", count: 1, saved: 1, uncertain: 0, pending: 0 },
+      { categoryId: null, name: "ללא קטגוריה", count: 1, saved: 0, uncertain: 0, pending: 1 },
     ],
   );
+});
+
+test("uncertain invited contacts require verification rather than counting as pending save", () => {
+  const rows = prepareContactPreview(
+    [
+      { fullName: "דנה", phones: ["0501234567"] },
+      { fullName: "אורי", phones: ["0521234567"] },
+      { fullName: "נועה", phones: ["0541234567"] },
+    ],
+    [],
+  );
+  const [family] = summarizeInvitedByCategory(
+    rows,
+    { 0: "invite", 1: "invite", 2: "invite" },
+    { 0: "family", 1: "family", 2: "family" },
+    [{ id: "family", name: "משפחה" }],
+    new Set([0]),
+    new Set([1]),
+  );
+  assert.deepEqual(family, {
+    categoryId: "family",
+    name: "משפחה",
+    count: 3,
+    saved: 1,
+    uncertain: 1,
+    pending: 1,
+  });
+  assert.equal(family.count, family.saved + family.uncertain + family.pending);
 });
 
 test("bulk category assignment changes only unsaved invited contacts", () => {
