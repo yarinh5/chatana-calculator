@@ -116,6 +116,15 @@ export function seatingTableLabel(table: SeatingTable): string {
   return name && name !== numberLabel ? `${numberLabel} · ${name}` : numberLabel;
 }
 
+export type SeatingOccupancyState = "empty" | "partial" | "full" | "over";
+
+/** Capacity reductions preserve assignments, so an existing table can be over capacity. */
+export function seatingOccupancyState(occupied: number, capacity: number): SeatingOccupancyState {
+  if (occupied > capacity) return "over";
+  if (occupied === capacity) return "full";
+  return occupied > 0 ? "partial" : "empty";
+}
+
 export function changeSeatingTableNumber(
   plan: SeatingPlan,
   tableId: string,

@@ -46,6 +46,7 @@ import {
   pinchSeatingViewport,
   SEATING_SEAT_VISUAL_LIMIT,
   SEATING_GRID_STEP,
+  seatingOccupancyState,
   seatingTableLabel,
   snapHallPoint,
   snapTablePosition,
@@ -58,6 +59,7 @@ import {
   type SeatingItemKey,
   type SeatingAlignment,
   type SeatingTable,
+  type SeatingOccupancyState,
 } from "@/lib/seating-domain";
 import {
   addSeatingCandidateGroups,
@@ -76,6 +78,16 @@ type Viewport = { x: number; y: number; width: number; height: number };
 type PrintPaper = "A4" | "A3";
 type PrintOrientation = "portrait" | "landscape";
 type PrintContent = "map" | "both" | "list";
+const OCCUPANCY_STATES = ["empty", "partial", "full", "over"] as const;
+const OCCUPANCY_PRESENTATION: Record<
+  SeatingOccupancyState,
+  { label: string; fill: string; stroke: string }
+> = {
+  empty: { label: "ריק", fill: "#fff7e7", stroke: "#9f8c75" },
+  partial: { label: "פנוי חלקית", fill: "#dcfce7", stroke: "#15803d" },
+  full: { label: "מלא", fill: "#dbeafe", stroke: "#1d4ed8" },
+  over: { label: "חריגה מקיבולת", fill: "#fee2e2", stroke: "#b91c1c" },
+};
 type BackgroundPreview = {
   url: string;
   name: string;
@@ -2146,6 +2158,25 @@ function Studio({
           </div>
         </details>
       )}
+      <div
+        role="group"
+        aria-label="מקרא תפוסת שולחנות"
+        className="mb-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground print:hidden"
+      >
+        {OCCUPANCY_STATES.map((state) => {
+          const presentation = OCCUPANCY_PRESENTATION[state];
+          return (
+            <span key={state} className="inline-flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="size-3 rounded-full border"
+                style={{ backgroundColor: presentation.fill, borderColor: presentation.stroke }}
+              />
+              {presentation.label}
+            </span>
+          );
+        })}
+      </div>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem] print:hidden">
         <div className="relative overflow-hidden rounded-2xl border border-border bg-card">
           <svg
@@ -2315,10 +2346,14 @@ function Studio({
                 (previewPosition?.targetId === table.id ? previewPosition : table);
               const active = selectedKeys.includes(`table:${table.id}`);
               const outOfBounds = outOfBoundsTables.some((warning) => warning.tableId === table.id);
+              const occupiedPlaces = seated.get(table.id) ?? 0;
+              const occupancyState = seatingOccupancyState(occupiedPlaces, table.capacity);
+              const occupancy = OCCUPANCY_PRESENTATION[occupancyState];
               return (
                 <g
                   key={table.id}
                   data-seating-table-id={table.id}
+                  data-seating-occupancy={occupancyState}
                   transform={`translate(${position.x} ${position.y}) rotate(${table.rotation})`}
                   onPointerDown={(event) => onPointerDownTable(event, table)}
                   onKeyDown={(event) => {
@@ -2330,23 +2365,24 @@ function Studio({
                   }}
                   tabIndex={0}
                   role="button"
-                  aria-label={`${seatingTableLabel(table)}${table.zone ? `, אזור ${table.zone}` : ""}, ${seated.get(table.id) ?? 0} מתוך ${table.capacity} מקומות${outOfBounds ? ", חורג מגבולות האולם" : ""}`}
+                  aria-label={`${seatingTableLabel(table)}${table.zone ? `, אזור ${table.zone}` : ""}, ${occupiedPlaces} מתוך ${table.capacity} מקומות, ${occupancy.label}${outOfBounds ? ", חורג מגבולות האולם" : ""}`}
                   className="cursor-pointer outline-none"
                 >
+                  <title>{`${seatingTableLabel(table)} · ${occupiedPlaces}/${table.capacity} · ${occupancy.label}`}</title>
                   {table.shape === "round" ? (
                     <circle
                       r={dimensions.width / 2}
-                      fill={active ? "#f6dba7" : "#fff7e7"}
+                      fill={occupancy.fill}
                       stroke={
                         dropTarget?.tableId === table.id
                           ? dropTarget.valid
                             ? "#0f766e"
                             : "#b42318"
-                          : outOfBounds
+                          : outOfBounds || occupancyState === "over"
                             ? "#b42318"
                             : active
                               ? "#ab6b20"
-                              : "#9f8c75"
+                              : occupancy.stroke
                       }
                       strokeWidth="3"
                     />
@@ -2357,17 +2393,17 @@ function Studio({
                       width={dimensions.width}
                       height={dimensions.height}
                       rx="12"
-                      fill={active ? "#f6dba7" : "#fff7e7"}
+                      fill={occupancy.fill}
                       stroke={
                         dropTarget?.tableId === table.id
                           ? dropTarget.valid
                             ? "#0f766e"
                             : "#b42318"
-                          : outOfBounds
+                          : outOfBounds || occupancyState === "over"
                             ? "#b42318"
                             : active
                               ? "#ab6b20"
-                              : "#9f8c75"
+                              : occupancy.stroke
                       }
                       strokeWidth="3"
                     />
@@ -2388,7 +2424,7 @@ function Studio({
                     fill="#594537"
                     transform={`rotate(${-table.rotation})`}
                   >
-                    {seated.get(table.id) ?? 0}/{table.capacity}
+                    {occupiedPlaces}/{table.capacity}
                   </text>
                   {table.locked && (
                     <text y="40" textAnchor="middle" fontSize="13" fill="#594537">
@@ -2919,7 +2955,13 @@ function Studio({
               </div>
               <p>
                 תפוסה: {seated.get(selected.id) ?? 0} מתוך {selected.capacity}. פנויים:{" "}
-                {Math.max(0, selected.capacity - (seated.get(selected.id) ?? 0))}.
+                {Math.max(0, selected.capacity - (seated.get(selected.id) ?? 0))}. מצב:{" "}
+                {
+                  OCCUPANCY_PRESENTATION[
+                    seatingOccupancyState(seated.get(selected.id) ?? 0, selected.capacity)
+                  ].label
+                }
+                .
               </p>
               {canViewGuests && !guestSource.loading && !guestSource.error && (
                 <SeatDiagram
@@ -3884,6 +3926,8 @@ export function SeatingPrintSheet({
             ))}
             {plan.tables.map((table) => {
               const dimensions = tableDimensions(table);
+              const occupancy =
+                OCCUPANCY_PRESENTATION[seatingOccupancyState(occupied(table.id), table.capacity)];
               const zoneLabel =
                 table.zone && table.zone.length > 16 ? `${table.zone.slice(0, 15)}…` : table.zone;
               return (
@@ -3894,8 +3938,8 @@ export function SeatingPrintSheet({
                   {table.shape === "round" ? (
                     <circle
                       r={dimensions.width / 2}
-                      fill="#fff4df"
-                      stroke="#826638"
+                      fill={occupancy.fill}
+                      stroke={occupancy.stroke}
                       strokeWidth="3"
                     />
                   ) : (
@@ -3905,8 +3949,8 @@ export function SeatingPrintSheet({
                       width={dimensions.width}
                       height={dimensions.height}
                       rx="12"
-                      fill="#fff4df"
-                      stroke="#826638"
+                      fill={occupancy.fill}
+                      stroke={occupancy.stroke}
                       strokeWidth="3"
                     />
                   )}

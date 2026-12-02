@@ -20,6 +20,7 @@ import {
   nextSeatingTableNumber,
   pinchSeatingViewport,
   seatDiagramPosition,
+  seatingOccupancyState,
   seatingTableLabel,
   SEATING_GRID_STEP,
   snapHallPoint,
@@ -27,6 +28,13 @@ import {
   tableDimensions,
   translateSeatingItems,
 } from "../src/lib/seating-domain.ts";
+
+test("distinguishes empty, partly occupied, full and over-capacity tables", () => {
+  assert.equal(seatingOccupancyState(0, 10), "empty");
+  assert.equal(seatingOccupancyState(5, 10), "partial");
+  assert.equal(seatingOccupancyState(10, 10), "full");
+  assert.equal(seatingOccupancyState(10, 8), "over");
+});
 
 test("new table placement avoids earlier tables for every shape", () => {
   const shapes = ["round", "square", "rectangle"];
