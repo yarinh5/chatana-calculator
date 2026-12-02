@@ -142,6 +142,23 @@ export function summarizeContactDecisions(
   return summary;
 }
 
+/** Save only eligible invite decisions that have not already been persisted. */
+export function getPendingInvitedContactIndexes(
+  rows: readonly ContactPreview[],
+  choices: Readonly<Record<number, ContactDecision>>,
+  saved: ReadonlySet<number>,
+  uncertain: ReadonlySet<number> = new Set(),
+): number[] {
+  return rows.flatMap((row, index) =>
+    row.status === "ready" &&
+    choices[index] === "invite" &&
+    !saved.has(index) &&
+    !uncertain.has(index)
+      ? [index]
+      : [],
+  );
+}
+
 export type InvitedCategorySummary = {
   categoryId: string | null;
   name: string;

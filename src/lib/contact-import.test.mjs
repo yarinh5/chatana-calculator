@@ -5,6 +5,7 @@ import {
   buildInvitedContactDraft,
   classifyContactSwipe,
   fromPickedContacts,
+  getPendingInvitedContactIndexes,
   getContactReviewWindow,
   normalizeDraftCategoryName,
   normalizePhone,
@@ -102,6 +103,28 @@ test("summarizes swipe progress while keeping declined and maybe contacts local"
       blocked: 1,
       saved: 1,
     },
+  );
+});
+
+test("saving selected invitees can happen before review ends and retry excludes confirmed rows", () => {
+  const rows = prepareContactPreview(
+    [
+      { fullName: "דנה", phones: ["0501234567"] },
+      { fullName: "אורי", phones: ["0521234567"] },
+      { fullName: "נועה", phones: ["0541234567"] },
+      { fullName: "רוני", phones: ["0581234567"] },
+    ],
+    [],
+  );
+  const choices = { 0: "invite", 2: "invite", 3: "invite" };
+  assert.equal(summarizeContactDecisions(rows, choices, new Set()).undecided, 1);
+  assert.deepEqual(getPendingInvitedContactIndexes(rows, choices, new Set()), [0, 2, 3]);
+  assert.deepEqual(getPendingInvitedContactIndexes(rows, choices, new Set([0])), [2, 3]);
+  // A response without confirmation is kept out of retry even if its DB commit is unknown.
+  assert.deepEqual(getPendingInvitedContactIndexes(rows, choices, new Set([0]), new Set([2])), [3]);
+  assert.deepEqual(
+    getPendingInvitedContactIndexes(rows, choices, new Set([0, 3]), new Set([2])),
+    [],
   );
 });
 
