@@ -9,20 +9,79 @@ import {
   changeTableCapacity,
   changeTableDimensions,
   changeTableMetadata,
+  changeSeatingTableNumber,
   clampTablePosition,
   DEFAULT_HALL,
   hallCanvasSize,
   hallDisplayLength,
   hallMetersFromDisplay,
   isTableInsideHall,
+  nextSeatingTableNumber,
   pinchSeatingViewport,
   seatDiagramPosition,
+  seatingTableLabel,
   SEATING_GRID_STEP,
   snapHallPoint,
   snapTablePosition,
   tableDimensions,
   translateSeatingItems,
 } from "../src/lib/seating-domain.ts";
+
+test("table numbers stay stable through deletion, replacement and custom labels", () => {
+  const table = (id, number, name = "") => ({
+    id,
+    number,
+    name,
+    shape: "round",
+    capacity: 8,
+    x: 100,
+    y: 100,
+    rotation: 0,
+    locked: false,
+  });
+  const first = table("first", 1);
+  const second = table("second", 2, "משפחה");
+  const afterDelete = { tables: [second], objects: [], assignments: [] };
+  assert.equal(nextSeatingTableNumber([first, second]), 3);
+  assert.equal(nextSeatingTableNumber(afterDelete.tables), 3);
+  assert.equal(seatingTableLabel(second), "שולחן 2 · משפחה");
+
+  const renumbered = changeSeatingTableNumber(afterDelete, second.id, 5);
+  assert.equal(renumbered.tables[0].number, 5);
+  assert.equal(renumbered.tables[0].name, "משפחה");
+  assert.equal(seatingTableLabel(renumbered.tables[0]), "שולחן 5 · משפחה");
+  assert.equal(nextSeatingTableNumber(renumbered.tables), 6);
+  assert.equal(second.number, 2);
+  assert.throws(
+    () => changeSeatingTableNumber({ ...afterDelete, tables: [first, second] }, "second", 1),
+    /כבר בשימוש/,
+  );
+  assert.throws(() => changeSeatingTableNumber(afterDelete, "second", 0), /חיובי ושלם/);
+  assert.throws(() => nextSeatingTableNumber([second, table("other", 2)]), /ייחודיים/);
+});
+
+test("legacy generated names follow a number edit without duplicating the displayed label", () => {
+  const table = {
+    id: "legacy",
+    number: 1,
+    name: "שולחן 1",
+    shape: "round",
+    capacity: 8,
+    x: 100,
+    y: 100,
+    rotation: 0,
+    locked: false,
+  };
+  const plan = { tables: [table], objects: [], assignments: [] };
+  const changed = changeSeatingTableNumber(plan, "legacy", 4);
+  assert.equal(changed.tables[0].name, "שולחן 4");
+  assert.equal(seatingTableLabel(changed.tables[0]), "שולחן 4");
+  assert.equal(seatingTableLabel({ ...table, name: "" }), "שולחן 1");
+  assert.throws(
+    () => changeSeatingTableNumber({ ...plan, tables: [{ ...table, locked: true }] }, "legacy", 4),
+    /נעול/,
+  );
+});
 
 test("optional table zone and notes preserve geometry and assignments", () => {
   const table = {

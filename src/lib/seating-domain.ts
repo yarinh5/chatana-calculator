@@ -1,5 +1,6 @@
 export type SeatingTable = {
   id: string;
+  number: number;
   name: string;
   shape: "round" | "square" | "rectangle";
   capacity: number;
@@ -94,6 +95,47 @@ export type SeatingPlan = {
   assignments: readonly SeatingAssignment[];
   hall?: SeatingHall;
 };
+
+export function nextSeatingTableNumber(tables: readonly SeatingTable[]): number {
+  const used = new Set<number>();
+  let largest = 0;
+  for (const table of tables) {
+    if (!Number.isSafeInteger(table.number) || table.number < 1 || used.has(table.number)) {
+      throw new Error("מספרי השולחנות אינם תקינים או ייחודיים");
+    }
+    used.add(table.number);
+    largest = Math.max(largest, table.number);
+  }
+  if (largest === Number.MAX_SAFE_INTEGER) throw new Error("לא ניתן להוסיף מספר שולחן נוסף");
+  return largest + 1;
+}
+
+export function seatingTableLabel(table: SeatingTable): string {
+  const numberLabel = `שולחן ${table.number}`;
+  const name = table.name.trim();
+  return name && name !== numberLabel ? `${numberLabel} · ${name}` : numberLabel;
+}
+
+export function changeSeatingTableNumber(
+  plan: SeatingPlan,
+  tableId: string,
+  number: number,
+): SeatingPlan {
+  const table = plan.tables.find((item) => item.id === tableId);
+  if (!table) throw new Error("השולחן לא נמצא");
+  if (table.locked) throw new Error("השולחן נעול");
+  if (!Number.isSafeInteger(number) || number < 1)
+    throw new Error("מספר שולחן חייב להיות חיובי ושלם");
+  if (plan.tables.some((item) => item.id !== tableId && item.number === number)) {
+    throw new Error("מספר השולחן כבר בשימוש");
+  }
+  if (number === table.number) return plan;
+  const name = table.name === `שולחן ${table.number}` ? `שולחן ${number}` : table.name;
+  return {
+    ...plan,
+    tables: plan.tables.map((item) => (item.id === tableId ? { ...item, number, name } : item)),
+  };
+}
 
 export type SeatingHall = {
   widthMeters: number;

@@ -34,15 +34,18 @@ import {
   changeTableCapacity,
   changeTableDimensions,
   changeTableMetadata,
+  changeSeatingTableNumber,
   clampTablePosition,
   DEFAULT_HALL,
   hallCanvasSize,
   hallDisplayLength,
   hallForPlan,
   hallMetersFromDisplay,
+  nextSeatingTableNumber,
   pinchSeatingViewport,
   SEATING_SEAT_VISUAL_LIMIT,
   SEATING_GRID_STEP,
+  seatingTableLabel,
   snapHallPoint,
   snapTablePosition,
   tableDimensions,
@@ -480,6 +483,11 @@ function Studio({
     setViewport({ x: 0, y: 0, width: hallSize.width, height: hallSize.height });
   }, [hallSize.width, hallSize.height]);
   const selected = plan.tables.find((table) => table.id === selectedId) ?? null;
+  const selectedNumber = selected?.number ?? null;
+  const [tableNumberDraft, setTableNumberDraft] = useState("");
+  useEffect(() => {
+    setTableNumberDraft(selectedNumber === null ? "" : String(selectedNumber));
+  }, [selectedId, selectedNumber]);
   const selectedZone = selected?.zone ?? "";
   const selectedNotes = selected?.notes ?? "";
   const [metadataDraft, setMetadataDraft] = useState({ zone: "", notes: "" });
@@ -839,7 +847,7 @@ function Studio({
     }
   }
 
-  function editSelected(patch: Partial<SeatingTable>) {
+  function editSelected(patch: Partial<Omit<SeatingTable, "id" | "number">>) {
     if (!selected || selected.locked || !canEdit) return;
     commit({
       ...plan,
@@ -847,6 +855,18 @@ function Studio({
         table.id === selected.id ? { ...table, ...patch } : table,
       ),
     });
+  }
+
+  function saveTableNumber() {
+    if (!selected || selected.locked || !canEdit) return;
+    const number = Number(tableNumberDraft);
+    try {
+      commit(changeSeatingTableNumber(plan, selected.id, number));
+      setError(null);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "מספר שולחן לא תקין");
+      setTableNumberDraft(String(selected.number));
+    }
   }
 
   function saveTableDimension(field: "width" | "depth") {
@@ -904,10 +924,17 @@ function Studio({
   function addTable(shape: SeatingTable["shape"]) {
     if (!canEdit) return;
     const id = crypto.randomUUID();
-    const number = plan.tables.length + 1;
+    let number: number;
+    try {
+      number = nextSeatingTableNumber(plan.tables);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "לא ניתן להקצות מספר שולחן");
+      return;
+    }
     const table: SeatingTable = {
       id,
-      name: `שולחן ${number}`,
+      number,
+      name: "",
       shape,
       capacity: 10,
       x: viewport.x + viewport.width / 2,
@@ -2047,7 +2074,7 @@ function Studio({
                   checked={selectedKeys.includes(`table:${table.id}`)}
                   onChange={() => selectItem(`table:${table.id}`, true)}
                 />
-                {table.name}
+                {seatingTableLabel(table)}
                 {table.locked ? " · נעול" : ""}
               </label>
             ))}
@@ -2302,7 +2329,7 @@ function Studio({
                   }}
                   tabIndex={0}
                   role="button"
-                  aria-label={`${table.name}${table.zone ? `, אזור ${table.zone}` : ""}, ${seated.get(table.id) ?? 0} מתוך ${table.capacity} מקומות${outOfBounds ? ", חורג מגבולות האולם" : ""}`}
+                  aria-label={`${seatingTableLabel(table)}${table.zone ? `, אזור ${table.zone}` : ""}, ${seated.get(table.id) ?? 0} מתוך ${table.capacity} מקומות${outOfBounds ? ", חורג מגבולות האולם" : ""}`}
                   className="cursor-pointer outline-none"
                 >
                   {table.shape === "round" ? (
@@ -2351,7 +2378,7 @@ function Studio({
                     fill="#432f20"
                     transform={`rotate(${-table.rotation})`}
                   >
-                    {table.name}
+                    {seatingTableLabel(table)}
                   </text>
                   <text
                     y="18"
@@ -2716,7 +2743,24 @@ function Studio({
           ) : (
             <div className="space-y-3 text-sm">
               <label className="block">
-                שם השולחן
+                מספר השולחן
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  inputMode="numeric"
+                  value={tableNumberDraft}
+                  disabled={!canEdit || selected.locked}
+                  onChange={(event) => setTableNumberDraft(event.target.value)}
+                  onBlur={saveTableNumber}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                  }}
+                  className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2"
+                />
+              </label>
+              <label className="block">
+                שם השולחן (לא חובה)
                 <input
                   value={selected.name}
                   disabled={!canEdit || selected.locked}
@@ -3358,7 +3402,7 @@ function Studio({
                                 >
                                   {plan.tables.map((table) => (
                                     <option key={table.id} value={table.id} disabled={table.locked}>
-                                      {table.name}
+                                      {seatingTableLabel(table)}
                                     </option>
                                   ))}
                                 </select>
@@ -3444,15 +3488,20 @@ function Studio({
                   disabled={!canEdit}
                   onClick={() => {
                     const id = crypto.randomUUID();
-                    const duplicate = {
-                      ...selected,
-                      id,
-                      name: `${selected.name} עותק`,
-                      x: selected.x + 30,
-                      y: selected.y + 30,
-                      locked: false,
-                    };
                     try {
+                      const number = nextSeatingTableNumber(plan.tables);
+                      const duplicate: SeatingTable = {
+                        ...selected,
+                        id,
+                        number,
+                        name:
+                          selected.name && selected.name !== `שולחן ${selected.number}`
+                            ? `${selected.name} עותק`
+                            : "",
+                        x: selected.x + 30,
+                        y: selected.y + 30,
+                        locked: false,
+                      };
                       const position = placeTable(duplicate, duplicate.x, duplicate.y);
                       commit({ ...plan, tables: [...plan.tables, { ...duplicate, ...position }] });
                       selectItem(`table:${id}`);
@@ -3827,7 +3876,7 @@ export function SeatingPrintSheet({
                 </text>
               </g>
             ))}
-            {plan.tables.map((table, index) => {
+            {plan.tables.map((table) => {
               const dimensions = tableDimensions(table);
               const zoneLabel =
                 table.zone && table.zone.length > 16 ? `${table.zone.slice(0, 15)}…` : table.zone;
@@ -3863,7 +3912,7 @@ export function SeatingPrintSheet({
                     fill="#2e2b25"
                     fontFamily="Arial, sans-serif"
                   >
-                    {`שולחן ${index + 1}`}
+                    {`שולחן ${table.number}`}
                   </text>
                   <text
                     y="20"
@@ -3898,10 +3947,8 @@ export function SeatingPrintSheet({
             <div className="seating-print-table-legend">
               <h2>מקרא שמות שולחנות</h2>
               <ol>
-                {plan.tables.map((table, index) => (
-                  <li key={table.id}>
-                    שולחן {index + 1} — {table.name}
-                  </li>
+                {plan.tables.map((table) => (
+                  <li key={table.id}>{seatingTableLabel(table)}</li>
                 ))}
               </ol>
             </div>
@@ -3915,10 +3962,10 @@ export function SeatingPrintSheet({
             {formattedWeddingDate ? ` · ${formattedWeddingDate}` : ""}
           </h2>
           <div className="seating-print-grid">
-            {plan.tables.map((table, index) => (
+            {plan.tables.map((table) => (
               <article key={table.id} className="seating-print-table">
                 <h3>
-                  {index + 1} · {table.name} · {occupied(table.id)}/{table.capacity}
+                  {seatingTableLabel(table)} · {occupied(table.id)}/{table.capacity}
                 </h3>
                 {table.zone && <p>אזור: {table.zone}</p>}
                 {plan.assignments.some((assignment) => assignment.tableId === table.id) ? (

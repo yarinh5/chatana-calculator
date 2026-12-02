@@ -1,5 +1,6 @@
 import {
   SEATING_SEAT_VISUAL_LIMIT,
+  seatingTableLabel,
   seatDiagramPosition,
   type SeatingAssignment,
   type SeatingTable,
@@ -40,7 +41,7 @@ export function SeatDiagram({ table, assignments, guestNames, memberNames }: Pro
 
   return (
     <div className="rounded-xl border border-border bg-background p-3">
-      <h3 className="font-semibold">מפת מושבים · {table.name}</h3>
+      <h3 className="font-semibold">מפת מושבים · {seatingTableLabel(table)}</h3>
       <p className="mt-1 text-xs text-muted-foreground">
         מושב ירוק משויך לפי מספר; אדום מציין שיבוץ כפול. שיבוץ לשולחן בלבד אינו קובע מיקום של אדם
         סביב השולחן.
