@@ -757,7 +757,7 @@ export default function GuestList({
           categoriesAvailable={categoriesAvailable}
           canManageCategories={canManageCategories}
           onCreateCategory={guestCategories.create}
-          onAdd={handleAddGuest}
+          onImported={reloadGuests}
           onClose={() => setShowContacts(false)}
         />
       )}

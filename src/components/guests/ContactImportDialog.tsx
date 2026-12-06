@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ArrowLeft, Check, Loader2, RotateCcw, Upload, X } from "lucide-react";
-import { type Guest, type GuestSide, type NewGuest } from "@/hooks/useGuests";
+import { type Guest, type GuestSide } from "@/hooks/useGuests";
 import type { GuestCategory } from "@/hooks/useGuestCategories";
+import { supabase } from "@/integrations/supabase/client";
+import type { Database } from "@/integrations/supabase/types";
 import { SIDES } from "@/lib/guest-domain";
+import { newContactImportRequestId } from "@/lib/contact-import-request";
 import {
   assignCategoryToPendingInvites,
   buildInvitedContactDraft,
@@ -29,6 +32,8 @@ import {
 import { readContactSpreadsheet } from "@/lib/excel-files";
 
 type CardTransition = ContactDecision | "undo";
+type ContactRequest =
+  Database["public"]["Functions"]["create_workspace_guest_from_contact"]["Args"];
 
 const CARD_VARIANTS = {
   enter: (choice: CardTransition) => ({
@@ -60,7 +65,7 @@ type ContactImportDialogProps = {
   categoriesAvailable: boolean;
   canManageCategories: boolean;
   onCreateCategory: (name: string, color: string) => Promise<GuestCategory | null>;
-  onAdd: (guest: NewGuest) => Promise<boolean>;
+  onImported: () => Promise<boolean>;
   onClose: () => void;
 };
 
@@ -149,7 +154,7 @@ export function ContactImportDialog({
   categoriesAvailable,
   canManageCategories,
   onCreateCategory,
-  onAdd,
+  onImported,
   onClose,
 }: ContactImportDialogProps) {
   const [rows, setRows] = useState<ContactPreview[] | null>(null);
@@ -168,7 +173,8 @@ export function ContactImportDialog({
   const [dragX, setDragX] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [saved, setSaved] = useState<number[]>([]);
-  const [uncertain, setUncertain] = useState<number[]>([]);
+  const [attempted, setAttempted] = useState<number[]>([]);
+  const hasUnresolvedAttempt = attempted.some((index) => !saved.includes(index));
   const [reviewPage, setReviewPage] = useState(0);
   const [fileName, setFileName] = useState("");
   const [error, setError] = useState("");
@@ -184,15 +190,15 @@ export function ContactImportDialog({
   const mounted = useRef(true);
   const saveInFlight = useRef(false);
   const confirmedRef = useRef(new Set<number>());
-  const uncertainRef = useRef(new Set<number>());
+  const requests = useRef(new Map<number, ContactRequest>());
   const readOnlyRef = useRef(readOnly);
   const scopeRef = useRef(scopeId);
-  const onAddRef = useRef(onAdd);
+  const onImportedRef = useRef(onImported);
   const swipeStart = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const reducedMotion = useReducedMotion();
   readOnlyRef.current = readOnly;
   scopeRef.current = scopeId;
-  onAddRef.current = onAdd;
+  onImportedRef.current = onImported;
 
   useEffect(() => {
     mounted.current = true;
@@ -201,6 +207,16 @@ export function ContactImportDialog({
       fileVersion.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    if (!hasUnresolvedAttempt) return;
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+  }, [hasUnresolvedAttempt]);
 
   useEffect(() => {
     const manager = browserContacts();
@@ -234,24 +250,16 @@ export function ContactImportDialog({
     [choices, rows],
   );
   const pending = useMemo(
-    () => getPendingInvitedContactIndexes(rows ?? [], choices, new Set(saved), new Set(uncertain)),
-    [choices, rows, saved, uncertain],
+    () => getPendingInvitedContactIndexes(rows ?? [], choices, new Set(saved)),
+    [choices, rows, saved],
   );
   const summary = useMemo(
     () => summarizeContactDecisions(rows ?? [], choices, new Set(saved)),
     [choices, rows, saved],
   );
   const invitedByCategory = useMemo(
-    () =>
-      summarizeInvitedByCategory(
-        rows ?? [],
-        choices,
-        categoryIds,
-        categories,
-        new Set(saved),
-        new Set(uncertain),
-      ),
-    [categoryIds, categories, choices, rows, saved, uncertain],
+    () => summarizeInvitedByCategory(rows ?? [], choices, categoryIds, categories, new Set(saved)),
+    [categoryIds, categories, choices, rows, saved],
   );
   const current = currentIndex >= 0 ? rows?.[currentIndex] : null;
   const reviewWindow = getContactReviewWindow(rows?.length ?? 0, reviewPage, REVIEW_PAGE_SIZE);
@@ -261,7 +269,7 @@ export function ContactImportDialog({
       !rows ||
       rows[index]?.status !== "ready" ||
       confirmedRef.current.has(index) ||
-      uncertainRef.current.has(index) ||
+      requests.current.has(index) ||
       saving ||
       readOnly
     )
@@ -281,7 +289,7 @@ export function ContactImportDialog({
     const result = rewindContactDecision(
       choices,
       history,
-      new Set([...confirmedRef.current, ...uncertainRef.current]),
+      new Set([...confirmedRef.current, ...requests.current.keys()]),
     );
     if (!result) return;
     swipeStart.current = null;
@@ -327,7 +335,7 @@ export function ContactImportDialog({
         rows,
         choices,
         categoryIds,
-        new Set([...confirmedRef.current, ...uncertainRef.current]),
+        new Set([...confirmedRef.current, ...requests.current.keys()]),
         categoryId,
         new Set(categories.map((category) => category.id)),
       );
@@ -396,6 +404,10 @@ export function ContactImportDialog({
 
   const readFile = async (file: File) => {
     if (saving || saveInFlight.current) return;
+    if ([...requests.current.keys()].some((index) => !confirmedRef.current.has(index))) {
+      setError("יש מוזמן שניסיון שמירתו טרם אומת. נסו שוב את אותה שורה לפני טעינת קובץ אחר.");
+      return;
+    }
     const version = ++fileVersion.current;
     setError("");
     setReading(true);
@@ -430,9 +442,9 @@ export function ContactImportDialog({
       setBulkMessage("");
       setHistory([]);
       confirmedRef.current.clear();
-      uncertainRef.current.clear();
+      requests.current.clear();
       setSaved([]);
-      setUncertain([]);
+      setAttempted([]);
       setReviewPage(0);
       setFileName(file.name);
     } catch (cause) {
@@ -446,20 +458,20 @@ export function ContactImportDialog({
 
   const saveInvited = async () => {
     if (!rows || reading || readOnlyRef.current || saveInFlight.current || categorySaving) return;
-    const currentPending = getPendingInvitedContactIndexes(
-      rows,
-      choices,
-      confirmedRef.current,
-      uncertainRef.current,
-    );
+    const currentPending = getPendingInvitedContactIndexes(rows, choices, confirmedRef.current);
     if (!currentPending.length) return;
-    if (!categoriesAvailable && currentPending.some((index) => !!categoryIds[index])) {
+    if (
+      !categoriesAvailable &&
+      currentPending.some((index) => !!categoryIds[index] && !requests.current.has(index))
+    ) {
       setError("הקטגוריות עדיין לא נטענו. רעננו אותן לפני שמירת המוזמנים.");
       return;
     }
     const missingCategory = currentPending.find(
       (index) =>
-        categoryIds[index] && !categories.some((category) => category.id === categoryIds[index]),
+        categoryIds[index] &&
+        !requests.current.has(index) &&
+        !categories.some((category) => category.id === categoryIds[index]),
     );
     if (missingCategory !== undefined) {
       setError("קטגוריה שנבחרה אינה קיימת עוד. בחרו קטגוריה שמורה לפני שמירת המוזמנים.");
@@ -475,36 +487,54 @@ export function ContactImportDialog({
       for (const index of currentPending) {
         if (!mounted.current || readOnlyRef.current || scopeRef.current !== startingScope) break;
         const row = rows[index];
-        const phone = phones[index] ?? row.selectedPhone;
-        const categoryName =
-          categories.find((category) => category.id === categoryIds[index])?.name ?? null;
-        let guest: NewGuest;
+        let request = requests.current.get(index);
         try {
-          guest = buildInvitedContactDraft(
-            row,
-            phone,
-            Number(groupSizes[index] ?? "1"),
-            categoryName,
-            sides[index] ?? "משותף",
-          );
-        } catch {
+          if (!request) {
+            const guest = buildInvitedContactDraft(
+              row,
+              phones[index] ?? row.selectedPhone,
+              Number(groupSizes[index] ?? "1"),
+              categories.find((category) => category.id === categoryIds[index])?.name ?? null,
+              sides[index] ?? "משותף",
+            );
+            const createdRequest: ContactRequest = {
+              _event_id: startingScope,
+              _request_id: newContactImportRequestId(),
+              _full_name: guest.full_name,
+              _group_size: guest.group_size,
+              _phone: guest.phone,
+              _group_category: guest.group_category ?? undefined,
+              _side: guest.side,
+            };
+            request = createdRequest;
+            requests.current.set(index, createdRequest);
+            setAttempted((previous) =>
+              previous.includes(index) ? previous : [...previous, index],
+            );
+          }
+        } catch (cause) {
           setError(
-            `${confirmedThisAttempt} מוזמנים נשמרו בסבב הזה. בדקו את מספר הטלפון ואת כמות המוזמנים של ${row.fullName}; יתר הבחירות עדיין בטיוטה.`,
+            cause instanceof Error && cause.message.includes("מזהה מאובטח")
+              ? cause.message
+              : `${confirmedThisAttempt} מוזמנים נשמרו בסבב הזה. בדקו את מספר הטלפון ואת כמות המוזמנים של ${row.fullName}; יתר הבחירות עדיין בטיוטה.`,
           );
           break;
         }
-        let ok = false;
+        let confirmed = false;
         try {
-          ok = await onAddRef.current(guest);
+          const { data, error: rpcError } = await supabase.rpc(
+            "create_workspace_guest_from_contact",
+            request,
+          );
+          confirmed =
+            !rpcError && data?.length === 1 && !!data[0].id && data[0].event_id === startingScope;
         } catch {
-          ok = false;
+          confirmed = false;
         }
         if (!mounted.current || scopeRef.current !== startingScope) break;
-        if (!ok) {
-          uncertainRef.current.add(index);
-          setUncertain((previous) => (previous.includes(index) ? previous : [...previous, index]));
+        if (!confirmed) {
           setError(
-            `${confirmedThisAttempt} מוזמנים נשמרו בוודאות בסבב הזה. לא ניתן לאמת אם ${row.fullName} נשמר; אל תנסו לשמור אותו שוב מהטיוטה. אפשר לשמור את שאר הנבחרים. אחר כך סגרו את החלון, רעננו את רשימת המוזמנים ופתחו ייבוא מחדש כדי לבדוק אותו.`,
+            `${confirmedThisAttempt} מוזמנים נשמרו בוודאות בסבב הזה. שמירת ${row.fullName} לא אומתה. נסו שוב באמצעות אותו כפתור; אותה בקשה תישלח שוב בלי ליצור כפילות. פרטי השורה נעולים עד לאימות.`,
           );
           break;
         }
@@ -513,13 +543,38 @@ export function ContactImportDialog({
         setSaved((previous) => (previous.includes(index) ? previous : [...previous, index]));
       }
     } finally {
+      if (confirmedThisAttempt > 0 && mounted.current && scopeRef.current === startingScope) {
+        try {
+          if (
+            !(await onImportedRef.current()) &&
+            mounted.current &&
+            scopeRef.current === startingScope
+          )
+            setError((previous) =>
+              `${previous} רשימת המוזמנים לא התרעננה; רעננו אותה ידנית.`.trim(),
+            );
+        } catch {
+          if (mounted.current && scopeRef.current === startingScope)
+            setError((previous) =>
+              `${previous} רשימת המוזמנים לא התרעננה; רעננו אותה ידנית.`.trim(),
+            );
+        }
+      }
       saveInFlight.current = false;
       if (mounted.current) setSaving(false);
     }
   };
 
   const discard = () => {
-    if (!saving) onClose();
+    if (saving) return;
+    if (
+      hasUnresolvedAttempt &&
+      !window.confirm(
+        "יש שמירה שטרם אומתה. סגירה תאבד את מזהה הבקשה הבטוח לחזרה. בדקו את רשימת המוזמנים לפני ייבוא חוזר, כדי לא ליצור כפילות. לסגור בכל זאת?",
+      )
+    )
+      return;
+    onClose();
   };
 
   return (
@@ -705,7 +760,6 @@ export function ContactImportDialog({
                       <span>
                         {category.count} קבוצות · {category.saved} נשמרו · {category.pending}{" "}
                         ממתינות לשמירה
-                        {category.uncertain > 0 && ` · ${category.uncertain} דורשות אימות`}
                       </span>
                     </li>
                   ))}
@@ -1113,12 +1167,12 @@ export function ContactImportDialog({
               {rows.slice(reviewWindow.start, reviewWindow.end).map((row, offset) => {
                 const index = reviewWindow.start + offset;
                 const isSaved = saved.includes(index);
-                const isUncertain = uncertain.includes(index);
+                const isAttempted = attempted.includes(index);
                 return (
                   <div key={`${index}-${row.fullName}`} className="rounded-lg bg-secondary/50 p-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="min-w-0 font-medium">{row.fullName || "ללא שם"}</span>
-                      {row.status === "ready" && !isSaved && !isUncertain ? (
+                      {row.status === "ready" && !isSaved ? (
                         <select
                           aria-label={`החלטה עבור ${row.fullName}`}
                           value={choices[index] ?? ""}
@@ -1126,7 +1180,7 @@ export function ContactImportDialog({
                             if (event.target.value)
                               choose(index, event.target.value as ContactDecision);
                           }}
-                          disabled={saving || readOnly}
+                          disabled={saving || readOnly || isAttempted}
                           className="min-h-9 rounded-lg border border-border bg-card px-2 text-xs disabled:opacity-50"
                         >
                           <option value="">טרם נבחר</option>
@@ -1140,11 +1194,7 @@ export function ContactImportDialog({
                         </select>
                       ) : (
                         <span className="text-xs text-muted-foreground">
-                          {isSaved
-                            ? "מוזמן נשמר"
-                            : isUncertain
-                              ? "שמירה לא ודאית — בדקו ברשימה"
-                              : STATUS_LABEL[row.status]}
+                          {isSaved ? "מוזמן נשמר" : STATUS_LABEL[row.status]}
                         </span>
                       )}
                     </div>
@@ -1161,7 +1211,7 @@ export function ContactImportDialog({
                                   [index]: event.target.value,
                                 }))
                               }
-                              disabled={saving || readOnly || isSaved || isUncertain}
+                              disabled={saving || readOnly || isSaved || isAttempted}
                               dir="ltr"
                               className="mt-1 min-h-9 w-full rounded-lg border border-border bg-card px-2"
                             >
@@ -1189,7 +1239,7 @@ export function ContactImportDialog({
                                 [index]: event.target.value,
                               }))
                             }
-                            disabled={saving || readOnly || isSaved || isUncertain}
+                            disabled={saving || readOnly || isSaved || isAttempted}
                             className="mt-1 min-h-9 w-full rounded-lg border border-border bg-card px-2"
                           />
                         </label>
@@ -1203,7 +1253,7 @@ export function ContactImportDialog({
                                 [index]: event.target.value,
                               }))
                             }
-                            disabled={saving || readOnly || isSaved || isUncertain}
+                            disabled={saving || readOnly || isSaved || isAttempted}
                             className="mt-1 min-h-9 w-full rounded-lg border border-border bg-card px-2"
                           >
                             <option value="">ללא קטגוריה</option>
@@ -1224,7 +1274,7 @@ export function ContactImportDialog({
                                 [index]: event.target.value as GuestSide,
                               }))
                             }
-                            disabled={saving || readOnly || isSaved || isUncertain}
+                            disabled={saving || readOnly || isSaved || isAttempted}
                             className="mt-1 min-h-9 w-full rounded-lg border border-border bg-card px-2"
                           >
                             {SIDES.map((side) => (
@@ -1301,7 +1351,7 @@ export function ContactImportDialog({
                   saving ||
                   readOnly ||
                   !history.some(
-                    (entry) => !saved.includes(entry.index) && !uncertain.includes(entry.index),
+                    (entry) => !saved.includes(entry.index) && !attempted.includes(entry.index),
                   )
                 }
                 className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-border px-3 text-sm disabled:opacity-50"
@@ -1325,7 +1375,10 @@ export function ContactImportDialog({
                     reading ||
                     readOnly ||
                     categorySaving ||
-                    (!categoriesAvailable && pending.some((index) => !!categoryIds[index])) ||
+                    (!categoriesAvailable &&
+                      pending.some(
+                        (index) => !!categoryIds[index] && !requests.current.has(index),
+                      )) ||
                     !pending.length
                   }
                   className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-rose px-4 text-sm font-medium text-white disabled:opacity-50"
@@ -1347,11 +1400,11 @@ export function ContactImportDialog({
                 הקטגוריות שנוצרו באירוע יישארו זמינות.
               </p>
             )}
-            {uncertain.length > 0 && (
-              <p role="status" className="text-sm text-destructive">
-                {uncertain.length} שמירות דורשות אימות. השורות האלה לא יישלחו שוב מהטיוטה. אחרי
-                שמירת שאר הנבחרים, סגרו את החלון, רעננו את רשימת המוזמנים ופתחו את הייבוא מחדש כדי
-                לבדוק אותן.
+            {attempted.some((index) => !saved.includes(index)) && (
+              <p role="status" className="text-sm text-muted-foreground">
+                ניסיון שמירה שלא אומת יישלח שוב עם אותו מזהה בקשה. פרטי השורה נעולים כדי למנוע שינוי
+                בבקשה החוזרת. רענון הדף או סגירת החלון יאבדו את מזהה הבקשה; לפני ייבוא מחדש בדקו אם
+                המוזמן כבר מופיע ברשימה.
               </p>
             )}
             {readOnly && (
