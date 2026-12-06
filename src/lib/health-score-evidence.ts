@@ -100,7 +100,7 @@ function paymentSignal(source: Evidence<PaymentRows>, today: string) {
   }
 }
 
-/** Builds a score only from saved aggregate evidence. Draft tasks, seating and documents are absent. */
+/** Builds a score only from sources wired into the health metric. */
 export function buildHealthScoreEvidence(input: {
   daysUntilWedding: number | null;
   today: string;
@@ -113,8 +113,8 @@ export function buildHealthScoreEvidence(input: {
     payments: unavailable("נתוני תשלומים אינם זמינים"),
     rsvp: unavailable("נתוני אישורי הגעה אינם זמינים"),
     vendors: unavailable("נתוני ספקים אינם זמינים"),
-    tasks: unavailable("משימות קיימות כרגע כטיוטה מקומית בלבד"),
-    seating: unavailable("הושבה קיימת כרגע כטיוטה מקומית בלבד"),
+    tasks: unavailable("משימות נשמרות, אך טרם חוברו לחישוב המדד"),
+    seating: unavailable("סקיצות הושבה נשמרות, אך טרם חוברו לחישוב המדד"),
     documents: unavailable("מסמכים קיימים כרגע כטיוטה מקומית בלבד"),
   };
   const scoreInput: HealthScoreInput = { daysUntilWedding: input.daysUntilWedding };

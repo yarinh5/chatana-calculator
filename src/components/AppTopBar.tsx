@@ -54,6 +54,7 @@ export function AppTopBar({ subscription }: { subscription?: SubscriptionState }
   const showRsvpNav = !!activeWorkspace && can("rsvp_view");
   const showVendorsNav = !!activeWorkspace && can("vendors_view");
   const showSeatingNav = !!activeWorkspace && can("seating_view");
+  const showTasksNav = !!activeWorkspace && can("tasks_view");
   const showDocumentsNav = !!activeWorkspace && can("documents_view");
   const workspaceLabel = activeWorkspace
     ? `${activeWorkspace.event_name} · ${
@@ -126,7 +127,7 @@ export function AppTopBar({ subscription }: { subscription?: SubscriptionState }
                   <span className="hidden sm:inline">הושבה</span>
                 </Link>
               )}
-              {!onTasks && activeWorkspace && (
+              {!onTasks && showTasksNav && (
                 <Link
                   to="/tasks"
                   className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
