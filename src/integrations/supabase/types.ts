@@ -1305,6 +1305,87 @@ export type Database = {
           },
         ];
       };
+      workspace_tasks: {
+        Row: {
+          assignee_user_id: string | null;
+          category: string;
+          created_at: string;
+          due_date: string | null;
+          event_id: string;
+          id: string;
+          payment_id: string | null;
+          priority: string;
+          status: string;
+          template_key: string | null;
+          title: string;
+          updated_at: string;
+          vendor_id: string | null;
+          version: number;
+        };
+        ComputedFields: never;
+        Insert: {
+          assignee_user_id?: string | null;
+          category?: string;
+          created_at?: string;
+          due_date?: string | null;
+          event_id: string;
+          id: string;
+          payment_id?: string | null;
+          priority?: string;
+          status?: string;
+          template_key?: string | null;
+          title: string;
+          updated_at?: string;
+          vendor_id?: string | null;
+          version?: number;
+        };
+        Update: {
+          assignee_user_id?: string | null;
+          category?: string;
+          created_at?: string;
+          due_date?: string | null;
+          event_id?: string;
+          id?: string;
+          payment_id?: string | null;
+          priority?: string;
+          status?: string;
+          template_key?: string | null;
+          title?: string;
+          updated_at?: string;
+          vendor_id?: string | null;
+          version?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "workspace_tasks_assignee_user_id_fkey";
+            columns: ["assignee_user_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "workspace_tasks_event_id_fkey";
+            columns: ["event_id"];
+            isOneToOne: false;
+            referencedRelation: "events";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "workspace_tasks_payment_id_fkey";
+            columns: ["payment_id"];
+            isOneToOne: false;
+            referencedRelation: "expense_payments";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "workspace_tasks_vendor_id_fkey";
+            columns: ["vendor_id"];
+            isOneToOne: false;
+            referencedRelation: "vendors";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -1440,6 +1521,10 @@ export type Database = {
         Returns: boolean;
       };
       delete_workspace_guest: { Args: { _guest_id: string }; Returns: boolean };
+      delete_workspace_task: {
+        Args: { _event_id: string; _expected_version: number; _task_id: string };
+        Returns: boolean;
+      };
       get_public_rsvp: {
         Args: { _token: string };
         Returns: {
@@ -1617,6 +1702,25 @@ export type Database = {
           updated_at: string;
         }[];
       };
+      list_workspace_tasks: {
+        Args: { _event_id: string };
+        Returns: {
+          assignee_user_id: string;
+          category: string;
+          created_at: string;
+          due_date: string;
+          event_id: string;
+          id: string;
+          payment_id: string;
+          priority: string;
+          status: string;
+          template_key: string;
+          title: string;
+          updated_at: string;
+          vendor_id: string;
+          version: number;
+        }[];
+      };
       mark_guest_rsvp_contact: {
         Args: { _contact_type?: string; _guest_id: string };
         Returns: {
@@ -1668,6 +1772,26 @@ export type Database = {
           version: number;
         }[];
       };
+      save_workspace_task: {
+        Args: {
+          _assignee_user_id: string;
+          _category: string;
+          _due_date: string;
+          _event_id: string;
+          _expected_version: number;
+          _payment_id: string;
+          _priority: string;
+          _status: string;
+          _task_id: string;
+          _template_key: string;
+          _title: string;
+          _vendor_id: string;
+        };
+        Returns: {
+          id: string;
+          version: number;
+        }[];
+      };
       set_guest_rsvp_state: {
         Args: {
           _confirmed_count?: number;
@@ -1690,6 +1814,18 @@ export type Database = {
         Args: { _event_id: string; _rsvp_collect_dietary: boolean };
         Returns: {
           rsvp_collect_dietary: boolean;
+        }[];
+      };
+      set_workspace_task_status: {
+        Args: {
+          _event_id: string;
+          _expected_version: number;
+          _status: string;
+          _task_id: string;
+        };
+        Returns: {
+          id: string;
+          version: number;
         }[];
       };
       submit_public_rsvp: {
@@ -1846,7 +1982,9 @@ export type Database = {
         | "documents_view"
         | "documents_edit"
         | "wedding_day_view"
-        | "wedding_day_edit";
+        | "wedding_day_edit"
+        | "tasks_view"
+        | "tasks_edit";
       workspace_invitation_status: "pending" | "accepted" | "revoked" | "expired";
       workspace_permission_action:
         | "invitation_created"
@@ -2025,6 +2163,8 @@ export const Constants = {
         "documents_edit",
         "wedding_day_view",
         "wedding_day_edit",
+        "tasks_view",
+        "tasks_edit",
       ],
       workspace_invitation_status: ["pending", "accepted", "revoked", "expired"],
       workspace_permission_action: [
