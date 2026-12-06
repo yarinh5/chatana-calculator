@@ -1,4 +1,8 @@
-import type { ContactDecision, ContactPreview } from "./contact-import.ts";
+import {
+  normalizeRecipientFirstName,
+  type ContactDecision,
+  type ContactPreview,
+} from "./contact-import.ts";
 import type { GuestSide } from "./guest-domain.ts";
 import type { Database } from "../integrations/supabase/types.ts";
 
@@ -9,6 +13,7 @@ export type ContactDraftScope = { userId: string; eventId: string };
 export type ContactDraftRow = {
   fullName: string;
   phones: string[];
+  givenName?: string;
   decision?: ContactDecision;
   selectedPhone?: string;
   groupSize?: string;
@@ -68,9 +73,11 @@ export function makeContactDraft(
   const rows: ContactDraftRow[] = [];
   input.rows.forEach((row, index) => {
     if ((row.status !== "ready" && !input.requests.has(index)) || input.saved.has(index)) return;
+    const givenName = normalizeRecipientFirstName(row.givenName ?? null);
     rows.push({
       fullName: row.fullName,
       phones: [...row.normalizedPhones],
+      ...(givenName ? { givenName } : {}),
       ...(input.choices[index] ? { decision: input.choices[index] } : {}),
       ...(input.phones[index] ? { selectedPhone: input.phones[index] } : {}),
       ...(input.groupSizes[index] ? { groupSize: input.groupSizes[index] } : {}),
@@ -116,6 +123,9 @@ export function readContactDraft(
       !row ||
       typeof row.fullName !== "string" ||
       !row.fullName.trim() ||
+      (row.givenName !== undefined &&
+        (typeof row.givenName !== "string" ||
+          normalizeRecipientFirstName(row.givenName) !== row.givenName)) ||
       !Array.isArray(row.phones) ||
       !row.phones.length ||
       !row.phones.every((phone) => typeof phone === "string" && phonePattern.test(phone)) ||

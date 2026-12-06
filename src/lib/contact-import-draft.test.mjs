@@ -22,6 +22,36 @@ const request = {
   _side: "כלה",
 };
 
+test("retains only a valid structured given name in an opted-in draft", () => {
+  const draft = makeContactDraft({
+    ...scope,
+    now: 1_000,
+    rows: [
+      {
+        fullName: "דנה לוי",
+        givenName: " דנה ",
+        phones: ["054-1234567"],
+        normalizedPhones: ["+972541234567"],
+        status: "ready",
+        selectedPhone: "+972541234567",
+      },
+    ],
+    choices: { 0: "invite" },
+    phones: {},
+    groupSizes: {},
+    categoryIds: {},
+    sides: {},
+    requests: new Map(),
+    saved: new Set(),
+  });
+  assert.equal(draft.rows[0].givenName, "דנה");
+  assert.equal(readContactDraft(draft, scope, 1_001)?.rows[0].givenName, "דנה");
+  assert.equal(
+    readContactDraft({ ...draft, rows: [{ ...draft.rows[0], givenName: 123 }] }, scope, 1_001),
+    null,
+  );
+});
+
 test("stores only unsaved normalized contacts and preserves an exact pending RPC request", () => {
   const photo = new Blob(["private photo"], { type: "image/png" });
   const draft = makeContactDraft({

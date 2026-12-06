@@ -9,6 +9,7 @@ import {
   getContactReviewWindow,
   normalizeDraftCategoryName,
   normalizePhone,
+  normalizeRecipientFirstName,
   parseContactCsv,
   parseVCardContacts,
   prepareContactPreview,
@@ -287,7 +288,7 @@ test("parses Google Contacts CSV and semicolon separated exports", () => {
     parseContactCsv(
       "Given Name,Family Name,Phone 1 - Value,Phone 2 - Value\nדנה,כהן,0501234567,0521234567",
     ),
-    [{ fullName: "דנה כהן", phones: ["0501234567", "0521234567"] }],
+    [{ fullName: "דנה כהן", phones: ["0501234567", "0521234567"], givenName: "דנה" }],
   );
   assert.deepEqual(parseContactCsv("שם;טלפון\nאורי;0501234567"), [
     { fullName: "אורי", phones: ["0501234567"] },
@@ -300,7 +301,16 @@ test("parses folded vCards and N fallback without importing unrelated fields", (
   );
   assert.deepEqual(rows, [
     { fullName: "דנה כהן", phones: ["050-123-4567", "+972541234567"] },
-    { fullName: "אורי לוי", phones: ["0521234567"] },
+    { fullName: "אורי לוי", phones: ["0521234567"], givenName: "אורי" },
+  ]);
+});
+
+test("uses only structured given names for a recipient greeting", () => {
+  assert.equal(normalizeRecipientFirstName(" דנה "), "דנה");
+  assert.equal(normalizeRecipientFirstName("דנה כהן"), "דנה כהן");
+  assert.equal(normalizeRecipientFirstName("דנה123"), null);
+  assert.deepEqual(parseVCardContacts("BEGIN:VCARD\nFN:משפחת כהן\nTEL:0501234567\nEND:VCARD"), [
+    { fullName: "משפחת כהן", phones: ["0501234567"] },
   ]);
 });
 

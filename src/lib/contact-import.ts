@@ -3,6 +3,8 @@ import { SIDES, type GuestSide } from "./guest-domain.ts";
 export type RawContact = {
   fullName: string;
   phones: string[];
+  /** Only a structured given-name field, never guessed from the display name. */
+  givenName?: string;
   photo?: Blob;
 };
 
@@ -11,6 +13,15 @@ export type PickedContact = {
   tel?: readonly string[];
   icon?: readonly Blob[];
 };
+
+export function normalizeRecipientFirstName(value: string | null): string | null {
+  const name = value?.trim().replace(/\s+/gu, " ").normalize("NFC") ?? "";
+  return name.length > 0 &&
+    name.length <= 40 &&
+    /^[\p{L}\p{M}]+(?:[ '\-־][\p{L}\p{M}]+)*$/u.test(name)
+    ? name
+    : null;
+}
 
 /** Keep only the fields the person explicitly shared through Contact Picker. */
 export function fromPickedContacts(contacts: readonly PickedContact[]): RawContact[] {
@@ -377,16 +388,20 @@ export function parseContactCsv(text: string): RawContact[] {
   return rows
     .slice(1)
     .filter((row) => row.some((cell) => cell.trim()))
-    .map((row) => ({
-      fullName:
-        nameColumn >= 0
-          ? (row[nameColumn] ?? "").trim()
-          : [row[firstNameColumn] ?? "", row[lastNameColumn] ?? ""]
-              .map((part) => part.trim())
-              .filter(Boolean)
-              .join(" "),
-      phones: phoneColumns.map((index) => (row[index] ?? "").trim()).filter(Boolean),
-    }));
+    .map((row) => {
+      const givenName = firstNameColumn >= 0 ? (row[firstNameColumn] ?? "").trim() : "";
+      return {
+        fullName:
+          nameColumn >= 0
+            ? (row[nameColumn] ?? "").trim()
+            : [givenName, row[lastNameColumn] ?? ""]
+                .map((part) => part.trim())
+                .filter(Boolean)
+                .join(" "),
+        phones: phoneColumns.map((index) => (row[index] ?? "").trim()).filter(Boolean),
+        ...(givenName ? { givenName } : {}),
+      };
+    });
 }
 
 function unescapeVCard(value: string): string {
@@ -418,6 +433,9 @@ export function parseVCardContacts(text: string): RawContact[] {
           .filter((entry): entry is { key: string; value: string } => entry !== null);
         const fullName = entries.find((entry) => entry.key === "FN")?.value;
         const structuredName = entries.find((entry) => entry.key === "N")?.value;
+        const givenName = structuredName
+          ? unescapeVCard(structuredName.split(/(?<!\\);/)[1] ?? "").trim()
+          : "";
         const fallbackName = structuredName
           ? structuredName
               .split(/(?<!\\);/)
@@ -432,6 +450,7 @@ export function parseVCardContacts(text: string): RawContact[] {
           phones: entries
             .filter((entry) => entry.key === "TEL")
             .map((entry) => entry.value.replace(/^tel:/i, "").trim()),
+          ...(givenName ? { givenName } : {}),
         });
       }
       fields = null;

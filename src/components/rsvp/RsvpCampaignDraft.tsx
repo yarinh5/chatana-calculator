@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
+import { normalizePhone } from "@/lib/contact-import";
+import { allOverviewRows } from "@/lib/dashboard-overview";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
   campaignEmptySelectionMessage,
   campaignTemplateTokens,
   matchesCurrentRsvpLink,
   nextCampaignLinkExpiryDelay,
+  normalizeCampaignFirstName,
   prepareCampaignPreview,
   reconcileCampaignDate,
   reconcileManualCampaignGuestIds,
@@ -18,12 +22,24 @@ import {
 import type { RsvpRow } from "@/lib/rsvp";
 
 type GuestMetadata = { category: string | null; side: string | null };
+type RecipientName = { guest_id: string; first_name: string; phone_snapshot: string };
 type SelectionKind = "all" | "not_sent" | "unanswered" | "manual" | "category" | "side";
 
 const DEFAULT_TEMPLATE = "שלום, נשמח לראות אתכם בחתונה שלנו 💍\nנא לאשר הגעה כאן: $קישור";
 const PERSONAL_TEMPLATE = "היי $שם_פרטי, נשמח לראות אותך בחתונה שלנו 💍\nנא לאשר הגעה כאן: $קישור";
 const NAME_PAGE_SIZE = 50;
 const EMPTY_METADATA: Record<string, GuestMetadata> = {};
+const EMPTY_RECIPIENT_NAMES: Record<string, RecipientName> = {};
+function savedNameForRow(
+  row: RsvpRow,
+  recipientNames: Readonly<Record<string, RecipientName>>,
+): string | null {
+  const saved = recipientNames[row.guest_id];
+  const currentPhone = row.guest_phone ? normalizePhone(row.guest_phone) : null;
+  return saved && currentPhone && normalizePhone(saved.phone_snapshot) === currentPhone
+    ? saved.first_name
+    : null;
+}
 const PROBLEM_LABELS = {
   invalid_phone: "מספר טלפון חסר או לא תקין",
   duplicate_phone: "מספר טלפון כפול",
@@ -53,6 +69,7 @@ export function RsvpCampaignDraft({
   onIssueLink: (guestId: string) => Promise<{ token: string; expires_at: string } | null>;
   onClose: () => void;
 }) {
+  const { user } = useAuth();
   const [selectionKind, setSelectionKind] = useState<SelectionKind>("all");
   const [category, setCategory] = useState("");
   const [side, setSide] = useState<"חתן" | "כלה" | "משותף">("משותף");
@@ -68,6 +85,8 @@ export function RsvpCampaignDraft({
   >({});
   const [linkClock, setLinkClock] = useState(() => Date.now());
   const [issuingGuestId, setIssuingGuestId] = useState<string | null>(null);
+  const [savingNameGuestId, setSavingNameGuestId] = useState<string | null>(null);
+  const nameSaveInFlight = useRef(false);
   const issuingRef = useRef(false);
   const lifecycleRef = useRef(0);
   const [senderSource, setSenderSource] = useState<"central" | "couple">("central");
@@ -100,6 +119,26 @@ export function RsvpCampaignDraft({
       return values;
     },
   });
+  const recipientNamesQuery = useQuery<Record<string, RecipientName>, Error>({
+    queryKey: ["rsvp-campaign-recipient-names", user?.id, eventId],
+    enabled: !!user?.id,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
+    queryFn: async () => {
+      const names = await allOverviewRows<RecipientName>((from, to) =>
+        supabase
+          .rpc("list_workspace_guest_recipient_names", { _event_id: eventId }, { count: "exact" })
+          .order("guest_id")
+          .range(from, to),
+      );
+      const mapped: Record<string, RecipientName> = {};
+      for (const name of names) {
+        if (mapped[name.guest_id]) throw new Error("Duplicate recipient identity");
+        mapped[name.guest_id] = name;
+      }
+      return mapped;
+    },
+  });
 
   useEffect(() => {
     const eventChanged = previousEventIdRef.current !== eventId;
@@ -118,6 +157,7 @@ export function RsvpCampaignDraft({
       setVenueName("");
       setDate(weddingDate ?? "");
       setLinks({});
+      setSavingNameGuestId(null);
       setSenderSource("central");
     } else if (previousDate !== weddingDate) {
       setDate((current) => reconcileCampaignDate(current, previousDate, weddingDate));
@@ -183,6 +223,63 @@ export function RsvpCampaignDraft({
     }
   };
 
+  const saveRecipientName = async (candidate: CampaignCandidate) => {
+    if (!rowsSourceReady || !namesReady || nameSaveInFlight.current) return;
+    const row = rows.find((item) => item.guest_id === candidate.guestId);
+    const currentPhone = row?.guest_phone ?? null;
+    const firstName = normalizeCampaignFirstName(
+      firstNames[candidate.guestId] ?? (row ? savedNameForRow(row, recipientNames) : null),
+    );
+    if (!currentPhone || !normalizePhone(currentPhone) || !firstName) {
+      toast.error("בחרו קבוצה עם מספר תקין והזינו שם פנייה תקין לפני השמירה.");
+      return;
+    }
+    nameSaveInFlight.current = true;
+    setSavingNameGuestId(candidate.guestId);
+    const version = lifecycleRef.current;
+    try {
+      const { data, error } = await supabase.rpc("set_workspace_guest_recipient_name", {
+        _event_id: eventId,
+        _guest_id: candidate.guestId,
+        _expected_phone: currentPhone,
+        _first_name: firstName,
+      });
+      if (version !== lifecycleRef.current) return;
+      if (
+        error ||
+        data?.length !== 1 ||
+        data[0].guest_id !== candidate.guestId ||
+        data[0].first_name !== firstName ||
+        data[0].phone_snapshot !== currentPhone
+      ) {
+        toast.error("שם הפנייה לא אומת. בדקו את מספר הטלפון ורעננו לפני ניסיון נוסף.");
+        return;
+      }
+      const refreshed = await recipientNamesQuery.refetch();
+      if (version !== lifecycleRef.current) return;
+      if (
+        refreshed.error ||
+        refreshed.data?.[candidate.guestId]?.first_name !== firstName ||
+        refreshed.data[candidate.guestId].phone_snapshot !== currentPhone
+      ) {
+        toast.warning("שם הפנייה נשמר, אך הטעינה החוזרת נכשלה. רעננו לפני הכנת קמפיין.");
+        return;
+      }
+      setFirstNames((current) => {
+        const next = { ...current };
+        delete next[candidate.guestId];
+        return next;
+      });
+      toast.success("שם הפנייה נשמר לאירוע הזה.");
+    } catch {
+      if (version === lifecycleRef.current)
+        toast.error("לא ניתן לאמת את שמירת שם הפנייה. נסו לרענן ולבדוק שוב.");
+    } finally {
+      nameSaveInFlight.current = false;
+      if (version === lifecycleRef.current) setSavingNameGuestId(null);
+    }
+  };
+
   useEffect(() => {
     if (!canViewGuests) {
       setSelectionKind((current) =>
@@ -192,13 +289,19 @@ export function RsvpCampaignDraft({
   }, [canViewGuests]);
 
   const metadata = canViewGuests ? (metadataQuery.data ?? EMPTY_METADATA) : EMPTY_METADATA;
+  const recipientNames = recipientNamesQuery.data ?? EMPTY_RECIPIENT_NAMES;
   const metadataReady =
     canViewGuests && !!metadataQuery.data && !metadataQuery.isFetching && !metadataQuery.error;
   const metadataSelection = selectionKind === "category" || selectionKind === "side";
-  const selectionSourceReady = rowsSourceReady && (!metadataSelection || metadataReady);
+  const needsFirstName = campaignTemplateTokens(template).includes("$שם_פרטי");
+  const namesReady =
+    !!recipientNamesQuery.data && !recipientNamesQuery.isFetching && !recipientNamesQuery.error;
+  const selectionSourceReady =
+    rowsSourceReady && (!metadataSelection || metadataReady) && (!needsFirstName || namesReady);
   const refreshSources = () => {
     onRetryRows();
     if (canViewGuests) void metadataQuery.refetch();
+    void recipientNamesQuery.refetch();
   };
   const categories = useMemo(
     () =>
@@ -224,7 +327,7 @@ export function RsvpCampaignDraft({
     () =>
       rows.map((row) => ({
         guestId: row.guest_id,
-        firstName: firstNames[row.guest_id] ?? null,
+        firstName: firstNames[row.guest_id] ?? savedNameForRow(row, recipientNames),
         fullName: row.guest_name ?? "",
         phone: row.guest_phone ?? null,
         category: metadata[row.guest_id]?.category ?? null,
@@ -242,7 +345,7 @@ export function RsvpCampaignDraft({
         lastInvitationSentAt: row.sent_at ?? null,
         rsvpLink: currentLinks[row.guest_id] ?? null,
       })),
-    [currentLinks, firstNames, metadata, rows],
+    [currentLinks, firstNames, metadata, recipientNames, rows],
   );
 
   useEffect(() => {
@@ -296,7 +399,6 @@ export function RsvpCampaignDraft({
       candidate.rsvpStatus === "partial"
     );
   });
-  const needsFirstName = campaignTemplateTokens(template).includes("$שם_פרטי");
   const lastNamePage = Math.max(0, Math.ceil(selectedCandidates.length / NAME_PAGE_SIZE) - 1);
   const visibleNamePage = Math.min(namePage, lastNamePage);
   const visibleNameCandidates = selectedCandidates.slice(
@@ -563,31 +665,58 @@ export function RsvpCampaignDraft({
             אימות
           </summary>
           <p className="mt-2 text-xs text-muted-foreground">
-            שם קבוצת ההזמנה אינו מוכיח מי בעל המספר. הזינו שם פנייה מאומת לכל קבוצה שבה משתמשים
-            במשתנה $שם_פרטי. השמות נשמרים רק בטיוטה המקומית ונמחקים בסגירתה.
+            שם קבוצת ההזמנה אינו מוכיח מי בעל המספר. שם פרטי מובנה שיובא מאיש קשר נטען אוטומטית כאשר
+            המספר עדיין תואם; אחרת בדקו והזינו שם פנייה. לחצו ״שמור שם״ כדי להשתמש בו גם בפתיחה
+            הבאה. השדה שלא נשמר נשאר בטיוטה הנוכחית בלבד.
           </p>
           <div className="mt-3 max-h-64 space-y-2 overflow-y-auto">
             {visibleNameCandidates.map((candidate) => (
-              <label
-                key={candidate.guestId}
-                className="block rounded-lg bg-secondary/40 p-2 text-xs"
-              >
+              <div key={candidate.guestId} className="rounded-lg bg-secondary/40 p-2 text-xs">
                 <span className="block font-medium">
                   {candidate.fullName || "קבוצת הזמנה ללא שם"}
                 </span>
-                <span className="block text-muted-foreground">שם פרטי לפנייה</span>
-                <input
-                  type="text"
-                  autoComplete="off"
-                  maxLength={40}
-                  value={firstNames[candidate.guestId] ?? ""}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setFirstNames((current) => ({ ...current, [candidate.guestId]: value }));
-                  }}
-                  className="mt-1 min-h-10 w-full rounded-lg border border-input bg-background px-3"
-                />
-              </label>
+                <label className="block text-muted-foreground">
+                  שם פרטי לפנייה
+                  <input
+                    type="text"
+                    autoComplete="off"
+                    maxLength={40}
+                    value={firstNames[candidate.guestId] ?? candidate.firstName ?? ""}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setFirstNames((current) => ({ ...current, [candidate.guestId]: value }));
+                    }}
+                    className="mt-1 min-h-10 w-full rounded-lg border border-input bg-background px-3"
+                  />
+                </label>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">
+                    {recipientNames[candidate.guestId]?.first_name === candidate.firstName &&
+                    candidate.firstName &&
+                    candidate.phone &&
+                    normalizePhone(recipientNames[candidate.guestId].phone_snapshot) ===
+                      normalizePhone(candidate.phone)
+                      ? "שם שמור למספר הנוכחי"
+                      : "טרם נשמר שם למספר הנוכחי"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={
+                      !rowsSourceReady ||
+                      !namesReady ||
+                      !!savingNameGuestId ||
+                      !candidate.phone ||
+                      !normalizeCampaignFirstName(
+                        firstNames[candidate.guestId] ?? candidate.firstName,
+                      )
+                    }
+                    onClick={() => void saveRecipientName(candidate)}
+                    className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-40"
+                  >
+                    {savingNameGuestId === candidate.guestId ? "שומר…" : "שמור שם"}
+                  </button>
+                </div>
+              </div>
             ))}
           </div>
           {selectedCandidates.length > NAME_PAGE_SIZE && (

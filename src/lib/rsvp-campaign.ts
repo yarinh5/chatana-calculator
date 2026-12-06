@@ -1,4 +1,4 @@
-import { normalizePhone } from "./contact-import.ts";
+import { normalizePhone, normalizeRecipientFirstName } from "./contact-import.ts";
 
 export type CampaignSelection =
   | { kind: "all" }
@@ -143,14 +143,7 @@ const TOKENS = {
 const CAMPAIGN_TOKEN_PATTERN = /\$[\p{L}\p{N}_]+/gu;
 const SAMPLE_RSVP_LINK = "[קישור אישי ייווצר בעת שליחה]";
 
-export function normalizeCampaignFirstName(value: string | null): string | null {
-  const name = value?.trim().replace(/\s+/gu, " ").normalize("NFC") ?? "";
-  return name.length > 0 &&
-    name.length <= 40 &&
-    /^[\p{L}\p{M}]+(?:[ '\-־][\p{L}\p{M}]+)*$/u.test(name)
-    ? name
-    : null;
-}
+export const normalizeCampaignFirstName = normalizeRecipientFirstName;
 
 export function campaignTemplateTokens(template: string): string[] {
   return [...template.matchAll(CAMPAIGN_TOKEN_PATTERN)].map((match) => match[0]);

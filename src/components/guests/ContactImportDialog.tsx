@@ -26,6 +26,7 @@ import {
   getContactReviewWindow,
   normalizeDraftCategoryName,
   normalizePhone,
+  normalizeRecipientFirstName,
   parseContactCsv,
   parseVCardContacts,
   prepareContactPreview,
@@ -332,7 +333,11 @@ export function ContactImportDialog({
     )
       return;
     const restoredRows = prepareContactPreview(
-      availableDraft.rows.map((row) => ({ fullName: row.fullName, phones: row.phones })),
+      availableDraft.rows.map((row) => ({
+        fullName: row.fullName,
+        phones: row.phones,
+        ...(row.givenName ? { givenName: row.givenName } : {}),
+      })),
       existingGuests,
     );
     const nextChoices: Record<number, ContactDecision> = {};
@@ -674,6 +679,7 @@ export function ContactImportDialog({
     setError("");
     setBulkMessage("");
     let confirmedThisAttempt = 0;
+    let guestRowsConfirmed = 0;
     try {
       for (const index of currentPending) {
         if (!mounted.current || readOnlyRef.current || scopeRef.current !== startingScope) break;
@@ -737,20 +743,50 @@ export function ContactImportDialog({
         }
         if (!mounted.current || readOnlyRef.current || scopeRef.current !== startingScope) break;
         let confirmed = false;
+        let identityFailed = false;
         try {
           const { data, error: rpcError } = await supabase.rpc(
             "create_workspace_guest_from_contact",
             request,
           );
+          const createdGuest = data?.[0];
           confirmed =
-            !rpcError && data?.length === 1 && !!data[0].id && data[0].event_id === startingScope;
+            !rpcError &&
+            data?.length === 1 &&
+            !!createdGuest?.id &&
+            createdGuest.event_id === startingScope;
+          if (confirmed && createdGuest) {
+            guestRowsConfirmed += 1;
+            const givenName = normalizeRecipientFirstName(row.givenName ?? null);
+            if (givenName) {
+              identityFailed = true;
+              const { data: named, error: nameError } = await supabase.rpc(
+                "set_workspace_guest_recipient_name",
+                {
+                  _event_id: startingScope,
+                  _guest_id: createdGuest.id,
+                  _expected_phone: request._phone!,
+                  _first_name: givenName,
+                },
+              );
+              identityFailed =
+                !!nameError ||
+                named?.length !== 1 ||
+                named[0].guest_id !== createdGuest.id ||
+                named[0].first_name !== givenName ||
+                named[0].phone_snapshot !== request._phone;
+              if (identityFailed) confirmed = false;
+            }
+          }
         } catch {
           confirmed = false;
         }
         if (!mounted.current || scopeRef.current !== startingScope) break;
         if (!confirmed) {
           setError(
-            `${confirmedThisAttempt} מוזמנים נשמרו בוודאות בסבב הזה. שמירת ${row.fullName} לא אומתה. נסו שוב באמצעות אותו כפתור; אותה בקשה תישלח שוב בלי ליצור כפילות. פרטי השורה נעולים עד לאימות.`,
+            identityFailed
+              ? `קבוצת ${row.fullName} נשמרה, אבל שם הפנייה לא אומת. נסו שוב באותו כפתור; מזהה הבקשה נשמר כדי לא ליצור קבוצה כפולה.`
+              : `${confirmedThisAttempt} מוזמנים נשמרו בוודאות בסבב הזה. שמירת ${row.fullName} לא אומתה. נסו שוב באמצעות אותו כפתור; אותה בקשה תישלח שוב בלי ליצור כפילות. פרטי השורה נעולים עד לאימות.`,
           );
           break;
         }
@@ -771,7 +807,7 @@ export function ContactImportDialog({
         }
       }
     } finally {
-      if (confirmedThisAttempt > 0 && mounted.current && scopeRef.current === startingScope) {
+      if (guestRowsConfirmed > 0 && mounted.current && scopeRef.current === startingScope) {
         try {
           if (
             !(await onImportedRef.current()) &&
