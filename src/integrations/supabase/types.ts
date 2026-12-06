@@ -643,6 +643,39 @@ export type Database = {
           },
         ];
       };
+      guest_recipient_names: {
+        Row: {
+          event_id: string;
+          first_name: string;
+          guest_id: string;
+          phone_snapshot: string;
+          updated_at: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          event_id: string;
+          first_name: string;
+          guest_id: string;
+          phone_snapshot: string;
+          updated_at?: string;
+        };
+        Update: {
+          event_id?: string;
+          first_name?: string;
+          guest_id?: string;
+          phone_snapshot?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "guest_recipient_names_guest_fk";
+            columns: ["event_id", "guest_id"];
+            isOneToOne: true;
+            referencedRelation: "guests";
+            referencedColumns: ["event_id", "id"];
+          },
+        ];
+      };
       guest_rsvp_events: {
         Row: {
           action: string;
@@ -1973,6 +2006,14 @@ export type Database = {
           updated_at: string;
         }[];
       };
+      list_workspace_guest_recipient_names: {
+        Args: { _event_id: string };
+        Returns: {
+          first_name: string;
+          guest_id: string;
+          phone_snapshot: string;
+        }[];
+      };
       list_workspace_guests: {
         Args: { _event_id: string };
         Returns: {
@@ -2162,6 +2203,19 @@ export type Database = {
           responded_at: string;
           status: Database["public"]["Enums"]["rsvp_status"];
           updated_at: string;
+        }[];
+      };
+      set_workspace_guest_recipient_name: {
+        Args: {
+          _event_id: string;
+          _expected_phone: string;
+          _first_name: string;
+          _guest_id: string;
+        };
+        Returns: {
+          first_name: string;
+          guest_id: string;
+          phone_snapshot: string;
         }[];
       };
       set_workspace_rsvp_settings: {
