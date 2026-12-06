@@ -5,6 +5,7 @@ import { AppTopBar } from "@/components/AppTopBar";
 import { useGuests } from "@/hooks/useGuests";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
+import { newSecureUuid } from "@/lib/secure-uuid";
 import {
   addPickupRoutesToPlan,
   assessTransport,
@@ -159,10 +160,7 @@ function Planner({
     }
     updatePlan((current) => ({
       ...current,
-      vehicles: [
-        ...current.vehicles,
-        { id: crypto.randomUUID(), label: vehicleName.trim(), capacity },
-      ],
+      vehicles: [...current.vehicles, { id: newSecureUuid(), label: vehicleName.trim(), capacity }],
     }));
     setVehicleName("");
     setVehicleCapacity(20);

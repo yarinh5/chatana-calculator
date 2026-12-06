@@ -106,4 +106,6 @@
 
 עדכון חבילה 79: ב־Wedding Production נבדקו RLS ומנויים בתוך transactions עם `ROLLBACK`: בעלים, cross-tenant, Trial פעיל ושפג ומגבלת חמש הוצאות. נמצא ואומת ש־Premium owner יכול להעביר תשלום להוצאה אחרת באותו אירוע דרך API. מיגרציית DB-02 חוסמת העברה כזו ומוסיפה CHECK לסכום באגורות שלמות, ערכי תשלום נתמכים ואחוז מקדמה. כל 32 המיגרציות רצו מאפס מקומית; ב־Production ארבעת ה־CHECKs וה־trigger פעילים. בדיקת Premium owner עם תשלום זמני אישרה הוספה ועדכון תקינים וחסימת העברה, ללא השארת נתונים. בדיקות E2E מחוברות ומטריצת capabilities מלאה עדיין חסרות. במכשיר המשתמש האתר המקומי נפתח, אך במסך אנשי הקשר הוצג מסלול בחירת קובץ; בחירה ישירה מהמכשיר לא אומתה.
 
+עדכון חבילה 84: מסכי טיוטה שיצרו מזהים עם `crypto.randomUUID()` עברו למחולל UUID מאובטח שפועל גם ב־LAN HTTP. יצירת שולחן נבדקה בדפדפן מחובר למסד מקומי דרך כתובת הרשת; בדיקה פיזית בטלפון ובחירת אנשי קשר ישירה עדיין פתוחות.
+
 ה־Goal פעיל. העבודה בענף `codex/wedding-os-offline`; חיבור ניהולי ל־Wedding אומת ב־2026-12-03, אך Storage/Auth/Edge וספקים חיצוניים לא חוברו. אין עדיין QA מחובר מלא או אישור מוצר. פרטי המשך ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md), [EXTERNAL-INTEGRATIONS-PENDING.md](EXTERNAL-INTEGRATIONS-PENDING.md) ו־[QA-REPORT.md](QA-REPORT.md).

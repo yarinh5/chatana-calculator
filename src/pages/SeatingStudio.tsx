@@ -70,6 +70,7 @@ import {
 } from "@/lib/seating-guest-filter";
 import { reconcileSeatingRsvp } from "@/lib/seating-rsvp";
 import { summarizeSeatingPlan } from "@/lib/seating-summary";
+import { newSecureUuid } from "@/lib/secure-uuid";
 
 type History = { past: SeatingPlan[]; present: SeatingPlan; future: SeatingPlan[] };
 type LayoutDraft = { id: string; name: string; history: History };
@@ -936,7 +937,7 @@ function Studio({
 
   function addTable(shape: SeatingTable["shape"]) {
     if (!canEdit) return;
-    const id = crypto.randomUUID();
+    const id = newSecureUuid();
     let number: number;
     try {
       number = nextSeatingTableNumber(plan.tables);
@@ -1212,7 +1213,7 @@ function Studio({
 
   function addObject(kind: HallObject["kind"]) {
     if (!canEdit) return;
-    const id = crypto.randomUUID();
+    const id = newSecureUuid();
     const label = OBJECT_KINDS.find((item) => item.value === kind)?.label ?? "אובייקט";
     const object: HallObject = {
       id,
@@ -1257,7 +1258,7 @@ function Studio({
     guestDragRef.current = null;
     setDropTarget(null);
     if (canvasDropRef.current) canvasDropRef.current.style.pointerEvents = "none";
-    const id = crypto.randomUUID();
+    const id = newSecureUuid();
     const number = layoutState.drafts.length + 1;
     const source: SeatingPlan = copyCurrent
       ? plan
@@ -1427,7 +1428,7 @@ function Studio({
       );
       commit(
         addSeatingAssignment(plan, guestSizes, {
-          id: crypto.randomUUID(),
+          id: newSecureUuid(),
           tableId,
           guestId: guest.id,
           memberId: null,
@@ -1457,7 +1458,7 @@ function Studio({
         requiresRsvp ? rsvpSource.rows : undefined,
       );
       const next = addSeatingAssignment(plan, guestSizes, {
-        id: crypto.randomUUID(),
+        id: newSecureUuid(),
         tableId: selected.id,
         guestId: guest.id,
         memberId: null,
@@ -1490,7 +1491,7 @@ function Studio({
         candidateMode,
         candidateValue,
         requiresRsvp ? (rsvpReady ? rsvpSource.rows : undefined) : undefined,
-        () => crypto.randomUUID(),
+        () => newSecureUuid(),
       );
       commit(next);
       setSelectedBulkGuestIds([]);
@@ -1520,7 +1521,7 @@ function Studio({
         requiresRsvp ? rsvpSource.rows : undefined,
       );
       const next = addSeatingAssignment(plan, guestSizes, {
-        id: crypto.randomUUID(),
+        id: newSecureUuid(),
         tableId: selected.id,
         guestId: member.guest_id,
         memberId: member.id,
@@ -2736,7 +2737,7 @@ function Studio({
                   type="button"
                   disabled={!canEdit}
                   onClick={() => {
-                    const id = crypto.randomUUID();
+                    const id = newSecureUuid();
                     commit({
                       ...plan,
                       objects: [
@@ -3530,7 +3531,7 @@ function Studio({
                   type="button"
                   disabled={!canEdit}
                   onClick={() => {
-                    const id = crypto.randomUUID();
+                    const id = newSecureUuid();
                     try {
                       const number = nextSeatingTableNumber(plan.tables);
                       const duplicate: SeatingTable = {

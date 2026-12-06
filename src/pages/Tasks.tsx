@@ -11,6 +11,7 @@ import {
   type WorkspacePaymentOption,
 } from "@/hooks/useWorkspaceLinkOptions";
 import { israelToday } from "@/lib/dashboard-overview";
+import { newSecureUuid } from "@/lib/secure-uuid";
 import type { TaskAssigneeOption } from "@/lib/task-assignees";
 import {
   checklistForWedding,
@@ -178,7 +179,7 @@ function TaskPlanner({
   function saveTask() {
     if (!canEdit) return;
     const next: WeddingTask = {
-      id: editingId ?? crypto.randomUUID(),
+      id: editingId ?? newSecureUuid(),
       templateKey: editingId
         ? (tasksRef.current.find((task) => task.id === editingId)?.templateKey ?? null)
         : null,

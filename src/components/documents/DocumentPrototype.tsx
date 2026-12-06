@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Download, ExternalLink, FileText, Image, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { newSecureUuid } from "@/lib/secure-uuid";
 import {
   DOCUMENT_CATEGORIES,
   DOCUMENT_CATEGORY_LABELS,
@@ -86,7 +87,7 @@ export function DocumentPrototype({
       setDocuments((current) => [
         {
           ...metadata,
-          id: crypto.randomUUID(),
+          id: newSecureUuid(),
           fileName: file.name,
           fileSize: file.size,
           format,

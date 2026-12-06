@@ -13,6 +13,7 @@ import {
   type ScenarioInput,
   type ScenarioResult,
 } from "@/lib/scenario-domain";
+import { newSecureUuid } from "@/lib/secure-uuid";
 
 const formatAmount = (value: number) =>
   `${value.toLocaleString("he-IL", { maximumFractionDigits: 2 })} ₪`;
@@ -357,10 +358,7 @@ function ScenarioEditor({
           type="button"
           variant="outline"
           onClick={() =>
-            setAlternatives((current) => [
-              ...current,
-              { id: crypto.randomUUID(), draft: { ...base } },
-            ])
+            setAlternatives((current) => [...current, { id: newSecureUuid(), draft: { ...base } }])
           }
         >
           הוסף חלופה מנתוני הבסיס
