@@ -16,25 +16,37 @@ function israeliSearchPrefix(digits: string): string | null {
   return null;
 }
 
+function tableSearchNumber(term: string): number | null {
+  const match = /^(?:שולחן|שולחנות|#)\s*(\d+)$/u.exec(term);
+  if (!match) return null;
+  const number = Number(match[1]);
+  return Number.isSafeInteger(number) && number > 0 ? number : null;
+}
+
 export function receptionSearchResult<T extends ReceptionGuest>(
   guests: readonly T[],
   term: string,
   limit = 40,
+  tablesByGuestId?: Readonly<Record<string, readonly number[]>>,
 ): { rows: T[]; total: number } {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("Invalid reception page size");
   const text = term.trim().toLocaleLowerCase("he-IL");
+  const tableNumber = tablesByGuestId ? tableSearchNumber(text) : null;
   const digits = text.replace(/\D/g, "");
   const israeliPrefix = digits.length >= 3 ? israeliSearchPrefix(digits) : null;
   const rows: T[] = [];
   let total = 0;
   for (const guest of guests) {
-    const matches = text
-      ? guest.full_name.toLocaleLowerCase("he-IL").includes(text) ||
-        (digits.length >= 3 &&
-          (israeliPrefix
-            ? (normalizePhone(guest.phone ?? "") ?? "").startsWith(`+${israeliPrefix}`)
-            : (guest.phone ?? "").replace(/\D/g, "").includes(digits)))
-      : guest.arrived !== true || (guest.arrived_count ?? guest.group_size) < guest.group_size;
+    const matches =
+      tableNumber !== null
+        ? (tablesByGuestId?.[guest.id] ?? []).includes(tableNumber)
+        : text
+          ? guest.full_name.toLocaleLowerCase("he-IL").includes(text) ||
+            (digits.length >= 3 &&
+              (israeliPrefix
+                ? (normalizePhone(guest.phone ?? "") ?? "").startsWith(`+${israeliPrefix}`)
+                : (guest.phone ?? "").replace(/\D/g, "").includes(digits)))
+          : guest.arrived !== true || (guest.arrived_count ?? guest.group_size) < guest.group_size;
     if (!matches) continue;
     total += 1;
     if (rows.length < limit) rows.push(guest);
@@ -46,8 +58,9 @@ export function receptionSearch<T extends ReceptionGuest>(
   guests: readonly T[],
   term: string,
   limit = 40,
+  tablesByGuestId?: Readonly<Record<string, readonly number[]>>,
 ): T[] {
-  return receptionSearchResult(guests, term, limit).rows;
+  return receptionSearchResult(guests, term, limit, tablesByGuestId).rows;
 }
 
 export function arrivalPatch(

@@ -77,6 +77,30 @@ test("reception search matches Israeli local and international phone prefixes in
   assert.deepEqual(receptionSearch(entries, "05"), []);
 });
 
+test("reception search finds an exact saved table without confusing it with phone search", () => {
+  const tables = { a: [2, 7], b: [17] };
+  assert.deepEqual(
+    receptionSearch(guests, "שולחן 7", 40, tables).map((guest) => guest.id),
+    ["a"],
+  );
+  assert.deepEqual(
+    receptionSearch(guests, "#17", 40, tables).map((guest) => guest.id),
+    ["b"],
+  );
+  assert.deepEqual(receptionSearch(guests, "שולחן 7", 40), []);
+  assert.deepEqual(
+    receptionSearch([{ ...guests[0], full_name: "משפחת שולחן 7" }], "שולחן 7").map(
+      (guest) => guest.id,
+    ),
+    ["a"],
+  );
+  assert.deepEqual(receptionSearch(guests, "7", 40, tables), []);
+  assert.deepEqual(
+    receptionSearch(guests, "050123", 40, tables).map((guest) => guest.id),
+    ["a"],
+  );
+});
+
 test("reception search makes matches beyond the first 40 reachable in bounded steps", () => {
   const many = Array.from({ length: 105 }, (_, index) => ({
     ...guests[1],

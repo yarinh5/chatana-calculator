@@ -58,8 +58,14 @@ export function WeddingDayMode({
   }, []);
 
   const search = useMemo(
-    () => receptionSearchResult(guests, term, visibleLimit),
-    [guests, term, visibleLimit],
+    () =>
+      receptionSearchResult(
+        guests,
+        term,
+        visibleLimit,
+        seating.kind === "ready" ? seating.byGuestId : undefined,
+      ),
+    [guests, term, visibleLimit, seating],
   );
   const results = search.rows;
   const calculated = useMemo(() => receptionSummary(guests), [guests]);
@@ -261,7 +267,11 @@ export function WeddingDayMode({
       <div className="sticky top-16 z-10 rounded-2xl bg-card p-2 shadow-sm ring-1 ring-border">
         <label className="flex items-center gap-2">
           <Search size={18} className="text-muted-foreground" />
-          <span className="sr-only">חיפוש מהיר לפי שם או טלפון</span>
+          <span className="sr-only">
+            {seating.kind === "ready"
+              ? "חיפוש מהיר לפי שם, טלפון או מספר שולחן"
+              : "חיפוש מהיר לפי שם או טלפון"}
+          </span>
           <input
             autoFocus
             value={term}
@@ -269,7 +279,9 @@ export function WeddingDayMode({
               setTerm(event.target.value);
               setVisibleLimit(40);
             }}
-            placeholder="חיפוש מהיר לפי שם או טלפון..."
+            placeholder={
+              seating.kind === "ready" ? "שם, טלפון או שולחן 7..." : "חיפוש מהיר לפי שם או טלפון..."
+            }
             className="min-h-12 w-full bg-transparent text-base outline-none"
           />
         </label>
