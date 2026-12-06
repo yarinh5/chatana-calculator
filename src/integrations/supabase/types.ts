@@ -346,6 +346,45 @@ export type Database = {
           },
         ];
       };
+      guest_categories: {
+        Row: {
+          color: string;
+          created_at: string;
+          event_id: string;
+          id: string;
+          name: string;
+          sort_order: number;
+          updated_at: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          color?: string;
+          created_at?: string;
+          event_id: string;
+          id?: string;
+          name: string;
+          sort_order?: number;
+          updated_at?: string;
+        };
+        Update: {
+          color?: string;
+          created_at?: string;
+          event_id?: string;
+          id?: string;
+          name?: string;
+          sort_order?: number;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "guest_categories_event_id_fkey";
+            columns: ["event_id"];
+            isOneToOne: false;
+            referencedRelation: "events";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       guest_members: {
         Row: {
           accessibility_notes: string | null;
@@ -1090,6 +1129,7 @@ export type Database = {
           updated_at: string;
         }[];
       };
+      delete_guest_category: { Args: { _category_id: string }; Returns: number };
       delete_workspace_guest: { Args: { _guest_id: string }; Returns: boolean };
       get_public_rsvp: {
         Args: { _token: string };
@@ -1274,6 +1314,20 @@ export type Database = {
         }[];
       };
       remove_event_member: { Args: { _member_id: string }; Returns: boolean };
+      rename_guest_category: {
+        Args: { _category_id: string; _name: string };
+        Returns: {
+          color: string;
+          event_id: string;
+          id: string;
+          name: string;
+          sort_order: number;
+        }[];
+      };
+      reorder_guest_categories: {
+        Args: { _event_id: string; _ordered_ids: string[] };
+        Returns: number;
+      };
       revoke_event_invitation: {
         Args: { _invitation_id: string };
         Returns: boolean;

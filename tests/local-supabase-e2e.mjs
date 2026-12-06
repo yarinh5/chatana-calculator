@@ -68,15 +68,103 @@ try {
     "new users have no admin exception",
   );
 
+  const category = expectSuccess(
+    await owner.client
+      .from("guest_categories")
+      .insert({ event_id: owner.eventId, name: "QA חברים", color: "#2563eb", sort_order: 0 })
+      .select("id,name,color,sort_order")
+      .single(),
+    "owner creates guest category",
+  );
+  assert.equal(category.name, "QA חברים");
+  const secondCategory = expectSuccess(
+    await owner.client
+      .from("guest_categories")
+      .insert({ event_id: owner.eventId, name: "QA עבודה", color: "#059669", sort_order: 1 })
+      .select("id")
+      .single(),
+    "owner creates second guest category",
+  );
+  expectBlocked(
+    await stranger.client.from("guest_categories").select("id").eq("event_id", owner.eventId),
+    "stranger cannot read guest categories",
+  );
+  expectBlocked(
+    await owner.client
+      .from("guest_categories")
+      .update({ name: "direct rename" })
+      .eq("id", category.id),
+    "category name requires atomic RPC",
+  );
+
   const guest = expectSuccess(
     await owner.client.rpc("create_workspace_guest", {
       _event_id: owner.eventId,
       _full_name: "QA Guest",
       _group_size: 2,
+      _group_category: "QA חברים",
     }),
     "trial guest create",
   );
   const guestId = guest[0].id;
+  const renamedCategory = expectSuccess(
+    await owner.client.rpc("rename_guest_category", {
+      _category_id: category.id,
+      _name: "QA משפחה",
+    }),
+    "owner renames category",
+  );
+  assert.equal(renamedCategory[0].name, "QA משפחה");
+  assert.equal(
+    expectSuccess(
+      await owner.client.rpc("reorder_guest_categories", {
+        _event_id: owner.eventId,
+        _ordered_ids: [secondCategory.id, category.id],
+      }),
+      "owner reorders categories",
+    ),
+    2,
+  );
+  const orderedCategories = expectSuccess(
+    await owner.client
+      .from("guest_categories")
+      .select("id,sort_order")
+      .eq("event_id", owner.eventId)
+      .order("sort_order"),
+    "category order after reorder",
+  );
+  assert.deepEqual(
+    orderedCategories.map((row) => row.id),
+    [secondCategory.id, category.id],
+  );
+  expectBlocked(
+    await owner.client.rpc("reorder_guest_categories", {
+      _event_id: owner.eventId,
+      _ordered_ids: [category.id, category.id],
+    }),
+    "duplicate category order rejected",
+  );
+  const guestAfterRename = expectSuccess(
+    await owner.client.rpc("list_workspace_guests", { _event_id: owner.eventId }),
+    "guest label after category rename",
+  );
+  assert.equal(guestAfterRename.find((row) => row.id === guestId)?.group_category, "QA משפחה");
+  expectBlocked(
+    await stranger.client.rpc("delete_guest_category", { _category_id: category.id }),
+    "stranger cannot delete category",
+  );
+  assert.equal(
+    expectSuccess(
+      await owner.client.rpc("delete_guest_category", { _category_id: category.id }),
+      "owner deletes category",
+    ),
+    1,
+  );
+  const guestAfterDelete = expectSuccess(
+    await owner.client.rpc("list_workspace_guests", { _event_id: owner.eventId }),
+    "guest label after category deletion",
+  );
+  assert.equal(guestAfterDelete.find((row) => row.id === guestId)?.group_category, null);
 
   for (let i = 0; i < 2; i += 1) {
     expectSuccess(
@@ -946,5 +1034,5 @@ try {
 }
 
 console.log(
-  "Local Supabase API QA passed: Trial, Premium, Expired, cross-tenant, financial plans, gifts, RSVP status and role capabilities, vendors, workspace invitations, two-client reception refresh",
+  "Local Supabase API QA passed: Trial, Premium, Expired, cross-tenant, financial plans, guest categories, gifts, RSVP status and role capabilities, vendors, workspace invitations, two-client reception refresh",
 );
