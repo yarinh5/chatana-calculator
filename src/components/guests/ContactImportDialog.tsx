@@ -581,14 +581,14 @@ export function ContactImportDialog({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="בחירת אנשי קשר להזמנה"
+      aria-label="ייבוא אנשי קשר להזמנה"
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4"
       dir="rtl"
     >
       <div className="max-h-[94vh] w-full max-w-2xl overflow-y-auto rounded-t-2xl border border-border bg-card p-5 shadow-xl sm:rounded-2xl">
         <header className="mb-4 flex items-start justify-between gap-3">
           <div>
-            <h2 className="font-display text-xl text-foreground">בחירת אנשי קשר להזמנה</h2>
+            <h2 className="font-display text-xl text-foreground">ייבוא אנשי קשר להזמנה</h2>
             <p className="mt-1 text-sm text-muted-foreground">
               בוחרים אנשי קשר, מחליטים את מי להזמין, ושומרים רק את מי שסימנתם. אין שליחה ל־WhatsApp
               בשלב הזה.

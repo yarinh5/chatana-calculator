@@ -657,7 +657,7 @@ export default function GuestList({
                     disabled={!!guestsError}
                     className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-border bg-card px-4 text-sm hover:bg-secondary disabled:opacity-50"
                   >
-                    <Upload size={16} /> אנשי קשר מהטלפון
+                    <Upload size={16} /> ייבוא אנשי קשר
                   </button>
                 </>
               )}

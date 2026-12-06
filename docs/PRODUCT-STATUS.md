@@ -110,4 +110,6 @@
 
 עדכון חבילה 85: סקיצות הושבה נשמרות כעת ב־Wedding דרך `seating_layouts`, `seating_tables`, `seating_objects` ו־`seating_assignments` עם RLS ללא גישה ישירה ללקוחות, RPCs לפי `seating_view/edit`, בקרת גרסאות וחלופה פעילה אחת לאירוע. UI מציג חלופות, שומר, משכפל, מפעיל ומטפל בהתנגשויות בלי למחוק טיוטה. בדפדפן מחובר למסד QA מקומי אומתו שמירה, טעינה אחרי רענון, Undo/Redo ושכפול/הפעלה; נתוני QA נוקו. E2E בדפדפן מול Wedding Production, QA מגע במכשיר וחיבור למסכי Wedding Day/Health Score עדיין פתוחים.
 
+עדכון חבילה 86: בטלפון המשתמש פתח את ייבוא אנשי הקשר דרך כתובת LAN ב־HTTP וראה בחירת קובץ, משום שבחירת אנשי קשר ישירה דורשת HTTPS ודפדפן תומך. שם הכניסה שונה ל״ייבוא אנשי קשר״ כדי לתאר גם מסלול קובץ וגם בחירה ישירה כשהיא נתמכת; בחלון עדיין מופיע הסבר על HTTPS. לא הופעלה יכולת מכשיר חדשה, ולא בוצעה בדיקת Contact Picker על טלפון ב־HTTPS.
+
 ה־Goal פעיל. העבודה בענף `codex/wedding-os-offline`; חיבור ניהולי ל־Wedding אומת ב־2026-12-03, אך Storage/Auth/Edge וספקים חיצוניים לא חוברו. אין עדיין QA מחובר מלא או אישור מוצר. פרטי המשך ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md), [EXTERNAL-INTEGRATIONS-PENDING.md](EXTERNAL-INTEGRATIONS-PENDING.md) ו־[QA-REPORT.md](QA-REPORT.md).
