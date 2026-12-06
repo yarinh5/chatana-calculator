@@ -806,6 +806,228 @@ export type Database = {
           },
         ];
       };
+      seating_assignments: {
+        Row: {
+          event_id: string;
+          guest_count: number;
+          guest_id: string;
+          id: string;
+          layout_id: string;
+          member_id: string | null;
+          seat_number: number | null;
+          table_id: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          event_id: string;
+          guest_count: number;
+          guest_id: string;
+          id: string;
+          layout_id: string;
+          member_id?: string | null;
+          seat_number?: number | null;
+          table_id: string;
+        };
+        Update: {
+          event_id?: string;
+          guest_count?: number;
+          guest_id?: string;
+          id?: string;
+          layout_id?: string;
+          member_id?: string | null;
+          seat_number?: number | null;
+          table_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "seating_assignment_guest_fk";
+            columns: ["event_id", "guest_id"];
+            isOneToOne: false;
+            referencedRelation: "guests";
+            referencedColumns: ["event_id", "id"];
+          },
+          {
+            foreignKeyName: "seating_assignment_layout_event_fk";
+            columns: ["event_id", "layout_id"];
+            isOneToOne: false;
+            referencedRelation: "seating_layouts";
+            referencedColumns: ["event_id", "id"];
+          },
+          {
+            foreignKeyName: "seating_assignment_member_fk";
+            columns: ["guest_id", "member_id"];
+            isOneToOne: false;
+            referencedRelation: "guest_members";
+            referencedColumns: ["guest_id", "id"];
+          },
+          {
+            foreignKeyName: "seating_assignment_table_fk";
+            columns: ["layout_id", "table_id"];
+            isOneToOne: false;
+            referencedRelation: "seating_tables";
+            referencedColumns: ["layout_id", "id"];
+          },
+        ];
+      };
+      seating_layouts: {
+        Row: {
+          created_at: string;
+          event_id: string;
+          hall_length_m: number;
+          hall_shape: string;
+          hall_unit: string;
+          hall_width_m: number;
+          id: string;
+          is_active: boolean;
+          name: string;
+          updated_at: string;
+          version: number;
+        };
+        ComputedFields: never;
+        Insert: {
+          created_at?: string;
+          event_id: string;
+          hall_length_m?: number;
+          hall_shape?: string;
+          hall_unit?: string;
+          hall_width_m?: number;
+          id?: string;
+          is_active?: boolean;
+          name: string;
+          updated_at?: string;
+          version?: number;
+        };
+        Update: {
+          created_at?: string;
+          event_id?: string;
+          hall_length_m?: number;
+          hall_shape?: string;
+          hall_unit?: string;
+          hall_width_m?: number;
+          id?: string;
+          is_active?: boolean;
+          name?: string;
+          updated_at?: string;
+          version?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "seating_layouts_event_id_fkey";
+            columns: ["event_id"];
+            isOneToOne: false;
+            referencedRelation: "events";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      seating_objects: {
+        Row: {
+          height: number;
+          id: string;
+          kind: string;
+          label: string;
+          layout_id: string;
+          locked: boolean;
+          rotation: number;
+          width: number;
+          x: number;
+          y: number;
+        };
+        ComputedFields: never;
+        Insert: {
+          height: number;
+          id: string;
+          kind: string;
+          label?: string;
+          layout_id: string;
+          locked?: boolean;
+          rotation: number;
+          width: number;
+          x: number;
+          y: number;
+        };
+        Update: {
+          height?: number;
+          id?: string;
+          kind?: string;
+          label?: string;
+          layout_id?: string;
+          locked?: boolean;
+          rotation?: number;
+          width?: number;
+          x?: number;
+          y?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "seating_objects_layout_id_fkey";
+            columns: ["layout_id"];
+            isOneToOne: false;
+            referencedRelation: "seating_layouts";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      seating_tables: {
+        Row: {
+          capacity: number;
+          depth_m: number | null;
+          id: string;
+          layout_id: string;
+          locked: boolean;
+          name: string;
+          notes: string | null;
+          rotation: number;
+          shape: string;
+          table_number: number;
+          width_m: number | null;
+          x: number;
+          y: number;
+          zone: string | null;
+        };
+        ComputedFields: never;
+        Insert: {
+          capacity: number;
+          depth_m?: number | null;
+          id: string;
+          layout_id: string;
+          locked?: boolean;
+          name?: string;
+          notes?: string | null;
+          rotation: number;
+          shape: string;
+          table_number: number;
+          width_m?: number | null;
+          x: number;
+          y: number;
+          zone?: string | null;
+        };
+        Update: {
+          capacity?: number;
+          depth_m?: number | null;
+          id?: string;
+          layout_id?: string;
+          locked?: boolean;
+          name?: string;
+          notes?: string | null;
+          rotation?: number;
+          shape?: string;
+          table_number?: number;
+          width_m?: number | null;
+          x?: number;
+          y?: number;
+          zone?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "seating_tables_layout_id_fkey";
+            columns: ["layout_id"];
+            isOneToOne: false;
+            referencedRelation: "seating_layouts";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       subscription_events: {
         Row: {
           action: string;
@@ -1096,6 +1318,10 @@ export type Database = {
           role: Database["public"]["Enums"]["workspace_role"];
         }[];
       };
+      activate_seating_layout: {
+        Args: { _expected_version: number; _layout_id: string };
+        Returns: boolean;
+      };
       admin_set_subscription: {
         Args: {
           _action: string;
@@ -1209,6 +1435,10 @@ export type Database = {
         }[];
       };
       delete_guest_category: { Args: { _category_id: string }; Returns: number };
+      delete_seating_layout: {
+        Args: { _expected_version: number; _layout_id: string };
+        Returns: boolean;
+      };
       delete_workspace_guest: { Args: { _guest_id: string }; Returns: boolean };
       get_public_rsvp: {
         Args: { _token: string };
@@ -1299,6 +1529,18 @@ export type Database = {
           invitation_id: string;
           role: Database["public"]["Enums"]["workspace_role"];
           status: Database["public"]["Enums"]["workspace_invitation_status"];
+        }[];
+      };
+      list_seating_layouts: {
+        Args: { _event_id: string };
+        Returns: {
+          event_id: string;
+          id: string;
+          is_active: boolean;
+          name: string;
+          plan: Json;
+          updated_at: string;
+          version: number;
         }[];
       };
       list_workspace_guest_members: {
@@ -1412,6 +1654,20 @@ export type Database = {
         Returns: boolean;
       };
       revoke_guest_rsvp_link: { Args: { _guest_id: string }; Returns: boolean };
+      save_seating_layout: {
+        Args: {
+          _activate?: boolean;
+          _event_id: string;
+          _expected_version: number;
+          _layout_id: string;
+          _name: string;
+          _plan: Json;
+        };
+        Returns: {
+          id: string;
+          version: number;
+        }[];
+      };
       set_guest_rsvp_state: {
         Args: {
           _confirmed_count?: number;
