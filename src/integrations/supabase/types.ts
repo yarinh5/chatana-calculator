@@ -385,6 +385,52 @@ export type Database = {
           },
         ];
       };
+      guest_import_requests: {
+        Row: {
+          actor_id: string;
+          created_at: string;
+          event_id: string;
+          guest_id: string | null;
+          payload_expires_at: string;
+          payload_hash: string | null;
+          request_hash: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          actor_id: string;
+          created_at?: string;
+          event_id: string;
+          guest_id?: string | null;
+          payload_expires_at?: string;
+          payload_hash?: string | null;
+          request_hash: string;
+        };
+        Update: {
+          actor_id?: string;
+          created_at?: string;
+          event_id?: string;
+          guest_id?: string | null;
+          payload_expires_at?: string;
+          payload_hash?: string | null;
+          request_hash?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "guest_import_requests_event_id_fkey";
+            columns: ["event_id"];
+            isOneToOne: false;
+            referencedRelation: "events";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "guest_import_requests_guest_id_fkey";
+            columns: ["guest_id"];
+            isOneToOne: false;
+            referencedRelation: "guests";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       guest_members: {
         Row: {
           accessibility_notes: string | null;
@@ -1104,6 +1150,39 @@ export type Database = {
           _phone?: string;
           _pickup_location?: string;
           _relationship?: string;
+          _side?: string;
+        };
+        Returns: {
+          arrived: boolean;
+          arrived_count: number;
+          can_view_attendance: boolean;
+          can_view_gifts: boolean;
+          created_at: string;
+          email: string;
+          event_id: string;
+          full_name: string;
+          gift_amount: number;
+          group_category: string;
+          group_size: number;
+          id: string;
+          needs_transport: boolean;
+          notes: string;
+          payment_method: string;
+          phone: string;
+          pickup_location: string;
+          relationship: string;
+          side: string;
+          updated_at: string;
+        }[];
+      };
+      create_workspace_guest_from_contact: {
+        Args: {
+          _event_id: string;
+          _full_name: string;
+          _group_category?: string;
+          _group_size?: number;
+          _phone?: string;
+          _request_id: string;
           _side?: string;
         };
         Returns: {
