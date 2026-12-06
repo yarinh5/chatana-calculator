@@ -52,6 +52,7 @@ export function buildScenarioBaseline(input: {
   settings: ScenarioSource<ScenarioSettings | null>;
   expenses: ScenarioSource<ScenarioExpense[]>;
   groups: ScenarioSource<ScenarioGroup[]>;
+  budget?: ScenarioSource<number | null>;
   attendanceAllowed?: boolean;
   /** Settings may stand alone only when the viewer cannot read the invitation list. */
   allowSettingsWhenGroupsUnavailable?: boolean;
@@ -66,6 +67,17 @@ export function buildScenarioBaseline(input: {
         : "הנתון השמור אינו תקין";
   const expenseReason =
     expenses.status === "unavailable" ? expenses.reason : "נתוני ההוצאות אינם תקינים";
+  const budget = input.budget;
+  const savedBudget =
+    budget?.status === "ready" && budget.data !== null && validMoney(budget.data)
+      ? known(budget.data, "יעד אירוע שמור")
+      : unknown(
+          budget?.status === "unavailable"
+            ? budget.reason
+            : budget?.status === "ready" && budget.data !== null
+              ? "יעד האירוע השמור אינו תקין"
+              : "לא נשמר יעד תקציב לאירוע",
+        );
 
   let invitedGuests: BaselineField;
   if (groups.status === "ready" && groups.data.length > 0) {
@@ -200,6 +212,6 @@ export function buildScenarioBaseline(input: {
     vendorCosts,
     fixedCosts,
     averageGift,
-    budget: unknown("אין במסד מסגרת תקציב כוללת שמורה"),
+    budget: savedBudget,
   };
 }

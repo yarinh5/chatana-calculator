@@ -130,6 +130,9 @@ export function useFinancialPlans(eventId: string, canEdit: boolean) {
           void queryClient
             .invalidateQueries({ queryKey: ["budget-health-source", eventId] })
             .catch(() => undefined);
+          void queryClient
+            .invalidateQueries({ queryKey: ["scenario-baseline", userId, eventId, "budget"] })
+            .catch(() => undefined);
         }
         void refresh().catch(() => undefined);
         return true;

@@ -12,6 +12,26 @@ const settings = {
 const ready = (data) => ({ status: "ready", data });
 const denied = (reason = "אין הרשאה") => ({ status: "unavailable", reason });
 
+test("uses only a saved valid event budget and keeps an explicit zero", () => {
+  const baseline = (budget) =>
+    buildScenarioBaseline({
+      settings: denied(),
+      groups: denied(),
+      expenses: denied(),
+      budget,
+    }).budget;
+
+  assert.equal(baseline(ready(120000)).value, 120000);
+  assert.match(baseline(ready(120000)).source, /יעד אירוע שמור/);
+  assert.equal(baseline(ready(0)).value, 0);
+  assert.equal(baseline(ready(null)).value, null);
+  assert.match(baseline(ready(null)).reason, /לא נשמר/);
+  assert.equal(baseline(ready(-1)).value, null);
+  assert.match(baseline(ready(-1)).reason, /אינו תקין/);
+  assert.equal(baseline(denied("טעינת המקור נכשלה")).value, null);
+  assert.match(baseline(denied("טעינת המקור נכשלה")).reason, /נכשלה/);
+});
+
 test("maps saved settings, guest groups and expenses without inventing an event budget", () => {
   const baseline = buildScenarioBaseline({
     settings: ready(settings),

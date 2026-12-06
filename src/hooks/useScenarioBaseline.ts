@@ -42,6 +42,23 @@ export function useScenarioBaseline(
   const expensesEnabled = canLoad && permissions.expensesView;
   const groupsEnabled = canLoad && permissions.guestsView;
 
+  const budget = useQuery<number | null, Error>({
+    queryKey: [...prefix, "budget"],
+    enabled: canLoad,
+    refetchOnWindowFocus: true,
+    queryFn: async () => {
+      if (!eventId) throw new Error("Missing event");
+      const { data, error } = await supabase
+        .from("event_budget_plans")
+        .select("event_id,amount")
+        .eq("event_id", eventId)
+        .maybeSingle();
+      if (error) throw error;
+      if (data && data.event_id !== eventId) throw new Error("Mismatched event budget");
+      return data?.amount ?? null;
+    },
+  });
+
   const settings = useQuery<ScenarioSettings | null, Error>({
     queryKey: [...prefix, "settings"],
     enabled: settingsEnabled,
@@ -144,6 +161,7 @@ export function useScenarioBaseline(
   });
 
   const baseline = buildScenarioBaseline({
+    budget: source(canLoad, budget),
     settings: source(settingsEnabled, settings),
     expenses: source(expensesEnabled, expenses),
     groups: source(groupsEnabled, groups),
@@ -151,13 +169,17 @@ export function useScenarioBaseline(
     allowSettingsWhenGroupsUnavailable: !permissions.guestsView,
   });
   const loading = [
+    canLoad && budget.isPending,
     settingsEnabled && settings.isPending,
     expensesEnabled && expenses.isPending,
     groupsEnabled && groups.isPending,
   ].some(Boolean);
   const refreshing =
-    [settings.isFetching, expenses.isFetching, groups.isFetching].some(Boolean) && !loading;
+    [budget.isFetching, settings.isFetching, expenses.isFetching, groups.isFetching].some(
+      Boolean,
+    ) && !loading;
   const errors = [
+    canLoad && budget.error,
     settingsEnabled && settings.error,
     expensesEnabled && expenses.error,
     groupsEnabled && groups.error,
