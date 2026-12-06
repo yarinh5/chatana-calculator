@@ -2,6 +2,14 @@ import { israelToday } from "./dashboard-overview.ts";
 
 export type NoticeCategory = "payment" | "rsvp" | "task" | "document" | "wedding" | "subscription";
 
+export const DEFAULT_ENABLED_NOTICE_CATEGORIES: readonly NoticeCategory[] = [
+  "subscription",
+  "payment",
+  "rsvp",
+  "task",
+  "wedding",
+];
+
 export type Notice = {
   id: string;
   category: NoticeCategory;
@@ -12,7 +20,7 @@ export type Notice = {
   expenseId?: string;
 };
 
-/** A session-only view preference; source notices and read state stay intact. */
+/** Applies the user's display preferences without mutating source notices. */
 export function projectNoticesForDisplay(
   notices: readonly Notice[],
   enabledCategories: ReadonlySet<NoticeCategory>,

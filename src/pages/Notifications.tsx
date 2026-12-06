@@ -3,13 +3,19 @@ import { Link } from "react-router-dom";
 import { Bell, CheckCheck } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
 import { useAuth } from "@/hooks/use-auth";
+import { useNotificationState } from "@/hooks/useNotificationState";
 import { usePaymentNoticeSource } from "@/hooks/usePaymentNoticeSource";
 import { useRsvp } from "@/hooks/useRsvp";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useTaskNoticeSource } from "@/hooks/useTaskNoticeSource";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { israelToday } from "@/lib/dashboard-overview";
-import { createNotices, projectNoticesForDisplay, type NoticeCategory } from "@/lib/notifications";
+import {
+  createNotices,
+  DEFAULT_ENABLED_NOTICE_CATEGORIES,
+  projectNoticesForDisplay,
+  type NoticeCategory,
+} from "@/lib/notifications";
 import { derivePaymentDueItems } from "@/lib/payment-notices";
 
 const CATEGORY_LABELS: Record<NoticeCategory, string> = {
@@ -20,7 +26,7 @@ const CATEGORY_LABELS: Record<NoticeCategory, string> = {
   wedding: "יום החתונה",
   subscription: "מנוי",
 };
-const PREFERENCE_CATEGORIES = ["subscription", "payment", "rsvp", "task", "wedding"] as const;
+const PREFERENCE_CATEGORIES = DEFAULT_ENABLED_NOTICE_CATEGORIES;
 
 export default function Notifications() {
   const { session } = useAuth();
@@ -54,6 +60,7 @@ export default function Notifications() {
       <NotificationList
         key={`${session?.user.id ?? ""}:${eventId}`}
         eventId={eventId}
+        userId={session?.user.id ?? null}
         weddingDate={workspace.activeWorkspace.wedding_date}
         subscription={subscription}
         rsvp={rsvp}
@@ -80,6 +87,7 @@ function State({ title }: { title: string }) {
 
 function NotificationList({
   eventId,
+  userId,
   weddingDate,
   subscription,
   rsvp,
@@ -90,6 +98,7 @@ function NotificationList({
   canViewPaymentNotices,
 }: {
   eventId: string;
+  userId: string | null;
   weddingDate: string | null;
   subscription: ReturnType<typeof useSubscription>;
   rsvp: ReturnType<typeof useRsvp>;
@@ -99,12 +108,10 @@ function NotificationList({
   paymentSource: ReturnType<typeof usePaymentNoticeSource>;
   canViewPaymentNotices: boolean;
 }) {
-  const [readIds, setReadIds] = useState<ReadonlySet<string>>(new Set());
+  const notificationState = useNotificationState(userId, eventId, subscription.canEdit);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [filter, setFilter] = useState<NoticeCategory | "all">("all");
   const [showRead, setShowRead] = useState(true);
-  const [enabledCategories, setEnabledCategories] = useState<ReadonlySet<NoticeCategory>>(
-    () => new Set(PREFERENCE_CATEGORIES),
-  );
   const [today, setToday] = useState(israelToday);
   useEffect(() => {
     const timer = window.setInterval(() => setToday(israelToday()), 60_000);
@@ -154,12 +161,13 @@ function NotificationList({
   ]);
   const { enabled, visible, unreadCount } = projectNoticesForDisplay(
     notices,
-    enabledCategories,
-    readIds,
+    notificationState.enabledCategories,
+    notificationState.readIds,
     filter,
     showRead,
   );
   const loadingSources =
+    notificationState.loading ||
     (subscription.loading && !subscription.subscription) ||
     (canViewRsvp && rsvp.loading) ||
     (canViewTasks && taskSource.loading) ||
@@ -175,15 +183,20 @@ function NotificationList({
           <p className="mt-1 text-sm text-muted-foreground">
             {loadingSources
               ? "טוענים התראות ממקורות זמינים..."
-              : `${unreadCount} פריטים שלא סומנו כנקראו בטיוטה`}
+              : notificationState.ready
+                ? `${unreadCount} התראות שלא נקראו`
+                : "מצב ההתראות השמורות אינו זמין"}
           </p>
         </div>
         <button
           type="button"
-          onClick={() =>
-            setReadIds((current) => new Set([...current, ...enabled.map((notice) => notice.id)]))
-          }
-          disabled={!unreadCount}
+          onClick={() => {
+            setActionError(null);
+            void notificationState.markRead(enabled.map((notice) => notice.id)).then((ok) => {
+              if (!ok) setActionError("לא הצלחנו לאמת את סימון ההתראות. רעננו ונסו שוב.");
+            });
+          }}
+          disabled={!unreadCount || !notificationState.canWrite}
           className="inline-flex items-center gap-2 rounded-full border border-border px-4 py-2 text-sm disabled:opacity-40"
         >
           <CheckCheck size={16} /> סמן הכל כנקרא
@@ -191,10 +204,34 @@ function NotificationList({
       </div>
       <p role="status" className="mb-5 rounded-xl border border-gold/40 bg-gold/10 p-4 text-sm">
         ההתראות מחושבות ממידע שמור ובהתאם להרשאות הצפייה. תזכורות תשלום מוצגות ל־Premium רק עבור
-        הוצאות במחיר קבוע עם מועדי תשלום ויתרה פתוחה. סימון כנקרא והעדפות תצוגה הם זמניים ויתאפסו
-        ברענון. לא נשלחות הודעות Push, דוא״ל או WhatsApp. משימות באיחור מוצגות ממידע שמור כאשר יש
-        הרשאה; התראות על מסמכים עדיין אינן מחוברות.
+        הוצאות במחיר קבוע עם מועדי תשלום ויתרה פתוחה. סימון כנקרא והעדפות קטגוריות נשמרים לאירוע
+        ולחשבון. הסינון והבחירה להציג נקראו זמניים למסך. לא נשלחות הודעות Push, דוא״ל או WhatsApp.
+        משימות באיחור מוצגות ממידע שמור כאשר יש הרשאה; התראות על מסמכים עדיין אינן מחוברות.
       </p>
+      {subscription.isExpired && (
+        <p className="mb-4 rounded-xl border border-gold/40 bg-gold/10 p-3 text-sm">
+          המנוי הסתיים. אפשר לצפות בהתראות; שינוי מצב נקרא והעדפות זמין אחרי חידוש הגישה.
+        </p>
+      )}
+      {(notificationState.error || actionError) && (
+        <div
+          role="alert"
+          className="mb-4 rounded-xl bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          {actionError ??
+            "לא הצלחנו לטעון את מצב ההתראות השמור. אפשר לצפות בהתראות הזמינות, אך שינוי העדפות וסימון נקרא חסומים עד לרענון מוצלח."}
+          <button
+            type="button"
+            onClick={() => {
+              setActionError(null);
+              void notificationState.refresh();
+            }}
+            className="mr-3 underline"
+          >
+            נסו שוב
+          </button>
+        </div>
+      )}
       {(subscription.error ||
         (canViewRsvp && rsvp.error) ||
         (canViewTasks && taskSource.error) ||
@@ -216,10 +253,10 @@ function NotificationList({
         </p>
       )}
       <fieldset className="mb-5 rounded-xl border border-border bg-card p-4">
-        <legend className="px-2 text-sm font-semibold">העדפות תצוגה זמניות</legend>
+        <legend className="px-2 text-sm font-semibold">העדפות התראות</legend>
         <p className="mb-3 text-xs text-muted-foreground">
-          בחרו אילו התראות יופיעו כאן. הבחירה והמיון כנקרא תקפים למסך הנוכחי בלבד ויתאפסו ברענון;
-          אין שינוי בהרשאות או שליחת הודעות.
+          בחרו אילו התראות יופיעו כאן. הבחירה נשמרת לחשבון ולאירוע; היא אינה משנה הרשאות ואינה שולחת
+          הודעות.
         </p>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
           {PREFERENCE_CATEGORIES.filter(
@@ -231,14 +268,13 @@ function NotificationList({
             <label key={category} className="flex min-h-10 items-center gap-2 text-sm">
               <input
                 type="checkbox"
-                checked={enabledCategories.has(category)}
+                checked={notificationState.enabledCategories.has(category)}
+                disabled={!notificationState.canWrite}
                 onChange={(event) => {
                   const checked = event.target.checked;
-                  setEnabledCategories((current) => {
-                    const next = new Set(current);
-                    if (checked) next.add(category);
-                    else next.delete(category);
-                    return next;
+                  setActionError(null);
+                  void notificationState.setCategoryEnabled(category, checked).then((ok) => {
+                    if (!ok) setActionError("לא הצלחנו לאמת את שמירת ההעדפה. רעננו ונסו שוב.");
                   });
                 }}
               />
@@ -277,9 +313,9 @@ function NotificationList({
           {loadingSources
             ? "טוענים התראות ממקורות זמינים..."
             : !enabled.length && notices.length
-              ? "כל ההתראות הזמינות כבויות בהעדפות התצוגה הזמניות."
-              : filter !== "all" && !enabledCategories.has(filter)
-                ? "סוג ההתראה הזה כבוי בהעדפות התצוגה הזמניות."
+              ? "כל ההתראות הזמינות כבויות בהעדפות החשבון."
+              : filter !== "all" && !notificationState.enabledCategories.has(filter)
+                ? "סוג ההתראה הזה כבוי בהעדפות החשבון."
                 : "אין התראות מאומתות לתצוגה הזו."}
         </div>
       ) : (
@@ -316,17 +352,20 @@ function NotificationList({
                 </Link>
                 <button
                   type="button"
-                  onClick={() =>
-                    setReadIds((current) => {
-                      const next = new Set(current);
-                      if (next.has(notice.id)) next.delete(notice.id);
-                      else next.add(notice.id);
-                      return next;
-                    })
-                  }
-                  className="text-muted-foreground underline"
+                  disabled={!notificationState.canWrite}
+                  onClick={() => {
+                    setActionError(null);
+                    const operation = notificationState.readIds.has(notice.id)
+                      ? notificationState.markUnread(notice.id)
+                      : notificationState.markRead([notice.id]);
+                    void operation.then((ok) => {
+                      if (!ok)
+                        setActionError("לא הצלחנו לאמת את שינוי מצב ההתראה. רעננו ונסו שוב.");
+                    });
+                  }}
+                  className="text-muted-foreground underline disabled:opacity-40"
                 >
-                  {readIds.has(notice.id) ? "סמן כלא נקרא" : "סמן כנקרא"}
+                  {notificationState.readIds.has(notice.id) ? "סמן כלא נקרא" : "סמן כנקרא"}
                 </button>
               </div>
             </li>
