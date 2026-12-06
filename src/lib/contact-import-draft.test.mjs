@@ -151,10 +151,24 @@ test("an unresolved request stays durable when its phone later appears in the gu
 
 test("a confirmed request disappears from the next persisted draft snapshot", () => {
   const draft = makeContactDraft({
-    ...scope, now: 1_000,
-    rows: [{ fullName: "דנה לוי", phones: ["+972541234567"], normalizedPhones: ["+972541234567"], status: "ready", selectedPhone: "+972541234567" }],
-    choices: { 0: "invite" }, phones: {}, groupSizes: {}, categoryIds: {}, sides: {},
-    requests: new Map([[0, request]]), saved: new Set([0]),
+    ...scope,
+    now: 1_000,
+    rows: [
+      {
+        fullName: "דנה לוי",
+        phones: ["+972541234567"],
+        normalizedPhones: ["+972541234567"],
+        status: "ready",
+        selectedPhone: "+972541234567",
+      },
+    ],
+    choices: { 0: "invite" },
+    phones: {},
+    groupSizes: {},
+    categoryIds: {},
+    sides: {},
+    requests: new Map([[0, request]]),
+    saved: new Set([0]),
   });
   assert.deepEqual(draft.rows, []);
 });

@@ -56,3 +56,10 @@
 - **Transport 11:** `guests.needs_transport` ו־`pickup_location` הם מקורות אמת קיימים. יש להגדיר כלי רכב, מסלולים ושיבוצים עם קיבולת ו־tenant scope; להחליט על חלוקת קבוצה ותזמון שימוש חוזר ברכב לפני migration.
 - **Market 12:** מחירון מנוהל צריך מקור, אזור, גרסה, תאריך עדכון, טווחי מחירים ויחידות מדויקות, לצד הרשאות Admin וניהול היסטוריה. קובץ JSON מקומי אינו מחירון מאושר או שמור.
 - **Notifications 14:** יצירת event IDs יציבים, העדפות ושמירת `read_at` לפי משתמש ו־Workspace; מניעת כפילויות, הרשאות למקור וניקוי בעת ביטול גישה. אין להפעיל Email/Push ללא ספק מחובר.
+
+## עדכון אינטגרציה — 2026-12-06
+
+- **Documents 10:** המיגרציה `20261206091105_persist_event_documents` הוחלה ב־Wedding. Metadata ו־Storage פרטי זמינים, עם RPCs לפי יכולות, מסלול העלאה וסיום, קישורים לפי אירוע, ו־outbox למחיקת קבצים. הפעולה `cleanup_document_objects` ב־`admin-actions` פרוסה ל־Wedding. סעיף Storage 10 לעיל הוא תכנון היסטורי; כעת הפערים הם E2E מחובר ב־Production, ניקוי outbox אוטומטי, ובדיקת תצוגת PDF בדפדפנים נתמכים.
+- **Gifts 9:** המיגרציה `20261206091529_guest_gift_ledger_foundation` הוחלה ב־Wedding. `guest_gifts` נשמרת ב־DB דרך RPCs, ללא grants ישירים למשתמשים. השלכת סכום למודל הקבוצה הישן אומתה ב־Production ללא נתונים חריגים; QA CRUD מקומי עבר. נותר E2E מחובר ל־Production והחלטת מוצר על חישוב רווח/הפסד בפועל.
+- **Tasks 8:** סעיף Tasks 8 לעיל מתאר מצב קודם. משימות וציר הזמן כבר נשמרים ב־`workspace_tasks` ב־Wedding; נותר E2E מחובר ל־Production והרשאות בדפדפן לכל תפקיד.
+- **Seating 7:** החיבור למסך Wedding Day הושלם ונבדק מקומית; הפערים הם E2E מול Wedding Production ובדיקת מגע בטלפון.
