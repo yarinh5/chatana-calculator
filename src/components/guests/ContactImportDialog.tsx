@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ArrowLeft, Check, Loader2, RotateCcw, Upload, X } from "lucide-react";
 import { type Guest, type GuestSide, type NewGuest } from "@/hooks/useGuests";
+import type { GuestCategory } from "@/hooks/useGuestCategories";
 import { SIDES } from "@/lib/guest-domain";
 import {
   assignCategoryToPendingInvites,
@@ -27,7 +28,6 @@ import {
 } from "@/lib/contact-import";
 import { readContactSpreadsheet } from "@/lib/excel-files";
 
-type DraftCategory = { id: string; name: string; color: string };
 type CardTransition = ContactDecision | "undo";
 
 const CARD_VARIANTS = {
@@ -56,6 +56,10 @@ type ContactImportDialogProps = {
   scopeId: string;
   existingGuests: Guest[];
   readOnly: boolean;
+  categories: readonly GuestCategory[];
+  categoriesAvailable: boolean;
+  canManageCategories: boolean;
+  onCreateCategory: (name: string, color: string) => Promise<GuestCategory | null>;
   onAdd: (guest: NewGuest) => Promise<boolean>;
   onClose: () => void;
 };
@@ -141,6 +145,10 @@ export function ContactImportDialog({
   scopeId,
   existingGuests,
   readOnly,
+  categories,
+  categoriesAvailable,
+  canManageCategories,
+  onCreateCategory,
   onAdd,
   onClose,
 }: ContactImportDialogProps) {
@@ -150,10 +158,9 @@ export function ContactImportDialog({
   const [groupSizes, setGroupSizes] = useState<Record<number, string>>({});
   const [categoryIds, setCategoryIds] = useState<Record<number, string>>({});
   const [sides, setSides] = useState<Record<number, GuestSide>>({});
-  const [categories, setCategories] = useState<DraftCategory[]>([]);
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newCategoryColor, setNewCategoryColor] = useState(CATEGORY_COLORS[0]);
-  const [pendingDeleteCategoryId, setPendingDeleteCategoryId] = useState<string | null>(null);
+  const [categorySaving, setCategorySaving] = useState(false);
   const [bulkCategoryId, setBulkCategoryId] = useState("");
   const [bulkMessage, setBulkMessage] = useState("");
   const [history, setHistory] = useState<ContactDecisionHistoryEntry[]>([]);
@@ -182,7 +189,6 @@ export function ContactImportDialog({
   const scopeRef = useRef(scopeId);
   const onAddRef = useRef(onAdd);
   const swipeStart = useRef<{ x: number; y: number; pointerId: number } | null>(null);
-  const categorySequence = useRef(0);
   const reducedMotion = useReducedMotion();
   readOnlyRef.current = readOnly;
   scopeRef.current = scopeId;
@@ -287,8 +293,9 @@ export function ContactImportDialog({
     setHistory(result.history);
   };
 
-  const createCategory = () => {
-    if (saving || readOnly) return;
+  const createCategory = async () => {
+    if (saving || readOnly || categorySaving || !canManageCategories || !categoriesAvailable)
+      return;
     const name = normalizeDraftCategoryName(
       newCategoryName,
       categories.map((category) => category.name),
@@ -297,65 +304,19 @@ export function ContactImportDialog({
       setError("שם הקטגוריה חייב להיות ייחודי ובאורך עד 60 תווים.");
       return;
     }
-    setCategories((previous) => [
-      ...previous,
-      { id: `draft-${++categorySequence.current}`, name, color: newCategoryColor },
-    ]);
-    setNewCategoryName("");
-    setError("");
-  };
-
-  const renameCategory = (id: string, input: string) => {
-    const category = categories.find((item) => item.id === id);
-    if (
-      !category ||
-      [...confirmedRef.current, ...uncertainRef.current].some((index) => categoryIds[index] === id)
-    )
-      return category?.name ?? "";
-    const name = normalizeDraftCategoryName(
-      input,
-      categories.map((item) => item.name),
-      category.name,
-    );
-    if (!name) {
-      setError("שם הקטגוריה חייב להיות ייחודי ובאורך עד 60 תווים.");
-      return category.name;
+    setCategorySaving(true);
+    try {
+      const result = await onCreateCategory(name, newCategoryColor);
+      if (!mounted.current) return;
+      if (!result) {
+        setError("הקטגוריה לא נשמרה. נסו שוב לפני שמירת המוזמנים.");
+        return;
+      }
+      setNewCategoryName("");
+      setError("");
+    } finally {
+      if (mounted.current) setCategorySaving(false);
     }
-    setCategories((previous) =>
-      previous.map((item) => (item.id === id ? { ...item, name } : item)),
-    );
-    setError("");
-    return name;
-  };
-
-  const moveCategory = (id: string, offset: -1 | 1) => {
-    setCategories((previous) => {
-      const index = previous.findIndex((category) => category.id === id);
-      const target = index + offset;
-      if (index < 0 || target < 0 || target >= previous.length) return previous;
-      const next = [...previous];
-      [next[index], next[target]] = [next[target], next[index]];
-      return next;
-    });
-  };
-
-  const deleteCategory = (id: string) => {
-    if (
-      [...confirmedRef.current, ...uncertainRef.current].some((index) => categoryIds[index] === id)
-    )
-      return;
-    const assigned = Object.values(categoryIds).some((value) => value === id);
-    if (assigned && pendingDeleteCategoryId !== id) {
-      setPendingDeleteCategoryId(id);
-      return;
-    }
-    setCategories((previous) => previous.filter((category) => category.id !== id));
-    if (bulkCategoryId === id) setBulkCategoryId("");
-    setBulkMessage("");
-    setCategoryIds((previous) =>
-      Object.fromEntries(Object.entries(previous).filter(([, value]) => value !== id)),
-    );
-    setPendingDeleteCategoryId(null);
   };
 
   const bulkAssignCategory = () => {
@@ -463,13 +424,10 @@ export function ContactImportDialog({
       setGroupSizes({});
       setCategoryIds({});
       setSides({});
-      setCategories([]);
       setNewCategoryName("");
       setNewCategoryColor(CATEGORY_COLORS[0]);
-      setPendingDeleteCategoryId(null);
       setBulkCategoryId("");
       setBulkMessage("");
-      categorySequence.current = 0;
       setHistory([]);
       confirmedRef.current.clear();
       uncertainRef.current.clear();
@@ -487,7 +445,7 @@ export function ContactImportDialog({
   };
 
   const saveInvited = async () => {
-    if (!rows || reading || readOnlyRef.current || saveInFlight.current) return;
+    if (!rows || reading || readOnlyRef.current || saveInFlight.current || categorySaving) return;
     const currentPending = getPendingInvitedContactIndexes(
       rows,
       choices,
@@ -495,6 +453,18 @@ export function ContactImportDialog({
       uncertainRef.current,
     );
     if (!currentPending.length) return;
+    if (!categoriesAvailable && currentPending.some((index) => !!categoryIds[index])) {
+      setError("הקטגוריות עדיין לא נטענו. רעננו אותן לפני שמירת המוזמנים.");
+      return;
+    }
+    const missingCategory = currentPending.find(
+      (index) =>
+        categoryIds[index] && !categories.some((category) => category.id === categoryIds[index]),
+    );
+    if (missingCategory !== undefined) {
+      setError("קטגוריה שנבחרה אינה קיימת עוד. בחרו קטגוריה שמורה לפני שמירת המוזמנים.");
+      return;
+    }
     saveInFlight.current = true;
     const startingScope = scopeId;
     setSaving(true);
@@ -745,134 +715,69 @@ export function ContactImportDialog({
 
             <details className="rounded-xl border border-border bg-background p-3 text-sm">
               <summary className="cursor-pointer font-medium">
-                קטגוריות מותאמות בטיוטה ({categories.length})
+                קטגוריות שמורות באירוע ({categories.length})
               </summary>
               <p className="mt-2 text-xs text-muted-foreground">
-                שם הקטגוריה נשלח רק עם מוזמן שנשמר. צבע וסדר משמשים לתצוגה כאן בלבד ואינם נשמרים
-                במערכת.
+                הקטגוריות נשמרות לאירוע וניתן לשייך אותן לקבוצות מוזמנים. צד נשאר שדה נפרד.
               </p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <input
-                  value={newCategoryName}
-                  onChange={(event) => setNewCategoryName(event.target.value)}
-                  maxLength={60}
-                  disabled={saving || readOnly}
-                  placeholder="שם קטגוריה חדשה"
-                  aria-label="שם קטגוריה חדשה"
-                  className="min-h-10 min-w-36 flex-1 rounded-lg border border-border bg-card px-3"
-                />
-                <input
-                  type="color"
-                  value={newCategoryColor}
-                  onChange={(event) => setNewCategoryColor(event.target.value)}
-                  disabled={saving || readOnly}
-                  aria-label="צבע קטגוריה חדשה"
-                  className="h-10 w-12 rounded-lg border border-border bg-card p-1"
-                />
-                <button
-                  type="button"
-                  onClick={createCategory}
-                  disabled={saving || readOnly}
-                  className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
-                >
-                  צור קטגוריה
-                </button>
-              </div>
-              {categories.length > 0 && (
-                <div className="mt-3 space-y-2">
-                  {categories.map((category, index) => {
-                    const usedByFinalized = [...saved, ...uncertain].some(
-                      (rowIndex) => categoryIds[rowIndex] === category.id,
-                    );
-                    const assigned = Object.values(categoryIds).filter(
-                      (id) => id === category.id,
-                    ).length;
-                    return (
-                      <div
-                        key={category.id}
-                        className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-2"
-                      >
-                        <input
-                          key={`${category.id}:${category.name}`}
-                          defaultValue={category.name}
-                          disabled={saving || readOnly || usedByFinalized}
-                          maxLength={60}
-                          aria-label={`שם קטגוריה ${category.name}`}
-                          onBlur={(event) => {
-                            event.target.value = renameCategory(category.id, event.target.value);
-                          }}
-                          className="min-h-9 min-w-28 flex-1 rounded-md border border-border bg-card px-2"
-                        />
-                        <input
-                          type="color"
-                          value={category.color}
-                          onChange={(event) =>
-                            setCategories((previous) =>
-                              previous.map((item) =>
-                                item.id === category.id
-                                  ? { ...item, color: event.target.value }
-                                  : item,
-                              ),
-                            )
-                          }
-                          disabled={saving || readOnly}
-                          aria-label={`צבע קטגוריה ${category.name}`}
-                          className="h-9 w-10 rounded-md border border-border bg-card p-1"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => moveCategory(category.id, -1)}
-                          disabled={saving || readOnly || index === 0}
-                          aria-label={`העבר את ${category.name} למעלה`}
-                          className="rounded-md border border-border px-2 py-1 disabled:opacity-40"
-                        >
-                          ↑
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => moveCategory(category.id, 1)}
-                          disabled={saving || readOnly || index === categories.length - 1}
-                          aria-label={`העבר את ${category.name} למטה`}
-                          className="rounded-md border border-border px-2 py-1 disabled:opacity-40"
-                        >
-                          ↓
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => deleteCategory(category.id)}
-                          disabled={saving || readOnly || usedByFinalized}
-                          className="rounded-md border border-destructive/30 px-2 py-1 text-destructive disabled:opacity-40"
-                        >
-                          מחק
-                        </button>
-                        {usedByFinalized && (
-                          <span className="w-full text-xs text-muted-foreground">
-                            הקטגוריה נשמרה או דורשת אימות אצל מוזמן; אי אפשר לשנות או למחוק אותה
-                            כאן.
-                          </span>
-                        )}
-                        {pendingDeleteCategoryId === category.id && !usedByFinalized && (
-                          <div className="flex w-full flex-wrap items-center gap-2 rounded-md bg-gold/10 p-2 text-xs">
-                            <span>
-                              הקטגוריה משויכת ל־{assigned} טיוטות. לחיצה נוספת על ״מחק״ תסיר את
-                              השיוך המקומי.
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setPendingDeleteCategoryId(null)}
-                              className="underline"
-                            >
-                              ביטול
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+              {!categoriesAvailable && (
+                <p role="alert" className="mt-2 text-destructive">
+                  הקטגוריות עדיין לא נטענו. אי אפשר לשמור שיוך עד לטעינה מוצלחת.
+                </p>
+              )}
+              {canManageCategories && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <input
+                    value={newCategoryName}
+                    onChange={(event) => setNewCategoryName(event.target.value)}
+                    maxLength={60}
+                    disabled={saving || readOnly || categorySaving || !categoriesAvailable}
+                    placeholder="שם קטגוריה חדשה"
+                    aria-label="שם קטגוריה חדשה"
+                    className="min-h-10 min-w-36 flex-1 rounded-lg border border-border bg-card px-3"
+                  />
+                  <input
+                    type="color"
+                    value={newCategoryColor}
+                    onChange={(event) => setNewCategoryColor(event.target.value)}
+                    disabled={saving || readOnly || categorySaving || !categoriesAvailable}
+                    aria-label="צבע קטגוריה חדשה"
+                    className="h-10 w-12 rounded-lg border border-border bg-card p-1"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void createCategory()}
+                    disabled={
+                      saving ||
+                      readOnly ||
+                      categorySaving ||
+                      !categoriesAvailable ||
+                      !newCategoryName.trim()
+                    }
+                    className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
+                  >
+                    {categorySaving ? "שומרים…" : "צור קטגוריה"}
+                  </button>
                 </div>
               )}
+              {categories.length > 0 && (
+                <ul className="mt-3 flex flex-wrap gap-2">
+                  {categories.map((category) => (
+                    <li
+                      key={category.id}
+                      className="inline-flex items-center gap-2 rounded-full border border-border px-3 py-1"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="size-3 rounded-full"
+                        style={{ backgroundColor: category.color }}
+                      />
+                      {category.name}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </details>
-
             <section
               className="rounded-xl border border-border bg-background p-3 text-sm"
               aria-label="שיוך קטגוריה למספר קבוצות"
@@ -1415,7 +1320,14 @@ export function ContactImportDialog({
                 <button
                   type="button"
                   onClick={() => void saveInvited()}
-                  disabled={saving || reading || readOnly || !pending.length}
+                  disabled={
+                    saving ||
+                    reading ||
+                    readOnly ||
+                    categorySaving ||
+                    (!categoriesAvailable && pending.some((index) => !!categoryIds[index])) ||
+                    !pending.length
+                  }
                   className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-rose px-4 text-sm font-medium text-white disabled:opacity-50"
                 >
                   {saving && <Loader2 size={16} className="animate-spin" />}
@@ -1431,8 +1343,8 @@ export function ContactImportDialog({
             )}
             {saved.length > 0 && (
               <p className="text-xs text-muted-foreground">
-                {saved.length} מוזמנים כבר נשמרו במערכת ויישארו גם לאחר סגירה. יתר הבחירות
-                והקטגוריות המקומיות יימחקו.
+                {saved.length} מוזמנים כבר נשמרו במערכת ויישארו גם לאחר סגירה. יתר הבחירות יימחקו.
+                הקטגוריות שנוצרו באירוע יישארו זמינות.
               </p>
             )}
             {uncertain.length > 0 && (

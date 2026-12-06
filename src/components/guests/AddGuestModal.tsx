@@ -1,16 +1,21 @@
 import { useState } from "react";
 import { X } from "lucide-react";
 import { type GuestSide, type NewGuest } from "@/hooks/useGuests";
+import type { GuestCategory } from "@/hooks/useGuestCategories";
 import { SIDES } from "@/lib/guest-domain";
 
 export function AddGuestModal({
   open,
   onClose,
   onAdd,
+  categories,
+  categoriesAvailable,
 }: {
   open: boolean;
   onClose: () => void;
   onAdd: (g: NewGuest) => boolean | void | Promise<boolean | void>;
+  categories: readonly GuestCategory[];
+  categoriesAvailable: boolean;
 }) {
   const [fullName, setFullName] = useState("");
   const [groupSize, setGroupSize] = useState(1);
@@ -28,6 +33,8 @@ export function AddGuestModal({
 
   const submit = async () => {
     if (!fullName.trim() || submitting) return;
+    if (groupCategory && !categoriesAvailable) return;
+    if (groupCategory && !categories.some((category) => category.name === groupCategory)) return;
     setSubmitting(true);
     try {
       const ok = await onAdd({
@@ -128,11 +135,21 @@ export function AddGuestModal({
             <div className="mt-3 space-y-3">
               <label className="block text-sm">
                 <span className="mb-1 block text-muted-foreground">קטגוריית קבוצה</span>
-                <input
+                <select
                   className={field}
                   value={groupCategory}
                   onChange={(e) => setGroupCategory(e.target.value)}
-                />
+                >
+                  <option value="">ללא קטגוריה</option>
+                  {categories.map((category) => (
+                    <option key={category.id} value={category.name}>
+                      {category.name}
+                    </option>
+                  ))}
+                </select>
+                {!categoriesAvailable && (
+                  <span className="text-xs text-destructive">ממתינים לטעינת קטגוריות</span>
+                )}
               </label>
               <label className="block text-sm">
                 <span className="mb-1 block text-muted-foreground">קרבה</span>
@@ -172,7 +189,7 @@ export function AddGuestModal({
           </button>
           <button
             onClick={submit}
-            disabled={!fullName.trim() || submitting}
+            disabled={!fullName.trim() || submitting || (!!groupCategory && !categoriesAvailable)}
             className="min-h-11 rounded-xl bg-rose px-4 text-sm font-medium text-white disabled:opacity-50"
           >
             הוסף לרשימה

@@ -27,6 +27,8 @@ type MemberDraft = {
 };
 
 type Props = {
+  categories: readonly import("@/hooks/useGuestCategories").GuestCategory[];
+  categoriesAvailable: boolean;
   guest: Guest | null;
   members: GuestMember[];
   open: boolean;
@@ -64,6 +66,8 @@ function toMemberPayload(draft: MemberDraft): NewGuestMember {
 }
 
 export function GuestDetailsDialog({
+  categories,
+  categoriesAvailable,
   guest,
   members,
   open,
@@ -137,6 +141,17 @@ export function GuestDetailsDialog({
 
   const saveGroup = async () => {
     if (!guest || readOnly || !canSaveGroup) return;
+    if (
+      groupCategory &&
+      groupCategory !== (guest.group_category ?? "") &&
+      (!categoriesAvailable ||
+        !categories.some(
+          (category) => category.name === groupCategory && category.event_id === guest.event_id,
+        ))
+    ) {
+      setGroupError("הקטגוריה שנבחרה אינה זמינה באירוע הזה. רעננו את הקטגוריות ונסו שוב.");
+      return;
+    }
     if (groupSize < members.length) {
       setGroupError(`אי אפשר להקטין את הקבוצה לפחות מ-${members.length} משתתפים שכבר פורטו.`);
       return;
@@ -289,12 +304,26 @@ export function GuestDetailsDialog({
                   <span className="mb-1 block text-xs text-muted-foreground">
                     אפשר לשנות אחרי שמירה. כרגע ניתן לשייך קטגוריה אחת לכל קבוצה.
                   </span>
-                  <input
+                  <select
                     className={field}
                     value={groupCategory}
                     disabled={readOnly}
                     onChange={(event) => setGroupCategory(event.target.value)}
-                  />
+                  >
+                    <option value="">ללא קטגוריה</option>
+                    {groupCategory &&
+                      !categories.some((category) => category.name === groupCategory) && (
+                        <option value={groupCategory}>{groupCategory} (ערך קיים)</option>
+                      )}
+                    {categories.map((category) => (
+                      <option key={category.id} value={category.name}>
+                        {category.name}
+                      </option>
+                    ))}
+                  </select>
+                  {!categoriesAvailable && (
+                    <span className="text-xs text-destructive">ממתינים לטעינת קטגוריות</span>
+                  )}
                 </label>
                 <label className="block text-sm">
                   <span className="mb-1 block text-muted-foreground">קרבה</span>

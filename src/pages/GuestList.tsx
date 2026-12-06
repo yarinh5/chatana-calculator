@@ -7,6 +7,7 @@ import { useWorkspace } from "@/hooks/useWorkspace";
 import { AppTopBar } from "@/components/AppTopBar";
 import { useGuests, type GuestFilter } from "@/hooks/useGuests";
 import { useGuestMembers } from "@/hooks/useGuestMembers";
+import { useGuestCategories } from "@/hooks/useGuestCategories";
 import { useSubscription } from "@/hooks/useSubscription";
 import { GuestStats } from "@/components/guests/GuestStats";
 import { GuestTable } from "@/components/guests/GuestTable";
@@ -17,6 +18,7 @@ import { ContactImportDialog } from "@/components/guests/ContactImportDialog";
 import { WeddingDayMode } from "@/components/guests/WeddingDayMode";
 import { ExportMenu } from "@/components/guests/ExportMenu";
 import { GuestDetailsDialog } from "@/components/guests/GuestDetailsDialog";
+import { GuestCategoryManager } from "@/components/guests/GuestCategoryManager";
 import { UpgradeDialog } from "@/components/subscription/UpgradeDialog";
 import type { Guest } from "@/hooks/useGuests";
 import type { UpgradeReason } from "@/lib/subscription";
@@ -51,7 +53,7 @@ export default function GuestList({
   title = "רשימת המוזמנים",
   subtitle = "ניהול הגעה, מתנות וסיכום כספי",
 }: GuestListProps = {}) {
-  const { session } = useAuth();
+  const { session, isAdmin } = useAuth();
   const workspace = useWorkspace();
   const userId = session?.user.id ?? null;
   const [eventId, setEventId] = useState<string | null>(null);
@@ -232,6 +234,18 @@ export default function GuestList({
     importGuests,
   } = useGuests(guestEventId, effectiveReadOnly, memberSearchByGuestId);
   const guestListReadOnly = effectiveReadOnly || !!guestsError;
+  const canManageCategories =
+    !!guestEventId && !adminView && !guestListReadOnly && (workspace.isOwner || isAdmin);
+  const guestCategories = useGuestCategories(guestEventId, canManageCategories);
+  const categoriesAvailable = !guestCategories.loading && !guestCategories.error;
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const guest of allGuests) {
+      if (guest.group_category)
+        counts.set(guest.group_category, (counts.get(guest.group_category) ?? 0) + 1);
+    }
+    return counts;
+  }, [allGuests]);
 
   useEffect(() => {
     if (!canViewAttendance && ["arrived", "not_arrived", "pending"].includes(String(filter))) {
@@ -604,6 +618,16 @@ export default function GuestList({
               />
             )}
 
+            {guestEventId && (
+              <GuestCategoryManager
+                key={guestEventId}
+                state={guestCategories}
+                canManage={canManageCategories}
+                assignedCounts={categoryCounts}
+                onGuestLabelsChanged={reloadGuests}
+              />
+            )}
+
             <div className="flex flex-wrap items-center gap-2">
               {!forceReadOnly && canEditGuests && (
                 <>
@@ -710,7 +734,13 @@ export default function GuestList({
         )}
       </main>
 
-      <AddGuestModal open={showAdd} onClose={() => setShowAdd(false)} onAdd={handleAddGuest} />
+      <AddGuestModal
+        open={showAdd}
+        onClose={() => setShowAdd(false)}
+        onAdd={handleAddGuest}
+        categories={guestCategories.categories}
+        categoriesAvailable={categoriesAvailable}
+      />
       <ImportGuestModal
         key={guestEventId ?? "no-event"}
         open={showImport}
@@ -723,11 +753,17 @@ export default function GuestList({
           scopeId={workspace.activeEventId ?? eventId}
           existingGuests={allGuests}
           readOnly={effectiveReadOnly || !!guestsError}
+          categories={guestCategories.categories}
+          categoriesAvailable={categoriesAvailable}
+          canManageCategories={canManageCategories}
+          onCreateCategory={guestCategories.create}
           onAdd={handleAddGuest}
           onClose={() => setShowContacts(false)}
         />
       )}
       <GuestDetailsDialog
+        categories={guestCategories.categories}
+        categoriesAvailable={categoriesAvailable}
         open={!!selectedGuest}
         guest={selectedGuest}
         members={
