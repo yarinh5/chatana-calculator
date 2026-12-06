@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  parseSeatingLayouts,
+  parseSeatingSave,
+  snapshotSeatingLayout,
+} from "./seating-persistence.ts";
+
+const eventId = "11111111-1111-4111-8111-111111111111";
+const tableId = "22222222-2222-4222-8222-222222222222";
+const guestId = "33333333-3333-4333-8333-333333333333";
+
+function layout() {
+  return {
+    id: "44444444-4444-4444-8444-444444444444",
+    event_id: eventId,
+    name: "חלופה ראשית",
+    is_active: true,
+    version: 2,
+    updated_at: "2026-12-06T12:00:00Z",
+    plan: {
+      hall: { widthMeters: 20, lengthMeters: 13, unit: "m", shape: "rectangle" },
+      tables: [
+        {
+          id: tableId,
+          number: 7,
+          name: "שולחן 7",
+          shape: "round",
+          capacity: 10,
+          x: 100,
+          y: 200,
+          rotation: 0,
+          locked: false,
+          widthMeters: null,
+          depthMeters: null,
+          zone: null,
+          notes: "ליד הכניסה",
+        },
+      ],
+      objects: [],
+      assignments: [
+        {
+          id: "55555555-5555-4555-8555-555555555555",
+          tableId,
+          guestId,
+          memberId: null,
+          count: 2,
+          seatNumber: null,
+        },
+      ],
+    },
+  };
+}
+
+test("loads a saved layout with compatible SeatingPlan shape and nullable metadata", () => {
+  const [saved] = parseSeatingLayouts([layout()], eventId);
+  assert.equal(saved.version, 2);
+  assert.equal(saved.plan.tables[0].number, 7);
+  assert.equal(saved.plan.tables[0].notes, "ליד הכניסה");
+  assert.equal(saved.plan.tables[0].widthMeters, undefined);
+  assert.equal(saved.plan.assignments[0].count, 2);
+  assert.equal(snapshotSeatingLayout(saved.name, saved.plan).includes("חלופה ראשית"), true);
+});
+
+test("rejects cross-event or structurally broken saved layouts", () => {
+  assert.throws(() => parseSeatingLayouts([layout()], "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+  const broken = layout();
+  broken.plan.assignments[0].tableId = "66666666-6666-4666-8666-666666666666";
+  assert.throws(() => parseSeatingLayouts([broken], eventId));
+});
+
+test("rejects multiple active layouts", () => {
+  const second = { ...layout(), id: "77777777-7777-4777-8777-777777777777" };
+  assert.throws(() => parseSeatingLayouts([layout(), second], eventId));
+});
+
+test("save is acknowledged only with one valid id and version", () => {
+  assert.deepEqual(parseSeatingSave([{ id: layout().id, version: 3 }]), {
+    id: layout().id,
+    version: 3,
+  });
+  assert.throws(() => parseSeatingSave([]));
+  assert.throws(() => parseSeatingSave([{ id: layout().id, version: 0 }]));
+});

@@ -19,6 +19,8 @@ import {
 import { AppTopBar } from "@/components/AppTopBar";
 import { SeatDiagram } from "@/components/seating/SeatDiagram";
 import { LargeTableSeatEditor } from "@/components/seating/LargeTableSeatEditor";
+import { supabase } from "@/integrations/supabase/client";
+import type { Json } from "@/integrations/supabase/types";
 import { useGuests } from "@/hooks/useGuests";
 import { useGuestMembers } from "@/hooks/useGuestMembers";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -71,10 +73,21 @@ import {
 import { reconcileSeatingRsvp } from "@/lib/seating-rsvp";
 import { summarizeSeatingPlan } from "@/lib/seating-summary";
 import { newSecureUuid } from "@/lib/secure-uuid";
+import {
+  firstSeatingLayout,
+  layoutIsDirty,
+  loadedSeatingLayouts,
+  mergeSeatingLayouts,
+  type LayoutState,
+  type SeatingHistory,
+} from "@/lib/seating-layout-state";
+import {
+  parseSeatingLayouts,
+  parseSeatingSave,
+  snapshotSeatingLayout,
+  type SavedSeatingLayout,
+} from "@/lib/seating-persistence";
 
-type History = { past: SeatingPlan[]; present: SeatingPlan; future: SeatingPlan[] };
-type LayoutDraft = { id: string; name: string; history: History };
-type LayoutState = { drafts: LayoutDraft[]; selectedId: string; activeId: string };
 type Viewport = { x: number; y: number; width: number; height: number };
 type PrintPaper = "A4" | "A3";
 type PrintOrientation = "portrait" | "landscape";
@@ -129,6 +142,48 @@ function fitViewport(hall: SeatingHall): Viewport {
 }
 const INITIAL_VIEW = fitViewport(DEFAULT_HALL);
 const EMPTY_PLAN: SeatingPlan = { tables: [], objects: [], assignments: [], hall: DEFAULT_HALL };
+
+async function fetchSavedLayouts(eventId: string): Promise<SavedSeatingLayout[]> {
+  const { data, error } = await supabase.rpc("list_seating_layouts", { _event_id: eventId });
+  if (error) throw error;
+  return parseSeatingLayouts(data, eventId);
+}
+
+function seatingWriteMessage(cause: unknown, defaultMessage: string): string {
+  if (isSeatingVersionConflict(cause))
+    return "הסקיצה השתנתה בחלון אחר. העריכה שלכם נשמרה כאן בלבד; שכפלו אותה כחלופה חדשה או רעננו אחרי בדיקה.";
+  if (
+    seatingErrorCode(cause) === "22023" &&
+    seatingErrorMessage(cause).includes("SEATING_LAST_LAYOUT_REQUIRED")
+  )
+    return "אי אפשר למחוק את החלופה השמורה האחרונה. צרו ושמרו חלופה נוספת לפני המחיקה.";
+  if (seatingErrorCode(cause) === "22023")
+    return "נתוני הסקיצה אינם תקינים לשמירה. בדקו את מספר המוזמנים בכל שולחן ואת פרטי החלופה.";
+  return defaultMessage;
+}
+
+function seatingErrorCode(cause: unknown): string | null {
+  return !!cause && typeof cause === "object" && "code" in cause && typeof cause.code === "string"
+    ? cause.code
+    : null;
+}
+
+function seatingErrorMessage(cause: unknown): string {
+  return !!cause &&
+    typeof cause === "object" &&
+    "message" in cause &&
+    typeof cause.message === "string"
+    ? cause.message
+    : "";
+}
+
+function isSeatingVersionConflict(cause: unknown): boolean {
+  return seatingErrorCode(cause) === "40001";
+}
+
+function isSeatingKnownRejection(cause: unknown): boolean {
+  return ["40001", "42501", "22023"].includes(seatingErrorCode(cause) ?? "");
+}
 const ALLOWED_BACKGROUND_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const MAX_BACKGROUND_BYTES = 15 * 1024 * 1024;
 
@@ -351,7 +406,7 @@ function Studio({
   eventName,
   weddingDate,
   eventId,
-  canEdit,
+  canEdit: canEditPermission,
   canViewGuests,
   canViewRsvp,
   permissionChecking,
@@ -366,16 +421,18 @@ function Studio({
   permissionChecking: boolean;
   permissionError: boolean;
 }) {
-  const [layoutState, setLayoutState] = useState<LayoutState>(() => ({
-    drafts: [
-      { id: "first", name: "סקיצה ראשית", history: { past: [], present: EMPTY_PLAN, future: [] } },
-    ],
-    selectedId: "first",
-    activeId: "first",
-  }));
+  const [layoutState, setLayoutState] = useState<LayoutState>(() => firstSeatingLayout(EMPTY_PLAN));
+  const [layoutLoading, setLayoutLoading] = useState(true);
+  const [layoutSaving, setLayoutSaving] = useState(false);
+  const [layoutError, setLayoutError] = useState<string | null>(null);
+  const [layoutNotice, setLayoutNotice] = useState<string | null>(null);
+  const layoutOperationRef = useRef(false);
+  const layoutLoadVersionRef = useRef(0);
+  const layoutMountedRef = useRef(true);
+  const canEdit = canEditPermission && !layoutLoading && !layoutError && !layoutSaving;
   const currentDraft = layoutState.drafts.find((draft) => draft.id === layoutState.selectedId)!;
   const history = currentDraft.history;
-  const setHistory = (update: History | ((current: History) => History)) => {
+  const setHistory = (update: SeatingHistory | ((current: SeatingHistory) => SeatingHistory)) => {
     setLayoutState((current) => ({
       ...current,
       drafts: current.drafts.map((draft) =>
@@ -385,6 +442,58 @@ function Studio({
       ),
     }));
   };
+  useEffect(() => {
+    layoutMountedRef.current = true;
+    const version = ++layoutLoadVersionRef.current;
+    setLayoutLoading(true);
+    setLayoutError(null);
+    void fetchSavedLayouts(eventId).then(
+      (rows) => {
+        if (!layoutMountedRef.current || layoutLoadVersionRef.current !== version) return;
+        setLayoutState(loadedSeatingLayouts(rows, EMPTY_PLAN));
+        setLayoutLoading(false);
+      },
+      () => {
+        if (!layoutMountedRef.current || layoutLoadVersionRef.current !== version) return;
+        setLayoutError("לא הצלחנו לטעון את הסקיצות. נסו שוב לפני עריכה.");
+        setLayoutLoading(false);
+      },
+    );
+    return () => {
+      layoutMountedRef.current = false;
+      layoutLoadVersionRef.current += 1;
+    };
+  }, [eventId]);
+  const hasUnsavedLayouts = layoutState.drafts.some(layoutIsDirty);
+  useEffect(() => {
+    if (!hasUnsavedLayouts) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasUnsavedLayouts]);
+  async function reloadLayouts() {
+    if (layoutOperationRef.current || layoutLoading) return;
+    if (hasUnsavedLayouts && !window.confirm("רענון הסקיצות יחליף עריכות שטרם נשמרו. להמשיך?"))
+      return;
+    const version = ++layoutLoadVersionRef.current;
+    setLayoutLoading(true);
+    setLayoutError(null);
+    setLayoutNotice(null);
+    try {
+      const rows = await fetchSavedLayouts(eventId);
+      if (!layoutMountedRef.current || layoutLoadVersionRef.current !== version) return;
+      setLayoutState(loadedSeatingLayouts(rows, EMPTY_PLAN));
+      setLayoutLoading(false);
+      clearSelection();
+    } catch {
+      if (!layoutMountedRef.current || layoutLoadVersionRef.current !== version) return;
+      setLayoutError("לא הצלחנו לרענן את הסקיצות. העריכות המקומיות לא הוחלפו.");
+      setLayoutLoading(false);
+    }
+  }
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<SeatingItemKey[]>([]);
@@ -1270,6 +1379,8 @@ function Studio({
         {
           id,
           name: copyCurrent ? `${currentDraft.name} עותק` : `סקיצה ${number}`,
+          version: null,
+          savedSnapshot: null,
           history: { past: [], present: source, future: [] },
         },
       ],
@@ -1288,6 +1399,197 @@ function Studio({
     setLayoutState((current) => ({ ...current, selectedId: id }));
     clearSelection();
     setViewport(fitViewport(hallForPlan(draft.history.present)));
+  }
+
+  async function saveCurrentLayout(activate = false) {
+    if (!canEdit || layoutOperationRef.current) return;
+    const draft = currentDraft;
+    const name = draft.name.trim();
+    if (!name || name.length > 120) {
+      setLayoutNotice("שם הסקיצה חייב להכיל 1 עד 120 תווים.");
+      return;
+    }
+    const shouldActivate = activate || layoutState.activeId === draft.id || !layoutState.activeId;
+    const loadVersion = layoutLoadVersionRef.current;
+    layoutOperationRef.current = true;
+    setLayoutSaving(true);
+    setLayoutNotice(null);
+    try {
+      const { data, error: saveError } = await supabase.rpc("save_seating_layout", {
+        _event_id: eventId,
+        _layout_id: draft.id,
+        // SQL accepts NULL for a new client-generated layout; generated RPC types omit that nullability.
+        _expected_version: draft.version as number,
+        _name: name,
+        _plan: JSON.parse(JSON.stringify(draft.history.present)) as Json,
+        _activate: shouldActivate,
+      });
+      if (saveError) throw saveError;
+      const saved = parseSeatingSave(data);
+      if (saved.id !== draft.id) throw new Error("Layout id mismatch");
+      if (!layoutMountedRef.current || layoutLoadVersionRef.current !== loadVersion) return;
+      let refreshed: SavedSeatingLayout[] | null = null;
+      try {
+        const rows = await fetchSavedLayouts(eventId);
+        const reloaded = rows.find((row) => row.id === saved.id);
+        if (reloaded && (!shouldActivate || reloaded.isActive)) refreshed = rows;
+      } catch {
+        // The successful save is authoritative; require refresh before another write.
+      }
+      if (!layoutMountedRef.current || layoutLoadVersionRef.current !== loadVersion) return;
+      setLayoutState((current) => {
+        const updated: LayoutState = {
+          ...current,
+          activeId: shouldActivate ? saved.id : current.activeId,
+          drafts: current.drafts.map((row) =>
+            row.id === draft.id
+              ? {
+                  ...row,
+                  name,
+                  version: saved.version,
+                  savedSnapshot: snapshotSeatingLayout(name, draft.history.present),
+                }
+              : row,
+          ),
+        };
+        return refreshed ? mergeSeatingLayouts(updated, refreshed, EMPTY_PLAN) : updated;
+      });
+      if (!refreshed) {
+        setLayoutError("הסקיצה נשמרה, אך מצב החלופות לא אומת מחדש. רעננו לפני עריכה נוספת.");
+        setLayoutNotice("השמירה הצליחה; אימות רשימת החלופות נכשל.");
+      } else setLayoutNotice("הסקיצה נשמרה בסביבת העבודה.");
+    } catch (cause) {
+      if (!layoutMountedRef.current || layoutLoadVersionRef.current !== loadVersion) return;
+      if (draft.version === null) {
+        try {
+          const rows = await fetchSavedLayouts(eventId);
+          if (!layoutMountedRef.current || layoutLoadVersionRef.current !== loadVersion) return;
+          const existing = rows.find((row) => row.id === draft.id);
+          if (existing) {
+            const serverSnapshot = snapshotSeatingLayout(existing.name, existing.plan);
+            const localSnapshot = snapshotSeatingLayout(name, draft.history.present);
+            setLayoutState((current) =>
+              mergeSeatingLayouts(
+                {
+                  ...current,
+                  drafts: current.drafts.map((row) =>
+                    row.id === draft.id
+                      ? { ...row, version: existing.version, savedSnapshot: serverSnapshot }
+                      : row,
+                  ),
+                },
+                rows,
+                EMPTY_PLAN,
+              ),
+            );
+            setLayoutNotice(
+              serverSnapshot === localSnapshot
+                ? "הסקיצה נמצאה שמורה בשרת לאחר איבוד התשובה. לא נוצרה חלופה כפולה."
+                : "נמצאה סקיצה שמורה עם מזהה זה, אך העריכות הנוכחיות עדיין לא אומתו. בדקו ושמרו שוב.",
+            );
+            return;
+          }
+        } catch {
+          // Keep the same client-generated id so a later attempt cannot create a second layout.
+        }
+      }
+      setLayoutNotice(
+        seatingWriteMessage(
+          cause,
+          "שמירת הסקיצה לא אומתה. הטיוטה נשארה כאן; נסו שוב או רעננו את החלופות.",
+        ),
+      );
+    } finally {
+      layoutOperationRef.current = false;
+      if (layoutMountedRef.current) setLayoutSaving(false);
+    }
+  }
+
+  async function activateCurrentLayout() {
+    if (!canEdit || layoutOperationRef.current || layoutState.activeId === currentDraft.id) return;
+    const expectedVersion = currentDraft.version;
+    if (expectedVersion === null || layoutIsDirty(currentDraft)) {
+      await saveCurrentLayout(true);
+      return;
+    }
+    const draft = currentDraft;
+    const loadVersion = layoutLoadVersionRef.current;
+    layoutOperationRef.current = true;
+    setLayoutSaving(true);
+    setLayoutNotice(null);
+    try {
+      const { data, error: activationError } = await supabase.rpc("activate_seating_layout", {
+        _layout_id: draft.id,
+        _expected_version: expectedVersion,
+      });
+      if (activationError) throw activationError;
+      if (data !== true) throw new Error("Activation not confirmed");
+      const rows = await fetchSavedLayouts(eventId);
+      if (!layoutMountedRef.current || layoutLoadVersionRef.current !== loadVersion) return;
+      if (!rows.some((row) => row.id === draft.id && row.isActive))
+        throw new Error("Activation not visible after refresh");
+      setLayoutState((current) => mergeSeatingLayouts(current, rows, EMPTY_PLAN));
+      setLayoutNotice("החלופה הפעילה עודכנה.");
+    } catch (cause) {
+      if (layoutMountedRef.current && layoutLoadVersionRef.current === loadVersion) {
+        if (!isSeatingKnownRejection(cause))
+          setLayoutError("לא הצלחנו לאמת איזו חלופה פעילה. רעננו את הסקיצות לפני עריכה נוספת.");
+        setLayoutNotice(seatingWriteMessage(cause, "ההפעלה לא אומתה; הטיוטות המקומיות נשמרו."));
+      }
+    } finally {
+      layoutOperationRef.current = false;
+      if (layoutMountedRef.current) setLayoutSaving(false);
+    }
+  }
+
+  async function deleteCurrentLayout() {
+    if (!canEdit || layoutOperationRef.current || layoutState.drafts.length <= 1) return;
+    const draft = currentDraft;
+    if (!window.confirm(`למחוק את החלופה ״${draft.name}״? המחיקה קבועה ולא ניתן לשחזר אותה.`))
+      return;
+    if (draft.version === null) {
+      setLayoutState((current) => {
+        const drafts = current.drafts.filter((row) => row.id !== draft.id);
+        const selectedId = drafts[0].id;
+        return { drafts, selectedId, activeId: current.activeId };
+      });
+      clearSelection();
+      setLayoutNotice("החלופה המקומית הושלכה.");
+      return;
+    }
+    const loadVersion = layoutLoadVersionRef.current;
+    layoutOperationRef.current = true;
+    setLayoutSaving(true);
+    setLayoutNotice(null);
+    try {
+      const { data, error: deleteError } = await supabase.rpc("delete_seating_layout", {
+        _layout_id: draft.id,
+        _expected_version: draft.version,
+      });
+      if (deleteError) throw deleteError;
+      if (data !== true) throw new Error("Deletion not confirmed");
+      const rows = await fetchSavedLayouts(eventId);
+      if (!layoutMountedRef.current || layoutLoadVersionRef.current !== loadVersion) return;
+      if (rows.some((row) => row.id === draft.id)) throw new Error("Deleted layout still present");
+      setLayoutState((current) =>
+        mergeSeatingLayouts(
+          { ...current, drafts: current.drafts.filter((row) => row.id !== draft.id) },
+          rows,
+          EMPTY_PLAN,
+        ),
+      );
+      clearSelection();
+      setLayoutNotice("החלופה נמחקה מהאירוע.");
+    } catch (cause) {
+      if (layoutMountedRef.current && layoutLoadVersionRef.current === loadVersion) {
+        if (!isSeatingKnownRejection(cause))
+          setLayoutError("מצב החלופות אינו מאומת. רעננו את הסקיצות לפני עריכה נוספת.");
+        setLayoutNotice(seatingWriteMessage(cause, "המחיקה לא אומתה; הטיוטות המקומיות נשמרו."));
+      }
+    } finally {
+      layoutOperationRef.current = false;
+      if (layoutMountedRef.current) setLayoutSaving(false);
+    }
   }
 
   function startGuestDrag(event: React.DragEvent<HTMLButtonElement>, guestId: string) {
@@ -1676,9 +1978,35 @@ function Studio({
         role="status"
         className="mb-5 rounded-2xl border border-gold/40 bg-gold/10 p-4 text-sm print:hidden"
       >
-        זו טיוטה מקומית בלבד. הסקיצה והשיבוצים אינם נשמרים בענן ויימחקו כשתעזבו את העמוד. שמירה
-        קבועה ועבודה משותפת יחוברו לאחר השלמת מסד הנתונים.
+        {layoutLoading
+          ? "טוענים חלופות הושבה שמורות מהאירוע. העריכה תיפתח כשהטעינה תסתיים."
+          : hasUnsavedLayouts || currentDraft.version === null
+            ? "יש שינויים שטרם נשמרו בסביבת העבודה. לחצו ״שמור סקיצה״ לפני עזיבת העמוד. תמונת הרקע נשארת מקומית בלבד."
+            : "הסקיצה נטענה מהאירוע. שינויים חדשים יישמרו רק לאחר לחיצה על ״שמור סקיצה״; תמונת הרקע נשארת מקומית בלבד."}
       </div>
+      {layoutError && (
+        <div
+          role="alert"
+          className="mb-4 flex flex-wrap items-center gap-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive print:hidden"
+        >
+          <span>{layoutError}</span>
+          <button
+            type="button"
+            onClick={() => void reloadLayouts()}
+            className="rounded-lg border border-destructive/40 px-3 py-2"
+          >
+            רענון חלופות
+          </button>
+        </div>
+      )}
+      {layoutNotice && (
+        <p
+          role="status"
+          className="mb-4 rounded-xl border border-gold/40 bg-gold/10 p-3 text-sm print:hidden"
+        >
+          {layoutNotice}
+        </p>
+      )}
       {canViewGuests && (guestSource.refreshing || memberSource.loading) && (
         <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm print:hidden">
           מרעננים נתוני מוזמנים. שיבוץ קבוצות ממתין לרשימת הקבוצות; שיבוץ אישי ממתין גם לפירוט
@@ -1696,7 +2024,7 @@ function Studio({
           {guestDataReady && " שיבוץ קבוצות עדיין אפשרי."}
         </p>
       )}
-      {!canEdit && (
+      {!canEditPermission && (
         <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm print:hidden">
           {permissionChecking
             ? "בודקים הרשאות עריכה..."
@@ -1724,6 +2052,14 @@ function Studio({
             ))}
           </select>
         </label>
+        <button
+          type="button"
+          disabled={layoutLoading || layoutSaving}
+          onClick={() => void reloadLayouts()}
+          className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-40"
+        >
+          רענון חלופות
+        </button>
         <label className="min-w-[160px] flex-1 text-sm">
           שם הסקיצה
           <input
@@ -1758,10 +2094,16 @@ function Studio({
         </button>
         <button
           type="button"
+          disabled={!canEdit || (currentDraft.version !== null && !layoutIsDirty(currentDraft))}
+          onClick={() => void saveCurrentLayout()}
+          className="rounded-lg bg-rose px-3 py-2 text-sm text-white disabled:opacity-40"
+        >
+          {layoutSaving ? "שומרים..." : "שמור סקיצה"}
+        </button>
+        <button
+          type="button"
           disabled={!canEdit || layoutState.activeId === layoutState.selectedId}
-          onClick={() =>
-            setLayoutState((current) => ({ ...current, activeId: current.selectedId }))
-          }
+          onClick={() => void activateCurrentLayout()}
           className="rounded-lg border border-gold/50 bg-gold/10 px-3 py-2 text-sm disabled:opacity-40"
         >
           סמן כפעילה
@@ -1769,22 +2111,7 @@ function Studio({
         <button
           type="button"
           disabled={!canEdit || layoutState.drafts.length <= 1}
-          onClick={() => {
-            if (
-              !window.confirm("למחוק את החלופה המקומית הזאת? אי אפשר לשחזר אותה אחרי עזיבת העמוד.")
-            )
-              return;
-            setLayoutState((current) => {
-              const drafts = current.drafts.filter((draft) => draft.id !== current.selectedId);
-              const nextId = drafts[0].id;
-              return {
-                drafts,
-                selectedId: nextId,
-                activeId: current.activeId === current.selectedId ? nextId : current.activeId,
-              };
-            });
-            clearSelection();
-          }}
+          onClick={() => void deleteCurrentLayout()}
           className="rounded-lg border border-destructive/40 px-3 py-2 text-sm text-destructive disabled:opacity-40"
         >
           מחק חלופה
