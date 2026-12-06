@@ -1,0 +1,249 @@
+import type { ContactDecision, ContactPreview } from "./contact-import.ts";
+import type { GuestSide } from "./guest-domain.ts";
+import type { Database } from "../integrations/supabase/types.ts";
+
+type ContactRequest =
+  Database["public"]["Functions"]["create_workspace_guest_from_contact"]["Args"];
+
+export type ContactDraftScope = { userId: string; eventId: string };
+export type ContactDraftRow = {
+  fullName: string;
+  phones: string[];
+  decision?: ContactDecision;
+  selectedPhone?: string;
+  groupSize?: string;
+  categoryId?: string;
+  side?: GuestSide;
+  request?: ContactRequest;
+};
+export type ContactDraftRecord = ContactDraftScope & {
+  key: string;
+  schemaVersion: 1;
+  createdAt: number;
+  expiresAt: number;
+  rows: ContactDraftRow[];
+};
+
+const DRAFT_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+const DATABASE_NAME = "wb-contact-import-drafts";
+const STORE_NAME = "drafts";
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const phonePattern = /^\+[1-9]\d{6,14}$/;
+const decisions = new Set<ContactDecision>(["invite", "decline", "maybe", "skip"]);
+const sides = new Set<GuestSide>(["חתן", "כלה", "משותף"]);
+
+export function contactDraftKey({ userId, eventId }: ContactDraftScope): string {
+  return `${userId}:${eventId}`;
+}
+
+/** A frozen RPC payload may only be retried while its selected category still matches. */
+export function frozenContactCategoryIsCurrent(
+  categoryId: string | undefined,
+  categoryName: string | undefined,
+  categoriesAvailable: boolean,
+  categories: readonly { id: string; name: string }[],
+): boolean {
+  if (!categoryId && !categoryName) return true;
+  if (!categoriesAvailable || !categoryId || !categoryName) return false;
+  return categories.some(
+    (category) => category.id === categoryId && category.name === categoryName,
+  );
+}
+
+/** A local draft only keeps eligible, unsaved contacts and omits photos and raw files. */
+export function makeContactDraft(
+  input: ContactDraftScope & {
+    now: number;
+    createdAt?: number;
+    rows: readonly ContactPreview[];
+    choices: Readonly<Record<number, ContactDecision>>;
+    phones: Readonly<Record<number, string>>;
+    groupSizes: Readonly<Record<number, string>>;
+    categoryIds: Readonly<Record<number, string>>;
+    sides: Readonly<Record<number, GuestSide>>;
+    requests: ReadonlyMap<number, ContactRequest>;
+    saved: ReadonlySet<number>;
+  },
+): ContactDraftRecord {
+  const rows: ContactDraftRow[] = [];
+  input.rows.forEach((row, index) => {
+    if ((row.status !== "ready" && !input.requests.has(index)) || input.saved.has(index)) return;
+    rows.push({
+      fullName: row.fullName,
+      phones: [...row.normalizedPhones],
+      ...(input.choices[index] ? { decision: input.choices[index] } : {}),
+      ...(input.phones[index] ? { selectedPhone: input.phones[index] } : {}),
+      ...(input.groupSizes[index] ? { groupSize: input.groupSizes[index] } : {}),
+      ...(input.categoryIds[index] ? { categoryId: input.categoryIds[index] } : {}),
+      ...(input.sides[index] ? { side: input.sides[index] } : {}),
+      ...(input.requests.get(index) ? { request: { ...input.requests.get(index)! } } : {}),
+    });
+  });
+  const createdAt = input.createdAt ?? input.now;
+  return {
+    key: contactDraftKey(input),
+    schemaVersion: 1,
+    userId: input.userId,
+    eventId: input.eventId,
+    createdAt,
+    expiresAt: createdAt + DRAFT_LIFETIME_MS,
+    rows,
+  };
+}
+
+/** Reject a stale, cross-account, or malformed browser record before showing it. */
+export function readContactDraft(
+  candidate: unknown,
+  scope: ContactDraftScope,
+  now = Date.now(),
+): ContactDraftRecord | null {
+  if (!candidate || typeof candidate !== "object") return null;
+  const draft = candidate as Partial<ContactDraftRecord>;
+  if (
+    draft.schemaVersion !== 1 ||
+    draft.key !== contactDraftKey(scope) ||
+    draft.userId !== scope.userId ||
+    draft.eventId !== scope.eventId ||
+    !Number.isFinite(draft.createdAt) ||
+    !Number.isFinite(draft.expiresAt) ||
+    draft.expiresAt !== draft.createdAt! + DRAFT_LIFETIME_MS ||
+    draft.expiresAt <= now ||
+    !Array.isArray(draft.rows)
+  )
+    return null;
+  for (const row of draft.rows) {
+    if (
+      !row ||
+      typeof row.fullName !== "string" ||
+      !row.fullName.trim() ||
+      !Array.isArray(row.phones) ||
+      !row.phones.length ||
+      !row.phones.every((phone) => typeof phone === "string" && phonePattern.test(phone)) ||
+      (row.decision !== undefined && !decisions.has(row.decision)) ||
+      (row.selectedPhone !== undefined && !row.phones.includes(row.selectedPhone)) ||
+      (row.groupSize !== undefined && !/^\d+$/.test(row.groupSize)) ||
+      (row.categoryId !== undefined && typeof row.categoryId !== "string") ||
+      (row.side !== undefined && !sides.has(row.side))
+    )
+      return null;
+    if (row.request) {
+      const request = row.request;
+      if (
+        request._event_id !== scope.eventId ||
+        !uuidPattern.test(request._request_id) ||
+        request._full_name !== row.fullName.trim() ||
+        typeof request._phone !== "string" ||
+        !row.phones.includes(request._phone) ||
+        typeof request._group_size !== "number" ||
+        !Number.isSafeInteger(request._group_size) ||
+        request._group_size < 1 ||
+        (request._group_category != null && typeof request._group_category !== "string") ||
+        !sides.has(request._side as GuestSide) ||
+        row.decision !== "invite"
+      )
+        return null;
+    }
+  }
+  return draft as ContactDraftRecord;
+}
+
+export function shouldPurgeContactDraft(candidate: unknown, now = Date.now()): boolean {
+  if (!candidate || typeof candidate !== "object") return true;
+  const record = candidate as Partial<ContactDraftRecord>;
+  if (typeof record.userId !== "string" || typeof record.eventId !== "string") return true;
+  return (
+    readContactDraft(candidate, { userId: record.userId, eventId: record.eventId }, now) === null
+  );
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(new Error("LOCAL_DRAFT_STORAGE_UNAVAILABLE"));
+      return;
+    }
+    const request = indexedDB.open(DATABASE_NAME, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(STORE_NAME)) {
+        request.result.createObjectStore(STORE_NAME, { keyPath: "key" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("LOCAL_DRAFT_STORAGE_UNAVAILABLE"));
+    request.onblocked = () => reject(new Error("LOCAL_DRAFT_STORAGE_UNAVAILABLE"));
+  });
+}
+
+async function transact<T>(
+  mode: IDBTransactionMode,
+  run: (store: IDBObjectStore, finish: (result: T) => void) => void,
+): Promise<T> {
+  const database = await openDatabase();
+  return new Promise<T>((resolve, reject) => {
+    let result: T;
+    const transaction = database.transaction(STORE_NAME, mode);
+    transaction.oncomplete = () => {
+      database.close();
+      resolve(result);
+    };
+    transaction.onerror = () => {
+      database.close();
+      reject(transaction.error);
+    };
+    transaction.onabort = () => {
+      database.close();
+      reject(transaction.error);
+    };
+    try {
+      run(transaction.objectStore(STORE_NAME), (value) => {
+        result = value;
+      });
+    } catch (error) {
+      transaction.abort();
+      reject(error);
+    }
+  });
+}
+
+export async function saveContactDraft(draft: ContactDraftRecord): Promise<void> {
+  await transact<void>("readwrite", (store) => {
+    store.put(draft);
+  });
+}
+
+export async function loadContactDraft(
+  scope: ContactDraftScope,
+): Promise<ContactDraftRecord | null> {
+  await purgeExpiredContactDrafts();
+  const candidate = await transact<unknown>("readonly", (store, finish) => {
+    const request = store.get(contactDraftKey(scope));
+    request.onsuccess = () => finish(request.result);
+  });
+  const draft = readContactDraft(candidate, scope);
+  if (candidate && !draft) await deleteContactDraft(scope);
+  return draft;
+}
+
+export async function deleteContactDraft(scope: ContactDraftScope): Promise<void> {
+  await transact<void>("readwrite", (store) => {
+    store.delete(contactDraftKey(scope));
+  });
+}
+
+export async function clearAllContactDrafts(): Promise<void> {
+  await transact<void>("readwrite", (store) => {
+    store.clear();
+  });
+}
+
+export async function purgeExpiredContactDrafts(now = Date.now()): Promise<void> {
+  await transact<void>("readwrite", (store) => {
+    const request = store.openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      if (shouldPurgeContactDraft(cursor.value, now)) cursor.delete();
+      cursor.continue();
+    };
+  });
+}

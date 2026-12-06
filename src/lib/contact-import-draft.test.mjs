@@ -1,0 +1,333 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  makeContactDraft,
+  readContactDraft,
+  contactDraftKey,
+  shouldPurgeContactDraft,
+  saveContactDraft,
+  loadContactDraft,
+  clearAllContactDrafts,
+  frozenContactCategoryIsCurrent,
+} from "./contact-import-draft.ts";
+
+const scope = { userId: "user-a", eventId: "event-a" };
+const request = {
+  _event_id: "event-a",
+  _request_id: "d77288a2-1f2e-4aa2-8b4f-6a3c229adfed",
+  _full_name: "דנה לוי",
+  _group_size: 2,
+  _phone: "+972541234567",
+  _group_category: "חברים",
+  _side: "כלה",
+};
+
+test("stores only unsaved normalized contacts and preserves an exact pending RPC request", () => {
+  const photo = new Blob(["private photo"], { type: "image/png" });
+  const draft = makeContactDraft({
+    ...scope,
+    now: 1_000,
+    rows: [
+      {
+        fullName: "דנה לוי",
+        phones: ["054-1234567"],
+        normalizedPhones: ["+972541234567"],
+        status: "ready",
+        selectedPhone: "+972541234567",
+        photo,
+      },
+      {
+        fullName: "שמורה",
+        phones: ["054-7654321"],
+        normalizedPhones: ["+972547654321"],
+        status: "ready",
+        selectedPhone: "+972547654321",
+      },
+      {
+        fullName: "לא תקין",
+        phones: ["bad"],
+        normalizedPhones: [],
+        status: "invalid_phone",
+        selectedPhone: null,
+      },
+    ],
+    choices: { 0: "invite", 1: "invite" },
+    phones: { 0: "+972541234567" },
+    groupSizes: { 0: "2" },
+    categoryIds: { 0: "category-a" },
+    sides: { 0: "כלה" },
+    requests: new Map([[0, request]]),
+    saved: new Set([1]),
+  });
+  assert.equal(draft.rows.length, 1);
+  assert.equal(draft.rows[0].fullName, "דנה לוי");
+  assert.deepEqual(draft.rows[0].phones, ["+972541234567"]);
+  assert.equal(draft.rows[0].decision, "invite");
+  assert.equal(draft.rows[0].categoryId, "category-a");
+  assert.deepEqual(draft.rows[0].request, request);
+  assert.equal(JSON.stringify(draft).includes("private photo"), false);
+  assert.equal(JSON.stringify(draft).includes("054-"), false);
+  assert.equal(JSON.stringify(draft).includes("שמורה"), false);
+  assert.equal(JSON.stringify(draft).includes("לא תקין"), false);
+});
+
+test("drafts are scoped to the user and event and expire after 30 days", () => {
+  const draft = makeContactDraft({
+    ...scope,
+    now: 1_000,
+    rows: [],
+    choices: {},
+    phones: {},
+    groupSizes: {},
+    categoryIds: {},
+    sides: {},
+    requests: new Map(),
+    saved: new Set(),
+  });
+  assert.notEqual(
+    contactDraftKey(scope),
+    contactDraftKey({ userId: "user-b", eventId: "event-a" }),
+  );
+  assert.notEqual(
+    contactDraftKey(scope),
+    contactDraftKey({ userId: "user-a", eventId: "event-b" }),
+  );
+  assert.equal(readContactDraft(draft, scope, 1_001)?.schemaVersion, 1);
+  assert.equal(readContactDraft(draft, { userId: "user-b", eventId: "event-a" }, 1_001), null);
+  assert.equal(readContactDraft(draft, scope, draft.expiresAt), null);
+});
+
+test("restored pending request is frozen and rejected if it belongs to a different event", () => {
+  const draft = makeContactDraft({
+    ...scope,
+    now: 1_000,
+    rows: [
+      {
+        fullName: "דנה לוי",
+        phones: ["054-1234567"],
+        normalizedPhones: ["+972541234567"],
+        status: "ready",
+        selectedPhone: "+972541234567",
+      },
+    ],
+    choices: { 0: "invite" },
+    phones: {},
+    groupSizes: {},
+    categoryIds: {},
+    sides: {},
+    requests: new Map([[0, request]]),
+    saved: new Set(),
+  });
+  const loaded = readContactDraft(draft, scope, 1_001);
+  assert.deepEqual(loaded?.rows[0].request, request);
+  const corrupted = structuredClone(draft);
+  corrupted.rows[0].request._event_id = "event-b";
+  assert.equal(readContactDraft(corrupted, scope, 1_001), null);
+});
+
+test("an unresolved request stays durable when its phone later appears in the guest list", () => {
+  const draft = makeContactDraft({
+    ...scope,
+    now: 1_000,
+    rows: [
+      {
+        fullName: "דנה לוי",
+        phones: ["+972541234567"],
+        normalizedPhones: ["+972541234567"],
+        status: "existing_guest",
+        selectedPhone: "+972541234567",
+      },
+    ],
+    choices: { 0: "invite" },
+    phones: {},
+    groupSizes: {},
+    categoryIds: {},
+    sides: {},
+    requests: new Map([[0, request]]),
+    saved: new Set(),
+  });
+  assert.deepEqual(draft.rows[0].request, request);
+});
+
+test("a confirmed request disappears from the next persisted draft snapshot", () => {
+  const draft = makeContactDraft({
+    ...scope, now: 1_000,
+    rows: [{ fullName: "דנה לוי", phones: ["+972541234567"], normalizedPhones: ["+972541234567"], status: "ready", selectedPhone: "+972541234567" }],
+    choices: { 0: "invite" }, phones: {}, groupSizes: {}, categoryIds: {}, sides: {},
+    requests: new Map([[0, request]]), saved: new Set([0]),
+  });
+  assert.deepEqual(draft.rows, []);
+});
+
+test("expired and malformed drafts from other accounts are marked for cleanup", () => {
+  const otherScope = { userId: "user-b", eventId: "event-b" };
+  const other = makeContactDraft({
+    ...otherScope,
+    now: 1_000,
+    rows: [],
+    choices: {},
+    phones: {},
+    groupSizes: {},
+    categoryIds: {},
+    sides: {},
+    requests: new Map(),
+    saved: new Set(),
+  });
+  assert.equal(shouldPurgeContactDraft(other, 1_001), false);
+  assert.equal(shouldPurgeContactDraft(other, other.expiresAt), true);
+  assert.equal(shouldPurgeContactDraft({ ...other, schemaVersion: 2 }, 1_001), true);
+});
+
+test("IndexedDB loading purges expired drafts across accounts, retains pending requests, and supports clearing all", async () => {
+  const original = globalThis.indexedDB;
+  const records = new Map();
+  const database = {
+    objectStoreNames: { contains: () => true },
+    close() {},
+    transaction() {
+      const transaction = { oncomplete: null, onerror: null, onabort: null };
+      const complete = () => queueMicrotask(() => transaction.oncomplete?.());
+      transaction.objectStore = () => ({
+        put(value) {
+          queueMicrotask(() => {
+            records.set(value.key, structuredClone(value));
+            complete();
+          });
+        },
+        get(key) {
+          const request = { result: undefined, onsuccess: null };
+          queueMicrotask(() => {
+            request.result = records.get(key);
+            request.onsuccess?.();
+            complete();
+          });
+          return request;
+        },
+        delete(key) {
+          queueMicrotask(() => {
+            records.delete(key);
+            complete();
+          });
+        },
+        clear() {
+          queueMicrotask(() => {
+            records.clear();
+            complete();
+          });
+        },
+        openCursor() {
+          const keys = [...records.keys()];
+          const request = { result: null, onsuccess: null };
+          let index = 0;
+          const next = () =>
+            queueMicrotask(() => {
+              const key = keys[index++];
+              request.result =
+                key === undefined
+                  ? null
+                  : {
+                      value: records.get(key),
+                      delete() {
+                        records.delete(key);
+                      },
+                      continue: next,
+                    };
+              request.onsuccess?.();
+              if (key === undefined) complete();
+            });
+          next();
+          return request;
+        },
+      });
+      return transaction;
+    },
+  };
+  globalThis.indexedDB = {
+    open() {
+      const request = { result: database, onsuccess: null };
+      queueMicrotask(() => request.onsuccess?.());
+      return request;
+    },
+  };
+  try {
+    const live = makeContactDraft({
+      ...scope,
+      now: Date.now(),
+      rows: [
+        {
+          fullName: "דנה לוי",
+          phones: ["+972541234567"],
+          normalizedPhones: ["+972541234567"],
+          status: "ready",
+          selectedPhone: "+972541234567",
+        },
+      ],
+      choices: { 0: "invite" },
+      phones: {},
+      groupSizes: {},
+      categoryIds: {},
+      sides: {},
+      requests: new Map([[0, request]]),
+      saved: new Set(),
+    });
+    const expired = makeContactDraft({
+      userId: "old-user",
+      eventId: "old-event",
+      now: 1_000,
+      rows: [],
+      choices: {},
+      phones: {},
+      groupSizes: {},
+      categoryIds: {},
+      sides: {},
+      requests: new Map(),
+      saved: new Set(),
+    });
+    await saveContactDraft(expired);
+    await saveContactDraft(live);
+    const loaded = await loadContactDraft(scope);
+    assert.deepEqual(loaded?.rows[0].request, request);
+    assert.equal(records.has(expired.key), false);
+    assert.equal(records.size, 1);
+    await clearAllContactDrafts();
+    assert.equal(records.size, 0);
+  } finally {
+    globalThis.indexedDB = original;
+  }
+});
+
+test("unavailable IndexedDB rejects instead of presenting a saved draft", async () => {
+  const original = globalThis.indexedDB;
+  globalThis.indexedDB = undefined;
+  try {
+    const draft = makeContactDraft({
+      ...scope,
+      now: Date.now(),
+      rows: [],
+      choices: {},
+      phones: {},
+      groupSizes: {},
+      categoryIds: {},
+      sides: {},
+      requests: new Map(),
+      saved: new Set(),
+    });
+    await assert.rejects(saveContactDraft(draft), /LOCAL_DRAFT_STORAGE_UNAVAILABLE/);
+  } finally {
+    globalThis.indexedDB = original;
+  }
+});
+
+test("pending request retry stops when its selected category was renamed or deleted", () => {
+  const categories = [{ id: "category-a", name: "חברים" }];
+  assert.equal(frozenContactCategoryIsCurrent("category-a", "חברים", true, categories), true);
+  assert.equal(
+    frozenContactCategoryIsCurrent("category-a", "חברים", true, [
+      { id: "category-a", name: "משפחה" },
+    ]),
+    false,
+  );
+  assert.equal(frozenContactCategoryIsCurrent("category-a", "חברים", true, []), false);
+  assert.equal(frozenContactCategoryIsCurrent("category-a", "חברים", false, categories), false);
+  assert.equal(frozenContactCategoryIsCurrent(undefined, undefined, true, categories), true);
+});

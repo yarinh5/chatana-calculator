@@ -1,12 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ArrowLeft, Check, Loader2, RotateCcw, Upload, X } from "lucide-react";
 import { type Guest, type GuestSide } from "@/hooks/useGuests";
+import { useAuth } from "@/hooks/use-auth";
 import type { GuestCategory } from "@/hooks/useGuestCategories";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { SIDES } from "@/lib/guest-domain";
 import { newContactImportRequestId } from "@/lib/contact-import-request";
+import {
+  clearAllContactDrafts,
+  deleteContactDraft,
+  frozenContactCategoryIsCurrent,
+  loadContactDraft,
+  makeContactDraft,
+  saveContactDraft,
+  type ContactDraftRecord,
+} from "@/lib/contact-import-draft";
 import {
   assignCategoryToPendingInvites,
   buildInvitedContactDraft,
@@ -157,6 +167,8 @@ export function ContactImportDialog({
   onImported,
   onClose,
 }: ContactImportDialogProps) {
+  const { user } = useAuth();
+  const userId = user?.id ?? null;
   const [rows, setRows] = useState<ContactPreview[] | null>(null);
   const [choices, setChoices] = useState<Record<number, ContactDecision>>({});
   const [phones, setPhones] = useState<Record<number, string>>({});
@@ -180,6 +192,9 @@ export function ContactImportDialog({
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [availableDraft, setAvailableDraft] = useState<ContactDraftRecord | null>(null);
+  const [draftEnabled, setDraftEnabled] = useState(false);
+  const [draftStatus, setDraftStatus] = useState<"off" | "saving" | "saved" | "error">("off");
   const [pickerSupported, setPickerSupported] = useState<boolean | null>(() =>
     browserContacts() ? null : false,
   );
@@ -189,6 +204,9 @@ export function ContactImportDialog({
   const fileVersion = useRef(0);
   const mounted = useRef(true);
   const saveInFlight = useRef(false);
+  const draftCreatedAt = useRef<number | null>(null);
+  const draftWriteQueue = useRef<Promise<void>>(Promise.resolve());
+  const draftWriteVersion = useRef(0);
   const confirmedRef = useRef(new Set<number>());
   const requests = useRef(new Map<number, ContactRequest>());
   const readOnlyRef = useRef(readOnly);
@@ -200,6 +218,67 @@ export function ContactImportDialog({
   scopeRef.current = scopeId;
   onImportedRef.current = onImported;
 
+  const persistDraft = useCallback(async () => {
+    if (!userId) throw new Error("LOCAL_DRAFT_USER_UNAVAILABLE");
+    const now = Date.now();
+    if (!draftCreatedAt.current || now >= draftCreatedAt.current + 30 * 24 * 60 * 60 * 1000) {
+      draftCreatedAt.current = now;
+    }
+    const snapshot = makeContactDraft({
+      userId,
+      eventId: scopeId,
+      now,
+      createdAt: draftCreatedAt.current,
+      rows: rows ?? [],
+      choices,
+      phones,
+      groupSizes,
+      categoryIds,
+      sides,
+      requests: requests.current,
+      saved: confirmedRef.current,
+    });
+    const version = ++draftWriteVersion.current;
+    setDraftStatus("saving");
+    const write = draftWriteQueue.current.then(() =>
+      snapshot.rows.length
+        ? saveContactDraft(snapshot)
+        : deleteContactDraft({ userId, eventId: scopeId }),
+    );
+    draftWriteQueue.current = write.catch(() => undefined);
+    try {
+      await write;
+      if (mounted.current && version === draftWriteVersion.current) {
+        if (snapshot.rows.length === 0) setAvailableDraft(null);
+        setDraftStatus("saved");
+      }
+    } catch (cause) {
+      if (mounted.current && version === draftWriteVersion.current) setDraftStatus("error");
+      throw cause;
+    }
+  }, [userId, scopeId, rows, choices, phones, groupSizes, categoryIds, sides]);
+
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    void loadContactDraft({ userId, eventId: scopeId }).then(
+      (draft) => {
+        if (active) setAvailableDraft(draft);
+      },
+      () => {
+        if (active) setDraftStatus("error");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [userId, scopeId]);
+
+  useEffect(() => {
+    if (!draftEnabled) return;
+    void persistDraft().catch(() => undefined);
+  }, [draftEnabled, persistDraft]);
+
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -209,14 +288,14 @@ export function ContactImportDialog({
   }, []);
 
   useEffect(() => {
-    if (!hasUnresolvedAttempt) return;
+    if (!(draftEnabled ? draftStatus !== "saved" : hasUnresolvedAttempt)) return;
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", warnBeforeUnload);
     return () => window.removeEventListener("beforeunload", warnBeforeUnload);
-  }, [hasUnresolvedAttempt]);
+  }, [hasUnresolvedAttempt, draftEnabled, draftStatus]);
 
   useEffect(() => {
     const manager = browserContacts();
@@ -244,6 +323,118 @@ export function ContactImportDialog({
       active = false;
     };
   }, []);
+
+  const restoreSavedDraft = () => {
+    if (!availableDraft || saving || reading || !userId) return;
+    if (
+      rows?.length &&
+      !window.confirm("שחזור הטיוטה השמורה יחליף את אנשי הקשר שבחלון הנוכחי. להמשיך?")
+    )
+      return;
+    const restoredRows = prepareContactPreview(
+      availableDraft.rows.map((row) => ({ fullName: row.fullName, phones: row.phones })),
+      existingGuests,
+    );
+    const nextChoices: Record<number, ContactDecision> = {};
+    const nextPhones: Record<number, string> = {};
+    const nextSizes: Record<number, string> = {};
+    const nextCategories: Record<number, string> = {};
+    const nextSides: Record<number, GuestSide> = {};
+    const nextRequests = new Map<number, ContactRequest>();
+    availableDraft.rows.forEach((row, index) => {
+      if (row.decision) nextChoices[index] = row.decision;
+      if (row.selectedPhone) nextPhones[index] = row.selectedPhone;
+      if (row.groupSize) nextSizes[index] = row.groupSize;
+      if (row.categoryId) nextCategories[index] = row.categoryId;
+      if (row.side) nextSides[index] = row.side;
+      if (row.request) nextRequests.set(index, row.request);
+    });
+    setRows(restoredRows);
+    setChoices(nextChoices);
+    setPhones(nextPhones);
+    setGroupSizes(nextSizes);
+    setCategoryIds(nextCategories);
+    setSides(nextSides);
+    requests.current = nextRequests;
+    confirmedRef.current.clear();
+    setSaved([]);
+    setAttempted([...nextRequests.keys()]);
+    setHistory([]);
+    setFileName("טיוטה שמורה במכשיר");
+    draftCreatedAt.current = availableDraft.createdAt;
+    setDraftEnabled(true);
+    setDraftStatus("saved");
+    setAvailableDraft(null);
+    setError(
+      [...nextRequests.keys()].some((index) => restoredRows[index]?.status === "existing_guest")
+        ? "ניסיון שמירה קודם טרם אומת, והמספר מופיע כעת ברשימת המוזמנים. בדקו את הקבוצה לפני ייבוא חוזר כדי להימנע מכפילות."
+        : "",
+    );
+  };
+
+  const enableDeviceDraft = async () => {
+    if (!userId || saving || reading || draftEnabled) return;
+    if (
+      availableDraft &&
+      !window.confirm("יש טיוטה שמורה במכשיר. יצירת טיוטה חדשה תחליף אותה. להמשיך?")
+    )
+      return;
+    draftCreatedAt.current = Date.now();
+    try {
+      await persistDraft();
+      if (!mounted.current) return;
+      setDraftEnabled(true);
+      setAvailableDraft(null);
+      setError("");
+    } catch {
+      if (mounted.current) setError("שמירת טיוטה במכשיר אינה זמינה. אפשר להמשיך בחלון הזה בלבד.");
+    }
+  };
+
+  const removeDeviceDraft = async () => {
+    if (!userId || saving || (!draftEnabled && !availableDraft)) return;
+    if (
+      hasUnresolvedAttempt &&
+      !window.confirm(
+        "יש ניסיון שמירה שלא אומת. מחיקת הטיוטה תאבד את מזהה הבקשה לשחזור לאחר רענון. למחוק בכל זאת?",
+      )
+    )
+      return;
+    try {
+      await draftWriteQueue.current;
+      await deleteContactDraft({ userId, eventId: scopeId });
+      if (!mounted.current) return;
+      setDraftEnabled(false);
+      setDraftStatus("off");
+      draftCreatedAt.current = null;
+      setAvailableDraft(null);
+      setError("");
+    } catch {
+      if (mounted.current) setError("מחיקת הטיוטה מהמכשיר נכשלה. נסו שוב.");
+    }
+  };
+
+  const removeAllDeviceDrafts = async () => {
+    if (
+      saving ||
+      !window.confirm(
+        "כל טיוטות ייבוא אנשי הקשר שנשמרו בדפדפן הזה, גם מחשבונות אחרים, יימחקו. בחירות שכבר נשמרו ברשימת המוזמנים לא יימחקו. להמשיך?",
+      )
+    )
+      return;
+    try {
+      await draftWriteQueue.current;
+      await clearAllContactDrafts();
+      if (!mounted.current) return;
+      setDraftEnabled(false);
+      setDraftStatus("off");
+      draftCreatedAt.current = null;
+      setAvailableDraft(null);
+      setError("");
+    } catch {
+      if (mounted.current) setError("מחיקת טיוטות אנשי הקשר מהמכשיר נכשלה. נסו שוב.");
+    }
+  };
 
   const currentIndex = useMemo(
     () => rows?.findIndex((row, index) => row.status === "ready" && !choices[index]) ?? -1,
@@ -520,6 +711,31 @@ export function ContactImportDialog({
           );
           break;
         }
+        if (
+          !frozenContactCategoryIsCurrent(
+            categoryIds[index],
+            request._group_category,
+            categoriesAvailable,
+            categories,
+          )
+        ) {
+          setError(
+            `הקטגוריה של ${row.fullName} שונתה או נמחקה מאז ניסיון השמירה. לא נשלחה בקשה חוזרת. בדקו ברשימת המוזמנים אם הקבוצה כבר נוצרה. לאחר הבדיקה, מחקו את הטיוטה וסגרו את החלון; אפשר לבחור את איש הקשר מחדש עם קטגוריה קיימת.`,
+          );
+          break;
+        }
+        if (draftEnabled) {
+          try {
+            // Commit the exact UUID and payload locally before the first RPC.
+            await persistDraft();
+          } catch {
+            if (mounted.current && scopeRef.current === startingScope) {
+              setError("מזהה בקשת השמירה לא נשמר במכשיר. לא נשלחה בקשה לשרת; נסו שוב.");
+            }
+            break;
+          }
+        }
+        if (!mounted.current || readOnlyRef.current || scopeRef.current !== startingScope) break;
         let confirmed = false;
         try {
           const { data, error: rpcError } = await supabase.rpc(
@@ -541,6 +757,18 @@ export function ContactImportDialog({
         confirmedThisAttempt += 1;
         confirmedRef.current.add(index);
         setSaved((previous) => (previous.includes(index) ? previous : [...previous, index]));
+        if (draftEnabled) {
+          try {
+            // Remove the confirmed row before another save or a page refresh.
+            await persistDraft();
+          } catch {
+            if (mounted.current && scopeRef.current === startingScope) {
+              setError((previous) =>
+                `${previous} המוזמן נשמר בשרת, אך הסרתו מהטיוטה המקומית נכשלה. אחרי רענון בדקו את רשימת המוזמנים לפני ניסיון נוסף.`.trim(),
+              );
+            }
+          }
+        }
       }
     } finally {
       if (confirmedThisAttempt > 0 && mounted.current && scopeRef.current === startingScope) {
@@ -565,8 +793,17 @@ export function ContactImportDialog({
     }
   };
 
-  const discard = () => {
+  const discard = async () => {
     if (saving) return;
+    if (draftEnabled) {
+      try {
+        await persistDraft();
+        if (mounted.current) onClose();
+      } catch {
+        if (mounted.current) setError("הטיוטה לא נשמרה במכשיר. נסו שוב או מחקו אותה במפורש.");
+      }
+      return;
+    }
     if (
       hasUnresolvedAttempt &&
       !window.confirm(
@@ -596,14 +833,86 @@ export function ContactImportDialog({
           </div>
           <button
             type="button"
-            onClick={discard}
+            onClick={() => void discard()}
             disabled={saving}
-            aria-label="סגור וזרוק בחירות שלא נשמרו"
+            aria-label={draftEnabled ? "סגור ושמור טיוטה במכשיר" : "סגור וזרוק בחירות שלא נשמרו"}
             className="rounded-full p-2 hover:bg-secondary disabled:opacity-50"
           >
             <X size={18} />
           </button>
         </header>
+
+        <section className="mb-4 rounded-xl border border-border bg-secondary/30 p-3 text-sm">
+          <p>
+            אנשי הקשר מעובדים במכשיר. שמירת טיוטה מקומית היא לבחירתכם; היא כוללת שם ומספרי טלפון
+            שנבחרו, החלטות ושיוכים, וניתן למחוק אותה בכל עת. תמונות וקובץ המקור אינם נשמרים.
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            הטיוטה נשמרת בדפדפן הזה בלבד, לחשבון ולאירוע הנוכחיים, עד 30 יום. במכשיר משותף מומלץ
+            למחוק אותה לאחר השימוש.
+          </p>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {availableDraft && !draftEnabled && (
+              <button
+                type="button"
+                onClick={restoreSavedDraft}
+                disabled={saving || reading}
+                className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
+              >
+                המשך טיוטה שמורה במכשיר
+              </button>
+            )}
+            {!draftEnabled ? (
+              <button
+                type="button"
+                onClick={() => void enableDeviceDraft()}
+                disabled={saving || reading || !userId}
+                className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
+              >
+                שמור את הטיוטה במכשיר הזה
+              </button>
+            ) : null}
+            {(draftEnabled || availableDraft) && (
+              <button
+                type="button"
+                onClick={() => void removeDeviceDraft()}
+                disabled={saving}
+                className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
+              >
+                מחק טיוטה מהמכשיר
+              </button>
+            )}
+            {draftEnabled && (
+              <span role="status" className="text-xs text-muted-foreground">
+                {draftStatus === "saved"
+                  ? rows?.some(
+                      (row, index) =>
+                        (row.status === "ready" || requests.current.has(index)) &&
+                        !confirmedRef.current.has(index),
+                    )
+                    ? "הטיוטה שמורה במכשיר"
+                    : "אין אנשי קשר ממתינים בטיוטה"
+                  : draftStatus === "saving"
+                    ? "שומרים טיוטה…"
+                    : "שמירת הטיוטה נכשלה"}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => void removeAllDeviceDrafts()}
+            disabled={saving}
+            className="mt-2 text-xs text-muted-foreground underline disabled:opacity-50"
+          >
+            מחק את כל טיוטות אנשי הקשר מהמכשיר הזה
+          </button>
+          {draftStatus === "error" && (
+            <p role="alert" className="mt-2 text-xs text-destructive">
+              אחסון מקומי אינו זמין או שהתמלא. אפשר להמשיך בחלון הזה, אך רענון ימחק בחירות שלא
+              נשמרו.
+            </p>
+          )}
+        </section>
 
         <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-border p-4 text-center hover:bg-secondary/40">
           <Upload className="mb-2 text-rose" size={20} />
@@ -1361,11 +1670,11 @@ export function ContactImportDialog({
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={discard}
+                  onClick={() => void discard()}
                   disabled={saving}
                   className="min-h-10 rounded-xl border border-border px-4 text-sm disabled:opacity-50"
                 >
-                  סגור והשלך טיוטה
+                  {draftEnabled ? "סגור ושמור טיוטה" : "סגור והשלך טיוטה"}
                 </button>
                 <button
                   type="button"
@@ -1391,20 +1700,25 @@ export function ContactImportDialog({
             {summary.undecided > 0 && pending.length > 0 && (
               <p className="text-xs text-muted-foreground">
                 אפשר לשמור את המוזמנים שנבחרו ולהמשיך לבדוק את השאר בחלון הזה. בחירות שלא נשמרו
-                יימחקו אם תסגרו אותו.
+                {draftEnabled
+                  ? " יישמרו במכשיר אחרי סיום השמירה המקומית."
+                  : " יימחקו אם תסגרו אותו."}
               </p>
             )}
             {saved.length > 0 && (
               <p className="text-xs text-muted-foreground">
-                {saved.length} מוזמנים כבר נשמרו במערכת ויישארו גם לאחר סגירה. יתר הבחירות יימחקו.
+                {saved.length} מוזמנים כבר נשמרו במערכת ויישארו גם לאחר סגירה. יתר הבחירות
+                {draftEnabled ? " יישמרו בטיוטה המקומית." : " יימחקו."}
                 הקטגוריות שנוצרו באירוע יישארו זמינות.
               </p>
             )}
             {attempted.some((index) => !saved.includes(index)) && (
               <p role="status" className="text-sm text-muted-foreground">
                 ניסיון שמירה שלא אומת יישלח שוב עם אותו מזהה בקשה. פרטי השורה נעולים כדי למנוע שינוי
-                בבקשה החוזרת. רענון הדף או סגירת החלון יאבדו את מזהה הבקשה; לפני ייבוא מחדש בדקו אם
-                המוזמן כבר מופיע ברשימה.
+                בבקשה החוזרת.{" "}
+                {draftEnabled
+                  ? "מזהה הבקשה והפרטים המדויקים נשמרים במכשיר לפני השליחה. אם המספר כבר מופיע לאחר רענון, בדקו את רשימת המוזמנים לפני ניסיון חוזר."
+                  : "רענון הדף או סגירת החלון יאבדו את מזהה הבקשה; לפני ייבוא מחדש בדקו אם המוזמן כבר מופיע ברשימה."}
               </p>
             )}
             {readOnly && (
