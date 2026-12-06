@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Plus,
   Pencil,
@@ -194,6 +195,7 @@ export function WeddingCalculator({
   subtitle,
   subscription,
 }: Props) {
+  const queryClient = useQueryClient();
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [guests, setGuests] = useState<GuestSettings>(DEFAULT_GUESTS);
   const [showMarket, setShowMarket] = useState(false);
@@ -270,6 +272,11 @@ export function WeddingCalculator({
     }
     return isLifecycleActive(context);
   };
+  const refreshBudgetHealth = (targetEventId: string) => {
+    void queryClient
+      .invalidateQueries({ queryKey: ["budget-health-source", targetEventId] })
+      .catch(() => undefined);
+  };
 
   // Load from Supabase
   useEffect(() => {
@@ -332,11 +339,16 @@ export function WeddingCalculator({
         })
         .eq("event_id", eventId);
       if (error) toast.error("שמירת הגדרות נכשלה");
+      else {
+        void queryClient
+          .invalidateQueries({ queryKey: ["budget-health-source", eventId] })
+          .catch(() => undefined);
+      }
     }, 500);
     return () => {
       if (saveTimer.current) clearTimeout(saveTimer.current);
     };
-  }, [canEditBudget, guests, eventId, effectiveReadOnly]);
+  }, [canEditBudget, guests, eventId, effectiveReadOnly, queryClient]);
 
   // ===== סנכרון חי מרשימת המוזמנים =====
   const {
@@ -679,6 +691,7 @@ export function WeddingCalculator({
       return false;
     }
     setExpenses((cur) => [...cur, rowToExpense(data as ExpenseRowDB)]);
+    refreshBudgetHealth(requestEventId);
     return refreshSubscription(
       requestContext,
       "ההוצאה נוספה, אבל רענון מצב המנוי נכשל. נסו לרענן ידנית.",
@@ -731,6 +744,7 @@ export function WeddingCalculator({
     setExpenses((cur) =>
       cur.map((expense) => (expense.id === id ? rowToExpense(data as ExpenseRowDB) : expense)),
     );
+    refreshBudgetHealth(requestEventId);
     return true;
   }
 
@@ -756,6 +770,7 @@ export function WeddingCalculator({
       return false;
     }
     setExpenses((cur) => cur.filter((expense) => expense.id !== id));
+    refreshBudgetHealth(requestEventId);
     return refreshSubscription(
       requestContext,
       "ההוצאה נמחקה, אבל רענון מצב המנוי נכשל. נסו לרענן ידנית.",
@@ -808,6 +823,7 @@ export function WeddingCalculator({
       return false;
     }
     setExpenses((cur) => [...cur, ...(data as ExpenseRowDB[]).map(rowToExpense)]);
+    refreshBudgetHealth(requestEventId);
     const stillActive = await refreshSubscription(
       requestContext,
       "הייבוא הצליח, אבל רענון מצב המנוי נכשל. נסו לרענן ידנית.",
@@ -835,6 +851,7 @@ export function WeddingCalculator({
     }
     resetInFlightRef.current = requestContext;
     setLoading(true);
+    let changed = false;
     try {
       for (let offset = 0; offset < visibleIds.length; offset += 100) {
         const ids = visibleIds.slice(offset, offset + 100);
@@ -849,6 +866,7 @@ export function WeddingCalculator({
           setExpensesRetryKey((current) => current + 1);
           return;
         }
+        changed = true;
       }
       if (!isLifecycleActive(requestContext)) return;
       setExpensesRetryKey((current) => current + 1);
@@ -863,6 +881,7 @@ export function WeddingCalculator({
         setExpensesRetryKey((current) => current + 1);
       }
     } finally {
+      if (changed) refreshBudgetHealth(requestEventId);
       if (resetInFlightRef.current === requestContext) resetInFlightRef.current = null;
     }
   }

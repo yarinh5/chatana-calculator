@@ -2,12 +2,19 @@ import { calculateHealthScore, type HealthArea, type HealthScoreInput } from "./
 import { derivePaymentDueItems, type ExpensePaymentNoticeSource } from "./payment-notices.ts";
 import type { Payment } from "./payments.ts";
 import type { SavedSeatingLayout } from "./seating-persistence.ts";
+import { estimateCommittedExpenses, type CommittedExpenseRow } from "./expense-pricing.ts";
 
 export type Evidence<T> = { status: "ready"; data: T } | { status: "unavailable"; reason: string };
 type RsvpCounts = { groups: number; respondedGroups: number };
 type VendorCounts = { total: number; booked: number; cancelled: number };
 type PaymentRows = { expenses: ExpensePaymentNoticeSource[]; payments: Payment[] };
 type TaskRows = readonly { id: string; status: string; due_date: string | null }[];
+type GuestCounts = { groups: number; invited: number };
+type BudgetRows = {
+  planAmount: number | null;
+  expenses: readonly CommittedExpenseRow[];
+  settings: { attendance_rate: number; reserve: number } | null;
+};
 
 export type HealthAreaEvidence = {
   summary: string;
@@ -30,6 +37,10 @@ const validDate = (value: string) => {
   const date = new Date(`${value}T00:00:00Z`);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 };
+const formatMoney = (value: number) =>
+  new Intl.NumberFormat("he-IL", {
+    maximumFractionDigits: 2,
+  }).format(value);
 
 const wholeAgorot = (value: number): number | null => {
   if (!Number.isFinite(value) || value < 0) return null;
@@ -111,6 +122,77 @@ function paymentSignal(source: Evidence<PaymentRows>, today: string) {
   }
 }
 
+function budgetSignal(source: Evidence<BudgetRows>, guestCounts?: Evidence<GuestCounts>) {
+  if (source.status === "unavailable") return { value: null, detail: unavailable(source.reason) };
+  const { planAmount, expenses, settings } = source.data;
+  if (planAmount === null) {
+    return { value: null, detail: unavailable("אין מסגרת תקציב כוללת שמורה") };
+  }
+  if (wholeAgorot(planAmount) === null) {
+    return { value: null, detail: unavailable("מסגרת התקציב השמורה אינה תקינה") };
+  }
+  if (planAmount === 0) {
+    return { value: null, detail: unavailable("מסגרת תקציב של ₪0 אינה ניתנת לשקלול") };
+  }
+  if (expenses.length === 0) {
+    return { value: null, detail: unavailable("אין הוצאות שמורות להשוואה למסגרת התקציב") };
+  }
+  const hasMealExpense = expenses.some((expense) => expense.meal_price !== null);
+  let totalInvited = 0;
+  if (hasMealExpense) {
+    if (!guestCounts || guestCounts.status === "unavailable") {
+      return {
+        value: null,
+        detail: unavailable(
+          guestCounts?.status === "unavailable"
+            ? `חסרה רשימת מוזמנים מלאה לחישוב הוצאה לפי אורח: ${guestCounts.reason}`
+            : "חסרה רשימת מוזמנים מלאה לחישוב הוצאה לפי אורח",
+        ),
+      };
+    }
+    if (
+      !Number.isSafeInteger(guestCounts.data.groups) ||
+      guestCounts.data.groups < 1 ||
+      !Number.isSafeInteger(guestCounts.data.invited) ||
+      guestCounts.data.invited < 1
+    ) {
+      return { value: null, detail: unavailable("אין קבוצות הזמנה תקינות לחישוב הוצאה לפי אורח") };
+    }
+    totalInvited = guestCounts.data.invited;
+    if (
+      !settings ||
+      !Number.isFinite(settings.attendance_rate) ||
+      settings.attendance_rate < 0 ||
+      settings.attendance_rate > 100 ||
+      !Number.isSafeInteger(settings.reserve) ||
+      settings.reserve < 0
+    ) {
+      return {
+        value: null,
+        detail: unavailable("שיעור ההגעה או הרזרבה השמורים חסרים או אינם תקינים"),
+      };
+    }
+  }
+  try {
+    const projectedAmount = estimateCommittedExpenses(expenses, {
+      total_invited: totalInvited,
+      attendance_rate: hasMealExpense ? settings!.attendance_rate : 0,
+      reserve: hasMealExpense ? settings!.reserve : 0,
+    });
+    if (projectedAmount <= 0) {
+      return { value: null, detail: unavailable("אין התחייבות כספית חיובית שמורה להשוואה") };
+    }
+    return {
+      value: { plannedAmount: planAmount, projectedAmount },
+      detail: available(
+        `מסגרת ₪${formatMoney(planAmount)} · התחייבות צפויה ₪${formatMoney(projectedAmount)}`,
+      ),
+    };
+  } catch {
+    return { value: null, detail: unavailable("מחירי ההוצאות השמורות חסרים או אינם עקביים") };
+  }
+}
+
 function taskSignal(source: Evidence<TaskRows>, today: string) {
   if (source.status === "unavailable") return { value: null, detail: unavailable(source.reason) };
   if (!validDate(today)) return { value: null, detail: unavailable("תאריך היום אינו תקין") };
@@ -172,6 +254,8 @@ export function buildHealthScoreEvidence(input: {
   payments: Evidence<PaymentRows>;
   tasks?: Evidence<TaskRows>;
   seating?: Evidence<SavedSeatingLayout | null>;
+  budget?: Evidence<BudgetRows>;
+  guestCounts?: Evidence<GuestCounts>;
 }) {
   const details: Record<HealthArea, HealthAreaEvidence> = {
     budget: unavailable("אין מסגרת תקציב כוללת שמורה שאפשר להשוות לה עלויות"),
@@ -180,9 +264,15 @@ export function buildHealthScoreEvidence(input: {
     vendors: unavailable("נתוני ספקים אינם זמינים"),
     tasks: unavailable("משימות נשמרות, אך טרם חוברו לחישוב המדד"),
     seating: unavailable("סקיצות הושבה נשמרות, אך טרם חוברו לחישוב המדד"),
-    documents: unavailable("מסמכים קיימים כרגע כטיוטה מקומית בלבד"),
+    documents: unavailable("מסמכים נשמרים באירוע, אך טרם הוגדרה רשימת מסמכים נדרשים למדידת מוכנות"),
   };
   const scoreInput: HealthScoreInput = { daysUntilWedding: input.daysUntilWedding };
+
+  if (input.budget) {
+    const budget = budgetSignal(input.budget, input.guestCounts);
+    if (budget.value) scoreInput.budget = budget.value;
+    details.budget = budget.detail;
+  }
 
   if (input.rsvp.status === "ready") {
     const { groups, respondedGroups } = input.rsvp.data;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildHealthScoreEvidence } from "./health-score-evidence.ts";
+import { loadCompleteFinanceRows } from "./finance-pagination.ts";
 
 const ready = (data) => ({ status: "ready", data });
 const missing = (reason = "אין הרשאה") => ({ status: "unavailable", reason });
@@ -358,4 +359,113 @@ test("active seating remains descriptive until the invited-versus-confirmed base
     seating: ready(null),
   });
   assert.match(noLayout.details.seating.missingReason, /אין סקיצת הושבה פעילה/);
+});
+
+test("saved fixed expenses can score against a positive event plan without guest access", () => {
+  const view = buildHealthScoreEvidence({
+    daysUntilWedding: 30,
+    today: "2026-12-06",
+    rsvp: missing(),
+    vendors: missing(),
+    payments: missing(),
+    budget: ready({
+      planAmount: 1000,
+      expenses: [{ id: "fixed", price: 1200, meal_price: null }],
+      settings: null,
+    }),
+    guestCounts: missing("אין הרשאה למוזמנים"),
+  });
+  assert.equal(view.result.areas.budget.score, 60);
+  assert.equal(view.result.coverage.weightedPercent, 20);
+  assert.match(view.details.budget.summary, /1,000.*1,200/);
+});
+
+test("meal expenses use complete invitation group sizes plus saved attendance and reserve", () => {
+  const view = buildHealthScoreEvidence({
+    daysUntilWedding: 30,
+    today: "2026-12-06",
+    rsvp: missing(),
+    vendors: missing(),
+    payments: missing(),
+    budget: ready({
+      planAmount: 1000,
+      expenses: [
+        { id: "fixed", price: 200, meal_price: null },
+        { id: "meal", price: 9999, meal_price: 100 },
+      ],
+      settings: { attendance_rate: 80, reserve: 2 },
+    }),
+    guestCounts: ready({ groups: 2, invited: 10 }),
+  });
+  assert.equal(view.result.areas.budget.score, 60);
+  assert.match(view.details.budget.summary, /1,200/);
+});
+
+test("missing meal guest source, empty costs, zero plan and pagination failure never claim budget coverage", () => {
+  const base = {
+    daysUntilWedding: 30,
+    today: "2026-12-06",
+    rsvp: missing(),
+    vendors: missing(),
+    payments: missing(),
+  };
+  const meal = {
+    planAmount: 1000,
+    expenses: [{ id: "meal", price: 0, meal_price: 100 }],
+    settings: { attendance_rate: 80, reserve: 2 },
+  };
+  for (const view of [
+    buildHealthScoreEvidence({
+      ...base,
+      budget: ready(meal),
+      guestCounts: missing("אין הרשאה למוזמנים"),
+    }),
+    buildHealthScoreEvidence({
+      ...base,
+      budget: ready(meal),
+      guestCounts: ready({ groups: 0, invited: 0 }),
+    }),
+    buildHealthScoreEvidence({
+      ...base,
+      budget: ready({ planAmount: 1000, expenses: [], settings: null }),
+      guestCounts: missing(),
+    }),
+    buildHealthScoreEvidence({
+      ...base,
+      budget: ready({
+        planAmount: 1000,
+        expenses: [{ id: "zero", price: 0, meal_price: null }],
+        settings: null,
+      }),
+      guestCounts: missing(),
+    }),
+    buildHealthScoreEvidence({
+      ...base,
+      budget: ready({ planAmount: 0, expenses: [], settings: null }),
+      guestCounts: missing(),
+    }),
+    buildHealthScoreEvidence({
+      ...base,
+      budget: missing("דפדוף ההוצאות נכשל"),
+      guestCounts: missing(),
+    }),
+  ]) {
+    assert.equal(view.result.areas.budget, null);
+    assert.equal(view.result.coverage.weightedPercent, 0);
+    assert.ok(view.details.budget.missingReason);
+  }
+});
+
+test("budget expense pagination rejects a truncated exact-count result", async () => {
+  await assert.rejects(
+    loadCompleteFinanceRows(
+      async (from) => ({
+        data: from === 0 ? [{ id: "first", price: 100, meal_price: null }] : [],
+        count: 2,
+        error: null,
+      }),
+      1,
+    ),
+    /changed/,
+  );
 });

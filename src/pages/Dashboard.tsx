@@ -7,6 +7,7 @@ import { useSubscription } from "@/hooks/useSubscription";
 import { useIsraelToday } from "@/hooks/useIsraelToday";
 import { useDashboardOverview } from "@/hooks/useDashboardOverview";
 import { usePaymentNoticeSource } from "@/hooks/usePaymentNoticeSource";
+import { useBudgetHealthSource } from "@/hooks/useBudgetHealthSource";
 import { useActiveSeatingLayout } from "@/hooks/useActiveSeatingLayout";
 import { WeddingCalculator } from "@/components/wedding/WeddingCalculator";
 import { HealthScorePanel } from "@/components/dashboard/HealthScorePanel";
@@ -46,21 +47,37 @@ export default function Dashboard() {
     !subscription.loading &&
     !subscription.error;
   const paymentSource = usePaymentNoticeSource(eventId, user?.id ?? null, paymentHealthEnabled);
+  const budgetHealthEnabled = canShowOverview && can("expenses_view");
+  const budgetSource = useBudgetHealthSource(eventId, user?.id ?? null, budgetHealthEnabled);
   const healthEvidence = useMemo(() => {
     const source = <T,>(
       permitted: boolean,
       data: T | undefined,
       error: Error | null,
       unavailableReason: string,
+      errorReason = "טעינת הנתון השמור נכשלה",
     ): Evidence<T> => {
       if (!permitted) return { status: "unavailable", reason: unavailableReason };
-      if (error) return { status: "unavailable", reason: "טעינת הנתון השמור נכשלה" };
+      if (error) return { status: "unavailable", reason: errorReason };
       if (data === undefined) return { status: "unavailable", reason: "טוענים נתון שמור" };
       return { status: "ready", data };
     };
     return buildHealthScoreEvidence({
       daysUntilWedding: daysLeft,
       today,
+      budget: source(
+        budgetHealthEnabled,
+        budgetSource.data,
+        budgetSource.error,
+        "אין הרשאה לצפייה בהוצאות",
+        budgetSource.error?.message,
+      ),
+      guestCounts: source(
+        canShowOverview && can("guests_view"),
+        overview.guests.data,
+        overview.guests.error,
+        "אין הרשאה לצפייה במוזמנים",
+      ),
       rsvp: source(
         canShowOverview && can("rsvp_view"),
         overview.rsvp.data,
@@ -99,7 +116,12 @@ export default function Dashboard() {
   }, [
     can,
     canShowOverview,
+    budgetHealthEnabled,
+    budgetSource.data,
+    budgetSource.error,
     daysLeft,
+    overview.guests.data,
+    overview.guests.error,
     overview.rsvp.data,
     overview.rsvp.error,
     overview.vendors.data,
@@ -409,12 +431,14 @@ export default function Dashboard() {
                   (can("rsvp_view") && overview.rsvp.isPending) ||
                   (can("vendors_view") && overview.vendors.isPending) ||
                   (can("tasks_view") && overview.tasks.isPending) ||
+                  (budgetHealthEnabled && budgetSource.isPending) ||
                   (paymentHealthEnabled && paymentSource.isPending)
                 }
                 refreshing={
                   overview.rsvp.isFetching ||
                   overview.vendors.isFetching ||
                   overview.tasks.isFetching ||
+                  budgetSource.isFetching ||
                   paymentSource.isFetching
                 }
               />

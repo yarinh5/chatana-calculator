@@ -126,6 +126,11 @@ export function useFinancialPlans(eventId: string, canEdit: boolean) {
           else expenses.delete(expenseId);
           return { ...state, expenses };
         });
+        if (key === "event") {
+          void queryClient
+            .invalidateQueries({ queryKey: ["budget-health-source", eventId] })
+            .catch(() => undefined);
+        }
         void refresh().catch(() => undefined);
         return true;
       } catch {
