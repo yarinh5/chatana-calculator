@@ -1392,6 +1392,137 @@ export type Database = {
           },
         ];
       };
+      transport_assignments: {
+        Row: {
+          event_id: string;
+          guest_id: string;
+          route_id: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          event_id: string;
+          guest_id: string;
+          route_id: string;
+        };
+        Update: {
+          event_id?: string;
+          guest_id?: string;
+          route_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "transport_assignments_guest_fk";
+            columns: ["event_id", "guest_id"];
+            isOneToOne: true;
+            referencedRelation: "guests";
+            referencedColumns: ["event_id", "id"];
+          },
+          {
+            foreignKeyName: "transport_assignments_route_fk";
+            columns: ["event_id", "route_id"];
+            isOneToOne: false;
+            referencedRelation: "transport_routes";
+            referencedColumns: ["event_id", "id"];
+          },
+        ];
+      };
+      transport_plans: {
+        Row: {
+          event_id: string;
+          updated_at: string;
+          version: number;
+        };
+        ComputedFields: never;
+        Insert: {
+          event_id: string;
+          updated_at?: string;
+          version?: number;
+        };
+        Update: {
+          event_id?: string;
+          updated_at?: string;
+          version?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "transport_plans_event_id_fkey";
+            columns: ["event_id"];
+            isOneToOne: true;
+            referencedRelation: "events";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      transport_routes: {
+        Row: {
+          event_id: string;
+          id: string;
+          label: string;
+          pickup_location: string;
+          vehicle_id: string | null;
+        };
+        ComputedFields: never;
+        Insert: {
+          event_id: string;
+          id: string;
+          label: string;
+          pickup_location: string;
+          vehicle_id?: string | null;
+        };
+        Update: {
+          event_id?: string;
+          id?: string;
+          label?: string;
+          pickup_location?: string;
+          vehicle_id?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "transport_routes_event_id_fkey";
+            columns: ["event_id"];
+            isOneToOne: false;
+            referencedRelation: "transport_plans";
+            referencedColumns: ["event_id"];
+          },
+          {
+            foreignKeyName: "transport_routes_vehicle_fk";
+            columns: ["event_id", "vehicle_id"];
+            isOneToOne: false;
+            referencedRelation: "transport_vehicles";
+            referencedColumns: ["event_id", "id"];
+          },
+        ];
+      };
+      transport_vehicles: {
+        Row: {
+          capacity: number;
+          event_id: string;
+          id: string;
+          label: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          capacity: number;
+          event_id: string;
+          id: string;
+          label: string;
+        };
+        Update: {
+          capacity?: number;
+          event_id?: string;
+          id?: string;
+          label?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "transport_vehicles_event_id_fkey";
+            columns: ["event_id"];
+            isOneToOne: false;
+            referencedRelation: "transport_plans";
+            referencedColumns: ["event_id"];
+          },
+        ];
+      };
       user_roles: {
         Row: {
           created_at: string;
@@ -1873,6 +2004,14 @@ export type Database = {
           rsvp_collect_dietary: boolean;
         }[];
       };
+      get_workspace_transport_plan: {
+        Args: { _event_id: string };
+        Returns: {
+          plan: Json;
+          updated_at: string;
+          version: number;
+        }[];
+      };
       issue_guest_rsvp_link: {
         Args: { _expires_at?: string; _guest_id: string };
         Returns: {
@@ -2184,6 +2323,13 @@ export type Database = {
         };
         Returns: {
           id: string;
+          version: number;
+        }[];
+      };
+      save_workspace_transport_plan: {
+        Args: { _event_id: string; _expected_version: number; _plan: Json };
+        Returns: {
+          updated_at: string;
           version: number;
         }[];
       };
