@@ -6,6 +6,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { usePaymentNoticeSource } from "@/hooks/usePaymentNoticeSource";
 import { useRsvp } from "@/hooks/useRsvp";
 import { useSubscription } from "@/hooks/useSubscription";
+import { useTaskNoticeSource } from "@/hooks/useTaskNoticeSource";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { israelToday } from "@/lib/dashboard-overview";
 import { createNotices, projectNoticesForDisplay, type NoticeCategory } from "@/lib/notifications";
@@ -19,14 +20,16 @@ const CATEGORY_LABELS: Record<NoticeCategory, string> = {
   wedding: "יום החתונה",
   subscription: "מנוי",
 };
-const PREFERENCE_CATEGORIES = ["subscription", "payment", "rsvp", "wedding"] as const;
+const PREFERENCE_CATEGORIES = ["subscription", "payment", "rsvp", "task", "wedding"] as const;
 
 export default function Notifications() {
   const { session } = useAuth();
   const workspace = useWorkspace();
   const eventId = workspace.activeEventId;
   const canViewRsvp = !!workspace.activeWorkspace && workspace.can("rsvp_view");
+  const canViewTasks = !!workspace.activeWorkspace && workspace.can("tasks_view");
   const rsvp = useRsvp(canViewRsvp ? eventId : null);
+  const taskSource = useTaskNoticeSource(session?.user.id ?? null, eventId, canViewTasks);
   const subscription = useSubscription(eventId, { includeExpenseCount: false });
   const canViewPaymentNotices =
     !!workspace.activeWorkspace &&
@@ -49,12 +52,14 @@ export default function Notifications() {
     <div dir="rtl" className="min-h-screen bg-background text-foreground">
       <AppTopBar subscription={subscription} />
       <NotificationList
-        key={eventId}
+        key={`${session?.user.id ?? ""}:${eventId}`}
         eventId={eventId}
         weddingDate={workspace.activeWorkspace.wedding_date}
         subscription={subscription}
         rsvp={rsvp}
         canViewRsvp={canViewRsvp}
+        taskSource={taskSource}
+        canViewTasks={canViewTasks}
         paymentSource={paymentSource}
         canViewPaymentNotices={canViewPaymentNotices}
       />
@@ -79,6 +84,8 @@ function NotificationList({
   subscription,
   rsvp,
   canViewRsvp,
+  taskSource,
+  canViewTasks,
   paymentSource,
   canViewPaymentNotices,
 }: {
@@ -87,6 +94,8 @@ function NotificationList({
   subscription: ReturnType<typeof useSubscription>;
   rsvp: ReturnType<typeof useRsvp>;
   canViewRsvp: boolean;
+  taskSource: ReturnType<typeof useTaskNoticeSource>;
+  canViewTasks: boolean;
   paymentSource: ReturnType<typeof usePaymentNoticeSource>;
   canViewPaymentNotices: boolean;
 }) {
@@ -130,6 +139,7 @@ function NotificationList({
           }
         : null,
       payments: paymentProjection.items,
+      tasks: taskSource.tasks,
     });
   }, [
     canViewRsvp,
@@ -138,6 +148,7 @@ function NotificationList({
     rsvp.loading,
     rsvp.rows,
     subscription,
+    taskSource.tasks,
     today,
     weddingDate,
   ]);
@@ -151,6 +162,7 @@ function NotificationList({
   const loadingSources =
     (subscription.loading && !subscription.subscription) ||
     (canViewRsvp && rsvp.loading) ||
+    (canViewTasks && taskSource.loading) ||
     (canViewPaymentNotices && paymentSource.isLoading);
 
   return (
@@ -180,11 +192,12 @@ function NotificationList({
       <p role="status" className="mb-5 rounded-xl border border-gold/40 bg-gold/10 p-4 text-sm">
         ההתראות מחושבות ממידע שמור ובהתאם להרשאות הצפייה. תזכורות תשלום מוצגות ל־Premium רק עבור
         הוצאות במחיר קבוע עם מועדי תשלום ויתרה פתוחה. סימון כנקרא והעדפות תצוגה הם זמניים ויתאפסו
-        ברענון. לא נשלחות הודעות Push, דוא״ל או WhatsApp. משימות ומסמכים יחוברו לאחר חיבור מקורות
-        הנתונים והרשאותיהם.
+        ברענון. לא נשלחות הודעות Push, דוא״ל או WhatsApp. משימות באיחור מוצגות ממידע שמור כאשר יש
+        הרשאה; התראות על מסמכים עדיין אינן מחוברות.
       </p>
       {(subscription.error ||
         (canViewRsvp && rsvp.error) ||
+        (canViewTasks && taskSource.error) ||
         (canViewPaymentNotices && (paymentSource.error || paymentProjection.error))) && (
         <p role="alert" className="mb-4 rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
           חלק ממקורות הנתונים אינם זמינים כרגע; מוצגות רק התראות שניתן לאמת.
@@ -208,11 +221,12 @@ function NotificationList({
           בחרו אילו התראות יופיעו כאן. הבחירה והמיון כנקרא תקפים למסך הנוכחי בלבד ויתאפסו ברענון;
           אין שינוי בהרשאות או שליחת הודעות.
         </p>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
           {PREFERENCE_CATEGORIES.filter(
             (category) =>
               (category !== "payment" || canViewPaymentNotices) &&
-              (category !== "rsvp" || canViewRsvp),
+              (category !== "rsvp" || canViewRsvp) &&
+              (category !== "task" || canViewTasks),
           ).map((category) => (
             <label key={category} className="flex min-h-10 items-center gap-2 text-sm">
               <input
@@ -242,7 +256,7 @@ function NotificationList({
             className="mr-2 rounded-lg border border-border bg-card px-3 py-2"
           >
             <option value="all">הכול</option>
-            {(["subscription", "payment", "rsvp", "wedding"] as const).map((category) => (
+            {(["subscription", "payment", "rsvp", "task", "wedding"] as const).map((category) => (
               <option key={category} value={category}>
                 {CATEGORY_LABELS[category]}
               </option>
