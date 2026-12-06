@@ -264,9 +264,20 @@ export function useGuests(
         );
       }
       return version === contextVersion.current;
-    } catch {
+    } catch (cause) {
       if (version !== contextVersion.current) return false;
-      toast.error("העדכון נכשל");
+      const giftConflict =
+        typeof cause === "object" &&
+        cause !== null &&
+        "code" in cause &&
+        cause.code === "PT409" &&
+        "message" in cause &&
+        cause.message === "GIFT_DETAILS_EXIST";
+      toast.error(
+        giftConflict
+          ? "לקבוצה יש מתנות מפורטות. ערכו אותן באזור ׳מתנות מפורטות׳ בהמשך העמוד."
+          : "העדכון נכשל",
+      );
       await loadGuests();
       return false;
     }

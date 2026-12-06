@@ -1,0 +1,553 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Guest } from "@/hooks/useGuests";
+import type { GuestMember } from "@/hooks/useGuestMembers";
+import { type GiftDraft, type GuestGift, type useGuestGifts } from "@/hooks/useGuestGifts";
+import { formatGiftAmount } from "@/lib/gifts";
+import { israelToday } from "@/lib/dashboard-overview";
+
+const METHODS = ["מזומן", "העברה", "צ'ק", "אפליקציה", "Bit", "PayBox", "לא ידוע"];
+const MAX_AMOUNT = 90071992547409.91;
+
+type FormState = {
+  id: string;
+  version: number | null;
+  guestId: string;
+  memberId: string;
+  amount: string;
+  method: string;
+  receivedOn: string;
+  checkDueOn: string;
+  depositStatus: "pending" | "deposited";
+  depositedOn: string;
+  notes: string;
+};
+
+function newGiftId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function newForm(guestId: string): FormState {
+  return {
+    id: newGiftId(),
+    version: null,
+    guestId,
+    memberId: "",
+    amount: "",
+    method: "מזומן",
+    receivedOn: "",
+    checkDueOn: "",
+    depositStatus: "pending",
+    depositedOn: "",
+    notes: "",
+  };
+}
+
+function editForm(gift: GuestGift): FormState {
+  return {
+    id: gift.id,
+    version: gift.version,
+    guestId: gift.guest_id,
+    memberId: gift.member_id ?? "",
+    amount: String(gift.amount),
+    method: gift.payment_method ?? "",
+    receivedOn: gift.received_on ?? "",
+    checkDueOn: gift.check_due_on ?? "",
+    depositStatus: gift.deposit_status === "deposited" ? "deposited" : "pending",
+    depositedOn: gift.deposited_on ?? "",
+    notes: gift.notes ?? "",
+  };
+}
+
+function parseForm(form: FormState): GiftDraft {
+  const amount = Number(form.amount);
+  if (
+    !Number.isFinite(amount) ||
+    amount <= 0 ||
+    amount > MAX_AMOUNT ||
+    !/^\d+(?:\.\d{1,2})?$/.test(form.amount.trim())
+  ) {
+    throw new Error("הזינו סכום חיובי עם עד שתי ספרות אחרי הנקודה.");
+  }
+  if (!form.guestId) throw new Error("בחרו קבוצת מוזמנים.");
+  if (form.method && !METHODS.includes(form.method)) throw new Error("בחרו אמצעי קבלה מהרשימה.");
+  if (form.notes.length > 2000) throw new Error("ההערה ארוכה מדי (עד 2,000 תווים).");
+  const isCheck = form.method === "צ'ק";
+  if (isCheck && form.depositStatus === "deposited" && !form.depositedOn) {
+    throw new Error("כדי לסמן צ'ק כהופקד, הזינו תאריך הפקדה.");
+  }
+  return {
+    id: form.id,
+    expectedVersion: form.version,
+    guestId: form.guestId,
+    memberId: form.memberId || null,
+    amount,
+    paymentMethod: form.method || null,
+    receivedOn: form.receivedOn || null,
+    checkDueOn: isCheck ? form.checkDueOn || null : null,
+    depositStatus: isCheck ? form.depositStatus : "not_applicable",
+    depositedOn: isCheck && form.depositStatus === "deposited" ? form.depositedOn : null,
+    notes: form.notes.trim() || null,
+  };
+}
+
+export function GuestGiftDetails({
+  eventId,
+  guests,
+  membersByGuest,
+  readOnly,
+  onChanged,
+  gifts,
+}: {
+  eventId: string;
+  guests: readonly Guest[];
+  membersByGuest: Record<string, GuestMember[]>;
+  readOnly: boolean;
+  onChanged: () => Promise<unknown>;
+  gifts: ReturnType<typeof useGuestGifts>;
+}) {
+  const [form, setForm] = useState<FormState | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const pendingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const guestNames = useMemo(
+    () => new Map(guests.map((guest) => [guest.id, guest.full_name])),
+    [guests],
+  );
+  const memberNames = useMemo(
+    () =>
+      new Map(
+        Object.values(membersByGuest)
+          .flat()
+          .map((member) => [member.id, member.full_name]),
+      ),
+    [membersByGuest],
+  );
+  const ready = gifts.loadedEventId === eventId && !gifts.error;
+  const report = useMemo(() => {
+    if (!ready) return null;
+    const today = israelToday();
+    let totalCents = 0;
+    let pendingCheckCents = 0;
+    let futureCheckCents = 0;
+    const methods = new Map<string, { cents: number; count: number }>();
+    const sides = new Map<string, { cents: number; count: number }>();
+    for (const gift of gifts.entries) {
+      const cents = Math.round(Number(gift.amount) * 100);
+      if (!Number.isSafeInteger(cents) || cents < 0 || !Number.isSafeInteger(totalCents + cents)) {
+        return { error: true as const };
+      }
+      if (cents === 0) continue;
+      totalCents += cents;
+      const method = gift.payment_method ?? "לא צוין";
+      const side = guests.find((guest) => guest.id === gift.guest_id)?.side ?? "לא שויך";
+      const byMethod = methods.get(method) ?? { cents: 0, count: 0 };
+      const bySide = sides.get(side) ?? { cents: 0, count: 0 };
+      byMethod.cents += cents;
+      byMethod.count += 1;
+      bySide.cents += cents;
+      bySide.count += 1;
+      methods.set(method, byMethod);
+      sides.set(side, bySide);
+      if (gift.payment_method === "צ'ק" && gift.deposit_status === "pending") {
+        pendingCheckCents += cents;
+        if (gift.check_due_on && gift.check_due_on >= today) futureCheckCents += cents;
+      }
+    }
+    return {
+      error: false as const,
+      totalCents,
+      pendingCheckCents,
+      futureCheckCents,
+      methods,
+      sides,
+    };
+  }, [gifts.entries, guests, ready]);
+
+  const update = (patch: Partial<FormState>) => {
+    setForm((current) => (current ? { ...current, ...patch } : null));
+    setMessage(null);
+  };
+
+  const save = async () => {
+    if (!form || readOnly || !ready || pendingRef.current) return;
+    let draft: GiftDraft;
+    try {
+      draft = parseForm(form);
+      if (
+        draft.memberId &&
+        !membersByGuest[draft.guestId]?.some((member) => member.id === draft.memberId)
+      ) {
+        throw new Error("המשתתף אינו שייך לקבוצת ההזמנה שנבחרה.");
+      }
+    } catch (cause) {
+      setMessage(cause instanceof Error ? cause.message : "פרטי המתנה אינם תקינים.");
+      return;
+    }
+    pendingRef.current = true;
+    setSaving(true);
+    setMessage(null);
+    try {
+      const result = await gifts.save(draft);
+      if (!mountedRef.current) return;
+      if (!result.ok) {
+        setMessage(result.message);
+        return;
+      }
+      setForm(null);
+      setMessage(result.warning ?? "המתנה נשמרה.");
+      try {
+        if ((await onChanged()) === false && mountedRef.current) {
+          setMessage("המתנה נשמרה, אבל הסיכום לא התעדכן. רעננו את רשימת המוזמנים.");
+        }
+      } catch {
+        if (mountedRef.current)
+          setMessage("המתנה נשמרה, אבל הסיכום לא התעדכן. רעננו את רשימת המוזמנים.");
+      }
+    } finally {
+      pendingRef.current = false;
+      if (mountedRef.current) setSaving(false);
+    }
+  };
+
+  const remove = async (gift: GuestGift) => {
+    if (readOnly || !ready || pendingRef.current || !window.confirm("למחוק את רישום המתנה הזה?"))
+      return;
+    pendingRef.current = true;
+    setSaving(true);
+    setMessage(null);
+    try {
+      const result = await gifts.remove(gift);
+      if (!mountedRef.current) return;
+      if (!result.ok) {
+        setMessage(result.message);
+        return;
+      }
+      setForm(null);
+      setMessage(result.warning ?? "רישום המתנה נמחק.");
+      try {
+        if ((await onChanged()) === false && mountedRef.current) {
+          setMessage("המתנה נמחקה, אבל הסיכום לא התעדכן. רעננו את רשימת המוזמנים.");
+        }
+      } catch {
+        if (mountedRef.current)
+          setMessage("המתנה נמחקה, אבל הסיכום לא התעדכן. רעננו את רשימת המוזמנים.");
+      }
+    } finally {
+      pendingRef.current = false;
+      if (mountedRef.current) setSaving(false);
+    }
+  };
+
+  return (
+    <section
+      id="guest-gift-details"
+      className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5"
+      aria-label="מתנות מפורטות"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="font-display text-lg text-foreground">מתנות מפורטות</h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            אפשר לרשום כמה מתנות לקבוצת הזמנה, ולשייך מתנה למשתתף מסוים אם הוספתם פירוט אישי. הסיכום
+            למעלה מתעדכן מהרישומים האלה.
+          </p>
+        </div>
+        {!readOnly && ready && (
+          <button
+            type="button"
+            onClick={() => {
+              setForm(newForm(guests[0]?.id ?? ""));
+              setMessage(null);
+            }}
+            disabled={guests.length === 0 || saving}
+            className="min-h-10 rounded-lg bg-rose px-4 text-sm font-medium text-white disabled:opacity-50"
+          >
+            הוסף מתנה
+          </button>
+        )}
+      </div>
+
+      {gifts.loading && <p className="mt-3 text-sm text-muted-foreground">טוענים מתנות…</p>}
+      {gifts.error && (
+        <p role="alert" className="mt-3 text-sm text-destructive">
+          {gifts.error}{" "}
+          <button type="button" onClick={() => void gifts.refresh()} className="underline">
+            נסו שוב
+          </button>
+        </p>
+      )}
+      {message && (
+        <p role="status" className="mt-3 text-sm text-foreground">
+          {message}
+        </p>
+      )}
+      {ready && gifts.entries.length === 0 && (
+        <p className="mt-3 text-sm text-muted-foreground">עדיין אין מתנות מפורטות.</p>
+      )}
+
+      {report?.error && (
+        <p role="alert" className="mt-3 text-sm text-destructive">
+          לא ניתן לחשב את סיכום המתנות בגלל סכום מחוץ לטווח התקין.
+        </p>
+      )}
+      {report && !report.error && (
+        <div className="mt-4 grid gap-3 text-sm sm:grid-cols-3">
+          <div className="rounded-lg bg-secondary/60 p-3">
+            <span className="block text-xs text-muted-foreground">סך מתנות לפי הרישומים</span>
+            <strong>{formatGiftAmount(report.totalCents / 100)}</strong>
+          </div>
+          <div className="rounded-lg bg-secondary/60 p-3">
+            <span className="block text-xs text-muted-foreground">צ׳קים שטרם הופקדו</span>
+            <strong>{formatGiftAmount(report.pendingCheckCents / 100)}</strong>
+          </div>
+          <div className="rounded-lg bg-secondary/60 p-3">
+            <span className="block text-xs text-muted-foreground">צ׳קים עתידיים שטרם הופקדו</span>
+            <strong>{formatGiftAmount(report.futureCheckCents / 100)}</strong>
+          </div>
+          <div className="rounded-lg border border-border p-3 sm:col-span-2">
+            <h3 className="font-medium">לפי אמצעי קבלה</h3>
+            {[...report.methods.entries()].map(([method, value]) => (
+              <p key={method} className="mt-1 flex justify-between gap-2">
+                <span>
+                  {method} · {value.count} רישומים
+                </span>
+                <strong>{formatGiftAmount(value.cents / 100)}</strong>
+              </p>
+            ))}
+          </div>
+          <div className="rounded-lg border border-border p-3">
+            <h3 className="font-medium">לפי צד</h3>
+            {[...report.sides.entries()].map(([side, value]) => (
+              <p key={side} className="mt-1 flex justify-between gap-2">
+                <span>
+                  {side} · {value.count} רישומים
+                </span>
+                <strong>{formatGiftAmount(value.cents / 100)}</strong>
+              </p>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {ready && gifts.entries.length > 0 && (
+        <ul className="mt-4 divide-y divide-border">
+          {gifts.entries.map((gift) => (
+            <li
+              key={gift.id}
+              className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"
+            >
+              <div>
+                <p className="font-medium">
+                  {guestNames.get(gift.guest_id) ?? "קבוצת מוזמנים"}
+                  {gift.member_id ? ` · ${memberNames.get(gift.member_id) ?? "משתתף שנמחק"}` : ""}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {gift.payment_method ?? "אמצעי לא צוין"}
+                  {gift.received_on ? ` · התקבל ${gift.received_on}` : ""}
+                  {gift.payment_method === "צ'ק"
+                    ? ` · ${gift.deposit_status === "deposited" ? "הופקד" : "טרם הופקד"}`
+                    : ""}
+                </p>
+                {gift.check_due_on && (
+                  <p className="text-xs text-muted-foreground">פירעון: {gift.check_due_on}</p>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <strong className="tabular-nums">{formatGiftAmount(gift.amount)}</strong>
+                {!readOnly && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        setForm(editForm(gift));
+                        setMessage(null);
+                      }}
+                      className="min-h-9 rounded-lg border border-border px-2 text-xs disabled:opacity-50"
+                    >
+                      ערוך
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void remove(gift)}
+                      className="min-h-9 rounded-lg border border-destructive/30 px-2 text-xs text-destructive disabled:opacity-50"
+                    >
+                      מחק
+                    </button>
+                  </>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {form && !readOnly && ready && (
+        <div
+          className="mt-5 grid gap-3 rounded-xl border border-border bg-background p-4 sm:grid-cols-2"
+          aria-label="עריכת מתנה"
+        >
+          <label className="text-xs">
+            קבוצת הזמנה
+            <select
+              value={form.guestId}
+              disabled={form.version !== null || saving}
+              onChange={(event) => update({ guestId: event.target.value, memberId: "" })}
+              className="mt-1 min-h-10 w-full rounded-lg border border-border bg-card px-2 text-sm"
+            >
+              <option value="">בחרו קבוצה</option>
+              {guests.map((guest) => (
+                <option key={guest.id} value={guest.id}>
+                  {guest.full_name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="text-xs">
+            משתתף (אופציונלי)
+            <select
+              value={form.memberId}
+              disabled={saving || !!gifts.entries.find((gift) => gift.id === form.id)?.legacy_slot}
+              onChange={(event) => update({ memberId: event.target.value })}
+              className="mt-1 min-h-10 w-full rounded-lg border border-border bg-card px-2 text-sm"
+            >
+              <option value="">ללא שיוך אישי</option>
+              {(membersByGuest[form.guestId] ?? []).map((member) => (
+                <option key={member.id} value={member.id}>
+                  {member.full_name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="text-xs">
+            סכום
+            <input
+              required
+              inputMode="decimal"
+              value={form.amount}
+              disabled={saving}
+              onChange={(event) => update({ amount: event.target.value })}
+              className="mt-1 min-h-10 w-full rounded-lg border border-border bg-card px-2 text-sm"
+            />
+          </label>
+          <label className="text-xs">
+            אמצעי קבלה
+            <select
+              value={form.method}
+              disabled={saving}
+              onChange={(event) =>
+                update({
+                  method: event.target.value,
+                  checkDueOn: "",
+                  depositedOn: "",
+                  depositStatus: "pending",
+                })
+              }
+              className="mt-1 min-h-10 w-full rounded-lg border border-border bg-card px-2 text-sm"
+            >
+              <option value="">לא צוין</option>
+              {METHODS.map((method) => (
+                <option key={method} value={method}>
+                  {method}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="text-xs">
+            תאריך קבלה (אופציונלי)
+            <input
+              type="date"
+              value={form.receivedOn}
+              disabled={saving}
+              onChange={(event) => update({ receivedOn: event.target.value })}
+              className="mt-1 min-h-10 w-full rounded-lg border border-border bg-card px-2 text-sm"
+            />
+          </label>
+          {form.method === "צ'ק" && (
+            <>
+              <label className="text-xs">
+                תאריך פירעון (אופציונלי)
+                <input
+                  type="date"
+                  value={form.checkDueOn}
+                  disabled={saving}
+                  onChange={(event) => update({ checkDueOn: event.target.value })}
+                  className="mt-1 min-h-10 w-full rounded-lg border border-border bg-card px-2 text-sm"
+                />
+              </label>
+              <label className="text-xs">
+                מצב הפקדה
+                <select
+                  value={form.depositStatus}
+                  disabled={saving}
+                  onChange={(event) =>
+                    update({
+                      depositStatus: event.target.value as FormState["depositStatus"],
+                      depositedOn: "",
+                    })
+                  }
+                  className="mt-1 min-h-10 w-full rounded-lg border border-border bg-card px-2 text-sm"
+                >
+                  <option value="pending">טרם הופקד</option>
+                  <option value="deposited">הופקד</option>
+                </select>
+              </label>
+              {form.depositStatus === "deposited" && (
+                <label className="text-xs">
+                  תאריך הפקדה
+                  <input
+                    type="date"
+                    value={form.depositedOn}
+                    disabled={saving}
+                    onChange={(event) => update({ depositedOn: event.target.value })}
+                    className="mt-1 min-h-10 w-full rounded-lg border border-border bg-card px-2 text-sm"
+                  />
+                </label>
+              )}
+            </>
+          )}
+          <label className="text-xs sm:col-span-2">
+            הערה (אופציונלית)
+            <textarea
+              maxLength={2000}
+              value={form.notes}
+              disabled={saving}
+              onChange={(event) => update({ notes: event.target.value })}
+              className="mt-1 min-h-20 w-full rounded-lg border border-border bg-card px-2 py-2 text-sm"
+            />
+          </label>
+          <div className="flex gap-2 sm:col-span-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void save()}
+              className="min-h-10 rounded-lg bg-rose px-4 text-sm font-medium text-white disabled:opacity-50"
+            >
+              {saving ? "שומר…" : "שמור מתנה"}
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => setForm(null)}
+              className="min-h-10 rounded-lg border border-border px-4 text-sm"
+            >
+              ביטול
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

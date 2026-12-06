@@ -13,6 +13,8 @@ import { useSubscription } from "@/hooks/useSubscription";
 import { GuestStats } from "@/components/guests/GuestStats";
 import { GuestTable } from "@/components/guests/GuestTable";
 import { GiftLedger } from "@/components/guests/GiftLedger";
+import { GuestGiftDetails } from "@/components/guests/GuestGiftDetails";
+import { useGuestGifts } from "@/hooks/useGuestGifts";
 import { AddGuestModal } from "@/components/guests/AddGuestModal";
 import { ImportGuestModal } from "@/components/guests/ImportGuestModal";
 import { ContactImportDialog } from "@/components/guests/ContactImportDialog";
@@ -218,6 +220,7 @@ export default function GuestList({
     [guestMembers.members, memberDataReady],
   );
   const guestEventId = adminView || eventId === workspace.activeEventId ? eventId : null;
+  const guestGifts = useGuestGifts(canViewGifts ? guestEventId : null);
 
   const {
     allGuests,
@@ -350,6 +353,14 @@ export default function GuestList({
     }
     if (touchesGift && !canEditGifts) {
       toast.error("אין הרשאה לעריכת מתנות");
+      return false;
+    }
+    if (
+      touchesGift &&
+      guestGifts.loadedEventId === eventId &&
+      guestGifts.entries.some((gift) => gift.guest_id === id && !gift.legacy_slot)
+    ) {
+      toast.error("לקבוצה יש מתנות מפורטות. ערכו אותן באזור ׳מתנות מפורטות׳ בהמשך העמוד.");
       return false;
     }
     return await updateGuest(id, updates);
@@ -544,6 +555,12 @@ export default function GuestList({
             onAttendanceBlocked={() => openBlocked("attendance")}
             canViewGifts={canViewGifts}
             giftsReadOnly={giftsReadOnly}
+            giftsLedgerReady={guestGifts.loadedEventId === eventId && !guestGifts.error}
+            detailedGiftGuestIds={
+              new Set(
+                guestGifts.entries.filter((gift) => !gift.legacy_slot).map((gift) => gift.guest_id),
+              )
+            }
             seating={receptionSeating}
           />
         ) : (
@@ -656,6 +673,17 @@ export default function GuestList({
                 guests={allGuests}
                 canViewGifts={canViewGifts}
                 invalidGiftRows={giftSummary.invalidGiftRows}
+              />
+            )}
+            {canViewGifts && (
+              <GuestGiftDetails
+                key={eventId}
+                eventId={eventId}
+                guests={allGuests}
+                membersByGuest={guestMembers.membersByGuest}
+                readOnly={giftsReadOnly || !!guestsError}
+                gifts={guestGifts}
+                onChanged={reloadGuests}
               />
             )}
 

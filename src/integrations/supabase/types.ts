@@ -41,6 +41,100 @@ export type Database = {
           },
         ];
       };
+      event_documents: {
+        Row: {
+          category: string;
+          created_at: string;
+          created_by: string | null;
+          event_id: string;
+          expense_id: string | null;
+          file_name: string;
+          file_size: number;
+          id: string;
+          mime_type: string;
+          note: string | null;
+          object_path: string;
+          payment_id: string | null;
+          state: string;
+          title: string;
+          updated_at: string;
+          vendor_id: string | null;
+        };
+        ComputedFields: never;
+        Insert: {
+          category: string;
+          created_at?: string;
+          created_by?: string | null;
+          event_id: string;
+          expense_id?: string | null;
+          file_name: string;
+          file_size: number;
+          id: string;
+          mime_type: string;
+          note?: string | null;
+          object_path: string;
+          payment_id?: string | null;
+          state?: string;
+          title: string;
+          updated_at?: string;
+          vendor_id?: string | null;
+        };
+        Update: {
+          category?: string;
+          created_at?: string;
+          created_by?: string | null;
+          event_id?: string;
+          expense_id?: string | null;
+          file_name?: string;
+          file_size?: number;
+          id?: string;
+          mime_type?: string;
+          note?: string | null;
+          object_path?: string;
+          payment_id?: string | null;
+          state?: string;
+          title?: string;
+          updated_at?: string;
+          vendor_id?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "event_documents_created_by_fkey";
+            columns: ["created_by"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "event_documents_event_id_fkey";
+            columns: ["event_id"];
+            isOneToOne: false;
+            referencedRelation: "events";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "event_documents_expense_id_fkey";
+            columns: ["expense_id"];
+            isOneToOne: false;
+            referencedRelation: "expenses";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "event_documents_payment_id_fkey";
+            columns: ["payment_id"];
+            isOneToOne: false;
+            referencedRelation: "expense_payments";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "event_documents_vendor_id_fkey";
+            columns: ["vendor_id"];
+            isOneToOne: false;
+            referencedRelation: "vendors";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       event_invitations: {
         Row: {
           accepted_at: string | null;
@@ -382,6 +476,76 @@ export type Database = {
             isOneToOne: false;
             referencedRelation: "events";
             referencedColumns: ["id"];
+          },
+        ];
+      };
+      guest_gifts: {
+        Row: {
+          amount: number;
+          check_due_on: string | null;
+          created_at: string;
+          deposit_status: string;
+          deposited_on: string | null;
+          event_id: string;
+          guest_id: string;
+          id: string;
+          legacy_slot: boolean;
+          member_id: string | null;
+          notes: string | null;
+          payment_method: string | null;
+          received_on: string | null;
+          updated_at: string;
+          version: number;
+        };
+        ComputedFields: never;
+        Insert: {
+          amount: number;
+          check_due_on?: string | null;
+          created_at?: string;
+          deposit_status?: string;
+          deposited_on?: string | null;
+          event_id: string;
+          guest_id: string;
+          id?: string;
+          legacy_slot?: boolean;
+          member_id?: string | null;
+          notes?: string | null;
+          payment_method?: string | null;
+          received_on?: string | null;
+          updated_at?: string;
+          version?: number;
+        };
+        Update: {
+          amount?: number;
+          check_due_on?: string | null;
+          created_at?: string;
+          deposit_status?: string;
+          deposited_on?: string | null;
+          event_id?: string;
+          guest_id?: string;
+          id?: string;
+          legacy_slot?: boolean;
+          member_id?: string | null;
+          notes?: string | null;
+          payment_method?: string | null;
+          received_on?: string | null;
+          updated_at?: string;
+          version?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "guest_gifts_guest_fk";
+            columns: ["event_id", "guest_id"];
+            isOneToOne: false;
+            referencedRelation: "guests";
+            referencedColumns: ["event_id", "id"];
+          },
+          {
+            foreignKeyName: "guest_gifts_member_fk";
+            columns: ["guest_id", "member_id"];
+            isOneToOne: false;
+            referencedRelation: "guest_members";
+            referencedColumns: ["guest_id", "id"];
           },
         ];
       };
@@ -1432,6 +1596,37 @@ export type Database = {
           isSetofReturn: false;
         };
       };
+      begin_event_document_delete: {
+        Args: { _document_id: string; _event_id: string };
+        Returns: {
+          id: string;
+          object_path: string;
+        }[];
+      };
+      begin_event_document_upload: {
+        Args: {
+          _category: string;
+          _document_id: string;
+          _event_id: string;
+          _expense_id: string;
+          _file_name: string;
+          _file_size: number;
+          _mime_type: string;
+          _note: string;
+          _payment_id: string;
+          _title: string;
+          _vendor_id: string;
+        };
+        Returns: {
+          id: string;
+          object_path: string;
+          state: string;
+        }[];
+      };
+      complete_document_cleanup: {
+        Args: { _object_path: string };
+        Returns: boolean;
+      };
       create_event_invitation: {
         Args: {
           _email: string;
@@ -1516,6 +1711,10 @@ export type Database = {
         }[];
       };
       delete_guest_category: { Args: { _category_id: string }; Returns: number };
+      delete_guest_gift: {
+        Args: { _event_id: string; _expected_version: number; _gift_id: string };
+        Returns: boolean;
+      };
       delete_seating_layout: {
         Args: { _expected_version: number; _layout_id: string };
         Returns: boolean;
@@ -1523,6 +1722,14 @@ export type Database = {
       delete_workspace_guest: { Args: { _guest_id: string }; Returns: boolean };
       delete_workspace_task: {
         Args: { _event_id: string; _expected_version: number; _task_id: string };
+        Returns: boolean;
+      };
+      finalize_event_document_delete: {
+        Args: { _document_id: string; _event_id: string };
+        Returns: boolean;
+      };
+      finalize_event_document_upload: {
+        Args: { _document_id: string; _event_id: string };
         Returns: boolean;
       };
       get_public_rsvp: {
@@ -1564,6 +1771,46 @@ export type Database = {
           token: string;
         }[];
       };
+      list_event_documents: {
+        Args: { _event_id: string };
+        Returns: {
+          can_finalize: boolean;
+          category: string;
+          created_at: string;
+          event_id: string;
+          expense_id: string;
+          file_name: string;
+          file_size: number;
+          id: string;
+          mime_type: string;
+          note: string;
+          object_path: string;
+          payment_id: string;
+          state: string;
+          title: string;
+          vendor_id: string;
+        }[];
+      };
+      list_guest_gifts: {
+        Args: { _event_id: string };
+        Returns: {
+          amount: number;
+          check_due_on: string;
+          created_at: string;
+          deposit_status: string;
+          deposited_on: string;
+          event_id: string;
+          guest_id: string;
+          id: string;
+          legacy_slot: boolean;
+          member_id: string;
+          notes: string;
+          payment_method: string;
+          received_on: string;
+          updated_at: string;
+          version: number;
+        }[];
+      };
       list_guest_rsvp_history: {
         Args: { _guest_id: string };
         Returns: {
@@ -1602,6 +1849,12 @@ export type Database = {
           owner_id: string;
           wedding_date: string;
           workspace_role: Database["public"]["Enums"]["workspace_role"];
+        }[];
+      };
+      list_pending_document_cleanup: {
+        Args: { _limit?: number };
+        Returns: {
+          object_path: string;
         }[];
       };
       list_pending_event_invitations: {
@@ -1730,6 +1983,10 @@ export type Database = {
           updated_at: string;
         }[];
       };
+      record_document_cleanup_failure: {
+        Args: { _object_path: string };
+        Returns: undefined;
+      };
       reissue_event_invitation: {
         Args: { _invitation_id: string };
         Returns: {
@@ -1758,6 +2015,26 @@ export type Database = {
         Returns: boolean;
       };
       revoke_guest_rsvp_link: { Args: { _guest_id: string }; Returns: boolean };
+      save_guest_gift: {
+        Args: {
+          _amount: number;
+          _check_due_on: string;
+          _deposit_status: string;
+          _deposited_on: string;
+          _event_id: string;
+          _expected_version: number;
+          _gift_id: string;
+          _guest_id: string;
+          _member_id: string;
+          _notes: string;
+          _payment_method: string;
+          _received_on: string;
+        };
+        Returns: {
+          id: string;
+          version: number;
+        }[];
+      };
       save_seating_layout: {
         Args: {
           _activate?: boolean;

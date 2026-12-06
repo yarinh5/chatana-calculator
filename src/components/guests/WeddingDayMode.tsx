@@ -24,6 +24,8 @@ export function WeddingDayMode({
   onAttendanceBlocked,
   canViewGifts = true,
   giftsReadOnly,
+  giftsLedgerReady,
+  detailedGiftGuestIds,
   seating,
 }: {
   guests: Guest[];
@@ -35,6 +37,8 @@ export function WeddingDayMode({
   onAttendanceBlocked?: () => void;
   canViewGifts?: boolean;
   giftsReadOnly?: boolean;
+  giftsLedgerReady: boolean;
+  detailedGiftGuestIds: ReadonlySet<string>;
   seating: ReceptionSeating;
 }) {
   const [term, setTerm] = useState("");
@@ -151,6 +155,15 @@ export function WeddingDayMode({
   }
 
   function saveGift(guest: Guest) {
+    if (!giftsLedgerReady || detailedGiftGuestIds.has(guest.id)) {
+      setErrors((current) => ({
+        ...current,
+        [guest.id]: detailedGiftGuestIds.has(guest.id)
+          ? "לקבוצה יש מתנות מפורטות. חזרו לרשימת המוזמנים וערכו אותן באזור מתנות מפורטות."
+          : "פירוט המתנות עדיין לא נטען. רעננו ונסו שוב.",
+      }));
+      return;
+    }
     const draft = giftDrafts[guest.id];
     let parsed: ReturnType<typeof parseGiftDraft>;
     try {
@@ -396,7 +409,14 @@ export function WeddingDayMode({
                         <input
                           type="text"
                           inputMode="decimal"
-                          disabled={readOnly || giftsReadOnly || refreshing || busy}
+                          disabled={
+                            readOnly ||
+                            giftsReadOnly ||
+                            !giftsLedgerReady ||
+                            detailedGiftGuestIds.has(guest.id) ||
+                            refreshing ||
+                            busy
+                          }
                           value={
                             giftDrafts[guest.id]?.amount ?? storedGiftDraftAmount(guest.gift_amount)
                           }
@@ -415,7 +435,14 @@ export function WeddingDayMode({
                       <label className="text-sm">
                         אמצעי תשלום
                         <select
-                          disabled={readOnly || giftsReadOnly || refreshing || busy}
+                          disabled={
+                            readOnly ||
+                            giftsReadOnly ||
+                            !giftsLedgerReady ||
+                            detailedGiftGuestIds.has(guest.id) ||
+                            refreshing ||
+                            busy
+                          }
                           value={giftDrafts[guest.id]?.method ?? guest.payment_method ?? ""}
                           onChange={(event) =>
                             setGiftDrafts((current) => ({
@@ -440,13 +467,30 @@ export function WeddingDayMode({
                       </label>
                       <button
                         type="button"
-                        disabled={readOnly || giftsReadOnly || refreshing || !!pendingId}
+                        disabled={
+                          readOnly ||
+                          giftsReadOnly ||
+                          !giftsLedgerReady ||
+                          detailedGiftGuestIds.has(guest.id) ||
+                          refreshing ||
+                          !!pendingId
+                        }
                         onClick={() => saveGift(guest)}
                         className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50"
                       >
                         שמור מתנה
                       </button>
                     </div>
+                  )}
+                  {canViewGifts && detailedGiftGuestIds.has(guest.id) && (
+                    <p className="text-xs text-muted-foreground">
+                      לקבוצה יש מתנות מפורטות. ערכו אותן באזור מתנות מפורטות ברשימת המוזמנים הרגילה.
+                    </p>
+                  )}
+                  {canViewGifts && !giftsLedgerReady && (
+                    <p className="text-xs text-muted-foreground">
+                      פירוט המתנות עדיין לא נטען; עריכת מתנות זמנית אינה זמינה.
+                    </p>
                   )}
                   {busy && (
                     <p role="status" className="text-xs text-muted-foreground">
