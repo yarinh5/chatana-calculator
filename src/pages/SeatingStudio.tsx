@@ -178,11 +178,11 @@ function seatingErrorMessage(cause: unknown): string {
 }
 
 function isSeatingVersionConflict(cause: unknown): boolean {
-  return seatingErrorCode(cause) === "40001";
+  return ["PT409", "40001"].includes(seatingErrorCode(cause) ?? "");
 }
 
 function isSeatingKnownRejection(cause: unknown): boolean {
-  return ["40001", "42501", "22023"].includes(seatingErrorCode(cause) ?? "");
+  return ["PT409", "40001", "42501", "22023"].includes(seatingErrorCode(cause) ?? "");
 }
 const ALLOWED_BACKGROUND_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const MAX_BACKGROUND_BYTES = 15 * 1024 * 1024;

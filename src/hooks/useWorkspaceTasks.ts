@@ -34,7 +34,12 @@ async function fetchTasks(eventId: string): Promise<StoredWeddingTask[]> {
 }
 
 function failureMessage(reason: unknown, fallback: string): string {
-  if (reason && typeof reason === "object" && "code" in reason && reason.code === "40001") {
+  if (
+    reason &&
+    typeof reason === "object" &&
+    "code" in reason &&
+    (reason.code === "PT409" || reason.code === "40001")
+  ) {
     return "המשימה השתנתה במקום אחר. העריכה שלכם נשארה בטופס; סגרו ופתחו את המשימה מחדש לפני שמירה.";
   }
   if (reason && typeof reason === "object" && "code" in reason && reason.code === "23505") {
