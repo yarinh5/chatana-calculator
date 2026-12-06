@@ -23,6 +23,44 @@ function json(body: unknown, status = 200) {
   });
 }
 
+// Storage deletion cannot share the Auth/DB transaction. The database queues
+// private paths during document cascades, and this worker can be run again.
+// Never return object paths to the browser or write them to logs.
+async function cleanDocumentBlobs(admin: ReturnType<typeof createClient>) {
+  const { data: jobs, error: listError } = await admin.rpc("list_pending_document_cleanup", {
+    _limit: 100,
+  });
+  if (listError) throw listError;
+  let cleaned = 0;
+  let failed = 0;
+  for (const job of (jobs ?? []) as { object_path: string }[]) {
+    const path = job.object_path;
+    try {
+      const { error: removeError } = await admin.storage.from("wedding-documents").remove([path]);
+      if (removeError) throw removeError;
+      const { data: complete, error: completeError } = await admin.rpc(
+        "complete_document_cleanup",
+        {
+          _object_path: path,
+        },
+      );
+      if (completeError || complete !== true)
+        throw completeError ?? new Error("Cleanup incomplete");
+      cleaned += 1;
+    } catch {
+      failed += 1;
+      // Best effort accounting. The job remains queued even if this call fails.
+      await admin.rpc("record_document_cleanup_failure", { _object_path: path });
+    }
+  }
+  const { data: remaining, error: remainingError } = await admin.rpc(
+    "list_pending_document_cleanup",
+    { _limit: 1 },
+  );
+  if (remainingError) throw remainingError;
+  return { cleaned, failed, hasMore: (remaining ?? []).length > 0 };
+}
+
 async function requireAdmin(authHeader: string | null): Promise<{ userId: string } | Response> {
   if (!authHeader?.startsWith("Bearer ")) return json({ error: "Unauthorized" }, 401);
   const token = authHeader.slice(7);
@@ -175,7 +213,17 @@ Deno.serve(async (req) => {
         if (isAdminRow) return json({ error: "Cannot delete the super admin" }, 400);
         const { error } = await admin.auth.admin.deleteUser(userId);
         if (error) throw error;
-        return json({ ok: true });
+        // The user is already deleted. A failed Storage cleanup must be
+        // reported as pending, not as a failed/retryable user deletion.
+        try {
+          return json({ ok: true, documentCleanup: await cleanDocumentBlobs(admin) });
+        } catch {
+          return json({ ok: true, documentCleanupPending: true });
+        }
+      }
+
+      case "cleanup_document_blobs": {
+        return json({ ok: true, documentCleanup: await cleanDocumentBlobs(admin) });
       }
 
       case "get_user_event": {

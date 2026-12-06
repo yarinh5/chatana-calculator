@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AppTopBar } from "@/components/AppTopBar";
-import { DocumentPrototype } from "@/components/documents/DocumentPrototype";
+import { DocumentLibrary } from "@/components/documents/DocumentLibrary";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
 import { useWorkspaceLinkOptions } from "@/hooks/useWorkspaceLinkOptions";
@@ -61,8 +61,8 @@ export default function Documents() {
                 role="alert"
                 className="mb-4 rounded-xl border border-border bg-secondary p-4 text-sm"
               >
-                לא הצלחנו לרענן את מצב המנוי. הטיוטה המקומית נשארה זמינה לצפייה והעריכה חסומה עד
-                לבדיקה חוזרת.
+                לא הצלחנו לרענן את מצב המנוי. המסמכים שנשמרו זמינים לצפייה והעריכה חסומה עד לבדיקה
+                חוזרת.
                 <Button
                   variant="outline"
                   className="mr-3"
@@ -77,7 +77,7 @@ export default function Documents() {
                 role="alert"
                 className="mb-4 rounded-xl border border-border bg-secondary p-4 text-sm"
               >
-                לא הצלחנו לטעון ספקים. אפשר להמשיך בטיוטת מסמכים בלי קישור לספק.
+                לא הצלחנו לטעון ספקים. אפשר להעלות מסמך בלי קישור לספק.
                 <Button variant="outline" className="mr-3" onClick={() => void vendors.refresh()}>
                   נסה שוב
                 </Button>
@@ -93,7 +93,7 @@ export default function Documents() {
                 role="alert"
                 className="mb-4 rounded-xl border border-border bg-secondary p-4 text-sm"
               >
-                לא הצלחנו לטעון הוצאות. אפשר להמשיך בטיוטה בלי קישור להוצאה.
+                לא הצלחנו לטעון הוצאות. אפשר להעלות מסמך בלי קישור להוצאה.
                 <Button
                   variant="outline"
                   className="mr-3"
@@ -113,7 +113,7 @@ export default function Documents() {
                 role="alert"
                 className="mb-4 rounded-xl border border-border bg-secondary p-4 text-sm"
               >
-                לא הצלחנו לטעון תשלומים. אפשר להמשיך בטיוטה בלי קישור לתשלום.
+                לא הצלחנו לטעון תשלומים. אפשר להעלות מסמך בלי קישור לתשלום.
                 <Button
                   variant="outline"
                   className="mr-3"
@@ -123,13 +123,19 @@ export default function Documents() {
                 </Button>
               </div>
             )}
-            <DocumentPrototype
+            <DocumentLibrary
               key={eventId}
+              eventId={eventId!}
               eventName={workspace.activeWorkspace!.event_name}
               canEdit={canEdit}
+              canFinalize={canView && workspace.can("documents_edit")}
               vendorOptions={
                 canViewVendors && !vendors.loading && !vendors.error
-                  ? vendors.vendors.map((vendor) => ({ id: vendor.id, name: vendor.business_name }))
+                  ? vendors.vendors.map((vendor) => ({
+                      id: vendor.id,
+                      name: vendor.business_name,
+                      status: vendor.status,
+                    }))
                   : undefined
               }
               expenseOptions={links.expenses.options ?? undefined}

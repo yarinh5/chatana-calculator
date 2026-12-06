@@ -11,6 +11,7 @@ import {
   adminInviteUser,
   adminToggleActive,
   adminDeleteUser,
+  adminCleanupDocumentBlobs,
   adminResetPassword,
   adminGetUserEventId,
   adminUpdateUser,
@@ -66,6 +67,8 @@ export default function Admin() {
   >({});
   const [subscriptionNow, setSubscriptionNow] = useState(Date.now);
   const [subscriptionBusy, setSubscriptionBusy] = useState<Set<string>>(() => new Set());
+  const [documentCleanupBusy, setDocumentCleanupBusy] = useState(false);
+  const documentCleanupPending = useRef(false);
   const pendingSubscriptionsRef = useRef(new Set<string>());
   const queryClient = useQueryClient();
 
@@ -187,8 +190,14 @@ export default function Admin() {
   async function deleteUser(u: AdminUser) {
     if (!confirm(`למחוק לצמיתות את ${u.email}? כל הנתונים יימחקו.`)) return;
     try {
-      await adminDeleteUser({ userId: u.id });
+      const result = await adminDeleteUser({ userId: u.id });
       toast.success("המשתמש נמחק");
+      if (
+        result.documentCleanupPending ||
+        result.documentCleanup?.failed ||
+        result.documentCleanup?.hasMore
+      )
+        toast.warning("ניקוי קבצים ממתינים דורש ניסיון נוסף דרך ניהול משתמשים.");
       refresh();
     } catch (e: unknown) {
       toast.error(errorMessage(e));
@@ -356,6 +365,28 @@ export default function Admin() {
             className="inline-flex min-h-11 items-center gap-2 rounded-full border border-border bg-card px-4 py-2 text-sm hover:bg-secondary"
           >
             <Mail size={15} /> שלח הזמנה
+          </button>
+          <button
+            onClick={() => {
+              if (documentCleanupPending.current) return;
+              documentCleanupPending.current = true;
+              setDocumentCleanupBusy(true);
+              void adminCleanupDocumentBlobs()
+                .then(({ documentCleanup }) => {
+                  if (documentCleanup.failed || documentCleanup.hasMore)
+                    toast.warning("חלק מהקבצים עדיין ממתינים לניקוי. אפשר לנסות שוב.");
+                  else toast.success(`נוקו ${documentCleanup.cleaned} קבצים ממתינים.`);
+                })
+                .catch((cause: unknown) => toast.error(errorMessage(cause)))
+                .finally(() => {
+                  documentCleanupPending.current = false;
+                  setDocumentCleanupBusy(false);
+                });
+            }}
+            disabled={documentCleanupBusy}
+            className="inline-flex min-h-11 items-center gap-2 rounded-full border border-border bg-card px-4 py-2 text-sm hover:bg-secondary"
+          >
+            {documentCleanupBusy ? "מנקה קבצים..." : "נקה קבצים ממתינים"}
           </button>
         </div>
 
