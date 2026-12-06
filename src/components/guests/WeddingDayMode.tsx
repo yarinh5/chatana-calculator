@@ -5,8 +5,14 @@ import { formatILS } from "@/lib/wedding-data";
 import { arrivalPatch, receptionSearchResult, receptionSummary } from "@/lib/wedding-day";
 import { PAYMENT_METHODS, type Guest, type PaymentMethod } from "@/hooks/useGuests";
 import { parseGiftDraft, storedGiftDraftAmount } from "@/lib/gifts";
+import { guestTableLabel } from "@/lib/seating-wedding-day";
 
 type GiftDraft = { amount: string; method: string };
+type ReceptionSeating =
+  | { kind: "hidden" }
+  | { kind: "unavailable" }
+  | { kind: "no_layout" }
+  | { kind: "ready"; byGuestId: Record<string, number[]> };
 
 export function WeddingDayMode({
   guests,
@@ -18,7 +24,7 @@ export function WeddingDayMode({
   onAttendanceBlocked,
   canViewGifts = true,
   giftsReadOnly,
-  canViewSeating = false,
+  seating,
 }: {
   guests: Guest[];
   stats: { arrivedCount: number; totalInvited: number; totalGifts: number | null };
@@ -29,7 +35,7 @@ export function WeddingDayMode({
   onAttendanceBlocked?: () => void;
   canViewGifts?: boolean;
   giftsReadOnly?: boolean;
-  canViewSeating?: boolean;
+  seating: ReceptionSeating;
 }) {
   const [term, setTerm] = useState("");
   const [visibleLimit, setVisibleLimit] = useState(40);
@@ -235,19 +241,23 @@ export function WeddingDayMode({
         {arrivedCount} מתוך {invitedCount} מוזמנים סומנו כהגיעו. כברירת מחדל מוצגות קבוצות שטרם
         הגיעו או שהגיעו חלקית.
       </p>
-      <div className="flex flex-wrap items-center gap-2">
-        {canViewSeating && (
+      {seating.kind !== "hidden" && (
+        <div className="flex flex-wrap items-center gap-2">
           <Link
             to="/seating"
             className="rounded-full border border-border bg-card px-3 py-2 text-sm"
           >
-            סקיצת אולם (טיוטה מקומית)
+            סקיצת אולם
           </Link>
-        )}
-        <span className="text-xs text-muted-foreground">
-          מספרי שולחנות אינם שמורים עדיין ליום החתונה.
-        </span>
-      </div>
+          <span className="text-xs text-muted-foreground">
+            {seating.kind === "unavailable"
+              ? "שיבוץ לא זמין"
+              : seating.kind === "no_layout"
+                ? "טרם נשמרה סקיצה פעילה"
+                : "מספרי השולחנות מוצגים לפי הסקיצה הפעילה."}
+          </span>
+        </div>
+      )}
       <div className="sticky top-16 z-10 rounded-2xl bg-card p-2 shadow-sm ring-1 ring-border">
         <label className="flex items-center gap-2">
           <Search size={18} className="text-muted-foreground" />
@@ -288,6 +298,11 @@ export function WeddingDayMode({
                     {currentCount} מתוך {guest.group_size} הגיעו
                     {guest.side ? ` · ${guest.side}` : ""}
                   </p>
+                  {seating.kind === "ready" && (
+                    <p className="mt-1 text-sm font-medium text-foreground">
+                      {guestTableLabel(seating.byGuestId[guest.id] ?? [])}
+                    </p>
+                  )}
                 </div>
                 <div className="flex shrink-0 gap-2">
                   <button

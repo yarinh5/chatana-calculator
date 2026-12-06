@@ -8,6 +8,7 @@ import { AppTopBar } from "@/components/AppTopBar";
 import { useGuests, type GuestFilter } from "@/hooks/useGuests";
 import { useGuestMembers } from "@/hooks/useGuestMembers";
 import { useGuestCategories } from "@/hooks/useGuestCategories";
+import { useActiveSeatingLayout } from "@/hooks/useActiveSeatingLayout";
 import { useSubscription } from "@/hooks/useSubscription";
 import { GuestStats } from "@/components/guests/GuestStats";
 import { GuestTable } from "@/components/guests/GuestTable";
@@ -25,6 +26,7 @@ import type { UpgradeReason } from "@/lib/subscription";
 import { formatGiftAmount, summarizeGifts } from "@/lib/gifts";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 import { estimateCommittedExpenses } from "@/lib/expense-pricing";
+import { guestTableNumbers } from "@/lib/seating-wedding-day";
 
 const FILTERS: { key: GuestFilter; label: string }[] = [
   { key: "all", label: "הכל" },
@@ -233,6 +235,39 @@ export default function GuestList({
     deleteGuest,
     importGuests,
   } = useGuests(guestEventId, effectiveReadOnly, memberSearchByGuestId);
+  const canViewSeating = !adminView && workspace.can("seating_view");
+  const seating = useActiveSeatingLayout(guestEventId, userId, dayMode && canViewSeating);
+  const receptionSeating = useMemo(() => {
+    if (!canViewSeating) return { kind: "hidden" } as const;
+    if (
+      !seating.available ||
+      loading ||
+      guestsError ||
+      !guestEventId ||
+      allGuests.some((guest) => guest.event_id !== guestEventId)
+    )
+      return { kind: "unavailable" } as const;
+    if (!seating.activeLayout) return { kind: "no_layout" } as const;
+    try {
+      return {
+        kind: "ready" as const,
+        byGuestId: guestTableNumbers(
+          seating.activeLayout.plan,
+          allGuests.map((guest) => guest.id),
+        ),
+      };
+    } catch {
+      return { kind: "unavailable" } as const;
+    }
+  }, [
+    allGuests,
+    canViewSeating,
+    guestEventId,
+    guestsError,
+    loading,
+    seating.activeLayout,
+    seating.available,
+  ]);
   const guestListReadOnly = effectiveReadOnly || !!guestsError;
   const canManageCategories =
     !!guestEventId && !adminView && !guestListReadOnly && (workspace.isOwner || isAdmin);
@@ -497,13 +532,19 @@ export default function GuestList({
             guests={allGuests}
             stats={dayStats}
             onUpdate={handleUpdateGuest}
-            onRefresh={reloadGuests}
+            onRefresh={async () => {
+              const [guestsUpdated] = await Promise.all([
+                reloadGuests(),
+                canViewSeating ? seating.refresh() : Promise.resolve(true),
+              ]);
+              return guestsUpdated;
+            }}
             readOnly={guestListReadOnly}
             attendanceLocked={attendanceLocked}
             onAttendanceBlocked={() => openBlocked("attendance")}
             canViewGifts={canViewGifts}
             giftsReadOnly={giftsReadOnly}
-            canViewSeating={workspace.can("seating_view")}
+            seating={receptionSeating}
           />
         ) : (
           <div className="space-y-5">
