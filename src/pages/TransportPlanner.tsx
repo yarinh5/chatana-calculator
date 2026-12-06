@@ -5,12 +5,14 @@ import { AppTopBar } from "@/components/AppTopBar";
 import { useGuests } from "@/hooks/useGuests";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
+import { supabase } from "@/integrations/supabase/client";
 import { newSecureUuid } from "@/lib/secure-uuid";
 import {
   addPickupRoutesToPlan,
   assessTransport,
   assignTransportGroup,
   availableTransportGuestsForRoute,
+  decodeTransportPlan,
   routeOccupancy,
   routesForPickupLocations,
   setRouteVehicle,
@@ -59,7 +61,7 @@ function State({ title }: { title: string }) {
 function Planner({
   eventId,
   eventName,
-  canEdit,
+  canEdit: permissionCanEdit,
   loadingPermission,
   permissionError,
 }: {
@@ -72,12 +74,107 @@ function Planner({
   const guests = useGuests(eventId, true);
   const [plan, setPlan] = useState<TransportPlan>(EMPTY_PLAN);
   const planRef = useRef<TransportPlan>(EMPTY_PLAN);
+  const savedPlanRef = useRef<TransportPlan>(EMPTY_PLAN);
+  const savedVersionRef = useRef<number | null>(null);
+  const dirtyRef = useRef(false);
+  const loadedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const loadPendingRef = useRef(false);
+  const savePendingRef = useRef(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loadingPlan, setLoadingPlan] = useState(true);
+  const [refreshingPlan, setRefreshingPlan] = useState(false);
+  const [savingPlan, setSavingPlan] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [planConflict, setPlanConflict] = useState(false);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
   const [vehicleName, setVehicleName] = useState("");
   const [vehicleCapacity, setVehicleCapacity] = useState(20);
   const [selectedByRoute, setSelectedByRoute] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [sourceRefreshFailed, setSourceRefreshFailed] = useState(false);
   const sourceRefreshPendingRef = useRef(false);
+  const loadPlan = useCallback(
+    async (discardLocal = false) => {
+      if (loadPendingRef.current || savePendingRef.current) return false;
+      if (!mountedRef.current) return false;
+      loadPendingRef.current = true;
+      setLoadingPlan(!loadedRef.current);
+      setRefreshingPlan(loadedRef.current);
+      try {
+        const { data, error: readError } = await supabase
+          .rpc("get_workspace_transport_plan", { _event_id: eventId })
+          .maybeSingle();
+        if (readError) throw readError;
+        const decoded = data ? decodeTransportPlan(data.plan) : EMPTY_PLAN;
+        if (!decoded || (data && (!Number.isSafeInteger(data.version) || data.version < 1))) {
+          throw new Error("Invalid saved transport plan");
+        }
+        if (!mountedRef.current) return false;
+        if (dirtyRef.current && !discardLocal) {
+          if ((data?.version ?? null) !== savedVersionRef.current) setPlanConflict(true);
+        } else {
+          planRef.current = decoded;
+          savedPlanRef.current = decoded;
+          savedVersionRef.current = data?.version ?? null;
+          dirtyRef.current = false;
+          setPlan(decoded);
+          setDirty(false);
+          setPlanConflict(false);
+          setSavedAt(data?.updated_at ?? null);
+        }
+        loadedRef.current = true;
+        setLoaded(true);
+        setPlanError(null);
+        return true;
+      } catch (reason) {
+        if (mountedRef.current) {
+          if (reason && typeof reason === "object" && "code" in reason && reason.code === "42501") {
+            planRef.current = EMPTY_PLAN;
+            savedPlanRef.current = EMPTY_PLAN;
+            savedVersionRef.current = null;
+            dirtyRef.current = false;
+            loadedRef.current = false;
+            setPlan(EMPTY_PLAN);
+            setDirty(false);
+            setLoaded(false);
+            setPlanError("ההרשאה לצפות בתוכנית ההסעות אינה זמינה כעת.");
+          } else {
+            setPlanError("לא הצלחנו לטעון את תוכנית ההסעות. בדקו חיבור והרשאות ונסו שוב.");
+          }
+        }
+        return false;
+      } finally {
+        loadPendingRef.current = false;
+        if (mountedRef.current) {
+          setLoadingPlan(false);
+          setRefreshingPlan(false);
+        }
+      }
+    },
+    [eventId],
+  );
+  useEffect(() => {
+    mountedRef.current = true;
+    void loadPlan();
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [loadPlan]);
+  useEffect(() => {
+    const refreshIfVisible = () => {
+      if (!document.hidden) void loadPlan();
+    };
+    window.addEventListener("focus", refreshIfVisible);
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    const interval = window.setInterval(refreshIfVisible, 60_000);
+    return () => {
+      window.removeEventListener("focus", refreshIfVisible);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+      window.clearInterval(interval);
+    };
+  }, [loadPlan]);
   const reloadGuests = guests.reload;
   const refreshGuests = useCallback(async () => {
     if (guests.loading || sourceRefreshPendingRef.current) return;
@@ -139,6 +236,7 @@ function Planner({
     });
   }, [guestSourceReady, plan, transportGuests]);
   const summary = assessTransport(plan, transportGuests);
+  const canEdit = permissionCanEdit && loaded && !planError && !planConflict && !savingPlan;
   const transportPeople = transportGuests.reduce((sum, guest) => sum + guest.groupSize, 0);
   const assignedPeople =
     transportPeople - summary.unassigned.reduce((sum, guest) => sum + guest.groupSize, 0);
@@ -149,6 +247,73 @@ function Planner({
     const next = transition(planRef.current);
     planRef.current = next;
     setPlan(next);
+    const changed = JSON.stringify(next) !== JSON.stringify(savedPlanRef.current);
+    dirtyRef.current = changed;
+    setDirty(changed);
+  }
+
+  async function savePlan() {
+    if (!canEdit || !dirtyRef.current || !guestSourceReady || savePendingRef.current) return;
+    if (
+      summary.staleAssignments.length ||
+      summary.changedPickup.length ||
+      summary.overCapacity.length ||
+      summary.routesWithoutVehicle.length
+    ) {
+      setError("תקנו שיבוצים לא מעודכנים או חריגות קיבולת לפני שמירת התוכנית.");
+      return;
+    }
+    savePendingRef.current = true;
+    setSavingPlan(true);
+    setError(null);
+    const snapshot = planRef.current;
+    try {
+      const { data, error: saveError } = await supabase
+        .rpc("save_workspace_transport_plan", {
+          _event_id: eventId,
+          // Generated RPC types do not represent the nullable first-save version.
+          _expected_version: savedVersionRef.current as number,
+          _plan: {
+            vehicles: snapshot.vehicles.map((item) => ({ ...item })),
+            routes: snapshot.routes.map((item) => ({ ...item })),
+            assignments: snapshot.assignments.map((item) => ({ ...item })),
+          },
+        })
+        .single();
+      if (!mountedRef.current) return;
+      if (saveError || !data || !Number.isSafeInteger(data.version) || data.version < 1) {
+        setPlanConflict(true);
+        setError(
+          saveError?.code === "PT409"
+            ? "התוכנית שונתה במקביל. רעננו מהשרת ובדקו את השינויים לפני שמירה נוספת."
+            : "השמירה לא אומתה. הטיוטה נשארה במסך; רעננו מהשרת לפני ניסיון נוסף.",
+        );
+        return;
+      }
+      savedPlanRef.current = snapshot;
+      savedVersionRef.current = data.version;
+      dirtyRef.current = false;
+      setDirty(false);
+      setSavedAt(data.updated_at);
+      setPlanConflict(false);
+    } catch {
+      if (mountedRef.current) {
+        setPlanConflict(true);
+        setError("השמירה לא אומתה. הטיוטה נשארה במסך; רעננו מהשרת לפני ניסיון נוסף.");
+      }
+    } finally {
+      savePendingRef.current = false;
+      if (mountedRef.current) setSavingPlan(false);
+    }
+  }
+
+  async function refreshPlan() {
+    if (
+      dirtyRef.current &&
+      !window.confirm("טעינה מחדש תחליף את שינויי ההסעות שטרם נשמרו. להמשיך?")
+    )
+      return;
+    await loadPlan(true);
   }
 
   function addVehicle() {
@@ -213,9 +378,49 @@ function Planner({
         </Link>
       </div>
       <div role="status" className="mb-5 rounded-2xl border border-gold/40 bg-gold/10 p-4 text-sm">
-        זו טיוטת הסעות מקומית בלבד. מסלולים, רכבים ושיבוצים אינם נשמרים או משותפים, ויימחקו כשתעזבו
-        את העמוד. אין כאן ניווט, תזמון נסיעות או הזמנת רכב אמיתית.
+        תוכנית ההסעות נשמרת לסביבת העבודה רק לאחר לחיצה על ״שמור תוכנית״. אין כאן ניווט, תזמון
+        נסיעות או הזמנת רכב אמיתית.
       </div>
+      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3 text-sm">
+        <span>
+          {loadingPlan
+            ? "טוענים תוכנית..."
+            : planConflict
+              ? "קיימת גרסה חדשה בשרת"
+              : dirty
+                ? "יש שינויים שלא נשמרו"
+                : savedAt
+                  ? "התוכנית שמורה"
+                  : "עדיין אין תוכנית שמורה"}
+        </span>
+        <button
+          type="button"
+          onClick={() => void savePlan()}
+          disabled={!canEdit || !dirty || !guestSourceReady}
+          className="min-h-10 rounded-lg bg-gold/20 px-3 font-medium ring-1 ring-gold/40 disabled:opacity-40"
+        >
+          {savingPlan ? "שומרים..." : "שמור תוכנית"}
+        </button>
+        <button
+          type="button"
+          onClick={() => void refreshPlan()}
+          disabled={loadingPlan || refreshingPlan || savingPlan}
+          className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-40"
+        >
+          {refreshingPlan ? "מרעננים..." : "רענון תוכנית"}
+        </button>
+      </div>
+      {planError && (
+        <p role="alert" className="mb-4 rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
+          {planError}
+        </p>
+      )}
+      {planConflict && (
+        <p role="alert" className="mb-4 rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
+          התוכנית השתנתה בשרת. הטיוטה המקומית נשמרה במסך; השתמשו ב״רענון תוכנית״ כדי לטעון את הגרסה
+          העדכנית.
+        </p>
+      )}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card p-3 text-sm">
         <span>קבוצות המוזמנים עשויות להשתנות בזמן שהטיוטה פתוחה. רעננו לפני שיבוץ נוסף.</span>
         <button
@@ -238,10 +443,20 @@ function Planner({
             ? "בודקים הרשאות עריכה..."
             : permissionError
               ? "לא הצלחנו לבדוק את מצב המנוי; העריכה חסומה."
-              : "מצב צפייה בלבד. הרשאות הסעות יושלמו במסד."}
+              : "מצב צפייה בלבד. תוכנית ההסעות זמינה לקריאה לפי הרשאות המוזמנים."}
         </p>
       )}
-      {guests.loading ? (
+      {loadingPlan ? (
+        <p className="rounded-xl bg-card p-4 text-sm">טוענים את תוכנית ההסעות...</p>
+      ) : !loaded ? (
+        <button
+          type="button"
+          onClick={() => void loadPlan()}
+          className="rounded-xl border border-border bg-card p-4 text-sm underline"
+        >
+          נסו לטעון את התוכנית שוב
+        </button>
+      ) : guests.loading ? (
         <p className="rounded-xl bg-card p-4 text-sm">טוענים קבוצות מוזמנים...</p>
       ) : guests.error || sourceRefreshFailed ? (
         <div role="alert" className="rounded-xl bg-destructive/10 p-4 text-sm text-destructive">

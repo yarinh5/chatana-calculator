@@ -19,6 +19,68 @@ export type TransportPlan = {
   assignments: readonly TransportAssignment[];
 };
 
+/** Reject an unexpected server payload instead of replacing a local plan with partial data. */
+export function decodeTransportPlan(value: unknown): TransportPlan | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  if (
+    !Array.isArray(record.vehicles) ||
+    !Array.isArray(record.routes) ||
+    !Array.isArray(record.assignments)
+  )
+    return null;
+  const vehicles: TransportVehicle[] = [];
+  const routes: TransportRoute[] = [];
+  const assignments: TransportAssignment[] = [];
+  for (const row of record.vehicles) {
+    if (
+      !row ||
+      typeof row !== "object" ||
+      typeof row.id !== "string" ||
+      !row.id ||
+      typeof row.label !== "string" ||
+      !row.label.trim() ||
+      !Number.isSafeInteger(row.capacity) ||
+      row.capacity < 1
+    )
+      return null;
+    vehicles.push({ id: row.id, label: row.label, capacity: row.capacity });
+  }
+  for (const row of record.routes) {
+    if (
+      !row ||
+      typeof row !== "object" ||
+      typeof row.id !== "string" ||
+      !row.id ||
+      typeof row.label !== "string" ||
+      !row.label.trim() ||
+      typeof row.pickupLocation !== "string" ||
+      !row.pickupLocation.trim() ||
+      (row.vehicleId !== null && typeof row.vehicleId !== "string")
+    )
+      return null;
+    routes.push({
+      id: row.id,
+      label: row.label,
+      pickupLocation: row.pickupLocation,
+      vehicleId: row.vehicleId,
+    });
+  }
+  for (const row of record.assignments) {
+    if (
+      !row ||
+      typeof row !== "object" ||
+      typeof row.guestId !== "string" ||
+      !row.guestId ||
+      typeof row.routeId !== "string" ||
+      !row.routeId
+    )
+      return null;
+    assignments.push({ guestId: row.guestId, routeId: row.routeId });
+  }
+  return { vehicles, routes, assignments };
+}
+
 export function normalizePickup(value: string | null | undefined): string | null {
   const normalized = (value ?? "").trim().replace(/\s+/gu, " ");
   return normalized || null;
