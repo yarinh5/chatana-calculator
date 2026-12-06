@@ -17,7 +17,7 @@ const ACTIONS: Record<HealthActionCode, { label: string; path: string | null }> 
   CLEAR_OVERDUE_PAYMENTS: { label: "טפלו בתשלומים באיחור", path: "/notifications" },
   COLLECT_RSVP: { label: "המשיכו לאסוף אישורי הגעה", path: "/rsvp" },
   CONFIRM_VENDORS: { label: "קדמו סגירת ספקים", path: "/vendors" },
-  COMPLETE_OVERDUE_TASKS: { label: "טפלו במשימות באיחור", path: null },
+  COMPLETE_OVERDUE_TASKS: { label: "טפלו במשימות באיחור", path: "/tasks" },
   ASSIGN_SEATS: { label: "השלימו הושבה", path: null },
   COMPLETE_DOCUMENTS: { label: "השלימו מסמכים", path: null },
   COMPLETE_HEALTH_DATA: { label: "מקורות שמורים נוספים דרושים לציון כולל אמין", path: null },
@@ -79,7 +79,7 @@ export function HealthScorePanel({
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-semibold">{AREA_LABELS[area]}</h3>
                 <span className="font-semibold tabular-nums">
-                  {score ? `${score.score}/100` : "לא זמין"}
+                  {score ? `${score.score}/100` : detail.informational ? "טרם משוקלל" : "לא זמין"}
                 </span>
               </div>
               <p className="mt-1 text-xs text-muted-foreground">

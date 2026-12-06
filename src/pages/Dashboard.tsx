@@ -7,6 +7,7 @@ import { useSubscription } from "@/hooks/useSubscription";
 import { useIsraelToday } from "@/hooks/useIsraelToday";
 import { useDashboardOverview } from "@/hooks/useDashboardOverview";
 import { usePaymentNoticeSource } from "@/hooks/usePaymentNoticeSource";
+import { useActiveSeatingLayout } from "@/hooks/useActiveSeatingLayout";
 import { WeddingCalculator } from "@/components/wedding/WeddingCalculator";
 import { HealthScorePanel } from "@/components/dashboard/HealthScorePanel";
 import { GiftChart } from "@/components/dashboard/GiftChart";
@@ -29,7 +30,13 @@ export default function Dashboard() {
     rsvp: can("rsvp_view"),
     vendors: can("vendors_view"),
     gifts: can("guests_view") && can("gifts_view"),
+    tasks: canShowOverview && can("tasks_view"),
   });
+  const seating = useActiveSeatingLayout(
+    eventId,
+    user?.id ?? null,
+    canShowOverview && can("seating_view"),
+  );
   const daysLeft = daysUntilWedding(activeWorkspace?.wedding_date ?? null, today);
   const paymentHealthEnabled =
     canShowOverview &&
@@ -76,6 +83,18 @@ export default function Dashboard() {
             ? "תשלומי ספקים זמינים במסלול Premium"
             : "אין הרשאה לצפייה בהוצאות ובתשלומים",
       ),
+      tasks: source(
+        canShowOverview && can("tasks_view"),
+        overview.tasks.data,
+        overview.tasks.error,
+        "אין הרשאה לצפייה במשימות",
+      ),
+      seating:
+        !canShowOverview || !can("seating_view")
+          ? { status: "unavailable", reason: "אין הרשאה לצפייה בהושבה" }
+          : seating.available
+            ? { status: "ready", data: seating.activeLayout }
+            : { status: "unavailable", reason: "סקיצת ההושבה נטענת או אינה זמינה כעת" },
     });
   }, [
     can,
@@ -85,11 +104,15 @@ export default function Dashboard() {
     overview.rsvp.error,
     overview.vendors.data,
     overview.vendors.error,
+    overview.tasks.data,
+    overview.tasks.error,
     paymentHealthEnabled,
     paymentSource.data,
     paymentSource.error,
     subscription.loading,
     subscription.plan,
+    seating.activeLayout,
+    seating.available,
     today,
   ]);
   const paymentNotice = resolvePaymentNoticeTarget(
@@ -385,11 +408,13 @@ export default function Dashboard() {
                 loading={
                   (can("rsvp_view") && overview.rsvp.isPending) ||
                   (can("vendors_view") && overview.vendors.isPending) ||
+                  (can("tasks_view") && overview.tasks.isPending) ||
                   (paymentHealthEnabled && paymentSource.isPending)
                 }
                 refreshing={
                   overview.rsvp.isFetching ||
                   overview.vendors.isFetching ||
+                  overview.tasks.isFetching ||
                   paymentSource.isFetching
                 }
               />

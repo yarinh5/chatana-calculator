@@ -289,3 +289,73 @@ test("fractional-agora payment cannot become health evidence", () => {
   assert.equal(view.result.areas.payments, null);
   assert.match(view.details.payments.missingReason, /סכומי תשלום/);
 });
+
+test("saved tasks contribute only when a complete dated task list supports overdue status", () => {
+  const base = {
+    daysUntilWedding: 5,
+    today: "2026-11-29",
+    rsvp: missing(),
+    vendors: missing(),
+    payments: missing(),
+  };
+  const empty = buildHealthScoreEvidence({ ...base, tasks: ready([]) });
+  assert.equal(empty.result.areas.tasks, null);
+  assert.equal(empty.result.coverage.weightedPercent, 0);
+  assert.match(empty.details.tasks.missingReason, /אין משימות שמורות/);
+
+  const dated = buildHealthScoreEvidence({
+    ...base,
+    tasks: ready([
+      { id: "a", status: "in_progress", due_date: "2026-11-28" },
+      { id: "b", status: "done", due_date: null },
+    ]),
+  });
+  assert.equal(dated.result.coverage.weightedPercent, 15);
+  assert.ok(dated.result.areas.tasks.score < 100);
+  assert.match(dated.details.tasks.summary, /משימות פתוחות: 1 · באיחור: 1/);
+
+  const undated = buildHealthScoreEvidence({
+    ...base,
+    tasks: ready([{ id: "a", status: "todo", due_date: null }]),
+  });
+  assert.equal(undated.result.areas.tasks, null);
+  assert.match(undated.details.tasks.missingReason, /ללא תאריך יעד/);
+  const duplicate = buildHealthScoreEvidence({
+    ...base,
+    tasks: ready([
+      { id: "a", status: "done", due_date: null },
+      { id: "a", status: "done", due_date: null },
+    ]),
+  });
+  assert.equal(duplicate.result.areas.tasks, null);
+});
+
+test("active seating remains descriptive until the invited-versus-confirmed baseline is chosen", () => {
+  const view = buildHealthScoreEvidence({
+    daysUntilWedding: 2,
+    today: "2026-11-29",
+    rsvp: missing(),
+    vendors: missing(),
+    payments: missing(),
+    seating: ready({
+      plan: {
+        tables: [{ id: "t1" }, { id: "t2" }],
+        assignments: [{ count: 2 }, { count: 1 }],
+      },
+    }),
+  });
+  assert.equal(view.result.areas.seating, null);
+  assert.equal(view.result.coverage.weightedPercent, 0);
+  assert.equal(view.details.seating.informational, true);
+  assert.match(view.details.seating.missingReason, /2 שולחנות.*3 מקומות משובצים/);
+
+  const noLayout = buildHealthScoreEvidence({
+    daysUntilWedding: 2,
+    today: "2026-11-29",
+    rsvp: missing(),
+    vendors: missing(),
+    payments: missing(),
+    seating: ready(null),
+  });
+  assert.match(noLayout.details.seating.missingReason, /אין סקיצת הושבה פעילה/);
+});

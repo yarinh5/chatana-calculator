@@ -1,12 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { summarizeInvitationGroups, summarizeVendorCounts } from "@/lib/dashboard-overview";
+import {
+  allOverviewRows,
+  summarizeInvitationGroups,
+  summarizeVendorCounts,
+} from "@/lib/dashboard-overview";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import { loadCompleteRsvpRows } from "@/lib/rsvp-pagination";
 import { calculateRsvpStats } from "@/lib/rsvp";
 import { summarizeGifts } from "@/lib/gifts";
 
-type OverviewPermissions = { guests: boolean; rsvp: boolean; vendors: boolean; gifts: boolean };
+type OverviewPermissions = {
+  guests: boolean;
+  rsvp: boolean;
+  vendors: boolean;
+  gifts: boolean;
+  tasks: boolean;
+};
 
 export function useDashboardOverview(
   eventId: string | null,
@@ -90,5 +100,22 @@ export function useDashboardOverview(
     },
   });
 
-  return { guests, rsvp, vendors, gifts };
+  const tasks = useQuery({
+    queryKey: ["dashboard-overview", userId, eventId, "tasks"],
+    enabled: !!eventId && !!userId && permissions.tasks,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
+    queryFn: async () => {
+      if (!eventId) throw new Error("Missing event");
+      return allOverviewRows((from, to) =>
+        supabase
+          .rpc("list_workspace_tasks", { _event_id: eventId }, { count: "exact" })
+          .select("id,status,due_date")
+          .order("id")
+          .range(from, to),
+      );
+    },
+  });
+
+  return { guests, rsvp, vendors, gifts, tasks };
 }

@@ -1,19 +1,30 @@
 import { calculateHealthScore, type HealthArea, type HealthScoreInput } from "./health-score.ts";
 import { derivePaymentDueItems, type ExpensePaymentNoticeSource } from "./payment-notices.ts";
 import type { Payment } from "./payments.ts";
+import type { SavedSeatingLayout } from "./seating-persistence.ts";
 
 export type Evidence<T> = { status: "ready"; data: T } | { status: "unavailable"; reason: string };
 type RsvpCounts = { groups: number; respondedGroups: number };
 type VendorCounts = { total: number; booked: number; cancelled: number };
 type PaymentRows = { expenses: ExpensePaymentNoticeSource[]; payments: Payment[] };
+type TaskRows = readonly { id: string; status: string; due_date: string | null }[];
 
-export type HealthAreaEvidence = { summary: string; missingReason: string | null };
+export type HealthAreaEvidence = {
+  summary: string;
+  missingReason: string | null;
+  informational?: boolean;
+};
 
 const unavailable = (reason: string): HealthAreaEvidence => ({
   summary: "",
   missingReason: reason,
 });
 const available = (summary: string): HealthAreaEvidence => ({ summary, missingReason: null });
+const informational = (message: string): HealthAreaEvidence => ({
+  summary: "",
+  missingReason: message,
+  informational: true,
+});
 const validDate = (value: string) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(`${value}T00:00:00Z`);
@@ -100,6 +111,58 @@ function paymentSignal(source: Evidence<PaymentRows>, today: string) {
   }
 }
 
+function taskSignal(source: Evidence<TaskRows>, today: string) {
+  if (source.status === "unavailable") return { value: null, detail: unavailable(source.reason) };
+  if (!validDate(today)) return { value: null, detail: unavailable("תאריך היום אינו תקין") };
+  if (source.data.length === 0) {
+    return { value: null, detail: unavailable("אין משימות שמורות למדידת התקדמות") };
+  }
+  let previousId = "";
+  let openCount = 0;
+  let overdueCount = 0;
+  for (const task of source.data) {
+    if (
+      typeof task.id !== "string" ||
+      !task.id ||
+      task.id <= previousId ||
+      !["todo", "in_progress", "done"].includes(task.status) ||
+      (task.due_date !== null && !validDate(task.due_date))
+    ) {
+      return { value: null, detail: unavailable("נתוני המשימות השמורות אינם עקביים") };
+    }
+    previousId = task.id;
+    if (task.status === "done") continue;
+    if (task.due_date === null) {
+      return { value: null, detail: unavailable("יש משימות פתוחות ללא תאריך יעד") };
+    }
+    openCount += 1;
+    if (task.due_date < today) overdueCount += 1;
+  }
+  if (!Number.isSafeInteger(openCount) || !Number.isSafeInteger(overdueCount)) {
+    return { value: null, detail: unavailable("כמות המשימות אינה תקינה") };
+  }
+  return {
+    value: { openCount, overdueCount },
+    detail: available(`משימות פתוחות: ${openCount} · באיחור: ${overdueCount}`),
+  };
+}
+
+function seatingDetail(source: Evidence<SavedSeatingLayout | null>): HealthAreaEvidence {
+  if (source.status === "unavailable") return unavailable(source.reason);
+  if (!source.data) return unavailable("אין סקיצת הושבה פעילה שמורה");
+  const tables = source.data.plan.tables.length;
+  const assignedPlaces = source.data.plan.assignments.reduce(
+    (total, assignment) => total + assignment.count,
+    0,
+  );
+  if (!Number.isSafeInteger(assignedPlaces) || assignedPlaces < 0) {
+    return unavailable("נתוני השיבוץ השמור אינם תקינים");
+  }
+  return informational(
+    `${tables} שולחנות בסקיצה הפעילה · ${assignedPlaces} מקומות משובצים. ציון הושבה ממתין להגדרת בסיס המוזמנים.`,
+  );
+}
+
 /** Builds a score only from sources wired into the health metric. */
 export function buildHealthScoreEvidence(input: {
   daysUntilWedding: number | null;
@@ -107,6 +170,8 @@ export function buildHealthScoreEvidence(input: {
   rsvp: Evidence<RsvpCounts>;
   vendors: Evidence<VendorCounts>;
   payments: Evidence<PaymentRows>;
+  tasks?: Evidence<TaskRows>;
+  seating?: Evidence<SavedSeatingLayout | null>;
 }) {
   const details: Record<HealthArea, HealthAreaEvidence> = {
     budget: unavailable("אין מסגרת תקציב כוללת שמורה שאפשר להשוות לה עלויות"),
@@ -161,6 +226,13 @@ export function buildHealthScoreEvidence(input: {
   const payment = paymentSignal(input.payments, input.today);
   if (payment.value) scoreInput.payments = payment.value;
   details.payments = payment.detail;
+
+  if (input.tasks) {
+    const task = taskSignal(input.tasks, input.today);
+    if (task.value) scoreInput.tasks = task.value;
+    details.tasks = task.detail;
+  }
+  if (input.seating) details.seating = seatingDetail(input.seating);
 
   const result = calculateHealthScore(scoreInput);
   if (input.daysUntilWedding === null) {
