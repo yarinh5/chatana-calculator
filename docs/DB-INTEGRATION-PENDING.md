@@ -63,3 +63,4 @@
 - **Gifts 9:** המיגרציה `20261206091529_guest_gift_ledger_foundation` הוחלה ב־Wedding. `guest_gifts` נשמרת ב־DB דרך RPCs, ללא grants ישירים למשתמשים. השלכת סכום למודל הקבוצה הישן אומתה ב־Production ללא נתונים חריגים; QA CRUD מקומי עבר. נותר E2E מחובר ל־Production והחלטת מוצר על חישוב רווח/הפסד בפועל.
 - **Tasks 8:** סעיף Tasks 8 לעיל מתאר מצב קודם. משימות וציר הזמן כבר נשמרים ב־`workspace_tasks` ב־Wedding; נותר E2E מחובר ל־Production והרשאות בדפדפן לכל תפקיד.
 - **Seating 7:** החיבור למסך Wedding Day הושלם ונבדק מקומית; הפערים הם E2E מול Wedding Production ובדיקת מגע בטלפון.
+- **Notifications 14:** המיגרציה `20261206094251_persist_notification_state` הוחלה ב־Wedding. `notification_read_state` ו־`notification_preferences` שומרות מצב לפי משתמש ואירוע; RLS בודק הרשאת צפייה וכתיבה, וניקוי חבר Workspace מסיר את מצבו. סעיף Notifications 14 לעיל הוא מצב היסטורי; פערים כעת: E2E מחובר מול Wedding Production, התראות מסמכים, וספק מאושר לכל שליחה חיצונית.
