@@ -15,9 +15,12 @@ export function useActiveSeatingLayout(
   const query = useQuery<SavedSeatingLayout[], Error>({
     queryKey: keyFor(userId, eventId),
     enabled: active,
-    queryFn: async () => {
-      if (!eventId) throw new Error("אין אירוע פעיל");
-      const { data, error } = await supabase.rpc("list_seating_layouts", { _event_id: eventId });
+    queryFn: async ({ signal }) => {
+      if (!active || !eventId) throw new Error("אין אירוע פעיל");
+      const { data, error } = await supabase
+        .rpc("list_seating_layouts", { _event_id: eventId })
+        .eq("is_active", true)
+        .abortSignal(signal);
       if (error) throw error;
       return parseSeatingLayouts(data, eventId);
     },
@@ -39,6 +42,9 @@ export function useActiveSeatingLayout(
   const available = active && !query.isFetching && !query.isPending && !query.error && !!query.data;
   return {
     available,
+    loading: active && query.isPending,
+    refreshing: active && query.isRefetching,
+    error: active ? query.error : null,
     activeLayout: available ? (query.data.find((row) => row.isActive) ?? null) : null,
     refresh,
   };

@@ -1,4 +1,5 @@
 import { checkEventRows } from "./dashboard-overview.ts";
+import { stableNoticeKey } from "./notice-key.ts";
 
 type Vendor = { id: string; status: string };
 type DocumentLink = { vendor_id: string | null; category: string; state: string };
@@ -27,20 +28,6 @@ export function vendorContracts<T extends Vendor>(
   return { booked, missing };
 }
 
-// A compact display-state key keeps a different set of missing contracts unread
-// even when its size did not change. No vendor names go to notification_read_state.
-function contractNoticeKey(missing: readonly Vendor[]) {
-  if (!missing.length) return null;
-  let hash = 2166136261;
-  for (const char of missing
-    .map((vendor) => vendor.id)
-    .sort()
-    .join(",")) {
-    hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-  }
-  return `${missing.length}-${(hash >>> 0).toString(36)}`;
-}
-
 export function summarizeDocumentRequirements(
   eventId: string,
   vendors: readonly (ScopedRow & Vendor)[],
@@ -65,6 +52,6 @@ export function summarizeDocumentRequirements(
     requiredCount: booked.length,
     completeCount: booked.length - missing.length,
     missingCount: missing.length,
-    noticeKey: contractNoticeKey(missing),
+    noticeKey: stableNoticeKey(missing.map((vendor) => vendor.id)),
   };
 }
