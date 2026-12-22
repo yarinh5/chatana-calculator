@@ -181,7 +181,10 @@ export function saveTaskDraft(
     : [...current, next];
 }
 
-export function summarizeTasks(tasks: readonly WeddingTask[], today: string) {
+export function summarizeTasks(
+  tasks: readonly Pick<WeddingTask, "status" | "dueDate">[],
+  today: string,
+) {
   if (!parseDateISO(today)) throw new Error("תאריך היום אינו תקין");
   const open = tasks.filter((task) => task.status !== "done");
   return {

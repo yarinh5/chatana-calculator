@@ -6,16 +6,16 @@ import { useWorkspace } from "@/hooks/useWorkspace";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useIsraelToday } from "@/hooks/useIsraelToday";
 import { useDashboardOverview } from "@/hooks/useDashboardOverview";
-import { useDocumentRequirements } from "@/hooks/useDocumentRequirements";
-import { usePaymentNoticeSource } from "@/hooks/usePaymentNoticeSource";
-import { useBudgetHealthSource } from "@/hooks/useBudgetHealthSource";
-import { useActiveSeatingLayout } from "@/hooks/useActiveSeatingLayout";
+import { useEventNotices } from "@/hooks/useEventNotices";
+import { NoticeOverviewCard } from "@/components/dashboard/NoticeOverviewCard";
+import { SeatingOverviewCard } from "@/components/dashboard/SeatingOverviewCard";
 import { WeddingCalculator } from "@/components/wedding/WeddingCalculator";
 import { HealthScorePanel } from "@/components/dashboard/HealthScorePanel";
 import { GiftChart } from "@/components/dashboard/GiftChart";
 import { AppTopBar } from "@/components/AppTopBar";
 import { AdvisorComposer } from "@/components/advisor/AdvisorComposer";
 import { daysUntilWedding } from "@/lib/dashboard-overview";
+import { summarizeTasks } from "@/lib/task-domain";
 import { buildHealthScoreEvidence, type Evidence } from "@/lib/health-score-evidence";
 import { resolvePaymentNoticeTarget } from "@/lib/notifications";
 
@@ -27,32 +27,36 @@ export default function Dashboard() {
   const { activeEventId: eventId, activeWorkspace, loading, error, can, refresh } = useWorkspace();
   const subscription = useSubscription(eventId, { includeExpenseCount: can("expenses_view") });
   const canShowOverview = can("budget_view");
-  const overview = useDashboardOverview(eventId, user?.id ?? null, {
-    guests: can("guests_view"),
-    rsvp: can("rsvp_view"),
-    vendors: can("vendors_view"),
-    gifts: can("guests_view") && can("gifts_view"),
-    tasks: canShowOverview && can("tasks_view"),
+  const feed = useEventNotices({
+    userId: user?.id ?? null,
+    eventId: canShowOverview ? eventId : null,
+    weddingDate: activeWorkspace?.wedding_date ?? null,
+    today,
+    can,
+    subscription,
   });
-  const seating = useActiveSeatingLayout(
-    eventId,
-    user?.id ?? null,
-    canShowOverview && can("seating_view"),
-  );
+  const {
+    documents,
+    canViewContracts,
+    paymentSource,
+    budgetSource,
+    canViewPaymentNotices: paymentHealthEnabled,
+    canViewBudget: budgetHealthEnabled,
+  } = feed;
+  const charts = useDashboardOverview(eventId, user?.id ?? null, {
+    vendors: canShowOverview && can("vendors_view"),
+    gifts: canShowOverview && can("guests_view") && can("gifts_view"),
+  });
+  const overview = { ...charts, ...feed.audience, tasks: feed.taskSource.query };
+  const { seating } = overview;
+  const tasks =
+    can("tasks_view") && overview.tasks.data && !overview.tasks.error
+      ? summarizeTasks(
+          overview.tasks.data.map((task) => ({ status: task.status, dueDate: task.due_date })),
+          today,
+        )
+      : null;
   const daysLeft = daysUntilWedding(activeWorkspace?.wedding_date ?? null, today);
-  const paymentHealthEnabled =
-    canShowOverview &&
-    can("expenses_view") &&
-    can("payments_view") &&
-    subscription.plan === "premium" &&
-    !subscription.loading &&
-    !subscription.error;
-  const paymentSource = usePaymentNoticeSource(eventId, user?.id ?? null, paymentHealthEnabled);
-  const budgetHealthEnabled = canShowOverview && can("expenses_view");
-  const budgetSource = useBudgetHealthSource(eventId, user?.id ?? null, budgetHealthEnabled);
-  const canViewContracts =
-    !!activeWorkspace && canShowOverview && can("documents_view") && can("vendors_view");
-  const documents = useDocumentRequirements(user?.id ?? null, eventId, canViewContracts);
   const healthEvidence = useMemo(() => {
     const source = <T,>(
       permitted: boolean,
@@ -117,12 +121,13 @@ export default function Dashboard() {
         "נדרשת הרשאת צפייה במסמכים ובספקים",
         "טעינת חוזי הספקים נכשלה",
       ),
-      seating:
-        !canShowOverview || !can("seating_view")
-          ? { status: "unavailable", reason: "אין הרשאה לצפייה בהושבה" }
-          : seating.available
-            ? { status: "ready", data: seating.activeLayout }
-            : { status: "unavailable", reason: "סקיצת ההושבה נטענת או אינה זמינה כעת" },
+      seating: source(
+        seating.enabled,
+        seating.data,
+        seating.error,
+        "נדרשות הרשאות צפייה במוזמנים ובהושבה",
+        seating.error?.message,
+      ),
     });
   }, [
     can,
@@ -147,8 +152,9 @@ export default function Dashboard() {
     paymentSource.error,
     subscription.loading,
     subscription.plan,
-    seating.activeLayout,
-    seating.available,
+    seating.enabled,
+    seating.data,
+    seating.error,
     today,
   ]);
   const paymentNotice = resolvePaymentNoticeTarget(
@@ -454,6 +460,60 @@ export default function Dashboard() {
                       )}
                     </section>
                   )}
+                {seating.enabled && <SeatingOverviewCard seating={seating} />}
+                {can("tasks_view") && (
+                  <section
+                    className="rounded-xl border border-border bg-card p-4 text-xs"
+                    aria-label="התקדמות המשימות"
+                  >
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <h3 className="font-semibold">משימות</h3>
+                      <Link to="/tasks" className="text-rose underline underline-offset-4">
+                        לרשימת המשימות
+                      </Link>
+                    </div>
+                    {overview.tasks.error ? (
+                      <p role="alert">
+                        לא ניתן לטעון את המשימות.{" "}
+                        <button
+                          type="button"
+                          className="underline"
+                          onClick={() => void overview.tasks.refetch()}
+                        >
+                          נסו שוב
+                        </button>
+                      </p>
+                    ) : !tasks ? (
+                      <p role="status">טוענים משימות…</p>
+                    ) : tasks.total === 0 ? (
+                      <p className="text-muted-foreground">עדיין אין משימות שמורות.</p>
+                    ) : (
+                      <>
+                        <ProgressRow
+                          label="הושלמו"
+                          value={tasks.done}
+                          total={tasks.total}
+                          color="bg-emerald-500"
+                        />
+                        <dl className="mt-4 grid grid-cols-3 gap-2">
+                          <div>
+                            <dt>פתוחות</dt>
+                            <dd className="text-lg font-semibold">{tasks.open}</dd>
+                          </div>
+                          <div>
+                            <dt>באיחור</dt>
+                            <dd className="text-lg font-semibold">{tasks.overdue}</dd>
+                          </div>
+                          <div>
+                            <dt>בשבוע הקרוב</dt>
+                            <dd className="text-lg font-semibold">{tasks.dueSoon}</dd>
+                          </div>
+                        </dl>
+                      </>
+                    )}
+                  </section>
+                )}
+                <NoticeOverviewCard feed={feed} />
                 {can("guests_view") && can("gifts_view") && (
                   <GiftChart
                     summary={overview.gifts.data}
@@ -469,6 +529,7 @@ export default function Dashboard() {
                   (can("rsvp_view") && overview.rsvp.isPending) ||
                   (can("vendors_view") && overview.vendors.isPending) ||
                   (can("tasks_view") && overview.tasks.isPending) ||
+                  seating.loading ||
                   (canViewContracts && documents.loading) ||
                   (budgetHealthEnabled && budgetSource.isPending) ||
                   (paymentHealthEnabled && paymentSource.isPending)
@@ -477,6 +538,7 @@ export default function Dashboard() {
                   overview.rsvp.isFetching ||
                   overview.vendors.isFetching ||
                   overview.tasks.isFetching ||
+                  seating.refreshing ||
                   (canViewContracts && documents.refreshing) ||
                   budgetSource.isFetching ||
                   paymentSource.isFetching

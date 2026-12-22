@@ -2,7 +2,8 @@ import { calculateHealthScore, type HealthArea, type HealthScoreInput } from "./
 import { wholeAgorot } from "./agorot.ts";
 import { derivePaymentDueItems, type ExpensePaymentNoticeSource } from "./payment-notices.ts";
 import type { Payment } from "./payments.ts";
-import type { SavedSeatingLayout } from "./seating-persistence.ts";
+import type { SeatingOverview } from "./seating-overview.ts";
+import { summarizeTasks, type WeddingTask } from "./task-domain.ts";
 import type { DocumentRequirementSummary } from "./document-requirements.ts";
 import { compareBudget, type BudgetRows, type GuestCounts } from "./budget-comparison.ts";
 
@@ -10,7 +11,7 @@ export type Evidence<T> = { status: "ready"; data: T } | { status: "unavailable"
 type RsvpCounts = { groups: number; respondedGroups: number };
 type VendorCounts = { total: number; booked: number; cancelled: number };
 type PaymentRows = { expenses: ExpensePaymentNoticeSource[]; payments: Payment[] };
-type TaskRows = readonly { id: string; status: string; due_date: string | null }[];
+type TaskRows = readonly { id: string; status: WeddingTask["status"]; due_date: string | null }[];
 
 export type HealthAreaEvidence = {
   summary: string;
@@ -139,8 +140,6 @@ function taskSignal(source: Evidence<TaskRows>, today: string) {
     return { value: null, detail: unavailable("אין משימות שמורות למדידת התקדמות") };
   }
   let previousId = "";
-  let openCount = 0;
-  let overdueCount = 0;
   for (const task of source.data) {
     if (
       typeof task.id !== "string" ||
@@ -156,32 +155,52 @@ function taskSignal(source: Evidence<TaskRows>, today: string) {
     if (task.due_date === null) {
       return { value: null, detail: unavailable("יש משימות פתוחות ללא תאריך יעד") };
     }
-    openCount += 1;
-    if (task.due_date < today) overdueCount += 1;
   }
-  if (!Number.isSafeInteger(openCount) || !Number.isSafeInteger(overdueCount)) {
-    return { value: null, detail: unavailable("כמות המשימות אינה תקינה") };
-  }
+  const { open: openCount, overdue: overdueCount } = summarizeTasks(
+    source.data.map((task) => ({ status: task.status, dueDate: task.due_date })),
+    today,
+  );
   return {
     value: { openCount, overdueCount },
     detail: available(`משימות פתוחות: ${openCount} · באיחור: ${overdueCount}`),
   };
 }
 
-function seatingDetail(source: Evidence<SavedSeatingLayout | null>): HealthAreaEvidence {
-  if (source.status === "unavailable") return unavailable(source.reason);
-  if (!source.data) return unavailable("אין סקיצת הושבה פעילה שמורה");
-  const tables = source.data.plan.tables.length;
-  const assignedPlaces = source.data.plan.assignments.reduce(
-    (total, assignment) => total + assignment.count,
-    0,
-  );
-  if (!Number.isSafeInteger(assignedPlaces) || assignedPlaces < 0) {
-    return unavailable("נתוני השיבוץ השמור אינם תקינים");
+function seatingSignal(source: Evidence<SeatingOverview | null>): {
+  value: HealthScoreInput["seating"];
+  detail: HealthAreaEvidence;
+} {
+  if (source.status === "unavailable") return { value: null, detail: unavailable(source.reason) };
+  if (!source.data) return { value: null, detail: unavailable("אין סקיצת הושבה פעילה שמורה") };
+  const { confirmed, confirmedUnseated, conflictsKey } = source.data;
+  if (conflictsKey) {
+    return {
+      value: null,
+      detail: informational("יש חריגות בסקיצה הפעילה. בדקו את ההושבה לפני חישוב הציון."),
+    };
   }
-  return informational(
-    `${tables} שולחנות בסקיצה הפעילה · ${assignedPlaces} מקומות משובצים. ציון הושבה ממתין להגדרת בסיס המוזמנים.`,
-  );
+  if (confirmed === null || confirmedUnseated === null) {
+    return {
+      value: null,
+      detail: unavailable("נדרשת הרשאת צפייה באישורי הגעה לחישוב ציון ההושבה"),
+    };
+  }
+  if (
+    !Number.isSafeInteger(confirmed) ||
+    !Number.isSafeInteger(confirmedUnseated) ||
+    confirmed < 0 ||
+    confirmedUnseated < 0 ||
+    confirmedUnseated > confirmed
+  ) {
+    return { value: null, detail: unavailable("נתוני ההושבה אינם עקביים") };
+  }
+  if (confirmed === 0)
+    return { value: null, detail: informational("טרם התקבלו אישורי הגעה לשקלול ההושבה") };
+  const seatedCount = confirmed - confirmedUnseated;
+  return {
+    value: { guestCount: confirmed, seatedCount },
+    detail: available(`שובצו ${seatedCount} מתוך ${confirmed} אורחים שאישרו הגעה`),
+  };
 }
 
 /** Builds a score only from sources wired into the health metric. */
@@ -193,7 +212,7 @@ export function buildHealthScoreEvidence(input: {
   payments: Evidence<PaymentRows>;
   tasks?: Evidence<TaskRows>;
   documents?: Evidence<DocumentRequirementSummary>;
-  seating?: Evidence<SavedSeatingLayout | null>;
+  seating?: Evidence<SeatingOverview | null>;
   budget?: Evidence<BudgetRows>;
   guestCounts?: Evidence<GuestCounts>;
 }) {
@@ -203,7 +222,7 @@ export function buildHealthScoreEvidence(input: {
     rsvp: unavailable("נתוני אישורי הגעה אינם זמינים"),
     vendors: unavailable("נתוני ספקים אינם זמינים"),
     tasks: unavailable("משימות נשמרות, אך טרם חוברו לחישוב המדד"),
-    seating: unavailable("סקיצות הושבה נשמרות, אך טרם חוברו לחישוב המדד"),
+    seating: unavailable("נתוני הסקיצה הפעילה אינם זמינים"),
     documents: unavailable("נתוני חוזי הספקים אינם זמינים"),
   };
   const scoreInput: HealthScoreInput = { daysUntilWedding: input.daysUntilWedding };
@@ -262,7 +281,11 @@ export function buildHealthScoreEvidence(input: {
     if (task.value) scoreInput.tasks = task.value;
     details.tasks = task.detail;
   }
-  if (input.seating) details.seating = seatingDetail(input.seating);
+  if (input.seating) {
+    const seating = seatingSignal(input.seating);
+    if (seating.value) scoreInput.seating = seating.value;
+    details.seating = seating.detail;
+  }
   if (input.documents?.status === "unavailable") {
     details.documents = unavailable(input.documents.reason);
   } else if (input.documents) {
@@ -287,7 +310,7 @@ export function buildHealthScoreEvidence(input: {
 
   const result = calculateHealthScore(scoreInput);
   if (input.daysUntilWedding === null) {
-    for (const area of ["rsvp", "vendors", "documents"] as const) {
+    for (const area of ["rsvp", "vendors", "documents", "seating"] as const) {
       if (details[area].missingReason === null) {
         details[area] = unavailable("אין תאריך חתונה תקין לשקלול הדחיפות");
       }

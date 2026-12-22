@@ -18,7 +18,7 @@ const ACTIONS: Record<HealthActionCode, { label: string; path: string | null }> 
   COLLECT_RSVP: { label: "המשיכו לאסוף אישורי הגעה", path: "/rsvp" },
   CONFIRM_VENDORS: { label: "קדמו סגירת ספקים", path: "/vendors" },
   COMPLETE_OVERDUE_TASKS: { label: "טפלו במשימות באיחור", path: "/tasks" },
-  ASSIGN_SEATS: { label: "השלימו הושבה", path: null },
+  ASSIGN_SEATS: { label: "שבצו את האורחים שאישרו", path: "/seating" },
   COMPLETE_DOCUMENTS: { label: "קשרו חוזים לספקים שנסגרו", path: "/documents" },
   COMPLETE_HEALTH_DATA: { label: "מקורות שמורים נוספים דרושים לציון כולל אמין", path: null },
 };

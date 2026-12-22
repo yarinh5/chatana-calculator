@@ -1,12 +1,102 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { summarizeDocumentRequirements } from "../src/lib/document-requirements.ts";
+import { compareBudget } from "../src/lib/budget-comparison.ts";
+import { summarizeActiveSeating } from "../src/lib/seating-overview.ts";
 import {
   createNotices,
   DEFAULT_ENABLED_NOTICE_CATEGORIES,
   projectNoticesForDisplay,
   resolvePaymentNoticeTarget,
 } from "../src/lib/notifications.ts";
+
+test("budget notices compare saved commitments in agorot including one agora over and zero targets", () => {
+  const notices = (planAmount, price) =>
+    createNotices({
+      today: "2026-12-22",
+      budget: compareBudget({
+        status: "ready",
+        data: { planAmount, expenses: [{ id: "a", price, meal_price: null }], settings: null },
+      }),
+    });
+  assert.deepEqual(notices(null, 3), []);
+  assert.deepEqual(notices(500, 500), []);
+  assert.deepEqual(notices(500, 499), []);
+  const [one] = notices(500, 500.01);
+  assert.equal(one.path, "/dashboard");
+  assert.match(one.id, /^budget:overrun:/);
+  assert.match(one.detail, /₪0\.01/);
+  assert.match(notices(0, 1250.5)[0].detail, /₪1,250\.50/);
+  assert.notEqual(one.id, notices(500, 501)[0].id);
+  assert.equal(
+    projectNoticesForDisplay([one], new Set(["payment"]), new Set(), "all", true).visible.length,
+    0,
+  );
+});
+
+test("seating notices distinguish unassigned confirmations from capacity and cancellation conflicts", () => {
+  const guests = [
+    { id: "a", group_size: 3 },
+    { id: "b", group_size: 2 },
+  ];
+  const responses = [
+    { guest_id: "a", group_size: 3, status: "partially_confirmed", confirmed_count: 2 },
+    { guest_id: "b", group_size: 2, status: "declined", confirmed_count: 0 },
+  ];
+  const notices = (assignments, rsvp = responses, capacity = 5) => {
+    const plan = {
+      tables: [
+        {
+          id: "t",
+          number: 1,
+          name: "table",
+          shape: "round",
+          capacity,
+          x: 200,
+          y: 200,
+          rotation: 0,
+        },
+      ],
+      objects: [],
+      assignments: assignments.map(([guestId, count]) => ({
+        id: guestId,
+        guestId,
+        count,
+        seatNumber: null,
+        memberId: null,
+        tableId: "t",
+      })),
+    };
+    const seating = summarizeActiveSeating({ isActive: true, plan }, guests, rsvp);
+    return createNotices({ today: "2026-12-22", seating });
+  };
+  assert.deepEqual(notices([["a", 2]]), []);
+  const missing = notices([["a", 1]]);
+  assert.equal(missing.length, 1);
+  assert.match(missing[0].title, /שאישרו/);
+  assert.match(missing[0].detail, /1$/);
+  const invited = notices([["a", 1]], null);
+  assert.equal(invited[0].title, "מוזמנים ללא שולחן");
+  assert.match(invited[0].detail, /4$/);
+  const both = notices(
+    [
+      ["a", 1],
+      ["b", 1],
+    ],
+    responses,
+    1,
+  );
+  assert.equal(both.length, 2);
+  assert.ok(both.every((x) => x.path === "/seating" && x.category === "seating"));
+  assert.match(both[0].detail, /מעל הקיבולת/);
+  assert.match(both[0].detail, /מעבר לאישור/);
+  assert.match(both[0].detail, /מקומות חסרים/);
+  assert.deepEqual(
+    projectNoticesForDisplay(both, new Set(["seating"]), new Set([missing[0].id]), "seating", false)
+      .visible,
+    [both[0]],
+  );
+});
 
 test("temporary category preferences filter cards and unread count without changing read state", () => {
   const notices = createNotices({

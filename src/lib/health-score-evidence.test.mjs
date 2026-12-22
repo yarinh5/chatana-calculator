@@ -373,34 +373,42 @@ test("saved tasks contribute only when a complete dated task list supports overd
   assert.equal(duplicate.result.areas.tasks, null);
 });
 
-test("active seating remains descriptive until the invited-versus-confirmed baseline is chosen", () => {
-  const view = buildHealthScoreEvidence({
-    daysUntilWedding: 2,
-    today: "2026-11-29",
-    rsvp: missing(),
-    vendors: missing(),
-    payments: missing(),
-    seating: ready({
-      plan: {
-        tables: [{ id: "t1" }, { id: "t2" }],
-        assignments: [{ count: 2 }, { count: 1 }],
-      },
-    }),
-  });
-  assert.equal(view.result.areas.seating, null);
-  assert.equal(view.result.coverage.weightedPercent, 0);
-  assert.equal(view.details.seating.informational, true);
-  assert.match(view.details.seating.missingReason, /2 שולחנות.*3 מקומות משובצים/);
-
-  const noLayout = buildHealthScoreEvidence({
-    daysUntilWedding: 2,
-    today: "2026-11-29",
-    rsvp: missing(),
-    vendors: missing(),
-    payments: missing(),
-    seating: ready(null),
-  });
-  assert.match(noLayout.details.seating.missingReason, /אין סקיצת הושבה פעילה/);
+test("saved seating scores the confirmed people still missing seats with wedding-date urgency", () => {
+  const overview = {
+    invited: 18,
+    seated: 12,
+    unseated: 6,
+    confirmed: 10,
+    confirmedUnseated: 3,
+    conflictsKey: null,
+  };
+  const view = (data, daysUntilWedding = 2) =>
+    buildHealthScoreEvidence({
+      daysUntilWedding,
+      today: "2026-11-29",
+      rsvp: missing(),
+      vendors: missing(),
+      payments: missing(),
+      seating: ready(data),
+    });
+  const near = view(overview);
+  assert.equal(near.result.areas.seating.score, 70);
+  assert.equal(near.result.coverage.weightedPercent, 12);
+  assert.match(near.details.seating.summary, /7 מתוך 10/);
+  assert.ok(view(overview, 365).result.areas.seating.score > near.result.areas.seating.score);
+  assert.equal(view({ ...overview, confirmedUnseated: 0 }).result.areas.seating.score, 100);
+  for (const [evidence, reason] of [
+    [view(null), /אין סקיצת הושבה פעילה/],
+    [view({ ...overview, confirmed: null, confirmedUnseated: null }), /הרשאת/],
+    [view({ ...overview, confirmed: 0, confirmedUnseated: 0 }), /טרם התקבלו/],
+    [view({ ...overview, confirmedUnseated: 11 }), /עקביים/],
+    [view({ ...overview, confirmedUnseated: 0, conflictsKey: "over" }), /חריגות/],
+    [view(overview, null), /תאריך/],
+  ]) {
+    assert.equal(evidence.result.areas.seating, null);
+    assert.equal(evidence.result.coverage.weightedPercent, 0);
+    assert.match(evidence.details.seating.missingReason, reason);
+  }
 });
 
 test("saved fixed expenses can score against a positive event plan without guest access", () => {

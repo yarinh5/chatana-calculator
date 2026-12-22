@@ -1,6 +1,10 @@
 import { israelToday } from "./dashboard-overview.ts";
+import { seatingIssueLabels, type SeatingOverview } from "./seating-overview.ts";
+import type { BudgetComparison } from "./budget-comparison.ts";
+import { stableNoticeKey } from "./notice-key.ts";
 
-export type NoticeCategory = "payment" | "rsvp" | "task" | "document" | "wedding" | "subscription";
+export type NoticeCategory =
+  "payment" | "rsvp" | "task" | "document" | "wedding" | "subscription" | "budget" | "seating";
 
 export const DEFAULT_ENABLED_NOTICE_CATEGORIES: readonly NoticeCategory[] = [
   "subscription",
@@ -8,6 +12,8 @@ export const DEFAULT_ENABLED_NOTICE_CATEGORIES: readonly NoticeCategory[] = [
   "rsvp",
   "task",
   "document",
+  "budget",
+  "seating",
   "wedding",
 ];
 
@@ -87,6 +93,8 @@ export type NoticeInput = {
   tasks?: readonly { id: string; title: string; dueDate: string; done: boolean }[] | null;
   missingDocuments?: number | null;
   documentNoticeKey?: string | null;
+  seating?: SeatingOverview | null;
+  budget?: BudgetComparison | null;
 };
 
 const DAY_MS = 86_400_000;
@@ -146,6 +154,57 @@ export function createNotices(input: NoticeInput): Notice[] {
                 ? "נותרו יומיים לגישה הפעילה."
                 : `נותרו ${days} ימים לגישה הפעילה.`,
         path: "/pricing",
+      });
+    }
+  }
+
+  const budget = input.budget;
+  if (
+    budget?.kind === "ready" &&
+    Number.isSafeInteger(budget.overrunAgorot) &&
+    budget.overrunAgorot > 0
+  ) {
+    const digits = String(budget.overrunAgorot).padStart(3, "0");
+    const amount = Number(digits.slice(0, -2)).toLocaleString("he-IL") + "." + digits.slice(-2);
+    const key = stableNoticeKey([
+      `plan:${budget.plannedAgorot}`,
+      `costs:${budget.committedAgorot}`,
+    ]);
+    notices.push({
+      id: `budget:overrun:${key}`,
+      category: "budget",
+      severity: "urgent",
+      title: "חריגה ממסגרת התקציב",
+      detail: `סכום ההתחייבויות הצפוי גבוה ממסגרת התקציב השמורה ב־₪${amount}.`,
+      path: "/dashboard",
+    });
+  }
+
+  const seating = input.seating;
+  if (seating) {
+    const unseated = seating.confirmedUnseated ?? seating.unseated;
+    if (seating.unseatedKey && Number.isSafeInteger(unseated) && unseated > 0) {
+      notices.push({
+        id: `seating:unseated:${seating.unseatedKey}`,
+        category: "seating",
+        severity: "soon",
+        title:
+          seating.confirmedUnseated === null
+            ? "מוזמנים ללא שולחן"
+            : "אורחים שאישרו ועדיין אין להם שולחן",
+        detail: `נותרו לשיבוץ בסקיצה הפעילה · ${unseated}`,
+        path: "/seating",
+      });
+    }
+    const issues = seatingIssueLabels(seating);
+    if (seating.conflictsKey && issues.length) {
+      notices.push({
+        id: `seating:conflicts:${seating.conflictsKey}`,
+        category: "seating",
+        severity: "urgent",
+        title: "חריגות בסידורי ההושבה",
+        detail: issues.join(" • "),
+        path: "/seating",
       });
     }
   }
