@@ -30,6 +30,46 @@ const PERSONAL_TEMPLATE = "היי $שם_פרטי, נשמח לראות אותך �
 const NAME_PAGE_SIZE = 50;
 const EMPTY_METADATA: Record<string, GuestMetadata> = {};
 const EMPTY_RECIPIENT_NAMES: Record<string, RecipientName> = {};
+type PersistedCampaignDraft = {
+  selectionKind: SelectionKind;
+  category: string;
+  side: "חתן" | "כלה" | "משותף";
+  manualGuestIds: string[];
+  template: string;
+  senderSource: "central" | "couple";
+  coupleNames: string;
+  venueName: string;
+  weddingDate: string;
+};
+function isPersistedCampaignDraft(value: unknown): value is PersistedCampaignDraft {
+  if (!value || typeof value !== "object") return false;
+  const draft = value as Record<string, unknown>;
+  return (
+    ["all", "not_sent", "unanswered", "manual", "category", "side"].includes(
+      String(draft.selectionKind),
+    ) &&
+    ["חתן", "כלה", "משותף"].includes(String(draft.side)) &&
+    ["central", "couple"].includes(String(draft.senderSource)) &&
+    Array.isArray(draft.manualGuestIds) &&
+    draft.manualGuestIds.every((id: unknown) => typeof id === "string") &&
+    ["category", "template", "coupleNames", "venueName", "weddingDate"].every(
+      (key) => typeof draft[key] === "string",
+    )
+  );
+}
+function serializeCampaignDraft(draft: PersistedCampaignDraft): string {
+  return JSON.stringify({
+    selectionKind: draft.selectionKind,
+    category: draft.category,
+    side: draft.side,
+    manualGuestIds: [...draft.manualGuestIds].sort(),
+    template: draft.template,
+    senderSource: draft.senderSource,
+    coupleNames: draft.coupleNames,
+    venueName: draft.venueName,
+    weddingDate: draft.weddingDate,
+  });
+}
 function savedNameForRow(
   row: RsvpRow,
   recipientNames: Readonly<Record<string, RecipientName>>,
@@ -53,6 +93,7 @@ export function RsvpCampaignDraft({
   rows,
   rowsSourceReady,
   onRetryRows,
+  canEdit,
   canViewGuests,
   weddingDate,
   linkMutationVersion,
@@ -63,6 +104,7 @@ export function RsvpCampaignDraft({
   rows: RsvpRow[];
   rowsSourceReady: boolean;
   onRetryRows: () => void;
+  canEdit: boolean;
   canViewGuests: boolean;
   weddingDate: string | null;
   linkMutationVersion: number;
@@ -90,8 +132,20 @@ export function RsvpCampaignDraft({
   const issuingRef = useRef(false);
   const lifecycleRef = useRef(0);
   const [senderSource, setSenderSource] = useState<"central" | "couple">("central");
+  const [draftLoading, setDraftLoading] = useState(true);
+  const [draftLoadError, setDraftLoadError] = useState(false);
+  const [draftRetry, setDraftRetry] = useState(0);
+  const [draftVersion, setDraftVersion] = useState<number | null>(null);
+  const [savedDraftJson, setSavedDraftJson] = useState<string | null>(null);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const draftSaveInFlight = useRef(false);
   const previousEventIdRef = useRef(eventId);
   const previousWeddingDateRef = useRef(weddingDate);
+  const currentGuestIds = useMemo(() => new Set(rows.map((row) => row.guest_id)), [rows]);
+  const effectiveManualIds = useMemo(
+    () => reconcileManualCampaignGuestIds(manualIds, currentGuestIds, rowsSourceReady),
+    [manualIds, currentGuestIds, rowsSourceReady],
+  );
   const metadataQuery = useQuery<Record<string, GuestMetadata>, Error>({
     queryKey: ["rsvp-campaign-guest-metadata", eventId],
     enabled: canViewGuests,
@@ -190,6 +244,118 @@ export function RsvpCampaignDraft({
       if (lifecycleRef.current === version) lifecycleRef.current += 1;
     };
   }, [eventId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const lifecycle = lifecycleRef.current;
+    setDraftLoading(true);
+    setDraftLoadError(false);
+    void (async () => {
+      const { data, error } = await supabase.rpc("get_workspace_rsvp_campaign_draft", {
+        _event_id: eventId,
+      });
+      if (cancelled || lifecycle !== lifecycleRef.current) return;
+      const saved = data?.[0];
+      if (error || (saved && !isPersistedCampaignDraft(saved.draft))) {
+        setDraftLoadError(true);
+        setDraftLoading(false);
+        return;
+      }
+      if (saved) {
+        const draft = saved.draft as PersistedCampaignDraft;
+        setSelectionKind(draft.selectionKind);
+        setCategory(draft.category);
+        setSide(draft.side);
+        setManualIds(new Set(draft.manualGuestIds));
+        setTemplate(draft.template);
+        setSenderSource(draft.senderSource);
+        setCoupleNames(draft.coupleNames);
+        setVenueName(draft.venueName);
+        setDate(draft.weddingDate);
+        setDraftVersion(saved.version);
+        setSavedDraftJson(serializeCampaignDraft(draft));
+      } else {
+        setSelectionKind("all");
+        setCategory("");
+        setSide("משותף");
+        setManualIds(new Set());
+        setTemplate(DEFAULT_TEMPLATE);
+        setSenderSource("central");
+        setCoupleNames("");
+        setVenueName("");
+        setDate(previousWeddingDateRef.current ?? "");
+        setDraftVersion(null);
+        setSavedDraftJson(null);
+      }
+      setDraftLoading(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [eventId, draftRetry]);
+
+  const draftToSave: PersistedCampaignDraft = {
+    selectionKind,
+    category,
+    side,
+    manualGuestIds: [...effectiveManualIds].sort(),
+    template,
+    senderSource,
+    coupleNames,
+    venueName,
+    weddingDate: date,
+  };
+  const currentDraftJson = serializeCampaignDraft(draftToSave);
+  const reloadSavedDraft = () => {
+    if (savingDraft) return;
+    if (
+      savedDraftJson !== currentDraftJson &&
+      !window.confirm("טעינת הגרסה השמורה תמחק שינויי תכנון שעדיין לא נשמרו. להמשיך?")
+    ) {
+      return;
+    }
+    setDraftRetry((current) => current + 1);
+  };
+  const saveDraft = async () => {
+    if (!canEdit || draftSaveInFlight.current || draftLoading || draftLoadError) return;
+    if (!rowsSourceReady) {
+      toast.error("רעננו את קבוצות ההזמנה לפני שמירת בחירת הנמענים.");
+      return;
+    }
+    if (!template.includes("$קישור")) {
+      toast.error("נוסח ההודעה חייב לכלול $קישור.");
+      return;
+    }
+    draftSaveInFlight.current = true;
+    setSavingDraft(true);
+    const lifecycle = lifecycleRef.current;
+    const submittedJson = currentDraftJson;
+    try {
+      const { data, error } = await supabase.rpc("save_workspace_rsvp_campaign_draft", {
+        _event_id: eventId,
+        _expected_version: draftVersion as number,
+        _draft: draftToSave,
+      });
+      if (lifecycle !== lifecycleRef.current) return;
+      if (error || data?.length !== 1) {
+        toast.error(
+          error?.code === "PT409"
+            ? "הטיוטה השתנתה במקום אחר. טענו את הגרסה השמורה לפני ניסיון נוסף."
+            : "שמירת הטיוטה נכשלה. הפרטים שהזנתם נשארו במסך.",
+        );
+        return;
+      }
+      setDraftVersion(data[0].version);
+      setSavedDraftJson(submittedJson);
+      toast.success("טיוטת הקמפיין נשמרה לאירוע.");
+    } catch {
+      if (lifecycle === lifecycleRef.current)
+        toast.error("לא ניתן לאמת את שמירת הטיוטה. בדקו שוב לפני ניסיון נוסף.");
+    } finally {
+      draftSaveInFlight.current = false;
+      if (lifecycle === lifecycleRef.current) setSavingDraft(false);
+    }
+  };
 
   const issueLinkForPreview = async (guestId: string, hasActiveLink: boolean) => {
     if (!selectionSourceReady) {
@@ -359,11 +525,6 @@ export function RsvpCampaignDraft({
     });
   }, [rows, rowsSourceReady]);
 
-  const currentGuestIds = useMemo(() => new Set(rows.map((row) => row.guest_id)), [rows]);
-  const effectiveManualIds = useMemo(
-    () => reconcileManualCampaignGuestIds(manualIds, currentGuestIds, rowsSourceReady),
-    [manualIds, currentGuestIds, rowsSourceReady],
-  );
   useEffect(() => {
     if (!rowsSourceReady) return;
     setManualIds((current) =>
@@ -437,6 +598,104 @@ export function RsvpCampaignDraft({
   const countProblem = (problem: keyof typeof PROBLEM_LABELS) =>
     result.preview.filter((recipient) => recipient.problems.includes(problem)).length;
 
+  if (draftLoading || draftLoadError) {
+    return (
+      <section dir="rtl" className="rounded-2xl border border-gold/40 bg-card p-5 text-sm">
+        <h2 className="font-display text-xl">טיוטת הודעה לאישורי הגעה</h2>
+        <p role={draftLoadError ? "alert" : "status"} className="my-3">
+          {draftLoadError
+            ? "לא ניתן לטעון את הטיוטה השמורה. לא נערוך טיוטה בלי לדעת מה הגרסה שלה."
+            : "טוענים את הטיוטה השמורה…"}
+        </p>
+        {draftLoadError && (
+          <button
+            type="button"
+            onClick={() => setDraftRetry((current) => current + 1)}
+            className="rounded-lg border border-border px-3 py-2"
+          >
+            נסו שוב
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onClose}
+          className="ms-2 rounded-lg border border-border px-3 py-2"
+        >
+          סגור
+        </button>
+      </section>
+    );
+  }
+
+  if (!canEdit) {
+    const selectionLabel = {
+      all: "כל קבוצות ההזמנה",
+      not_sent: "טרם סומן שנשלח",
+      unanswered: "טרם השיבו או אישרו חלקית",
+      manual: `בחירה ידנית · ${effectiveManualIds.size} קבוצות`,
+      category: `קטגוריה · ${category}`,
+      side: `צד · ${side}`,
+    }[selectionKind];
+    return (
+      <section dir="rtl" className="space-y-4 rounded-2xl border border-gold/40 bg-card p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="font-display text-xl">טיוטת הודעה לאישורי הגעה</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-border px-3 py-2 text-sm"
+          >
+            סגור
+          </button>
+        </div>
+        {draftVersion === null ? (
+          <p className="text-sm text-muted-foreground">עדיין אין טיוטה שמורה לאירוע הזה.</p>
+        ) : (
+          <>
+            <p className="text-sm text-muted-foreground">
+              הטיוטה זמינה לצפייה. עריכה דורשת הרשאה ומנוי פעיל.
+            </p>
+            <dl className="grid gap-3 text-sm sm:grid-cols-2">
+              <div>
+                <dt className="text-muted-foreground">נמענים</dt>
+                <dd>{selectionLabel}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">מקור שליחה מתוכנן</dt>
+                <dd>{senderSource === "central" ? "מספר מרכזי" : "מספר הזוג"}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">שמות הזוג</dt>
+                <dd>{coupleNames || "לא הוגדרו"}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">תאריך החתונה</dt>
+                <dd>{date || "לא הוגדר"}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">שם האולם</dt>
+                <dd>{venueName || "לא הוגדר"}</dd>
+              </div>
+              {selectionSourceReady && (
+                <div>
+                  <dt className="text-muted-foreground">קבוצות תואמות כעת</dt>
+                  <dd>{selectedCandidates.length}</dd>
+                </div>
+              )}
+            </dl>
+            <div>
+              <h3 className="text-sm font-medium">נוסח ההודעה</h3>
+              <pre className="mt-2 whitespace-pre-wrap break-words rounded-xl bg-secondary/40 p-3 font-sans text-sm">
+                {template}
+              </pre>
+            </div>
+            <p className="text-xs text-muted-foreground">המסך אינו שולח הודעות WhatsApp.</p>
+          </>
+        )}
+      </section>
+    );
+  }
+
   return (
     <section dir="rtl" className="space-y-5 rounded-2xl border border-gold/40 bg-card p-4 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -446,17 +705,45 @@ export function RsvpCampaignDraft({
             תכנון ותצוגה מקדימה בלבד. אין כאן שליחה, תזמון או סימון הודעות כנשלחו.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-lg border border-border px-3 py-2 text-sm"
-        >
-          סגירת הטיוטה
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={
+              savingDraft || (savedDraftJson !== null && savedDraftJson === currentDraftJson)
+            }
+            onClick={() => void saveDraft()}
+            className="rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50"
+          >
+            {savingDraft ? "שומרים…" : "שמור טיוטה"}
+          </button>
+          <button
+            type="button"
+            disabled={savingDraft}
+            onClick={reloadSavedDraft}
+            className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50"
+          >
+            טען גרסה שמורה
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-border px-3 py-2 text-sm"
+          >
+            סגירת הטיוטה
+          </button>
+        </div>
       </div>
+      <p role="status" className="text-xs text-muted-foreground">
+        {savedDraftJson === null
+          ? "הטיוטה עדיין לא נשמרה."
+          : savedDraftJson === currentDraftJson
+            ? "כל שינויי התכנון נשמרו."
+            : "יש שינויי תכנון שלא נשמרו."}
+      </p>
       <p role="note" className="rounded-xl bg-gold/10 p-3 text-sm text-foreground">
-        הטיוטה והקישורים שהופקו כאן נשמרים בזיכרון המסך בלבד. סגירה, רענון הדף או מעבר סביבת עבודה
-        ימחקו אותם. שינוי קישור מחוץ לטיוטה ינקה גם הוא את הקישורים שהופקו כאן.
+        לחיצה על ״שמור טיוטה״ שומרת את הנוסח, הנמענים שנבחרו ומקור השליחה לאירוע. קישורי RSVP אישיים
+        שהופקו כאן נשארים בזיכרון המסך בלבד ונמחקים בסגירה, רענון או מעבר סביבת עבודה. שינוי קישור
+        מחוץ לטיוטה ינקה גם הוא את הקישורים שהופקו כאן.
       </p>
       {!rowsSourceReady && (
         <div
@@ -500,7 +787,8 @@ export function RsvpCampaignDraft({
           </label>
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
-          הבחירה היא חלק מטיוטה מקומית בלבד. חיבור הספק והמספרים טרם הוגדרו; אין שליחה מהמסך הזה.
+          הבחירה נשמרת בטיוטה לאחר לחיצה על ״שמור טיוטה״. חיבור הספק והמספרים טרם הוגדרו; אין שליחה
+          מהמסך הזה.
         </p>
       </fieldset>
 

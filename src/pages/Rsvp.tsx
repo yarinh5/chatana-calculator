@@ -133,7 +133,7 @@ export default function Rsvp() {
 
             <Stats stats={rsvp.stats} />
 
-            {canEdit &&
+            {canView &&
               eventId &&
               (showCampaignDraft ? (
                 <RsvpCampaignDraft
@@ -142,6 +142,7 @@ export default function Rsvp() {
                   rows={rsvp.rows}
                   rowsSourceReady={!rsvp.rowsRefreshError}
                   onRetryRows={() => void rsvp.refresh()}
+                  canEdit={canEdit}
                   canViewGuests={workspace.can("guests_view")}
                   weddingDate={workspace.activeWorkspace?.wedding_date ?? null}
                   linkMutationVersion={linkMutationVersion}
