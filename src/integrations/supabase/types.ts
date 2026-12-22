@@ -1080,6 +1080,36 @@ export type Database = {
           },
         ];
       };
+      rsvp_campaign_drafts: {
+        Row: {
+          draft: NonNullable<Json>;
+          event_id: string;
+          updated_at: string;
+          version: number;
+        };
+        ComputedFields: never;
+        Insert: {
+          draft: NonNullable<Json>;
+          event_id: string;
+          updated_at?: string;
+          version?: number;
+        };
+        Update: {
+          draft?: NonNullable<Json>;
+          event_id?: string;
+          updated_at?: string;
+          version?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "rsvp_campaign_drafts_event_id_fkey";
+            columns: ["event_id"];
+            isOneToOne: true;
+            referencedRelation: "events";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       seating_assignments: {
         Row: {
           event_id: string;
@@ -1998,6 +2028,14 @@ export type Database = {
           owner_id: string;
         }[];
       };
+      get_workspace_rsvp_campaign_draft: {
+        Args: { _event_id: string };
+        Returns: {
+          draft: Json;
+          updated_at: string;
+          version: number;
+        }[];
+      };
       get_workspace_rsvp_settings: {
         Args: { _event_id: string };
         Returns: {
@@ -2303,6 +2341,13 @@ export type Database = {
         };
         Returns: {
           id: string;
+          version: number;
+        }[];
+      };
+      save_workspace_rsvp_campaign_draft: {
+        Args: { _draft: Json; _event_id: string; _expected_version: number };
+        Returns: {
+          updated_at: string;
           version: number;
         }[];
       };
