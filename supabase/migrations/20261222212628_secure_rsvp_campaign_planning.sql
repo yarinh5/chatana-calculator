@@ -1,0 +1,130 @@
+-- Planning only. No jobs, charges, delivery records or personal links are created.
+-- Keep the same API so existing drafts without a planned time still load.
+create or replace function public.save_workspace_rsvp_campaign_draft(
+  _event_id uuid, _expected_version bigint, _draft jsonb
+)
+returns table (version bigint, updated_at timestamptz)
+language plpgsql security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  clean_draft jsonb;
+  proposed text := coalesce(_draft ->> 'plannedSendLocal', '');
+  local_time timestamp;
+  instant timestamptz;
+  manual_ids jsonb;
+  next_version bigint;
+  next_updated_at timestamptz;
+begin
+  if (select auth.uid()) is null
+     or not private.has_event_capability(_event_id, 'rsvp_edit')
+     or not private.can_edit_event(_event_id) then
+    raise exception 'RSVP_CAMPAIGN_EDIT_FORBIDDEN' using errcode = '42501';
+  end if;
+  if jsonb_typeof(_draft) is distinct from 'object'
+     or coalesce(_draft ->> 'selectionKind', '') not in
+       ('all', 'not_sent', 'unanswered', 'manual', 'category', 'side')
+     or coalesce(_draft ->> 'senderSource', '') not in ('central', 'couple')
+     or coalesce(_draft ->> 'side', '') not in ('חתן', 'כלה', 'משותף')
+     or jsonb_typeof(_draft -> 'manualGuestIds') is distinct from 'array'
+     or length(coalesce(_draft ->> 'category', '')) > 120
+     or length(coalesce(_draft ->> 'coupleNames', '')) > 160
+     or length(coalesce(_draft ->> 'venueName', '')) > 160
+     or length(coalesce(_draft ->> 'template', '')) not between 1 and 4000
+     or position('$קישור' in coalesce(_draft ->> 'template', '')) = 0
+     or exists (
+       select 1 from unnest(array['category','template','venueName','coupleNames']) as fields(k)
+       where (k = 'template' or _draft ? k) and (
+         jsonb_typeof(_draft -> k) is distinct from 'string'
+         or (_draft ->> k) ~* '(/|%2f)rsvp(/|%2f)[^[:space:]]+'
+         or (_draft ->> k) ~ '(^|[^A-Za-z0-9_-])[A-Za-z0-9_-]{43}([^A-Za-z0-9_-]|$)'
+       )
+     )
+     or (coalesce(_draft ->> 'weddingDate', '') <> '' and
+         coalesce(_draft ->> 'weddingDate', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$') then
+    raise exception 'INVALID_RSVP_CAMPAIGN_DRAFT' using errcode = '22023';
+  end if;
+
+  if _draft ->> 'selectionKind' in ('side', 'category')
+     and not private.has_event_capability(_event_id, 'guests_view') then
+    raise exception 'RSVP_CAMPAIGN_FILTER_FORBIDDEN' using errcode = '42501';
+  end if;
+  if _draft ->> 'selectionKind' = 'category' and (
+    nullif(btrim(_draft ->> 'category'), '') is null or not exists (
+      select 1 from public.guests g where g.event_id = _event_id
+      and g.group_category = _draft ->> 'category'
+    )
+  ) then
+    raise exception 'RSVP_CAMPAIGN_CATEGORY_UNAVAILABLE' using errcode = '22023';
+  end if;
+
+  -- A proposed wall time must identify one minute in Israel, including DST transitions.
+  if proposed <> '' then
+    if proposed !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]$' then
+      raise exception 'RSVP_CAMPAIGN_INVALID_TIME' using errcode = '22023';
+    end if;
+    begin
+      local_time := proposed::timestamp;
+    exception when datetime_field_overflow or invalid_datetime_format then
+      raise exception 'RSVP_CAMPAIGN_INVALID_TIME' using errcode = '22023';
+    end;
+    instant := local_time at time zone 'Asia/Jerusalem';
+    if (instant at time zone 'Asia/Jerusalem') <> local_time
+       or ((instant - interval '1 hour') at time zone 'Asia/Jerusalem') = local_time
+       or ((instant + interval '1 hour') at time zone 'Asia/Jerusalem') = local_time then
+      raise exception 'RSVP_CAMPAIGN_INVALID_TIME' using errcode = '22023';
+    end if;
+  end if;
+
+  -- Validate every manually selected group against this event, including when
+  -- the currently selected filter is not manual. No cross-workspace IDs survive.
+  manual_ids := _draft -> 'manualGuestIds';
+  if exists (
+    select 1 from jsonb_array_elements_text(manual_ids) as selected(id)
+    where selected.id is null or selected.id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  ) then
+    raise exception 'INVALID_RSVP_CAMPAIGN_GUEST' using errcode = '22023';
+  end if;
+  if exists (
+    select 1 from jsonb_array_elements_text(manual_ids) as selected(id)
+    where not exists (
+      select 1 from public.guests g
+      where g.event_id = _event_id and g.id = selected.id::uuid
+    )
+  ) then
+    raise exception 'RSVP_CAMPAIGN_GUEST_MISMATCH' using errcode = '22023';
+  end if;
+  clean_draft := jsonb_build_object(
+    'selectionKind', _draft ->> 'selectionKind',
+    'category', coalesce(_draft ->> 'category', ''),
+    'side', _draft ->> 'side',
+    'manualGuestIds', manual_ids,
+    'template', _draft ->> 'template',
+    'senderSource', _draft ->> 'senderSource',
+    'coupleNames', coalesce(_draft ->> 'coupleNames', ''),
+    'venueName', coalesce(_draft ->> 'venueName', ''),
+    'plannedSendLocal', proposed,
+    'weddingDate', coalesce(_draft ->> 'weddingDate', '')
+  );
+
+  if _expected_version is null then
+    insert into public.rsvp_campaign_drafts (event_id, draft)
+    values (_event_id, clean_draft) on conflict do nothing
+    returning rsvp_campaign_drafts.version, rsvp_campaign_drafts.updated_at
+      into next_version, next_updated_at;
+  else
+    update public.rsvp_campaign_drafts d
+    set version = d.version + 1, draft = clean_draft, updated_at = now()
+    where d.event_id = _event_id and d.version = _expected_version
+    returning d.version, d.updated_at into next_version, next_updated_at;
+  end if;
+  if next_version is null then
+    raise exception 'RSVP_CAMPAIGN_VERSION_CONFLICT' using errcode = 'PT409';
+  end if;
+  return query select next_version, next_updated_at;
+end;
+$$;
+revoke all on function public.save_workspace_rsvp_campaign_draft(uuid, bigint, jsonb)
+  from public, anon;
+grant execute on function public.save_workspace_rsvp_campaign_draft(uuid, bigint, jsonb)
+  to authenticated, service_role;

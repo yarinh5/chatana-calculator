@@ -28,6 +28,9 @@ declare
   gid uuid;
   payload jsonb;
   saved_version bigint;
+  field_name text;
+  unsafe_value text;
+  original jsonb;
   loaded jsonb;
   blocked boolean;
 begin
@@ -74,10 +77,44 @@ begin
   end;
   if not blocked then raise exception 'raw RSVP link in template succeeded'; end if;
 
-  payload := jsonb_set(payload, '{template}', to_jsonb('Updated $קישור'::text));
+  original := current_setting('qa.campaign_payload')::jsonb;
+  foreach field_name in array array['venueName','coupleNames','category','template'] loop
+    foreach unsafe_value in array array['https://qa.test/RSVP/test', '%2Frsvp%2Fcode', repeat('a',43)] loop
+      payload := jsonb_set(original, array[field_name], to_jsonb(unsafe_value || ' $קישור'));
+      begin
+        perform 1 from public.save_workspace_rsvp_campaign_draft(eid, 1, payload);
+        raise exception 'personal link accepted in %', field_name;
+      exception when sqlstate '22023' then null;
+      end;
+    end loop;
+  end loop;
+  if (select version from public.get_workspace_rsvp_campaign_draft(eid)) is distinct from 1 then
+    raise exception 'rejected draft changed the saved version';
+  end if;
+  payload := original;
+  begin
+    perform 1 from public.save_workspace_rsvp_campaign_draft(eid, 1,
+      payload || '{"selectionKind":"category","category":"missing-group"}');
+    raise exception 'unavailable category succeeded';
+  exception when sqlstate '22023' then null;
+  end;
+  foreach unsafe_value in array array['2027-03-26T02:15','2027-10-31T01:15','2027-01-01T25:00'] loop
+    begin
+      perform 1 from public.save_workspace_rsvp_campaign_draft(eid, 1,
+        payload || jsonb_build_object('plannedSendLocal', unsafe_value));
+      raise exception 'invalid or ambiguous local time accepted %', unsafe_value;
+    exception when sqlstate '22023' then null;
+    end;
+  end loop;
+
+  payload := payload || '{"template":"https://qa.test/map Updated $קישור","plannedSendLocal":"2027-01-01T10:30"}';
   select version into saved_version
     from public.save_workspace_rsvp_campaign_draft(eid, 1, payload);
   if saved_version <> 2 then raise exception 'version update failed'; end if;
+  select draft into loaded from public.get_workspace_rsvp_campaign_draft(eid);
+  if loaded ->> 'plannedSendLocal' is distinct from '2027-01-01T10:30' then
+    raise exception 'planned date did not round trip';
+  end if;
   blocked := false;
   begin
     perform 1 from public.save_workspace_rsvp_campaign_draft(eid, 1, payload);
