@@ -17,9 +17,10 @@ import {
   type EventDocument,
 } from "@/lib/event-documents";
 import { newSecureUuid } from "@/lib/secure-uuid";
+import { vendorContracts } from "@/lib/document-requirements";
 import type { ExpenseOption, PaymentOption, VendorOption } from "./DocumentPrototype";
 
-type DocumentVendorOption = VendorOption & { status?: string };
+type DocumentVendorOption = VendorOption & { status: string };
 
 const MIME = {
   pdf: "application/pdf",
@@ -224,16 +225,7 @@ export function DocumentLibrary({
       )
     );
   });
-  const bookedWithoutContract = (vendorOptions ?? []).filter(
-    (vendor) =>
-      vendor.status === "booked" &&
-      !documents.some(
-        (document) =>
-          document.state === "ready" &&
-          document.category === "contract" &&
-          document.vendor_id === vendor.id,
-      ),
-  );
+  const { missing: bookedWithoutContract } = vendorContracts(vendorOptions ?? [], documents);
 
   return (
     <div className="space-y-5" dir="rtl">
@@ -246,7 +238,12 @@ export function DocumentLibrary({
           role="status"
           className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
         >
-          <strong>{bookedWithoutContract.length} ספקים שנסגרו ללא חוזה מקושר:</strong>{" "}
+          <strong>
+            {bookedWithoutContract.length === 1
+              ? "ספק אחד נסגר ללא חוזה מקושר"
+              : `${bookedWithoutContract.length} ספקים נסגרו ללא חוזה מקושר`}
+          </strong>
+          {" · "}
           {bookedWithoutContract.map((vendor) => vendor.name).join(", ")}
         </div>
       )}

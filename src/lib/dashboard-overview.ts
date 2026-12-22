@@ -31,6 +31,15 @@ export async function allOverviewRows<T>(
   }
 }
 
+export function checkEventRows(eventId: string, rows: readonly { id: string; event_id: string }[]) {
+  if (
+    rows.some((row) => !row.id || row.event_id !== eventId) ||
+    new Set(rows.map((row) => row.id)).size !== rows.length
+  ) {
+    throw new Error("רשימת הנתונים אינה תואמת לאירוע או השתנתה בזמן הטעינה. נסו לרענן.");
+  }
+}
+
 /** Count invitation groups and people using guests.group_size as the source of truth. */
 export function summarizeInvitationGroups(rows: readonly InvitationGroupCount[]) {
   let invited = 0;

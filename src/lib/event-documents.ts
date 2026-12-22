@@ -1,5 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
-import { allOverviewRows, type OverviewPage } from "@/lib/dashboard-overview";
+import { allOverviewRows, checkEventRows, type OverviewPage } from "@/lib/dashboard-overview";
 import type { DocumentCategory } from "@/lib/document-draft";
 
 export const DOCUMENT_BUCKET = "wedding-documents";
@@ -55,8 +55,7 @@ export async function listEventDocuments(eventId: string): Promise<EventDocument
       .order("id", { ascending: true })
       .range(from, to),
   );
-  if (new Set(rows.map((row) => row.id)).size !== rows.length)
-    throw new Error("רשימת המסמכים השתנתה בזמן הטעינה. נסו לרענן.");
+  checkEventRows(eventId, rows);
   return rows;
 }
 

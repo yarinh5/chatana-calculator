@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import type { VendorInsert, VendorRow, VendorUpdate } from "@/lib/vendors";
+import { allOverviewRows, checkEventRows } from "@/lib/dashboard-overview";
 
 type UseVendorsOptions = {
   canView: boolean;
@@ -86,20 +87,25 @@ export function useVendors(
     queryKey: vendorsQueryKey(userId, eventId),
     enabled: !!userId && !!eventId && canView,
     refetchOnWindowFocus: true,
-    queryFn: async () => {
-      if (!eventId || !canView) return [];
-      const requestEventId = eventId;
-      const requestContext = createLifecycleContext(requestEventId);
-      const { data, error } = await supabase
-        .from("vendors")
-        .select(
-          "id,event_id,business_name,contact_name,category,phone,whatsapp_phone,email,website,instagram,initial_quote,status,notes,created_at,updated_at",
-        )
-        .eq("event_id", requestEventId)
-        .order("business_name", { ascending: true });
-      if (error) throw error;
-      if (!isLifecycleActive(requestContext)) return [];
-      return (data ?? []) as VendorRow[];
+    // Reads belong to the shared query, not the component that started them.
+    // Returning [] on unmount would cache an empty list for the next observer.
+    queryFn: async ({ signal }) => {
+      if (!eventId || !userId || !canView) throw new Error("אין הרשאה לצפייה בספקים");
+      const data = await allOverviewRows<VendorRow>((from, to) =>
+        supabase
+          .from("vendors")
+          .select(
+            "id,event_id,business_name,contact_name,category,phone,whatsapp_phone,email,website,instagram,initial_quote,status,notes,created_at,updated_at",
+            { count: "exact" },
+          )
+          .eq("event_id", eventId)
+          .order("business_name", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to)
+          .abortSignal(signal),
+      );
+      checkEventRows(eventId, data);
+      return data;
     },
   });
 
