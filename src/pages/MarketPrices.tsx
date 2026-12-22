@@ -32,6 +32,7 @@ export default function MarketPrices() {
         ) : (
           <MarketCatalogPreview
             key={workspace.activeEventId}
+            eventId={workspace.activeEventId}
             eventName={workspace.activeWorkspace!.event_name}
           />
         )}

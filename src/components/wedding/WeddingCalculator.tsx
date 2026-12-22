@@ -23,13 +23,18 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { CATEGORIES, formatILS, type CategoryKey } from "@/lib/wedding-data";
+import { useMarketCatalog } from "@/hooks/useMarketCatalog";
+import { reviewCatalogDates, type PriceCatalog } from "@/lib/market-catalog";
 import {
-  CATEGORIES,
-  MARKET_ITEMS,
-  formatILS,
-  type CategoryKey,
-  type MarketItem,
-} from "@/lib/wedding-data";
+  editableQuantity,
+  guestPriced,
+  MARKET_UNIT_LABELS,
+  marketImportRows,
+  prepareMarketImport,
+  type MarketExpense,
+  type MarketImportRow,
+} from "@/lib/market-import";
 import { cn } from "@/lib/utils";
 import { useGuests } from "@/hooks/useGuests";
 import { useExpensePayments } from "@/hooks/useExpensePayments";
@@ -777,9 +782,7 @@ export function WeddingCalculator({
     );
   }
 
-  async function importMarketItems(
-    items: { item: MarketItem; quantity: number; price: number }[],
-  ): Promise<boolean> {
+  async function importMarketItems(items: MarketExpense[]): Promise<boolean> {
     if (!ensureEditable("expense_limit")) return false;
     if (subscription?.expenseLimit !== null && subscription?.expenseLimit !== undefined) {
       const available = Math.max(0, subscription.expenseLimit - subscription.currentExpenseCount);
@@ -790,25 +793,11 @@ export function WeddingCalculator({
     }
     const requestContext = createLifecycleContext();
     const requestEventId = eventId;
-    const rows = items.map(({ item, quantity, price }, i) => {
-      if (item.perUnit === "guest") {
-        return {
-          event_id: requestEventId,
-          name: item.name,
-          price: 0,
-          meal_price: price,
-          category: item.category,
-          position: expenses.length + i,
-        };
-      }
-      return {
-        event_id: requestEventId,
-        name: item.perUnit ? `${item.name} × ${quantity}` : item.name,
-        price: item.perUnit ? price * quantity : price,
-        category: item.category,
-        position: expenses.length + i,
-      };
-    });
+    const rows = items.map((item, i) => ({
+      ...item,
+      event_id: requestEventId,
+      position: expenses.length + i,
+    }));
 
     const { data, error } = await supabase
       .from("expenses")
@@ -830,7 +819,7 @@ export function WeddingCalculator({
     );
     if (!stillActive) return false;
 
-    toast.success(`נוספו ${rows.length} פריטים`);
+    toast.success(rows.length === 1 ? "נוסף פריט אחד" : `נוספו ${rows.length} פריטים`);
     return true;
   }
 
@@ -1134,7 +1123,7 @@ export function WeddingCalculator({
               ) : (
                 <Lock size={16} className="text-gold" />
               )}
-              הוסף הוצאות לדוגמה
+              {canViewBudget ? "הוסף הוצאות ממחירון" : "הוסף הוצאות לדוגמה"}
             </button>
           )}
         </div>
@@ -1188,8 +1177,11 @@ export function WeddingCalculator({
         </footer>
       </div>
 
-      {showMarket && (
+      {showMarket && !readOnly && canEditExpenses && (
         <MarketModal
+          key={canViewBudget ? eventId : "examples"}
+          eventId={canViewBudget ? eventId : null}
+          today={today}
           onClose={() => setShowMarket(false)}
           onImport={async (items) => {
             const ok = await importMarketItems(items);
@@ -1198,7 +1190,7 @@ export function WeddingCalculator({
           }}
           expectedAttending={expectedGuests}
           totalForCost={totalGuestsForCost}
-          totalInvited={guests.totalInvited}
+          totalInvited={effInvited}
         />
       )}
 
@@ -2568,97 +2560,82 @@ function ConfirmDialog({
 
 /* ============================= MARKET MODAL ============================= */
 
-type SelectedMap = Record<string, { selected: boolean; quantity: number; price: number }>;
-
 function MarketModal({
+  eventId,
+  today,
   onClose,
   onImport,
   expectedAttending,
   totalForCost,
   totalInvited,
 }: {
+  eventId: string | null;
+  today: string;
   onClose: () => void;
-  onImport: (items: { item: MarketItem; quantity: number; price: number }[]) => Promise<boolean>;
+  onImport: (items: MarketExpense[]) => Promise<boolean>;
   expectedAttending: number;
   totalForCost: number;
   totalInvited: number;
 }) {
-  const [selected, setSelected] = useState<SelectedMap>(() => {
-    const m: SelectedMap = {};
-    MARKET_ITEMS.forEach((it, i) => {
-      const defaultQty =
-        it.perUnit === "guest"
-          ? totalForCost
-          : it.perUnit === "invited"
-            ? totalInvited
-            : it.perUnit === "tables"
-              ? Math.max(1, Math.ceil(expectedAttending / 12))
-              : 1;
-      m[i] = { selected: false, quantity: defaultQty, price: it.price };
-    });
-    return m;
-  });
+  const published = useMarketCatalog(eventId);
+  const [draft, setDraft] = useState<{
+    catalog: PriceCatalog | null;
+    rows: MarketImportRow[];
+  } | null>(null);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const mountedRef = useMountedRef();
 
+  // Pin both the source and the prices until this import dialog closes.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !saving && onClose();
+    if (draft || (eventId && (published.loading || published.error))) return;
+    const catalog = eventId ? published.catalog : null;
+    setDraft({ catalog, rows: marketImportRows(catalog, expectedAttending, totalInvited) });
+  }, [
+    draft,
+    eventId,
+    published.loading,
+    published.error,
+    published.catalog,
+    expectedAttending,
+    totalInvited,
+  ]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !savingRef.current && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, saving]);
+  }, [onClose]);
 
-  const byCat = useMemo(() => {
-    const groups: Record<CategoryKey, { item: MarketItem; idx: number }[]> = {
-      venue: [],
-      photo: [],
-      music: [],
-      flowers: [],
-      attire: [],
-      invites: [],
-      rings: [],
-      transport: [],
-      attractions: [],
-      misc: [],
-    };
-    MARKET_ITEMS.forEach((item, idx) => groups[item.category].push({ item, idx }));
-    return groups;
-  }, []);
+  const catalog = draft?.catalog;
+  const dateReview = catalog && reviewCatalogDates(catalog, today);
+  const changedVersion =
+    draft && published.catalog && published.catalog.version !== catalog?.version;
+  const rows = draft?.rows ?? [];
+  const preview = prepareMarketImport(rows, totalForCost);
+  const selectedCount = rows.filter((row) => row.selected).length;
 
-  const selectedCount = Object.values(selected).filter((s) => s.selected).length;
-  const previewTotal = MARKET_ITEMS.reduce((sum, it, i) => {
-    const s = selected[i];
-    if (!s?.selected) return sum;
-    const q = it.perUnit ? s.quantity : 1;
-    return sum + s.price * q;
-  }, 0);
+  function edit(
+    idx: number,
+    changes: Partial<Pick<MarketImportRow, "selected" | "quantity" | "price">>,
+  ) {
+    setDraft(
+      (current) =>
+        current && {
+          ...current,
+          rows: current.rows.map((row, i) => (i === idx ? { ...row, ...changes } : row)),
+        },
+    );
+  }
 
-  function toggle(i: number) {
-    setSelected((m) => ({ ...m, [i]: { ...m[i], selected: !m[i].selected } }));
-  }
-  function setQty(i: number, q: number) {
-    setSelected((m) => ({ ...m, [i]: { ...m[i], quantity: Math.max(1, q) } }));
-  }
-  function setPrice(i: number, p: number) {
-    setSelected((m) => ({ ...m, [i]: { ...m[i], price: Math.max(0, p) } }));
-  }
   async function submit() {
-    if (saving) return;
-    const items = MARKET_ITEMS.map((item, i) => ({
-      item,
-      quantity: selected[i].quantity,
-      price: selected[i].price,
-      selected: selected[i].selected,
-    }))
-      .filter((x) => x.selected)
-      .map(({ item, quantity, price }) => ({ item, quantity, price }));
-    if (!items.length) {
-      onClose();
-      return;
-    }
+    if (savingRef.current || !preview.expenses.length) return;
+    savingRef.current = true;
     setSaving(true);
     try {
-      await onImport(items);
+      await onImport(preview.expenses);
     } finally {
+      savingRef.current = false;
       if (mountedRef.current) setSaving(false);
     }
   }
@@ -2671,15 +2648,27 @@ function MarketModal({
       }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="market-import-title"
         className="flex w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl bg-card shadow-2xl ring-1 ring-border sm:max-h-[90vh] sm:rounded-3xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
-          <div>
-            <h3 className="font-display text-xl text-foreground">הוצאות לדוגמה</h3>
+          <div className="min-w-0 break-words">
+            <h3 id="market-import-title" className="font-display text-xl text-foreground">
+              {catalog ? "הוצאות ממחירון המערכת" : draft ? "הוצאות לדוגמה" : "הוספת הוצאות"}
+            </h3>
             <p className="text-xs text-muted-foreground">
-              המחירים להמחשה בלבד ואינם מחירון שוק מעודכן. סמנו פריטים, ערכו מחירים וכמויות לפני
-              הוספה.
+              {catalog ? (
+                <>
+                  מקור {catalog.source} · גרסה {catalog.version} · תאריך תוקף{" "}
+                  {catalog.effectiveDate}. המחיר הראשוני הוא המחיר הטיפוסי.
+                </>
+              ) : draft ? (
+                <>המחירים להמחשה בלבד ואינם מחירון שוק מעודכן.</>
+              ) : null}{" "}
+              סמנו פריטים ובדקו מחירים וכמויות לפני ההוספה.
             </p>
           </div>
           <button
@@ -2695,74 +2684,138 @@ function MarketModal({
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4">
-          {(Object.keys(byCat) as CategoryKey[]).map((catKey) => {
+          {!draft && !published.error && <p role="status">טוענים את המחירון…</p>}
+          {published.error && eventId && (
+            <div role="alert" className="mb-4 space-y-2 rounded-xl bg-secondary p-3 text-sm">
+              <p>
+                {draft
+                  ? "עדכון מחירון המערכת נכשל. המחירים בחלון זה נשמרו כפי שהוצגו בפתיחה."
+                  : "לא ניתן לטעון את מחירון המערכת כרגע."}
+              </p>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={() => void published.refresh()}
+                  className="min-h-10 underline"
+                >
+                  נסו שוב
+                </button>
+                {!draft && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft({
+                        catalog: null,
+                        rows: marketImportRows(null, expectedAttending, totalInvited),
+                      })
+                    }
+                    className="min-h-10 underline"
+                  >
+                    הציגו הוצאות לדוגמה
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {changedVersion && (
+            <p role="status" className="mb-4 break-words rounded-xl bg-secondary p-3 text-sm">
+              פורסמה גרסה {published.catalog?.version}. לבחירה מהגרסה החדשה סגרו את החלון ופתחו אותו
+              שוב. ההוספה כעת תשתמש במחירים שבחלון זה.
+            </p>
+          )}
+          {dateReview &&
+            (dateReview.catalogOlderThanYear ||
+              dateReview.catalogDateInFuture ||
+              dateReview.itemsOlderThanYear > 0 ||
+              dateReview.itemsDatedInFuture > 0) && (
+              <p role="alert" className="mb-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+                {(dateReview.catalogOlderThanYear || dateReview.itemsOlderThanYear > 0) &&
+                  "המחירון או חלק מהפריטים עודכנו לפני יותר משנה. "}
+                {(dateReview.catalogDateInFuture || dateReview.itemsDatedInFuture > 0) &&
+                  "המחירון או חלק מהפריטים נושאים תאריך עתידי. "}
+                בדקו שהמחירים מתאימים לפני הוספה.
+              </p>
+            )}
+          {(Object.keys(CATEGORIES) as CategoryKey[]).map((catKey) => {
             const cat = CATEGORIES[catKey];
-            const items = byCat[catKey];
-            if (!items.length) return null;
+            if (!rows.some((row) => row.category === catKey)) return null;
             return (
               <section key={catKey} className="mb-6">
                 <h4 className="mb-2 flex items-center gap-2 text-sm font-semibold text-foreground">
                   <span>{cat.emoji}</span> {cat.label}
                 </h4>
                 <div className={cn("overflow-hidden rounded-xl ring-1 ring-border", cat.tint)}>
-                  {items.map(({ item, idx }) => {
-                    const s = selected[idx];
-                    const lineTotal = item.perUnit ? s.price * s.quantity : s.price;
-                    const perUnitLabel =
-                      item.perUnit === "guest"
-                        ? "/ למנה"
-                        : item.perUnit === "invited"
-                          ? "/ למוזמן"
-                          : item.perUnit === "tables"
-                            ? "/ לשולחן"
-                            : item.perUnit
-                              ? "/ יח׳"
-                              : "";
-                    return (
-                      <label
-                        key={idx}
-                        className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-2 border-b border-border/60 bg-card/60 px-3 py-2.5 text-sm last:border-b-0 hover:bg-card sm:flex-nowrap"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={s.selected}
-                          onChange={() => toggle(idx)}
-                          className="size-4 shrink-0 accent-[color:var(--rose)]"
-                        />
-                        <span className="min-w-0 flex-[1_1_100%] text-foreground sm:flex-1">
-                          {item.name}
-                        </span>
-                        {item.perUnit && (
-                          <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-                            <span>×</span>
+                  {rows.map(
+                    ({ category, selected, name, unit, quantity, price, published: item }, idx) => {
+                      if (category !== catKey) return null;
+                      const lineTotal = preview.subtotals[idx];
+                      return (
+                        <div
+                          key={idx}
+                          className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border/60 bg-card/60 px-3 py-2.5 text-sm last:border-b-0 hover:bg-card md:flex-nowrap"
+                        >
+                          <label className="flex min-w-0 flex-[1_1_100%] cursor-pointer items-center gap-3 md:flex-1">
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              disabled={saving}
+                              onChange={(e) => edit(idx, { selected: e.target.checked })}
+                              className="size-4 shrink-0 accent-[color:var(--rose)]"
+                            />
+                            <span className="min-w-0 break-words text-foreground">
+                              {name}
+                              {item && (
+                                <span className="mt-1 block text-xs text-muted-foreground">
+                                  {item.region} · {item.source} · עודכן {item.updatedAt}
+                                  <span className="block">
+                                    טווח ל{MARKET_UNIT_LABELS[unit]} {formatILS(item.min!)}–
+                                    {formatILS(item.max!)} · טיפוסי {formatILS(item.typical)}
+                                  </span>
+                                </span>
+                              )}
+                              {guestPriced(unit) && (
+                                <span className="mt-1 block text-xs text-muted-foreground">
+                                  מחושב לפי {totalForCost} אורחים כולל רזרבה. הסכום יתעדכן עם שינוי
+                                  הכמות בתקציב.
+                                </span>
+                              )}
+                            </span>
+                          </label>
+                          {editableQuantity(unit) && (
+                            <label className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                              כמות
+                              <input
+                                type="number"
+                                value={quantity}
+                                disabled={saving}
+                                aria-label={`כמות ${name}`}
+                                onChange={(e) => edit(idx, { quantity: e.target.value })}
+                                className="min-h-10 w-16 rounded-md border border-input bg-background px-2 py-1 text-center text-xs tabular-nums"
+                                min={1}
+                              />
+                            </label>
+                          )}
+                          <label className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                            ₪
                             <input
                               type="number"
-                              value={s.quantity}
-                              onChange={(e) => setQty(idx, Number(e.target.value) || 1)}
-                              onClick={(e) => e.stopPropagation()}
-                              className="w-16 rounded-md border border-input bg-background px-2 py-1 text-center text-xs tabular-nums"
-                              min={1}
+                              value={price}
+                              aria-label={`מחיר ${name} ל${MARKET_UNIT_LABELS[unit]}`}
+                              disabled={saving}
+                              onChange={(e) => edit(idx, { price: e.target.value })}
+                              className="min-h-10 w-24 rounded-md border border-input bg-background px-2 py-1 text-center text-xs tabular-nums"
+                              min={0}
+                              step="0.01"
                             />
+                            <span>ל{MARKET_UNIT_LABELS[unit]}</span>
+                          </label>
+                          <span className="w-auto shrink-0 text-end font-semibold text-foreground tabular-nums md:w-24">
+                            {lineTotal === null ? "—" : formatILS(lineTotal)}
                           </span>
-                        )}
-                        <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-                          <span>₪</span>
-                          <input
-                            type="number"
-                            value={s.price}
-                            onChange={(e) => setPrice(idx, Number(e.target.value) || 0)}
-                            onClick={(e) => e.stopPropagation()}
-                            className="w-20 rounded-md border border-input bg-background px-2 py-1 text-center text-xs tabular-nums"
-                            min={0}
-                          />
-                          {perUnitLabel && <span>{perUnitLabel}</span>}
-                        </span>
-                        <span className="w-auto shrink-0 text-end font-semibold text-foreground tabular-nums sm:w-24">
-                          {formatILS(lineTotal)}
-                        </span>
-                      </label>
-                    );
-                  })}
+                        </div>
+                      );
+                    },
+                  )}
                 </div>
               </section>
             );
@@ -2770,12 +2823,17 @@ function MarketModal({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-secondary/40 px-5 py-4">
+          {preview.error && (
+            <p role="alert" className="w-full break-words text-sm text-destructive">
+              {preview.error}
+            </p>
+          )}
           <div className="text-sm">
-            <span className="text-muted-foreground">נבחרו </span>
-            <span className="font-semibold text-foreground">{selectedCount}</span>
-            <span className="text-muted-foreground"> פריטים · סה״כ </span>
+            <span className="text-muted-foreground">
+              {selectedCount === 1 ? "נבחר פריט אחד" : `נבחרו ${selectedCount} פריטים`} · סה״כ{" "}
+            </span>
             <span className="font-display text-lg text-foreground tabular-nums">
-              {formatILS(previewTotal)}
+              {preview.total === null ? "—" : formatILS(preview.total)}
             </span>
           </div>
           <div className="flex gap-2">
@@ -2790,7 +2848,7 @@ function MarketModal({
             </button>
             <button
               onClick={() => void submit()}
-              disabled={saving || selectedCount === 0}
+              disabled={saving || !preview.expenses.length}
               className="inline-flex items-center gap-1.5 rounded-lg bg-rose px-4 py-2 text-sm font-semibold text-primary-foreground transition hover:bg-primary-deep disabled:cursor-not-allowed disabled:opacity-40"
             >
               {saving ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />} הוסף
