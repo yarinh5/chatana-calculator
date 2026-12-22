@@ -10,6 +10,7 @@ const ResetPassword = lazy(() => import("@/pages/ResetPassword"));
 const Dashboard = lazy(() => import("@/pages/Dashboard"));
 const GuestList = lazy(() => import("@/pages/GuestList"));
 const Admin = lazy(() => import("@/pages/Admin"));
+const AdminMarketCatalog = lazy(() => import("@/pages/AdminMarketCatalog"));
 const Pricing = lazy(() => import("@/pages/Pricing"));
 const Workspace = lazy(() => import("@/pages/Workspace"));
 const WorkspaceJoin = lazy(() => import("@/pages/WorkspaceJoin"));
@@ -164,6 +165,14 @@ export default function App() {
           element={
             <ProtectedRoute>
               <Scenarios />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/market-prices"
+          element={
+            <ProtectedRoute adminOnly>
+              <AdminMarketCatalog />
             </ProtectedRoute>
           }
         />
