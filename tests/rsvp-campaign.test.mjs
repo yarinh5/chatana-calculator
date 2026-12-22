@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  campaignNameForPhone,
+  campaignRecipientReview,
   campaignEmptySelectionMessage,
   plannedCampaignInstant,
   matchesCurrentRsvpLink,
@@ -25,6 +27,104 @@ const candidate = (overrides = {}) => ({
   ...overrides,
 });
 const variables = { coupleNames: "דנה ואורי", weddingDate: "12/06/2027", venueName: "גן האירועים" };
+
+test("personal edits follow the verified phone even before save, including intentional clears", () => {
+  const edit = { first_name: "תמר", phone_snapshot: "+972501234567" };
+  assert.equal(campaignNameForPhone("050-123-4567", edit), "תמר");
+  assert.equal(campaignNameForPhone("00972501234567", edit), "תמר");
+  assert.equal(campaignNameForPhone("0501234568", edit), null);
+  assert.equal(campaignNameForPhone("0501234567", { ...edit, first_name: "" }), "");
+  assert.equal(campaignNameForPhone(null, edit), null);
+  assert.equal(campaignNameForPhone("abc", { ...edit, phone_snapshot: "abc" }), null);
+  assert.equal(campaignNameForPhone("0501234567", undefined), null);
+});
+
+test("recipient review searches only the checked audience without changing duplicate decisions", () => {
+  const candidates = [
+    candidate({ guestId: "dup1", fullName: "משפחת לוי", firstName: "מור" }),
+    candidate({ guestId: "dup2", fullName: "משפחת שלו", phone: "+972501234567" }),
+    candidate({ guestId: "invalid", fullName: "משפחת כהן", phone: "123", firstName: null }),
+    candidate({ guestId: "valid", fullName: "משפחת גפן", phone: "+972543333333" }),
+    candidate({ guestId: "other", side: "חתן", phone: "0525555555" }),
+  ];
+  const preflight = prepareCampaignPreview(
+    candidates,
+    { kind: "side", value: "כלה" },
+    "שלום $שם_פרטי $קישור",
+    variables,
+    { linkMode: "placeholder" },
+  );
+  const review = (query, filter = "all") =>
+    campaignRecipientReview(candidates, preflight, query, filter);
+  assert.deepEqual(review("").eligibleIds, ["valid"]);
+  assert.deepEqual(review("לוי").eligibleIds, []);
+  assert.deepEqual(
+    review("מור").rows.map((r) => r.guestId),
+    ["dup1"],
+  );
+  assert.deepEqual(review("לוי").rows[0].problems, ["duplicate_phone"]);
+  assert.deepEqual(review("כהן").rows[0].problems, ["invalid_phone", "missing_name"]);
+  assert.deepEqual(
+    review("123").rows.map((r) => r.guestId),
+    ["dup1", "dup2", "invalid"],
+  );
+  assert.deepEqual(review("0525555555").rows, []);
+  for (const phone of ["054-333", "+972 54 333", "0097254333", "333333"]) {
+    assert.deepEqual(review(phone).eligibleIds, ["valid"]);
+  }
+  assert.deepEqual(review("", "blocked").eligibleIds, []);
+  assert.deepEqual(
+    review("", "blocked").rows.map((r) => r.guestId),
+    ["dup1", "dup2", "invalid"],
+  );
+  assert.deepEqual(
+    review("", "eligible").rows.map((r) => r.guestId),
+    ["valid"],
+  );
+  assert.deepEqual(review("none"), { rows: [], eligibleIds: [] });
+});
+
+test("bulk review includes every eligible match across pages without adding hidden guests", () => {
+  const guests = Array.from({ length: 1200 }, (_, index) =>
+    candidate({
+      guestId: String(index),
+      fullName: index % 3 === 0 ? "משפחת גפן" : "משפחת ורד",
+      firstName: index % 5 === 0 ? null : "טל",
+      phone: `052${1000000 + index}`,
+      rsvpLink: null,
+    }),
+  );
+  const preflight = prepareCampaignPreview(
+    guests,
+    { kind: "all" },
+    "שלום $שם_פרטי $קישור",
+    variables,
+    { linkMode: "placeholder" },
+  );
+  const { rows, eligibleIds } = campaignRecipientReview(guests, preflight, "גפן", "all");
+  assert.equal(rows.length, 400);
+  assert.equal(eligibleIds.length, 320);
+  assert.equal(eligibleIds.at(-1), "1197");
+  assert.deepEqual(
+    eligibleIds,
+    guests.filter((_, i) => i % 3 === 0 && i % 5 !== 0).map((g) => g.guestId),
+  );
+});
+
+test("the manual picker includes unselected groups, but an empty review never falls back to all", () => {
+  const guests = [candidate(), candidate({ guestId: "other", phone: "0551234567" })];
+  assert.equal(campaignRecipientReview(guests, null, "", "all").rows.length, 2);
+  assert.deepEqual(campaignRecipientReview(guests, null, "055", "all").eligibleIds, []);
+  assert.deepEqual(campaignRecipientReview(guests, [], "", "all"), { rows: [], eligibleIds: [] });
+  const rows = prepareCampaignPreview(
+    guests,
+    { kind: "all" },
+    "$שם_האולם $שמות_הזוג $קישור",
+    { ...variables, venueName: "", coupleNames: "" },
+    { linkMode: "placeholder" },
+  );
+  assert.deepEqual(rows[0].problems, ["missing_variable"]);
+});
 
 test("workspace date refresh updates untouched campaign date and preserves a manual date", () => {
   assert.equal(reconcileCampaignDate("2027-06-12", "2027-06-12", "2027-06-13"), "2027-06-13");

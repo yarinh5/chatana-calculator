@@ -79,6 +79,74 @@ export type CampaignDraftRecipientSummary = {
   state: "empty" | "all_blocked" | "partially_valid" | "all_valid";
 };
 
+export type CampaignNameEdit = { phone_snapshot: string; first_name: string };
+
+/** A local edit and a saved name both belong to the same normalized destination. */
+export function campaignNameForPhone(
+  phone: string | null,
+  name: CampaignNameEdit | undefined,
+): string | null {
+  if (!name || !phone) return null;
+  const destination = normalizePhone(phone);
+  return destination && destination === normalizePhone(name.phone_snapshot)
+    ? name.first_name
+    : null;
+}
+
+export type CampaignReviewFilter = "all" | "blocked" | "eligible";
+
+export const CAMPAIGN_PROBLEM_LABELS = {
+  invalid_phone: "מספר טלפון חסר או לא תקין",
+  duplicate_phone: "מספר טלפון כפול",
+  missing_name: "שם פנייה אישי חסר או לא תקין",
+  missing_link: "קישור RSVP אישי חסר או לא תקין",
+  missing_variable: "פרט חסר בתבנית",
+} as const;
+
+/** Filtering the review must never turn one half of a duplicate into a valid number. */
+export function campaignRecipientReview(
+  candidates: readonly CampaignCandidate[],
+  preflight: readonly RecipientPreview[] | null,
+  query: string,
+  filter: CampaignReviewFilter,
+) {
+  // null is the manual picker, where all event groups are visible and none auto-selected.
+  const checks = preflight && new Map(preflight.map((row) => [row.guestId, row.problems]));
+  const text = query.trim().toLowerCase();
+  const digits = /^[+\d\s().-]+$/.test(text) ? text.replace(/\D/g, "").replace(/^00/, "") : "";
+  const rows: Array<
+    Pick<CampaignCandidate, "guestId" | "fullName" | "phone"> & {
+      problems: RecipientPreview["problems"] | undefined;
+    }
+  > = [];
+  const eligibleIds: string[] = [];
+  for (const { guestId, fullName, firstName, phone } of candidates) {
+    const problems = checks?.get(guestId);
+    if (checks && !problems) continue;
+    const eligible = problems?.length === 0;
+    if (filter === "eligible" && !eligible) continue;
+    if (filter === "blocked" && !problems?.length) continue;
+    if (
+      text &&
+      !fullName.toLowerCase().includes(text) &&
+      !firstName?.toLowerCase().includes(text)
+    ) {
+      if (!digits || !phone) continue;
+      const normalized = normalizePhone(phone) ?? "";
+      const domestic = normalized.startsWith("+972") ? "0" + normalized.slice(4) : "";
+      if (
+        !phone.replace(/\D/g, "").includes(digits) &&
+        !normalized.includes(digits) &&
+        !domestic.includes(digits)
+      )
+        continue;
+    }
+    rows.push({ guestId, fullName, phone, problems });
+    if (eligible) eligibleIds.push(guestId);
+  }
+  return { rows, eligibleIds };
+}
+
 /** Describes preview eligibility only; consent, price and delivery remain server concerns. */
 export function summarizeCampaignDraftRecipients(
   recipients: readonly RecipientPreview[],
@@ -183,7 +251,10 @@ export function plannedCampaignInstant(local: string): number | null {
   return candidates.length === 1 ? candidates[0] : null;
 }
 
-function matches(candidate: CampaignCandidate, selection: CampaignSelection): boolean {
+export function matchesCampaignSelection(
+  candidate: CampaignCandidate,
+  selection: CampaignSelection,
+): boolean {
   switch (selection.kind) {
     case "all":
       return true;
@@ -226,7 +297,7 @@ export function prepareCampaignPreview(
   const unknownTokens = campaignTemplateTokens(template).filter((token) => !(token in TOKENS));
   if (unknownTokens.length) throw new Error(`משתנה הודעה לא מוכר: ${unknownTokens[0]}`);
 
-  const selected = candidates.filter((candidate) => matches(candidate, selection));
+  const selected = candidates.filter((candidate) => matchesCampaignSelection(candidate, selection));
   const seenGuests = new Set<string>();
   const selectedWithPhones = selected.map((candidate) => {
     if (seenGuests.has(candidate.guestId)) throw new Error("רשימת הנמענים מכילה קבוצת הזמנה כפולה");
@@ -264,7 +335,10 @@ export function prepareCampaignPreview(
     };
     for (const [token, field] of Object.entries(TOKENS)) {
       if (template.includes(token) && !values[field as keyof typeof values]) {
-        if (field !== "firstName" && field !== "rsvpLink") problems.push("missing_variable");
+        if (field !== "firstName" && field !== "rsvpLink") {
+          problems.push("missing_variable");
+          break;
+        }
       }
     }
     const message = problems.length
