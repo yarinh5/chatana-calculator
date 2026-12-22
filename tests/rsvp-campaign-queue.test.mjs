@@ -196,6 +196,46 @@ test("a repeated quote ID cannot claim a different audience or move the schedule
   assert.throws(() => plan(input, scheduled, due - 1), /changed/);
 });
 
+test("the approved quote binds the batch price, currency and expiration at claim time", () => {
+  const input = fixture();
+  const scheduled = plan(input, null, due - 10).queue;
+  for (const patch of [{ totalMinor: 124 }, { currency: "USD" }, { expiresAtMs: due + 2000 }]) {
+    const quote = { ...input.quote, ...patch };
+    const confirmation = {
+      ...input.confirmation,
+      totalMinor: quote.totalMinor,
+      currency: quote.currency,
+    };
+    assert.throws(() => plan({ ...input, quote, confirmation }, scheduled), /changed/);
+  }
+  const { claims } = plan(input, scheduled);
+  assert.equal(claims.length, 2);
+  for (const job of claims) {
+    assert.equal(job.totalMinor, input.quote.totalMinor);
+    assert.equal(job.currency, input.quote.currency);
+    assert.equal(job.expiresAtMs, input.quote.expiresAtMs);
+  }
+});
+
+test("a scheduled quote must match every distinct guest, revision and attempt exactly once", () => {
+  const input = fixture();
+  const scheduled = plan(input, null, due - 10).queue;
+  const [first, second] = scheduled.jobs;
+  for (const replacement of [
+    first,
+    { ...second, guestId: "other" },
+    { ...second, revision: "old" },
+    { ...second, attempt: 2 },
+  ]) {
+    assert.throws(() => plan(input, { ...scheduled, jobs: [first, replacement] }), /changed/);
+  }
+  const duplicated = fixture();
+  duplicated.quote.targets[1] = duplicated.quote.targets[0];
+  assert.throws(() => plan(duplicated), /Duplicate delivery target/);
+  input.quote.targets.reverse();
+  assert.equal(plan(input, scheduled).claims.length, 2);
+});
+
 test("cancellation blocks scheduled work and retries, preserving in-flight status and receipts", () => {
   const input = fixture();
   const cancelled = cancelCampaign(plan(input, null, due - 1).queue);

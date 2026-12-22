@@ -60,11 +60,15 @@ export type CampaignChecks = Scope & {
   })[];
 };
 
-type Job = Target &
+export type CampaignJob = Target &
   CampaignDeliveryState & {
     key: string;
     quoteId: string;
     scheduledAtMs: number;
+    expiresAtMs: number;
+    /** Approved total for the entire quote, not a per-recipient charge. */
+    totalMinor: number;
+    currency: string;
     claimed: boolean;
     providerMessageId: string | null;
   };
@@ -72,7 +76,7 @@ type Job = Target &
 export type CampaignQueue = Scope & {
   cancelled: boolean;
   /** Append attempts in order so old provider IDs stay bound to their original attempt. */
-  jobs: readonly Job[];
+  jobs: readonly CampaignJob[];
 };
 
 function sameScope(a: Scope, b: Scope) {
@@ -142,6 +146,7 @@ function checkBatch(
     current.variables,
   );
   const byGuest = new Map(targets.map((target) => [target.guestId, target]));
+  if (byGuest.size !== targets.length) throw new Error("Duplicate delivery target");
   const seenLinkPaths = new Set<string>();
   for (const [index, recipient] of current.recipients.entries()) {
     const target = byGuest.get(recipient.guestId);
@@ -180,7 +185,7 @@ export function planCampaignDispatch(
   confirmation: CampaignConfirmation | null,
   current: CampaignChecks,
   nowMs: number,
-): { queue: CampaignQueue; claims: readonly Job[] } {
+): { queue: CampaignQueue; claims: readonly CampaignJob[] } {
   const targets = checkBatch(quote, confirmation, current, nowMs);
   const { eventId, campaignId, draftVersion, senderSource, senderId, quoteId, scheduledAtMs } =
     quote;
@@ -190,18 +195,22 @@ export function planCampaignDispatch(
   const previous = jobs.filter((job) => job.quoteId === quoteId);
   const due = scheduledAtMs <= nowMs;
   if (queue && previous.length) {
-    if (
-      previous.length !== targets.size ||
-      previous.some((job) => {
-        const target = targets.get(job.guestId);
-        return (
-          job.scheduledAtMs !== scheduledAtMs ||
-          target?.attempt !== job.attempt ||
-          target.revision !== job.revision
-        );
-      })
-    )
-      throw new Error("Scheduled batch changed");
+    if (previous.length !== targets.size) throw new Error("Scheduled batch changed");
+    for (const job of previous) {
+      const target = targets.get(job.guestId);
+      if (
+        !target ||
+        target.attempt !== job.attempt ||
+        target.revision !== job.revision ||
+        job.scheduledAtMs !== scheduledAtMs ||
+        job.expiresAtMs !== quote.expiresAtMs ||
+        job.totalMinor !== quote.totalMinor ||
+        job.currency !== quote.currency
+      )
+        throw new Error("Scheduled batch changed");
+      // Each approved target must match exactly one stored job, in any order.
+      targets.delete(job.guestId);
+    }
     if (!due || previous.some((job) => job.claimed)) return { queue, claims: [] };
     const claims = previous.map((job) => ({ ...job, claimed: true }));
     return {
@@ -211,7 +220,7 @@ export function planCampaignDispatch(
   }
 
   const latest = new Map(jobs.map((job) => [job.guestId, job]));
-  const batch = quote.targets.map(({ guestId, revision, attempt }): Job => {
+  const batch = quote.targets.map(({ guestId, revision, attempt }): CampaignJob => {
     const prior = latest.get(guestId);
     const retry = prior && applyCampaignDeliveryEvent(prior, { kind: "retry" });
     if (
@@ -227,6 +236,9 @@ export function planCampaignDispatch(
       attempt,
       quoteId,
       scheduledAtMs,
+      expiresAtMs: quote.expiresAtMs,
+      totalMinor: quote.totalMinor,
+      currency: quote.currency,
       key: JSON.stringify([eventId, campaignId, guestId, attempt]),
       status: "queued",
       claimed: due,
