@@ -6,6 +6,7 @@ import { useWorkspace } from "@/hooks/useWorkspace";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useIsraelToday } from "@/hooks/useIsraelToday";
 import { useDashboardOverview } from "@/hooks/useDashboardOverview";
+import { useDocumentRequirements } from "@/hooks/useDocumentRequirements";
 import { usePaymentNoticeSource } from "@/hooks/usePaymentNoticeSource";
 import { useBudgetHealthSource } from "@/hooks/useBudgetHealthSource";
 import { useActiveSeatingLayout } from "@/hooks/useActiveSeatingLayout";
@@ -49,6 +50,9 @@ export default function Dashboard() {
   const paymentSource = usePaymentNoticeSource(eventId, user?.id ?? null, paymentHealthEnabled);
   const budgetHealthEnabled = canShowOverview && can("expenses_view");
   const budgetSource = useBudgetHealthSource(eventId, user?.id ?? null, budgetHealthEnabled);
+  const canViewContracts =
+    !!activeWorkspace && canShowOverview && can("documents_view") && can("vendors_view");
+  const documents = useDocumentRequirements(user?.id ?? null, eventId, canViewContracts);
   const healthEvidence = useMemo(() => {
     const source = <T,>(
       permitted: boolean,
@@ -106,6 +110,13 @@ export default function Dashboard() {
         overview.tasks.error,
         "אין הרשאה לצפייה במשימות",
       ),
+      documents: source(
+        canViewContracts,
+        documents.summary,
+        documents.error,
+        "נדרשת הרשאת צפייה במסמכים ובספקים",
+        "טעינת חוזי הספקים נכשלה",
+      ),
       seating:
         !canShowOverview || !can("seating_view")
           ? { status: "unavailable", reason: "אין הרשאה לצפייה בהושבה" }
@@ -119,7 +130,10 @@ export default function Dashboard() {
     budgetHealthEnabled,
     budgetSource.data,
     budgetSource.error,
+    canViewContracts,
     daysLeft,
+    documents.summary,
+    documents.error,
     overview.guests.data,
     overview.guests.error,
     overview.rsvp.data,
@@ -265,7 +279,9 @@ export default function Dashboard() {
           >
             <div className="mx-auto max-w-6xl px-4 py-4 md:px-6">
               <h2 className="mb-3 font-display text-lg text-foreground">האירוע במבט אחד</h2>
-              <div className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-5">
+              <div
+                className={`grid grid-cols-2 gap-2 sm:gap-3 ${canViewContracts ? "lg:grid-cols-6" : "lg:grid-cols-5"}`}
+              >
                 <OverviewCard
                   title="חתונה"
                   value={
@@ -341,6 +357,28 @@ export default function Dashboard() {
                   loading={subscription.loading}
                   error={!!subscription.error}
                 />
+                {canViewContracts && (
+                  <Link
+                    to="/documents"
+                    className="min-w-0 rounded-xl hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose"
+                  >
+                    <OverviewCard
+                      title="חוזי ספקים חסרים"
+                      value={
+                        documents.summary
+                          ? documents.summary.requiredCount > 0
+                            ? String(documents.summary.missingCount)
+                            : "אין ספקים שנסגרו"
+                          : null
+                      }
+                      detail="למסמכים ולחוזים"
+                      permitted
+                      loading={documents.loading}
+                      error={!!documents.error}
+                      refreshing={documents.refreshing}
+                    />
+                  </Link>
+                )}
               </div>
               <div className="mt-3 grid gap-3 lg:grid-cols-2">
                 {can("rsvp_view") && overview.rsvp.data && overview.rsvp.data.invited > 0 && (
@@ -431,6 +469,7 @@ export default function Dashboard() {
                   (can("rsvp_view") && overview.rsvp.isPending) ||
                   (can("vendors_view") && overview.vendors.isPending) ||
                   (can("tasks_view") && overview.tasks.isPending) ||
+                  (canViewContracts && documents.loading) ||
                   (budgetHealthEnabled && budgetSource.isPending) ||
                   (paymentHealthEnabled && paymentSource.isPending)
                 }
@@ -438,6 +477,7 @@ export default function Dashboard() {
                   overview.rsvp.isFetching ||
                   overview.vendors.isFetching ||
                   overview.tasks.isFetching ||
+                  (canViewContracts && documents.refreshing) ||
                   budgetSource.isFetching ||
                   paymentSource.isFetching
                 }
@@ -481,7 +521,7 @@ function OverviewCard({
     permitted && value !== null && refreshing && !error ? `${caption ?? ""} · מעדכן…` : caption;
 
   return (
-    <div className="min-w-0 rounded-xl border border-border bg-card p-3 shadow-sm">
+    <div className="h-full min-w-0 rounded-xl border border-border bg-card p-3 shadow-sm">
       <div className="text-xs text-muted-foreground">{title}</div>
       <div className="mt-1 text-lg font-semibold tabular-nums text-foreground sm:text-xl">
         {display}

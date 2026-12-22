@@ -16,10 +16,7 @@ type NotificationState = {
   enabledCategories: ReadonlySet<NoticeCategory>;
 };
 
-const CATEGORIES: ReadonlySet<string> = new Set<NoticeCategory>([
-  ...DEFAULT_ENABLED_NOTICE_CATEGORIES,
-  "document",
-]);
+const CATEGORIES: ReadonlySet<string> = new Set(DEFAULT_ENABLED_NOTICE_CATEGORIES);
 const EMPTY_STATE: NotificationState = {
   readIds: new Set(),
   enabledCategories: new Set(DEFAULT_ENABLED_NOTICE_CATEGORIES),

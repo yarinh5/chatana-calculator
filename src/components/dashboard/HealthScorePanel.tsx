@@ -19,7 +19,7 @@ const ACTIONS: Record<HealthActionCode, { label: string; path: string | null }> 
   CONFIRM_VENDORS: { label: "קדמו סגירת ספקים", path: "/vendors" },
   COMPLETE_OVERDUE_TASKS: { label: "טפלו במשימות באיחור", path: "/tasks" },
   ASSIGN_SEATS: { label: "השלימו הושבה", path: null },
-  COMPLETE_DOCUMENTS: { label: "השלימו מסמכים", path: null },
+  COMPLETE_DOCUMENTS: { label: "קשרו חוזים לספקים שנסגרו", path: "/documents" },
   COMPLETE_HEALTH_DATA: { label: "מקורות שמורים נוספים דרושים לציון כולל אמין", path: null },
 };
 

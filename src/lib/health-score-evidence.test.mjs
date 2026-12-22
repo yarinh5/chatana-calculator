@@ -36,6 +36,48 @@ test("uses persisted RSVP and payment signals without treating vendor alternativ
   assert.equal(view.result.areas.tasks, null);
 });
 
+test("linked contracts for booked vendors determine document readiness at the wedding's urgency", () => {
+  const view = (documents, daysUntilWedding = 3) =>
+    buildHealthScoreEvidence({
+      daysUntilWedding,
+      today: "2026-11-29",
+      rsvp: missing(),
+      vendors: missing(),
+      payments: missing(),
+      documents,
+    });
+  const partial = ready({ requiredCount: 2, completeCount: 1, missingCount: 1, noticeKey: "x" });
+  const near = view(partial);
+  assert.equal(near.result.coverage.weightedPercent, 8);
+  assert.equal(near.result.areas.documents.score, 50);
+  assert.match(near.details.documents.summary, /1 מתוך 2/);
+  assert.match(near.details.documents.summary, /ספקים שנסגרו/);
+  assert.match(near.details.documents.summary, /חוזה/);
+  assert.ok(near.result.recommendedActions.includes("COMPLETE_DOCUMENTS"));
+  assert.equal(view(partial, 100).result.areas.documents.score, 85);
+  const complete = view(
+    ready({ requiredCount: 2, completeCount: 2, missingCount: 0, noticeKey: null }),
+  );
+  assert.equal(complete.result.areas.documents.score, 100);
+  assert.ok(!complete.result.recommendedActions.includes("COMPLETE_DOCUMENTS"));
+
+  const unknown = [
+    [view(missing()), /אין הרשאה/],
+    [view(missing("שגיאת טעינה")), /שגיאת טעינה/],
+    [
+      view(ready({ requiredCount: 0, completeCount: 0, missingCount: 0, noticeKey: null })),
+      /אין ספקים שנסגרו/,
+    ],
+    [view(ready({ requiredCount: 1, completeCount: 2, missingCount: 0, noticeKey: null })), /תקינ/],
+    [view(partial, null), /תאריך חתונה/],
+  ];
+  for (const [result, reason] of unknown) {
+    assert.equal(result.result.areas.documents, null);
+    assert.equal(result.result.coverage.weightedPercent, 0);
+    assert.match(result.details.documents.missingReason, reason);
+  }
+});
+
 test("two due parts from one expense count as one payment health obligation", () => {
   const view = buildHealthScoreEvidence({
     daysUntilWedding: 5,

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Bell, CheckCheck } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
 import { useAuth } from "@/hooks/use-auth";
+import { useDocumentRequirements } from "@/hooks/useDocumentRequirements";
 import { useNotificationState } from "@/hooks/useNotificationState";
 import { usePaymentNoticeSource } from "@/hooks/usePaymentNoticeSource";
 import { useRsvp } from "@/hooks/useRsvp";
@@ -67,6 +68,7 @@ export default function Notifications() {
         canViewRsvp={canViewRsvp}
         taskSource={taskSource}
         canViewTasks={canViewTasks}
+        canViewContracts={workspace.can("documents_view") && workspace.can("vendors_view")}
         paymentSource={paymentSource}
         canViewPaymentNotices={canViewPaymentNotices}
       />
@@ -94,6 +96,7 @@ function NotificationList({
   canViewRsvp,
   taskSource,
   canViewTasks,
+  canViewContracts,
   paymentSource,
   canViewPaymentNotices,
 }: {
@@ -105,10 +108,13 @@ function NotificationList({
   canViewRsvp: boolean;
   taskSource: ReturnType<typeof useTaskNoticeSource>;
   canViewTasks: boolean;
+  canViewContracts: boolean;
   paymentSource: ReturnType<typeof usePaymentNoticeSource>;
   canViewPaymentNotices: boolean;
 }) {
   const notificationState = useNotificationState(userId, eventId, subscription.canEdit);
+  const documents = useDocumentRequirements(userId, eventId, canViewContracts);
+  const contractSummary = canViewContracts && !documents.refreshing ? documents.summary : undefined;
   const [actionError, setActionError] = useState<string | null>(null);
   const [filter, setFilter] = useState<NoticeCategory | "all">("all");
   const [showRead, setShowRead] = useState(true);
@@ -147,9 +153,12 @@ function NotificationList({
         : null,
       payments: paymentProjection.items,
       tasks: taskSource.tasks,
+      missingDocuments: contractSummary?.missingCount,
+      documentNoticeKey: contractSummary?.noticeKey,
     });
   }, [
     canViewRsvp,
+    contractSummary,
     paymentProjection.items,
     rsvp.error,
     rsvp.loading,
@@ -159,11 +168,19 @@ function NotificationList({
     today,
     weddingDate,
   ]);
+  const availableCategories = PREFERENCE_CATEGORIES.filter(
+    (category) =>
+      (category !== "payment" || canViewPaymentNotices) &&
+      (category !== "rsvp" || canViewRsvp) &&
+      (category !== "task" || canViewTasks) &&
+      (category !== "document" || canViewContracts),
+  );
+  const activeFilter = filter !== "all" && availableCategories.includes(filter) ? filter : "all";
   const { enabled, visible, unreadCount } = projectNoticesForDisplay(
     notices,
     notificationState.enabledCategories,
     notificationState.readIds,
-    filter,
+    activeFilter,
     showRead,
   );
   const loadingSources =
@@ -171,6 +188,7 @@ function NotificationList({
     (subscription.loading && !subscription.subscription) ||
     (canViewRsvp && rsvp.loading) ||
     (canViewTasks && taskSource.loading) ||
+    (canViewContracts && (documents.loading || documents.refreshing)) ||
     (canViewPaymentNotices && paymentSource.isLoading);
 
   return (
@@ -184,7 +202,9 @@ function NotificationList({
             {loadingSources
               ? "טוענים התראות ממקורות זמינים..."
               : notificationState.ready
-                ? `${unreadCount} התראות שלא נקראו`
+                ? unreadCount === 1
+                  ? "התראה אחת שלא נקראה"
+                  : `${unreadCount} התראות שלא נקראו`
                 : "מצב ההתראות השמורות אינו זמין"}
           </p>
         </div>
@@ -206,7 +226,7 @@ function NotificationList({
         ההתראות מחושבות ממידע שמור ובהתאם להרשאות הצפייה. תזכורות תשלום מוצגות ל־Premium רק עבור
         הוצאות במחיר קבוע עם מועדי תשלום ויתרה פתוחה. סימון כנקרא והעדפות קטגוריות נשמרים לאירוע
         ולחשבון. הסינון והבחירה להציג נקראו זמניים למסך. לא נשלחות הודעות Push, דוא״ל או WhatsApp.
-        משימות באיחור מוצגות ממידע שמור כאשר יש הרשאה; התראות על מסמכים עדיין אינן מחוברות.
+        {canViewContracts && " התראות על חוזים מתייחסות לספקים שנסגרו ללא חוזה מקושר."}
       </p>
       {subscription.isExpired && (
         <p className="mb-4 rounded-xl border border-gold/40 bg-gold/10 p-3 text-sm">
@@ -246,6 +266,22 @@ function NotificationList({
           התשלום, כי סכומן תלוי בחישוב מספר האורחים.
         </p>
       )}
+      {canViewContracts && documents.error && (
+        <div
+          role="alert"
+          className="mb-4 rounded-xl bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          לא הצלחנו לבדוק אם חסרים חוזי ספקים. התראות על חוזים אינן זמינות כרגע.
+          <button
+            type="button"
+            onClick={() => void documents.refresh()}
+            disabled={documents.refreshing}
+            className="mr-3 underline"
+          >
+            נסו שוב
+          </button>
+        </div>
+      )}
       {canViewPaymentNotices && paymentProjection.invalidExpenseCount > 0 && (
         <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm">
           {paymentProjection.invalidExpenseCount} הוצאות עם נתוני מחיר או מקדמה לא תקינים לא נכללו
@@ -258,13 +294,8 @@ function NotificationList({
           בחרו אילו התראות יופיעו כאן. הבחירה נשמרת לחשבון ולאירוע; היא אינה משנה הרשאות ואינה שולחת
           הודעות.
         </p>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
-          {PREFERENCE_CATEGORIES.filter(
-            (category) =>
-              (category !== "payment" || canViewPaymentNotices) &&
-              (category !== "rsvp" || canViewRsvp) &&
-              (category !== "task" || canViewTasks),
-          ).map((category) => (
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
+          {availableCategories.map((category) => (
             <label key={category} className="flex min-h-10 items-center gap-2 text-sm">
               <input
                 type="checkbox"
@@ -287,12 +318,12 @@ function NotificationList({
         <label className="text-sm">
           סוג התראה{" "}
           <select
-            value={filter}
+            value={activeFilter}
             onChange={(event) => setFilter(event.target.value as NoticeCategory | "all")}
             className="mr-2 rounded-lg border border-border bg-card px-3 py-2"
           >
             <option value="all">הכול</option>
-            {(["subscription", "payment", "rsvp", "task", "wedding"] as const).map((category) => (
+            {availableCategories.map((category) => (
               <option key={category} value={category}>
                 {CATEGORY_LABELS[category]}
               </option>
@@ -314,7 +345,7 @@ function NotificationList({
             ? "טוענים התראות ממקורות זמינים..."
             : !enabled.length && notices.length
               ? "כל ההתראות הזמינות כבויות בהעדפות החשבון."
-              : filter !== "all" && !notificationState.enabledCategories.has(filter)
+              : activeFilter !== "all" && !notificationState.enabledCategories.has(activeFilter)
                 ? "סוג ההתראה הזה כבוי בהעדפות החשבון."
                 : "אין התראות מאומתות לתצוגה הזו."}
         </div>
@@ -348,7 +379,11 @@ function NotificationList({
                   }
                   className="font-medium underline"
                 >
-                  {notice.category === "payment" ? "לתקציב ולתשלומים" : "מעבר למסך"}
+                  {notice.category === "payment"
+                    ? "לתקציב ולתשלומים"
+                    : notice.category === "document"
+                      ? "למסמכים ולחוזים"
+                      : "מעבר למסך"}
                 </Link>
                 <button
                   type="button"

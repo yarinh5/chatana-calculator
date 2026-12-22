@@ -7,6 +7,7 @@ export const DEFAULT_ENABLED_NOTICE_CATEGORIES: readonly NoticeCategory[] = [
   "payment",
   "rsvp",
   "task",
+  "document",
   "wedding",
 ];
 
@@ -85,6 +86,7 @@ export type NoticeInput = {
     | null;
   tasks?: readonly { id: string; title: string; dueDate: string; done: boolean }[] | null;
   missingDocuments?: number | null;
+  documentNoticeKey?: string | null;
 };
 
 const DAY_MS = 86_400_000;
@@ -196,13 +198,18 @@ export function createNotices(input: NoticeInput): Notice[] {
     });
   }
 
-  if (Number.isInteger(input.missingDocuments) && Number(input.missingDocuments) > 0) {
+  if (Number.isSafeInteger(input.missingDocuments) && Number(input.missingDocuments) > 0) {
     notices.push({
-      id: "document:missing",
+      id: input.documentNoticeKey
+        ? `document:missing:${input.documentNoticeKey}`
+        : "document:missing",
       category: "document",
       severity: "info",
-      title: "מסמכים חסרים",
-      detail: `${input.missingDocuments} מסמכים עדיין חסרים.`,
+      title: "חוזי ספקים חסרים",
+      detail:
+        input.missingDocuments === 1
+          ? "ספק אחד נסגר ללא חוזה מקושר."
+          : `ל־${input.missingDocuments} ספקים שנסגרו אין חוזה מקושר.`,
       path: "/documents",
     });
   }

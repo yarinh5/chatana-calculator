@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { summarizeDocumentRequirements } from "../src/lib/document-requirements.ts";
 import {
   createNotices,
+  DEFAULT_ENABLED_NOTICE_CATEGORIES,
   projectNoticesForDisplay,
   resolvePaymentNoticeTarget,
 } from "../src/lib/notifications.ts";
@@ -119,6 +121,46 @@ test("expired subscription, overdue tasks and missing documents are distinct", (
     "task",
   ]);
   assert.ok(notices.every((item) => item.path.startsWith("/")));
+});
+
+test("document alerts follow the current missing set, read state and category preference", () => {
+  const notices = (count, key) =>
+    createNotices({
+      today: "2026-11-27",
+      missingDocuments: count,
+      documentNoticeKey: key,
+    });
+  for (const count of [null, undefined, -1, 0, 0.5]) {
+    assert.deepEqual(notices(count, null), []);
+  }
+  const missingVendor = (id) =>
+    summarizeDocumentRequirements("event", [{ id, event_id: "event", status: "booked" }], []);
+  const { missingCount, noticeKey } = missingVendor("first");
+  const first = notices(missingCount, noticeKey);
+  assert.equal(first.length, 1);
+  assert.equal(first[0].id, `document:missing:${noticeKey}`);
+  assert.equal(first[0].path, "/documents");
+  assert.match(first[0].detail, /ספק אחד/);
+  assert.match(first[0].detail, /חוזה מקושר/);
+  assert.match(notices(2, "both")[0].detail, /2 ספקים שנסגרו/);
+  const enabled = new Set(DEFAULT_ENABLED_NOTICE_CATEGORIES);
+  const read = new Set([first[0].id]);
+  const display = (vendorId) => {
+    const { missingCount, noticeKey } = missingVendor(vendorId);
+    return projectNoticesForDisplay(
+      notices(missingCount, noticeKey),
+      enabled,
+      read,
+      "document",
+      false,
+    );
+  };
+  assert.equal(display("first").visible.length, 0);
+  assert.equal(display("changed").unreadCount, 1);
+  assert.equal(display("changed").visible.length, 1);
+  enabled.delete("document");
+  assert.equal(display("changed").unreadCount, 0);
+  assert.equal(display("changed").visible.length, 0);
 });
 
 test("active subscription expiry uses the Israeli day at the UTC date boundary", () => {

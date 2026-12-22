@@ -3,6 +3,7 @@ import { wholeAgorot } from "./agorot.ts";
 import { derivePaymentDueItems, type ExpensePaymentNoticeSource } from "./payment-notices.ts";
 import type { Payment } from "./payments.ts";
 import type { SavedSeatingLayout } from "./seating-persistence.ts";
+import type { DocumentRequirementSummary } from "./document-requirements.ts";
 import { estimateCommittedExpenses, type CommittedExpenseRow } from "./expense-pricing.ts";
 
 export type Evidence<T> = { status: "ready"; data: T } | { status: "unavailable"; reason: string };
@@ -247,6 +248,7 @@ export function buildHealthScoreEvidence(input: {
   vendors: Evidence<VendorCounts>;
   payments: Evidence<PaymentRows>;
   tasks?: Evidence<TaskRows>;
+  documents?: Evidence<DocumentRequirementSummary>;
   seating?: Evidence<SavedSeatingLayout | null>;
   budget?: Evidence<BudgetRows>;
   guestCounts?: Evidence<GuestCounts>;
@@ -258,7 +260,7 @@ export function buildHealthScoreEvidence(input: {
     vendors: unavailable("נתוני ספקים אינם זמינים"),
     tasks: unavailable("משימות נשמרות, אך טרם חוברו לחישוב המדד"),
     seating: unavailable("סקיצות הושבה נשמרות, אך טרם חוברו לחישוב המדד"),
-    documents: unavailable("מסמכים נשמרים באירוע, אך טרם הוגדרה רשימת מסמכים נדרשים למדידת מוכנות"),
+    documents: unavailable("נתוני חוזי הספקים אינם זמינים"),
   };
   const scoreInput: HealthScoreInput = { daysUntilWedding: input.daysUntilWedding };
 
@@ -317,10 +319,31 @@ export function buildHealthScoreEvidence(input: {
     details.tasks = task.detail;
   }
   if (input.seating) details.seating = seatingDetail(input.seating);
+  if (input.documents?.status === "unavailable") {
+    details.documents = unavailable(input.documents.reason);
+  } else if (input.documents) {
+    const { requiredCount, completeCount, missingCount } = input.documents.data;
+    if (
+      !Number.isSafeInteger(requiredCount) ||
+      !Number.isSafeInteger(completeCount) ||
+      completeCount < 0 ||
+      completeCount > requiredCount ||
+      missingCount !== requiredCount - completeCount
+    ) {
+      details.documents = unavailable("נתוני חוזי הספקים אינם תקינים");
+    } else if (requiredCount === 0) {
+      details.documents = unavailable("אין ספקים שנסגרו לבדיקת חוזים");
+    } else {
+      scoreInput.documents = { requiredCount, completeCount };
+      details.documents = available(
+        `ספקים שנסגרו עם חוזה מקושר · ${completeCount} מתוך ${requiredCount}`,
+      );
+    }
+  }
 
   const result = calculateHealthScore(scoreInput);
   if (input.daysUntilWedding === null) {
-    for (const area of ["rsvp", "vendors"] as const) {
+    for (const area of ["rsvp", "vendors", "documents"] as const) {
       if (details[area].missingReason === null) {
         details[area] = unavailable("אין תאריך חתונה תקין לשקלול הדחיפות");
       }
