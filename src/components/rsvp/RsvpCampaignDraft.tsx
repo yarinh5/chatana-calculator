@@ -9,6 +9,9 @@ import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
   campaignEmptySelectionMessage,
   campaignTemplateTokens,
+  containsPersonalRsvpLink,
+  PERSONAL_LINK_ERROR,
+  plannedCampaignInstant,
   matchesCurrentRsvpLink,
   nextCampaignLinkExpiryDelay,
   normalizeCampaignFirstName,
@@ -40,6 +43,7 @@ type PersistedCampaignDraft = {
   coupleNames: string;
   venueName: string;
   weddingDate: string;
+  plannedSendLocal?: string;
 };
 function isPersistedCampaignDraft(value: unknown): value is PersistedCampaignDraft {
   if (!value || typeof value !== "object") return false;
@@ -53,8 +57,12 @@ function isPersistedCampaignDraft(value: unknown): value is PersistedCampaignDra
     Array.isArray(draft.manualGuestIds) &&
     draft.manualGuestIds.every((id: unknown) => typeof id === "string") &&
     ["category", "template", "coupleNames", "venueName", "weddingDate"].every(
-      (key) => typeof draft[key] === "string",
-    )
+      (key) => typeof draft[key] === "string" && !containsPersonalRsvpLink(draft[key]),
+    ) &&
+    (draft.plannedSendLocal === undefined ||
+      draft.plannedSendLocal === "" ||
+      (typeof draft.plannedSendLocal === "string" &&
+        plannedCampaignInstant(draft.plannedSendLocal) !== null))
   );
 }
 function serializeCampaignDraft(draft: PersistedCampaignDraft): string {
@@ -68,6 +76,7 @@ function serializeCampaignDraft(draft: PersistedCampaignDraft): string {
     coupleNames: draft.coupleNames,
     venueName: draft.venueName,
     weddingDate: draft.weddingDate,
+    plannedSendLocal: draft.plannedSendLocal ?? "",
   });
 }
 function savedNameForRow(
@@ -122,6 +131,12 @@ export function RsvpCampaignDraft({
   const [coupleNames, setCoupleNames] = useState("");
   const [venueName, setVenueName] = useState("");
   const [date, setDate] = useState(weddingDate ?? "");
+  const [plannedSendLocal, setPlannedSendLocal] = useState("");
+  const plannedInstant = useMemo(
+    () => plannedCampaignInstant(plannedSendLocal),
+    [plannedSendLocal],
+  );
+  const [exampleGuestId, setExampleGuestId] = useState("");
   const [links, setLinks] = useState<
     Record<string, NonNullable<CampaignCandidate["rsvpLink"]> & { expiresAt: string }>
   >({});
@@ -147,7 +162,7 @@ export function RsvpCampaignDraft({
     [manualIds, currentGuestIds, rowsSourceReady],
   );
   const metadataQuery = useQuery<Record<string, GuestMetadata>, Error>({
-    queryKey: ["rsvp-campaign-guest-metadata", eventId],
+    queryKey: ["rsvp-campaign-guest-metadata", user?.id, eventId],
     enabled: canViewGuests,
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
@@ -210,6 +225,7 @@ export function RsvpCampaignDraft({
       setCoupleNames("");
       setVenueName("");
       setDate(weddingDate ?? "");
+      setPlannedSendLocal("");
       setLinks({});
       setSavingNameGuestId(null);
       setSenderSource("central");
@@ -256,7 +272,12 @@ export function RsvpCampaignDraft({
       });
       if (cancelled || lifecycle !== lifecycleRef.current) return;
       const saved = data?.[0];
-      if (error || (saved && !isPersistedCampaignDraft(saved.draft))) {
+      if (
+        error ||
+        !Array.isArray(data) ||
+        data.length > 1 ||
+        (saved && !isPersistedCampaignDraft(saved.draft))
+      ) {
         setDraftLoadError(true);
         setDraftLoading(false);
         return;
@@ -272,6 +293,7 @@ export function RsvpCampaignDraft({
         setCoupleNames(draft.coupleNames);
         setVenueName(draft.venueName);
         setDate(draft.weddingDate);
+        setPlannedSendLocal(draft.plannedSendLocal ?? "");
         setDraftVersion(saved.version);
         setSavedDraftJson(serializeCampaignDraft(draft));
       } else {
@@ -284,11 +306,17 @@ export function RsvpCampaignDraft({
         setCoupleNames("");
         setVenueName("");
         setDate(previousWeddingDateRef.current ?? "");
+        setPlannedSendLocal("");
         setDraftVersion(null);
         setSavedDraftJson(null);
       }
       setDraftLoading(false);
-    })();
+    })().catch(() => {
+      if (!cancelled && lifecycle === lifecycleRef.current) {
+        setDraftLoadError(true);
+        setDraftLoading(false);
+      }
+    });
     return () => {
       cancelled = true;
     };
@@ -296,7 +324,7 @@ export function RsvpCampaignDraft({
 
   const draftToSave: PersistedCampaignDraft = {
     selectionKind,
-    category,
+    category: selectionKind === "category" ? category : "",
     side,
     manualGuestIds: [...effectiveManualIds].sort(),
     template,
@@ -304,6 +332,7 @@ export function RsvpCampaignDraft({
     coupleNames,
     venueName,
     weddingDate: date,
+    plannedSendLocal,
   };
   const currentDraftJson = serializeCampaignDraft(draftToSave);
   const reloadSavedDraft = () => {
@@ -322,7 +351,11 @@ export function RsvpCampaignDraft({
       toast.error("רעננו את קבוצות ההזמנה לפני שמירת בחירת הנמענים.");
       return;
     }
-    if (!template.includes("$קישור")) {
+    if (planningError) {
+      toast.error(planningError);
+      return;
+    }
+    if (!campaignTemplateTokens(template).includes("$קישור")) {
       toast.error("נוסח ההודעה חייב לכלול $קישור.");
       return;
     }
@@ -341,7 +374,11 @@ export function RsvpCampaignDraft({
         toast.error(
           error?.code === "PT409"
             ? "הטיוטה השתנתה במקום אחר. טענו את הגרסה השמורה לפני ניסיון נוסף."
-            : "שמירת הטיוטה נכשלה. הפרטים שהזנתם נשארו במסך.",
+            : error?.message === "RSVP_CAMPAIGN_CATEGORY_UNAVAILABLE"
+              ? "הקטגוריה אינה זמינה. רעננו את הנמענים ובחרו קטגוריה אחרת."
+              : error?.message === "RSVP_CAMPAIGN_INVALID_TIME"
+                ? "המועד אינו חד־משמעי בשעון ישראל. בחרו שעה אחרת."
+                : "שמירת הטיוטה נכשלה. הפרטים שהזנתם נשארו במסך.",
         );
         return;
       }
@@ -446,14 +483,6 @@ export function RsvpCampaignDraft({
     }
   };
 
-  useEffect(() => {
-    if (!canViewGuests) {
-      setSelectionKind((current) =>
-        current === "category" || current === "side" ? "all" : current,
-      );
-    }
-  }, [canViewGuests]);
-
   const metadata = canViewGuests ? (metadataQuery.data ?? EMPTY_METADATA) : EMPTY_METADATA;
   const recipientNames = recipientNamesQuery.data ?? EMPTY_RECIPIENT_NAMES;
   const metadataReady =
@@ -462,8 +491,6 @@ export function RsvpCampaignDraft({
   const needsFirstName = campaignTemplateTokens(template).includes("$שם_פרטי");
   const namesReady =
     !!recipientNamesQuery.data && !recipientNamesQuery.isFetching && !recipientNamesQuery.error;
-  const selectionSourceReady =
-    rowsSourceReady && (!metadataSelection || metadataReady) && (!needsFirstName || namesReady);
   const refreshSources = () => {
     onRetryRows();
     if (canViewGuests) void metadataQuery.refetch();
@@ -480,6 +507,31 @@ export function RsvpCampaignDraft({
       ].sort((a, b) => a.localeCompare(b, "he")),
     [metadata],
   );
+  const unavailableCategory = selectionKind === "category" && !categories.includes(category);
+  const filterError =
+    metadataSelection && !canViewGuests
+      ? "אין גישה למסנן שנשמר. בחרו נמענים מחדש."
+      : unavailableCategory && metadataReady
+        ? category
+          ? "אין עוד קבוצות בקטגוריה השמורה. בחרו קטגוריה או מסנן אחר."
+          : "בחרו קטגוריה כדי לשמור את הטיוטה."
+        : null;
+  const selectionSourceReady =
+    rowsSourceReady &&
+    !filterError &&
+    (!metadataSelection || metadataReady) &&
+    (!needsFirstName || namesReady);
+  const planningError = containsPersonalRsvpLink(
+    template,
+    coupleNames,
+    venueName,
+    draftToSave.category,
+  )
+    ? PERSONAL_LINK_ERROR
+    : plannedSendLocal && plannedInstant === null
+      ? "שעה זו חסרה או מופיעה פעמיים בשעון ישראל. בחרו שעה אחרת."
+      : (filterError ??
+        (metadataSelection && !metadataReady ? "יש לרענן את נתוני המסנן לפני השמירה." : null));
   const currentLinks = useMemo(() => {
     const rowByGuest = new Map(rows.map((row) => [row.guest_id, row]));
     const nowMs = Math.max(linkClock, Date.now());
@@ -594,7 +646,9 @@ export function RsvpCampaignDraft({
   const ready = result.preview.filter((recipient) => recipient.problems.length === 0);
   const blocked = result.preview.length - ready.length;
   const draftSummary = summarizeCampaignDraftRecipients(result.preflight);
-  const draftExample = result.preflight.find((recipient) => recipient.problems.length === 0);
+  const examples = result.preflight.filter((recipient) => recipient.problems.length === 0);
+  const draftExample =
+    examples.find((recipient) => recipient.guestId === exampleGuestId) ?? examples[0];
   const countProblem = (problem: keyof typeof PROBLEM_LABELS) =>
     result.preview.filter((recipient) => recipient.problems.includes(problem)).length;
 
@@ -604,7 +658,7 @@ export function RsvpCampaignDraft({
         <h2 className="font-display text-xl">טיוטת הודעה לאישורי הגעה</h2>
         <p role={draftLoadError ? "alert" : "status"} className="my-3">
           {draftLoadError
-            ? "לא ניתן לטעון את הטיוטה השמורה. לא נערוך טיוטה בלי לדעת מה הגרסה שלה."
+            ? "לא ניתן לטעון את הטיוטה השמורה. נסו לטעון אותה מחדש."
             : "טוענים את הטיוטה השמורה…"}
         </p>
         {draftLoadError && (
@@ -664,6 +718,14 @@ export function RsvpCampaignDraft({
                 <dt className="text-muted-foreground">מקור שליחה מתוכנן</dt>
                 <dd>{senderSource === "central" ? "מספר מרכזי" : "מספר הזוג"}</dd>
               </div>
+              {plannedSendLocal && (
+                <div>
+                  <dt className="text-muted-foreground">מועד מוצע לפי שעון ישראל</dt>
+                  <dd>
+                    <bdi>{plannedSendLocal.replace("T", " ")}</bdi> · טרם תוזמנה שליחה
+                  </dd>
+                </div>
+              )}
               <div>
                 <dt className="text-muted-foreground">שמות הזוג</dt>
                 <dd>{coupleNames || "לא הוגדרו"}</dd>
@@ -702,14 +764,17 @@ export function RsvpCampaignDraft({
         <div>
           <h2 className="font-display text-xl">טיוטת הודעה לאישורי הגעה</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            תכנון ותצוגה מקדימה בלבד. אין כאן שליחה, תזמון או סימון הודעות כנשלחו.
+            הכינו נוסח משותף ובדקו איך תיראה ההודעה לכל קבוצה. שמירת הטיוטה אינה שולחת הודעות.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={
-              savingDraft || (savedDraftJson !== null && savedDraftJson === currentDraftJson)
+              savingDraft ||
+              !!planningError ||
+              !rowsSourceReady ||
+              (savedDraftJson !== null && savedDraftJson === currentDraftJson)
             }
             onClick={() => void saveDraft()}
             className="rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50"
@@ -726,6 +791,7 @@ export function RsvpCampaignDraft({
           </button>
           <button
             type="button"
+            disabled={savingDraft}
             onClick={onClose}
             className="rounded-lg border border-border px-3 py-2 text-sm"
           >
@@ -751,8 +817,8 @@ export function RsvpCampaignDraft({
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
         >
           <span>
-            רשימת אישורי ההגעה לא התרעננה. הטיוטה נשמרה, אבל תצוגת הנמענים והפקת קישורים חסומות עד
-            לטעינה מוצלחת.
+            רשימת אישורי ההגעה לא התרעננה. השינויים נשארו במסך. תצוגת הנמענים והפקת קישורים חסומות
+            עד לטעינה מוצלחת.
           </span>
           <button
             type="button"
@@ -787,9 +853,24 @@ export function RsvpCampaignDraft({
           </label>
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
-          הבחירה נשמרת בטיוטה לאחר לחיצה על ״שמור טיוטה״. חיבור הספק והמספרים טרם הוגדרו; אין שליחה
-          מהמסך הזה.
+          חיבור מספרי WhatsApp עדיין אינו זמין. הבחירה נשמרת לצורך התכנון.
         </p>
+        <div className="mt-4 border-t border-border pt-3">
+          <label className="block text-sm font-medium">
+            מועד שליחה מוצע לפי שעון ישראל (לא חובה)
+            <input
+              type="datetime-local"
+              dir="ltr"
+              className="mt-1 block min-h-11 min-w-0 w-full max-w-sm rounded-xl border border-input bg-background px-3"
+              value={plannedSendLocal}
+              onChange={(event) => setPlannedSendLocal(event.target.value)}
+            />
+          </label>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {plannedInstant !== null && plannedInstant <= Date.now() ? "המועד המוצע עבר. " : ""}
+            המועד נשמר בטיוטה בלבד. לא תופעל שליחה אוטומטית.
+          </p>
+        </div>
       </fieldset>
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -804,10 +885,16 @@ export function RsvpCampaignDraft({
             <option value="not_sent">טרם סומן שנשלח</option>
             <option value="unanswered">טרם השיבו או אישרו חלקית</option>
             <option value="manual">בחירה ידנית</option>
-            {canViewGuests && categories.length > 0 && (
-              <option value="category">לפי קטגוריה</option>
+            {((canViewGuests && categories.length > 0) || selectionKind === "category") && (
+              <option value="category" disabled={!canViewGuests || !categories.length}>
+                לפי קטגוריה
+              </option>
             )}
-            {canViewGuests && <option value="side">לפי צד</option>}
+            {(canViewGuests || selectionKind === "side") && (
+              <option value="side" disabled={!canViewGuests}>
+                לפי צד
+              </option>
+            )}
           </select>
         </label>
         {selectionKind === "category" && (
@@ -819,6 +906,11 @@ export function RsvpCampaignDraft({
               className="mt-1 min-h-11 w-full rounded-xl border border-input bg-background px-3"
             >
               <option value="">בחרו קטגוריה</option>
+              {category && unavailableCategory && (
+                <option value={category} disabled>
+                  {category} · {metadataReady ? "לא זמינה" : "טרם אומתה"}
+                </option>
+              )}
               {categories.map((value) => (
                 <option key={value} value={value}>
                   {value}
@@ -842,6 +934,11 @@ export function RsvpCampaignDraft({
           </label>
         )}
       </div>
+      {planningError && (!selectionSourceReady || planningError !== result.error) && (
+        <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
+          {planningError}
+        </p>
+      )}
       {canViewGuests && !metadataReady && !metadataQuery.error && (
         <p role="status" className="text-sm text-muted-foreground">
           מרעננים קטגוריות וצדדים של כל קבוצות ההזמנה...
@@ -1093,9 +1190,20 @@ export function RsvpCampaignDraft({
               )}
               {draftExample ? (
                 <div className="rounded-xl border border-border bg-card p-3 text-sm">
-                  <p className="font-medium">
-                    נוסח לדוגמה עבור {draftExample.fullName} · לא לשליחה
-                  </p>
+                  <label className="font-medium">
+                    תצוגה מקדימה לפי קבוצת הזמנה
+                    <select
+                      className="mt-1 min-h-11 w-full rounded-xl border border-input bg-background px-3"
+                      value={draftExample.guestId}
+                      onChange={(event) => setExampleGuestId(event.target.value)}
+                    >
+                      {examples.map((recipient) => (
+                        <option key={recipient.guestId} value={recipient.guestId}>
+                          {recipient.fullName || "ללא שם"} · {recipient.normalizedPhone}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                   <pre className="mt-2 whitespace-pre-wrap break-words font-sans" dir="rtl">
                     {draftExample.message}
                   </pre>
@@ -1108,7 +1216,7 @@ export function RsvpCampaignDraft({
             </>
           )}
         </section>
-      ) : metadataSelection && rowsSourceReady ? (
+      ) : metadataSelection && !filterError && rowsSourceReady ? (
         <p role="status" className="rounded-xl bg-secondary p-3 text-sm text-muted-foreground">
           בדיקת הטיוטה לפי קטגוריה או צד ממתינה לנתוני מוזמנים מעודכנים.
         </p>

@@ -137,7 +137,7 @@ export default function Rsvp() {
               eventId &&
               (showCampaignDraft ? (
                 <RsvpCampaignDraft
-                  key={eventId}
+                  key={eventId + (canEdit ? "-edit" : "-view")}
                   eventId={eventId}
                   rows={rsvp.rows}
                   rowsSourceReady={!rsvp.rowsRefreshError}

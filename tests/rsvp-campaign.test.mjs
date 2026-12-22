@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   campaignEmptySelectionMessage,
+  plannedCampaignInstant,
   matchesCurrentRsvpLink,
   nextCampaignLinkExpiryDelay,
   normalizeCampaignFirstName,
@@ -66,6 +67,41 @@ test("filters unanswered and manually selected invitation groups", () => {
     ).map((row) => row.guestId),
     ["g2"],
   );
+});
+
+test("personal links and standalone tokens never enter shared messages through variables", () => {
+  const people = [candidate(), candidate({ guestId: "g2", phone: "0521234567" })];
+  for (const value of ["https://example.test/RSVP/one", "קוד " + "a".repeat(43), "%2Frsvp%2Fone"]) {
+    for (const field of ["venueName", "coupleNames", "weddingDate", "template"]) {
+      assert.throws(
+        () =>
+          prepareCampaignPreview(
+            people,
+            { kind: "all" },
+            (field === "template" ? value : "") + " $שם_האולם $שמות_הזוג $תאריך_החתונה $קישור",
+            { ...variables, [field]: value },
+            { linkMode: "placeholder" },
+          ),
+        /קישור האישי/,
+      );
+    }
+  }
+  const [row] = prepareCampaignPreview(
+    people,
+    { kind: "all" },
+    "ניווט https://example.test/map $קישור",
+    variables,
+    { linkMode: "placeholder" },
+  );
+  assert.match(row.message, /example\.test\/map/);
+});
+
+test("campaign planning uses the Israeli clock and rejects skipped or repeated minutes", () => {
+  assert.equal(plannedCampaignInstant("2027-01-01T10:30"), Date.parse("2027-01-01T08:30Z"));
+  assert.equal(plannedCampaignInstant("2027-07-01T10:30"), Date.parse("2027-07-01T07:30Z"));
+  for (const local of ["2027-03-26T02:15", "2027-10-31T01:15", "2027-02-30T15:50", "invalid"]) {
+    assert.equal(plannedCampaignInstant(local), null);
+  }
 });
 
 test("blocks duplicate phone, invalid phone, and absent RSVP link", () => {

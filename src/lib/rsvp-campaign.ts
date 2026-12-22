@@ -149,6 +149,40 @@ export function campaignTemplateTokens(template: string): string[] {
   return [...template.matchAll(CAMPAIGN_TOKEN_PATTERN)].map((match) => match[0]);
 }
 
+// Shared fields may be interpolated into every recipient's message. Issued URLs
+// are supplied separately by the per-guest link flow, never by these fields.
+export function containsPersonalRsvpLink(...fields: string[]): boolean {
+  return fields.some(
+    (value) =>
+      /(?:\/|%2f)rsvp(?:\/|%2f)\S+/i.test(value) ||
+      /(?:^|[^A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?:[^A-Za-z0-9_-]|$)/.test(value),
+  );
+}
+
+export const PERSONAL_LINK_ERROR =
+  "הסירו את הקישור האישי או הקוד מהפרטים המשותפים. השתמשו במשתנה $קישור בנוסח ההודעה.";
+
+const israelClock = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Jerusalem",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** Resolve an Israeli wall minute only when it occurs exactly once. */
+export function plannedCampaignInstant(local: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(local)) return null;
+  const naive = Date.parse(local + ":00Z");
+  if (!Number.isFinite(naive)) return null;
+  const candidates = [2, 3]
+    .map((offset) => naive - offset * 3_600_000)
+    .filter((instant) => israelClock.format(instant).replace(" ", "T") === local);
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
 function matches(candidate: CampaignCandidate, selection: CampaignSelection): boolean {
   switch (selection.kind) {
     case "all":
@@ -179,6 +213,16 @@ export function prepareCampaignPreview(
   options: { linkMode?: "issued" | "placeholder" } = {},
 ): RecipientPreview[] {
   if (!template.trim()) throw new Error("יש להזין תוכן הודעה");
+  if (
+    containsPersonalRsvpLink(
+      template,
+      variables.venueName,
+      variables.coupleNames,
+      variables.weddingDate,
+    )
+  ) {
+    throw new Error(PERSONAL_LINK_ERROR);
+  }
   const unknownTokens = campaignTemplateTokens(template).filter((token) => !(token in TOKENS));
   if (unknownTokens.length) throw new Error(`משתנה הודעה לא מוכר: ${unknownTokens[0]}`);
 
