@@ -131,11 +131,7 @@ function Editor({ userId }: { userId: string }) {
   }
 
   function replaceDraft(source: File | number | null) {
-    if (
-      !history.data ||
-      (draft && !window.confirm("להחליף את הטיוטה הנוכחית? שינויים שלא פורסמו יאבדו."))
-    )
-      return;
+    if (!history.data) return;
     const revision = latest?.revision ?? 0;
     void run(async () => {
       let next = makeDraft();
@@ -151,6 +147,7 @@ function Editor({ userId }: { userId: string }) {
           throw new Error("לפרסום נדרש קובץ range-v2 עם טווח מחירים ומקור לכל פריט.");
       } else next.items.push(makeItem());
       if (!active.current) return;
+      if (draft && !window.confirm("להחליף את הטיוטה הנוכחית? שינויים שלא פורסמו יאבדו.")) return;
       edit(next);
       setBase(revision);
       setIndex(0);
