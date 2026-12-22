@@ -1,4 +1,5 @@
 import type { ExpenseFinance, Payment } from "./payments.ts";
+import { wholeAgorot } from "./agorot.ts";
 
 export type PaymentTimelineExpense = {
   id: string;
@@ -59,8 +60,10 @@ function cents(value: number, label: string, exact = false): number {
   const scaled = value * 100;
   const rounded = Math.round(scaled);
   if (!Number.isSafeInteger(rounded)) throw new RangeError(`${label} is too large`);
-  if (exact && Math.abs(scaled - rounded) > 1e-7) {
-    throw new RangeError(`${label} must use whole agorot`);
+  if (exact) {
+    const amount = wholeAgorot(value);
+    if (amount === null) throw new RangeError(`${label} must use whole agorot`);
+    return amount;
   }
   return rounded;
 }

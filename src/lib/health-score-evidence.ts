@@ -1,4 +1,5 @@
 import { calculateHealthScore, type HealthArea, type HealthScoreInput } from "./health-score.ts";
+import { wholeAgorot } from "./agorot.ts";
 import { derivePaymentDueItems, type ExpensePaymentNoticeSource } from "./payment-notices.ts";
 import type { Payment } from "./payments.ts";
 import type { SavedSeatingLayout } from "./seating-persistence.ts";
@@ -41,13 +42,6 @@ const formatMoney = (value: number) =>
   new Intl.NumberFormat("he-IL", {
     maximumFractionDigits: 2,
   }).format(value);
-
-const wholeAgorot = (value: number): number | null => {
-  if (!Number.isFinite(value) || value < 0) return null;
-  const scaled = value * 100;
-  const rounded = Math.round(scaled);
-  return Number.isSafeInteger(rounded) && Math.abs(scaled - rounded) <= 1e-7 ? rounded : null;
-};
 
 function paymentSignal(source: Evidence<PaymentRows>, today: string) {
   if (source.status === "unavailable") return { value: null, detail: unavailable(source.reason) };

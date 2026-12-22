@@ -4,6 +4,10 @@ import { estimateCommittedExpenses, getEffectivePrice } from "./expense-pricing.
 
 const settings = { total_invited: 10, attendance_rate: 80, reserve: 2 };
 
+test("meal costs use whole agorot before multiplying by the guest count", () => {
+  assert.equal(getEffectivePrice({ price: 0, mealPrice: 0.29 }, 3), 0.87);
+});
+
 test("shared committed cost treats a saved zero meal price as zero", () => {
   assert.equal(getEffectivePrice({ price: 500, mealPrice: 0 }, 10), 0);
   assert.equal(getEffectivePrice({ price: 500, mealPrice: null }, 10), 500);

@@ -1,7 +1,9 @@
 import { CATEGORIES, type CategoryKey } from "./wedding-data.ts";
+import { wholeAgorot } from "./agorot.ts";
 
 export const MAX_CATALOG_BYTES = 1024 * 1024;
 export const MAX_CATALOG_ITEMS = 500;
+export const catalogItemCount = (count: number) => (count === 1 ? "פריט אחד" : `${count} פריטים`);
 export const PRICING_MODELS = ["event", "guest", "meal", "table", "hour", "package"] as const;
 export type PricingModel = (typeof PRICING_MODELS)[number];
 export const LEGACY_UNITS = ["item", "guest", "invited", "tables"] as const;
@@ -43,8 +45,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 function shortText(value: unknown, field: string, maxLength: number): string {
-  if (typeof value !== "string" || !value.trim() || value.trim().length > maxLength) {
-    throw new Error(`${field} נדרש וצריך להכיל עד ${maxLength} תווים.`);
+  if (typeof value !== "string" || !value.trim() || [...value.trim()].length > maxLength) {
+    throw new Error(`יש למלא את השדה ״${field}״ עד ${maxLength} תווים.`);
   }
   return value.trim();
 }
@@ -75,7 +77,7 @@ function price(value: unknown, field: string): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 1_000_000_000) {
     throw new Error(`${field} חייב להיות מספר חיובי וסביר.`);
   }
-  if (Math.abs(value * 100 - Math.round(value * 100)) > 1e-7) {
+  if (wholeAgorot(value) === null) {
     throw new Error(`${field} יכול להכיל עד שתי ספרות אחרי הנקודה.`);
   }
   return value;
@@ -178,6 +180,19 @@ export function parsePriceCatalogJson(text: string): PriceCatalog {
     throw new Error("קובץ המחירון אינו JSON תקין.");
   }
   return validatePriceCatalog(value);
+}
+
+/** Only complete, dated ranges may replace the shared edition. Local legacy files remain usable. */
+export function prepareMarketPublication(input: unknown, today: string): PriceCatalog {
+  const catalog = validatePriceCatalog(input);
+  if (catalog.format !== "range-v2") {
+    throw new Error("לפרסום נדרש מחירון עם טווחים, אזורים ומקורות לכל פריט.");
+  }
+  const review = reviewCatalogDates(catalog, today);
+  if (review.catalogDateInFuture || review.itemsDatedInFuture) {
+    throw new Error("תאריך המחירון ותאריכי הפריטים אינם יכולים להיות בעתיד.");
+  }
+  return catalog;
 }
 
 function sumCents(

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   parsePriceCatalogJson,
+  prepareMarketPublication,
   previewCatalogRange,
   previewCatalogTotal,
   reviewCatalogDates,
@@ -49,6 +50,44 @@ const legacy = {
   currency: "ILS",
   items: [{ id: "dj", name: "DJ", category: "music", unit: "item", price: 7000 }],
 };
+
+test("only sourced ranges can be published and publication strips non-catalog fields", () => {
+  const today = "2026-02-01";
+  assert.throws(() => prepareMarketPublication(legacy, today), /לפרסום/);
+  assert.throws(() => prepareMarketPublication(catalog, "2026-01-31"), /בעתיד/);
+  assert.throws(
+    () => prepareMarketPublication({ ...catalog, effectiveDate: "2026-02-02" }, today),
+    /בעתיד/,
+  );
+  const cleaned = prepareMarketPublication(
+    {
+      ...catalog,
+      adminNote: "private",
+      items: catalog.items.map((i) => ({ ...i, internal: "hidden" })),
+    },
+    today,
+  );
+  assert.deepEqual(cleaned, validatePriceCatalog(catalog));
+});
+
+test("a publication preserves valid cents and never silently rounds smaller fractions", () => {
+  const single = (value) => ({
+    ...catalog,
+    items: [{ ...catalog.items[0], min: value, typical: value, max: value }],
+  });
+  assert.equal(
+    prepareMarketPublication(single(999999999.99), "2026-02-01").items[0].typical,
+    999999999.99,
+  );
+  assert.throws(() => prepareMarketPublication(single(0.0000000001), "2026-02-01"), /שתי ספרות/);
+  assert.throws(() => prepareMarketPublication(single(1.0000000001), "2026-02-01"), /שתי ספרות/);
+});
+
+test("published Hebrew and supplementary Unicode characters use PostgreSQL character counts", () => {
+  const source = "א".repeat(159) + "🎵";
+  assert.equal(validatePriceCatalog({ ...catalog, source }).source, source);
+  assert.throws(() => validatePriceCatalog({ ...catalog, source: source + "א" }), /160/);
+});
 
 test("accepts per-item provenance and computes selected min/typical/max", () => {
   const parsed = parsePriceCatalogJson(JSON.stringify(catalog));

@@ -1,8 +1,15 @@
+import { wholeAgorot } from "./agorot.ts";
+
 export type PricedExpense = { price: number; mealPrice?: number | null };
 
 /** The calculator's committed cost rule: a saved meal price, including zero, is per guest. */
-export const getEffectivePrice = (expense: PricedExpense, guestCount: number) =>
-  expense.mealPrice != null ? expense.mealPrice * guestCount : Number(expense.price || 0);
+export function getEffectivePrice(expense: PricedExpense, guestCount: number) {
+  if (expense.mealPrice == null) return Number(expense.price || 0);
+  const meal = wholeAgorot(expense.mealPrice);
+  return meal !== null && Number.isSafeInteger(meal * guestCount)
+    ? (meal * guestCount) / 100
+    : expense.mealPrice * guestCount;
+}
 
 export type CommittedExpenseRow = {
   id: string;
@@ -19,16 +26,9 @@ export type GuestCostSettings = {
 function cents(value: number | string | null): number {
   if (value === null || (typeof value === "string" && value.trim() === ""))
     throw new Error("סכום הוצאה חסר");
-  const amount = Number(value);
-  const rounded = Math.round(amount * 100);
-  if (
-    !Number.isFinite(amount) ||
-    amount < 0 ||
-    !Number.isSafeInteger(rounded) ||
-    Math.abs(amount * 100 - rounded) > 1e-7
-  )
-    throw new Error("סכום הוצאה אינו תקין");
-  return rounded;
+  const amount = wholeAgorot(Number(value));
+  if (amount === null) throw new Error("סכום הוצאה אינו תקין");
+  return amount;
 }
 
 /** Fail closed when the complete saved cost basis cannot be established. */
@@ -56,8 +56,7 @@ export function estimateCommittedExpenses(
     if (!row.id || seen.has(row.id)) throw new Error("רשימת ההוצאות אינה שלמה");
     seen.add(row.id);
     const mealCents = row.meal_price === null ? null : cents(row.meal_price);
-    const fixedCents = mealCents === null ? cents(row.price) : 0;
-    const lineCents = getEffectivePrice({ price: fixedCents, mealPrice: mealCents }, expected);
+    const lineCents = mealCents === null ? cents(row.price) : mealCents * expected;
     if (!Number.isSafeInteger(lineCents) || !Number.isSafeInteger(totalCents + lineCents))
       throw new Error("סכום ההוצאות גדול מדי");
     totalCents += lineCents;
