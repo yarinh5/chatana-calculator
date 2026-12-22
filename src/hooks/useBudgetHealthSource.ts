@@ -3,7 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 import type { CommittedExpenseRow } from "@/lib/expense-pricing";
 
-/** Only persisted, complete cost inputs can become health-score evidence. */
+/** Shared by the health score and budget notices. A stored zero is a real target. */
 export function useBudgetHealthSource(
   eventId: string | null,
   userId: string | null,
@@ -23,7 +23,7 @@ export function useBudgetHealthSource(
         .maybeSingle();
       if (planError) throw new Error("לא ניתן לטעון את מסגרת התקציב השמורה");
       const planAmount = plan?.amount ?? null;
-      if (planAmount === null || planAmount <= 0) {
+      if (planAmount === null || planAmount < 0) {
         return { planAmount, expenses: [], settings: null };
       }
       let expenses: CommittedExpenseRow[];

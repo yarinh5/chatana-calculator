@@ -32,7 +32,7 @@ function cents(value: number | string | null): number {
 }
 
 /** Fail closed when the complete saved cost basis cannot be established. */
-export function estimateCommittedExpenses(
+export function estimateCommittedAgorot(
   rows: readonly CommittedExpenseRow[],
   settings: GuestCostSettings | null,
 ): number {
@@ -61,5 +61,12 @@ export function estimateCommittedExpenses(
       throw new Error("סכום ההוצאות גדול מדי");
     totalCents += lineCents;
   }
-  return totalCents / 100;
+  return totalCents;
+}
+
+export function estimateCommittedExpenses(
+  rows: readonly CommittedExpenseRow[],
+  settings: GuestCostSettings | null,
+): number {
+  return estimateCommittedAgorot(rows, settings) / 100;
 }
