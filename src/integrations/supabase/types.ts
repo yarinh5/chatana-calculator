@@ -1838,6 +1838,21 @@ export type Database = {
         Args: { _expected_version: number; _layout_id: string };
         Returns: boolean;
       };
+      admin_market_catalog_history: {
+        Args: Record<PropertyKey, never>;
+        Returns: {
+          effective_date: string;
+          item_count: number;
+          published_at: string;
+          revision: number;
+          source: string;
+          version: string;
+        }[];
+      };
+      admin_publish_market_catalog: {
+        Args: { _catalog: Json; _expected_revision: number };
+        Returns: number;
+      };
       admin_set_subscription: {
         Args: {
           _action: string;
@@ -2002,6 +2017,14 @@ export type Database = {
       finalize_event_document_upload: {
         Args: { _document_id: string; _event_id: string };
         Returns: boolean;
+      };
+      get_market_catalog: {
+        Args: { _event_id?: string; _revision?: number };
+        Returns: {
+          catalog: Json;
+          published_at: string;
+          revision: number;
+        }[];
       };
       get_public_rsvp: {
         Args: { _token: string };
