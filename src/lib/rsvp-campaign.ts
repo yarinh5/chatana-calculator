@@ -98,6 +98,48 @@ export function campaignNameForPhone(
     : null;
 }
 
+// Freeze the server value seen when typing started, even if a refetch replaces the cache.
+export type PendingCampaignName = CampaignNameEdit & { expected_name: string | null };
+
+export function campaignNameChanges(
+  selected: readonly CampaignCandidate[],
+  edits: Readonly<Record<string, PendingCampaignName>>,
+  saved: Readonly<Record<string, CampaignNameEdit>>,
+) {
+  const changes: {
+    guest_id: string;
+    first_name: string;
+    expected_phone: string;
+    expected_name: string | null;
+  }[] = [];
+  const conflicts = new Set<string>();
+  const invalid = new Set<string>();
+  for (const { guestId, phone } of selected) {
+    const edit = edits[guestId];
+    if (!edit) continue;
+    const previous = campaignNameForPhone(phone, saved[guestId]);
+    const first = normalizeRecipientFirstName(edit.first_name);
+    if (!phone || phone !== edit.phone_snapshot || !normalizePhone(phone)) {
+      conflicts.add(guestId);
+    } else if (previous !== null && first === previous) {
+      // A confirmed save may already have reached us through a background refresh.
+      continue;
+    } else if (previous !== edit.expected_name) {
+      conflicts.add(guestId);
+    } else if (!first) {
+      invalid.add(guestId);
+    } else {
+      changes.push({
+        guest_id: guestId,
+        first_name: first,
+        expected_phone: phone,
+        expected_name: previous,
+      });
+    }
+  }
+  return { changes, conflicts, invalid };
+}
+
 export type CampaignReviewFilter = "all" | "blocked" | "eligible";
 
 export const CAMPAIGN_PROBLEM_LABELS = {

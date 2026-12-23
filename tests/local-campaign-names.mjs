@@ -1,0 +1,292 @@
+// Start tests/local-browser-qa.mjs first, then run:
+// node tests/local-campaign-names.mjs <wedding-os-qa directory> [Playwright package root]
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { createClient } from "@supabase/supabase-js";
+
+const [, , directory, packageRoot] = process.argv;
+if (
+  !directory ||
+  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
+    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
+  )
+)
+  throw Error("Select the isolated wedding-os-qa workspace");
+
+function localKeys() {
+  try {
+    const status = execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return JSON.parse(status);
+  } catch {
+    throw Error("Unable to read local Supabase status");
+  }
+}
+const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
+if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
+  throw Error("Local keys required");
+const app = "http://127.0.0.1:8097";
+const options = {
+  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
+};
+const admin = createClient(API_URL, SERVICE_ROLE_KEY, options).auth.admin;
+const owner = createClient(API_URL, ANON_KEY, options);
+const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
+const { chromium } = require("playwright");
+
+const batch = "save_workspace_recipient_names";
+const button = (root, name) => root.getByRole("button", { name, exact: true });
+const people = [
+  { group: "משפחת שקד", phone: "+972501000311", name: "נטע" },
+  { group: "משפחת גפן", phone: "+972501000312", name: "עדי" },
+  { group: "משפחת מור", phone: "+972501000313", name: "יעל" },
+];
+const [first, second, existing] = people;
+const scope = {};
+
+function checked({ error, data }, action) {
+  if (error)
+    throw Error("Local fixture failed at " + action + " (" + (error.code ?? "unknown") + ")");
+  return data;
+}
+async function rpc(name, args = {}) {
+  return checked(await owner.rpc(name, { ...scope, ...args }), name);
+}
+async function setOne(person, name) {
+  const [row] = await rpc("set_workspace_guest_recipient_name", {
+    _guest_id: person.id,
+    _expected_phone: person.phone,
+    _first_name: name,
+  });
+  assert.equal(row.first_name, name);
+  assert.equal(row.guest_id, person.id);
+}
+async function seed(userId) {
+  scope._event_id = checked(
+    await owner.from("events").select("id").eq("owner_id", userId).single(),
+    "event",
+  ).id;
+  for (const person of people) {
+    const [guest] = await rpc("create_workspace_guest", {
+      _full_name: person.group,
+      _phone: person.phone,
+      _group_size: 1,
+    });
+    person.id = guest.id;
+  }
+  await setOne(existing, existing.name);
+}
+async function verifyServer(expected) {
+  const names = await rpc("list_workspace_guest_recipient_names");
+  assert.equal(names.length, expected.filter(Boolean).length);
+  const rows = await rpc("list_workspace_rsvps");
+  assert.equal(rows.length, people.length);
+  for (const [index, person] of people.entries()) {
+    const saved = names.find((row) => row.guest_id === person.id);
+    assert.equal(saved?.first_name ?? null, expected[index]);
+    if (saved) assert.equal(saved.phone_snapshot, person.phone);
+    const guest = rows.find((row) => row.guest_id === person.id);
+    assert.equal(guest.guest_name, person.group);
+    assert.equal(guest.guest_phone, person.phone);
+    assert.ok(
+      !guest.link_active &&
+        !guest.link_expires_at &&
+        !guest.sent_at &&
+        !guest.last_contact_at &&
+        !guest.last_reminder_at,
+    );
+  }
+}
+
+async function session(browser, credentials, mobile) {
+  const context = await browser.newContext({
+    viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
+    hasTouch: mobile,
+    isMobile: mobile,
+    reducedMotion: "reduce",
+    serviceWorkers: "block",
+  });
+  const writes = [];
+  await context.route("**/*", (route) => {
+    const request = route.request();
+    const { origin, pathname } = new URL(request.url());
+    if (origin !== app && origin !== API_URL) return route.abort();
+    if (
+      origin === API_URL &&
+      request.method() !== "OPTIONS" &&
+      pathname.startsWith("/rest/v1/rpc/")
+    ) {
+      const rpc = pathname.split("/").at(-1);
+      if (!/^(get|list|has|can|is)_/.test(rpc)) {
+        writes.push(rpc);
+        if (rpc !== batch) return route.abort();
+      }
+    }
+    return route.continue();
+  });
+  await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+  const page = await context.newPage();
+  try {
+    await page.goto(app + "/login");
+    await page.locator('input[type="email"]').fill(credentials.email);
+    await page.locator('input[type="password"]').fill(credentials.password);
+    await button(page, "התחבר").click();
+    await page.waitForURL(app + "/dashboard");
+  } catch {
+    throw Error("Local browser login failed");
+  }
+  await page.goto(app + "/rsvp");
+  return { page, writes };
+}
+
+async function openNames(page) {
+  await button(page, "טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד").click();
+  await button(page, "נוסח עם שם פרטי").click();
+  const picker = page.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
+  // The previously verified name becoming eligible signals that saved names have loaded.
+  await picker.selectOption(existing.id);
+  const editor = page
+    .locator("details")
+    .filter({ has: page.locator("summary", { hasText: "שמות פנייה אישיים" }) });
+  await editor.locator("summary").click();
+  const input = (person) =>
+    editor.getByText(person.group, { exact: true }).locator("..").getByLabel("שם פרטי לפנייה");
+  assert.equal(await input(existing).inputValue(), existing.name);
+  return {
+    editor,
+    picker,
+    input,
+    filter: editor.getByLabel("חיפוש שמות פנייה", { exact: true }),
+    save: button(editor, "שמרו את כל השמות (2)"),
+  };
+}
+
+async function filteredEdits(ui, nameA, nameB) {
+  await ui.input(first).fill(nameA);
+  await ui.filter.fill(second.group);
+  await ui.input(first).waitFor({ state: "hidden" });
+  await ui.input(existing).waitFor({ state: "hidden" });
+  await ui.input(second).fill(nameB);
+  await ui.save.waitFor();
+  assert.ok(
+    await ui.editor.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    "Name editor overflow",
+  );
+}
+
+async function submit({ page, writes }, ui, stale) {
+  assert.deepEqual(writes, [], "Editing and searching should not write anything");
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        res.request().method() === "POST" &&
+        new URL(res.url()).pathname === "/rest/v1/rpc/" + batch,
+    ),
+    ui.save.click(),
+  ]);
+  const payload = response.request().postData();
+  assert.ok(
+    payload.includes(first.id) && payload.includes(second.id) && !payload.includes(existing.id),
+  );
+  if (stale) assert.equal(response.status(), 409);
+  else assert.ok(response.ok());
+  assert.deepEqual(writes, [batch]);
+}
+
+async function previewAll(page, ui) {
+  await ui.picker.selectOption(existing.id);
+  assert.equal(
+    await ui.picker.locator("option").count(),
+    people.length,
+    "Name search cannot change recipients",
+  );
+  for (const person of people) {
+    await ui.picker.selectOption(person.id);
+    const example = page.locator("pre").filter({ hasText: "היי " + person.name + "," });
+    await example.waitFor();
+    assert.ok((await example.innerText()).includes("[קישור אישי ייווצר בעת שליחה]"));
+  }
+  assert.ok(
+    await page.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth),
+    "Page overflow",
+  );
+}
+
+async function mobileSave(session) {
+  const { page, writes } = session;
+  const ui = await openNames(page);
+  assert.equal(await ui.input(first).inputValue(), "");
+  assert.equal(await ui.input(second).inputValue(), "");
+  await filteredEdits(ui, first.name, second.name);
+  await previewAll(page, ui);
+  await verifyServer([null, null, existing.name]);
+  await submit(session, ui, false);
+  await verifyServer(people.map((person) => person.name));
+  await page.reload();
+  const loaded = await openNames(page);
+  for (const person of people) assert.equal(await loaded.input(person).inputValue(), person.name);
+  await previewAll(page, loaded);
+  assert.deepEqual(writes, [batch]);
+}
+
+async function desktopConflict(session) {
+  const { page, writes } = session;
+  const ui = await openNames(page);
+  await filteredEdits(ui, "אביב", "ליאור");
+  // Another signed-in client changes only one name after both edits are in progress.
+  await setOne(second, "שחר");
+  await submit(session, ui, true);
+  await page.getByText("הפרטים השתנו", { exact: false }).first().waitFor();
+  await ui.filter.fill("");
+  assert.equal(await ui.input(first).inputValue(), "אביב");
+  assert.equal(await ui.input(second).inputValue(), "ליאור");
+  await verifyServer([first.name, "שחר", existing.name]);
+  assert.deepEqual(writes, [batch]);
+  const restore = button(ui.editor, "השתמשו בשם השמור");
+  await restore.waitFor();
+  assert.equal(await ui.save.isEnabled(), false);
+  await restore.click();
+  assert.equal(await ui.input(second).inputValue(), "שחר");
+  // A first-name search must leave the input mounted while correcting it.
+  await ui.filter.fill(first.name);
+  await ui.input(first).waitFor({ timeout: 2000 });
+  await ui.input(first).fill("נעמה");
+  assert.equal(await ui.input(first).isVisible(), true, "search result must survive typing");
+  await button(ui.editor, "שמור שם").click();
+  await page.getByText("שם הפנייה נשמר לאירוע הזה.", { exact: true }).first().waitFor();
+  await verifyServer(["נעמה", "שחר", existing.name]);
+  assert.deepEqual(writes, [batch, batch]);
+}
+
+const browser = await chromium.launch();
+let userId;
+try {
+  const credentials = {
+    email: "qa-campaign-names-" + randomUUID() + "@example.test",
+    password: randomUUID() + randomUUID(),
+  };
+  userId = checked(await admin.createUser({ ...credentials, email_confirm: true }), "create user")
+    .user.id;
+  checked(await owner.auth.signInWithPassword(credentials), "sign in");
+  await seed(userId);
+  const mobile = await session(browser, credentials, true);
+  await mobileSave(mobile);
+  await mobile.page.context().close();
+  await desktopConflict(await session(browser, credentials, false));
+} finally {
+  try {
+    await browser.close();
+  } finally {
+    if (userId) checked(await admin.deleteUser(userId), "remove local user");
+  }
+}
+console.log(
+  "PASS mobile batch names across search, RSVP previews and reload, desktop conflict and rollback",
+);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  campaignNameChanges,
   campaignNameForPhone,
   campaignRecipientReview,
   campaignEmptySelectionMessage,
@@ -37,6 +38,68 @@ test("personal edits follow the verified phone even before save, including inten
   assert.equal(campaignNameForPhone(null, edit), null);
   assert.equal(campaignNameForPhone("abc", { ...edit, phone_snapshot: "abc" }), null);
   assert.equal(campaignNameForPhone("0501234567", undefined), null);
+});
+
+test("saving greetings follows selected IDs across pages, independent of the visible search", () => {
+  const groups = Array.from({ length: 1250 }, (_, i) =>
+    candidate({ guestId: "p" + i, phone: "+97250" + (1000000 + i) }),
+  );
+  const edit = (i, first_name, expected_name = null) => ({
+    phone_snapshot: groups[i].phone,
+    first_name,
+    expected_name,
+  });
+  const edits = {
+    p0: edit(0, " נוי "),
+    p1: edit(1, "אורי"),
+    p455: edit(455, "לי", "לי"),
+    p1249: edit(1249, "חן", "אור"),
+  };
+  const saved = { p455: edit(455, "לי"), p1249: edit(1249, "אור") };
+  const review = campaignNameChanges(
+    groups.filter((row) => row.guestId !== "p1"),
+    edits,
+    saved,
+  );
+  assert.equal(review.invalid.size + review.conflicts.size, 0);
+  assert.deepEqual(review.changes, [
+    { guest_id: "p0", first_name: "נוי", expected_name: null, expected_phone: groups[0].phone },
+    {
+      guest_id: "p1249",
+      first_name: "חן",
+      expected_name: "אור",
+      expected_phone: groups[1249].phone,
+    },
+  ]);
+});
+
+test("changed numbers and concurrent names require review before accepting a batch", () => {
+  const groups = ["phone", "renamed", "removed", "empty", "invalid", "already"].map((guestId) =>
+    candidate({ guestId }),
+  );
+  const prior = { first_name: "לירון", phone_snapshot: groups[0].phone };
+  const edit = { ...prior, first_name: "נועם", expected_name: "לירון" };
+  const review = campaignNameChanges(
+    groups,
+    {
+      phone: { ...edit, phone_snapshot: "0501234568" },
+      renamed: edit,
+      removed: edit,
+      empty: { ...edit, first_name: "" },
+      invalid: { ...edit, first_name: "123" },
+      already: edit,
+    },
+    {
+      phone: prior,
+      renamed: { ...prior, first_name: "אדם" },
+      empty: prior,
+      invalid: prior,
+      already: edit,
+    },
+  );
+  assert.deepEqual([...review.conflicts], ["phone", "renamed", "removed"]);
+  assert.deepEqual([...review.invalid], ["empty", "invalid"]);
+  assert.deepEqual(review.changes, []);
 });
 
 test("recipient review searches only the checked audience without changing duplicate decisions", () => {

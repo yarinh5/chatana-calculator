@@ -8,6 +8,7 @@ import { allOverviewRows } from "@/lib/dashboard-overview";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
   CAMPAIGN_PROBLEM_LABELS,
+  campaignNameChanges,
   campaignNameForPhone,
   matchesCampaignSelection,
   campaignEmptySelectionMessage,
@@ -17,7 +18,7 @@ import {
   plannedCampaignInstant,
   matchesCurrentRsvpLink,
   nextCampaignLinkExpiryDelay,
-  normalizeCampaignFirstName,
+  type PendingCampaignName,
   prepareCampaignPreview,
   reconcileCampaignDate,
   reconcileManualCampaignGuestIds,
@@ -28,6 +29,7 @@ import {
 } from "@/lib/rsvp-campaign";
 import type { RsvpRow } from "@/lib/rsvp";
 import { RsvpCampaignRecipientList } from "./RsvpCampaignRecipientList";
+import { CampaignRecipientNames } from "./CampaignRecipientNames";
 
 type GuestMetadata = { category: string | null; side: string | null };
 type RecipientName = CampaignNameEdit & { guest_id: string };
@@ -35,7 +37,6 @@ type SelectionKind = "all" | "not_sent" | "unanswered" | "manual" | "category" |
 
 const DEFAULT_TEMPLATE = "שלום, נשמח לראות אתכם בחתונה שלנו 💍\nנא לאשר הגעה כאן: $קישור";
 const PERSONAL_TEMPLATE = "היי $שם_פרטי, נשמח לראות אותך בחתונה שלנו 💍\nנא לאשר הגעה כאן: $קישור";
-const NAME_PAGE_SIZE = 50;
 const EMPTY_METADATA: Record<string, GuestMetadata> = {};
 const EMPTY_RECIPIENT_NAMES: Record<string, RecipientName> = {};
 type PersistedCampaignDraft = {
@@ -114,8 +115,8 @@ export function RsvpCampaignDraft({
   const [side, setSide] = useState<"חתן" | "כלה" | "משותף">("משותף");
   const [manualIds, setManualIds] = useState<ReadonlySet<string>>(new Set());
   const [template, setTemplate] = useState(DEFAULT_TEMPLATE);
-  const [firstNames, setFirstNames] = useState<Record<string, CampaignNameEdit>>({});
-  const [namePage, setNamePage] = useState(0);
+  const [firstNames, setFirstNames] = useState<Record<string, PendingCampaignName>>({});
+  const [nameNotice, setNameNotice] = useState<string | null>(null);
   const [coupleNames, setCoupleNames] = useState("");
   const [venueName, setVenueName] = useState("");
   const [date, setDate] = useState(weddingDate ?? "");
@@ -131,7 +132,7 @@ export function RsvpCampaignDraft({
   >({});
   const [linkClock, setLinkClock] = useState(() => Date.now());
   const [issuingGuestId, setIssuingGuestId] = useState<string | null>(null);
-  const [savingNameGuestId, setSavingNameGuestId] = useState<string | null>(null);
+  const [savingNames, setSavingNames] = useState(false);
   const nameSaveInFlight = useRef(false);
   const issuingRef = useRef(false);
   const lifecycleRef = useRef(0);
@@ -211,13 +212,13 @@ export function RsvpCampaignDraft({
       setManualIds(new Set());
       setTemplate(DEFAULT_TEMPLATE);
       setFirstNames({});
-      setNamePage(0);
+      setNameNotice(null);
       setCoupleNames("");
       setVenueName("");
       setDate(weddingDate ?? "");
       setPlannedSendLocal("");
       setLinks({});
-      setSavingNameGuestId(null);
+      setSavingNames(false);
       setSenderSource("central");
     } else if (previousDate !== weddingDate) {
       setDate((current) => reconcileCampaignDate(current, previousDate, weddingDate));
@@ -416,62 +417,6 @@ export function RsvpCampaignDraft({
     }
   };
 
-  const saveRecipientName = async (candidate: CampaignCandidate) => {
-    if (!rowsSourceReady || !namesReady || nameSaveInFlight.current) return;
-    const currentPhone = candidate.phone;
-    const edit = firstNames[candidate.guestId];
-    const firstName = normalizeCampaignFirstName(candidate.firstName);
-    if (!currentPhone || !normalizePhone(currentPhone) || !firstName) {
-      toast.error("בחרו קבוצה עם מספר תקין והזינו שם פנייה תקין לפני השמירה.");
-      return;
-    }
-    nameSaveInFlight.current = true;
-    setSavingNameGuestId(candidate.guestId);
-    const version = lifecycleRef.current;
-    try {
-      const { data, error } = await supabase.rpc("set_workspace_guest_recipient_name", {
-        _event_id: eventId,
-        _guest_id: candidate.guestId,
-        _expected_phone: currentPhone,
-        _first_name: firstName,
-      });
-      if (version !== lifecycleRef.current) return;
-      if (
-        error ||
-        data?.length !== 1 ||
-        data[0].guest_id !== candidate.guestId ||
-        data[0].first_name !== firstName ||
-        data[0].phone_snapshot !== currentPhone
-      ) {
-        toast.error("שם הפנייה לא אומת. בדקו את מספר הטלפון ורעננו לפני ניסיון נוסף.");
-        return;
-      }
-      const refreshed = await recipientNamesQuery.refetch();
-      if (version !== lifecycleRef.current) return;
-      if (
-        refreshed.error ||
-        refreshed.data?.[candidate.guestId]?.first_name !== firstName ||
-        refreshed.data[candidate.guestId].phone_snapshot !== currentPhone
-      ) {
-        toast.warning("שם הפנייה נשמר, אך הטעינה החוזרת נכשלה. רעננו לפני הכנת קמפיין.");
-        return;
-      }
-      setFirstNames((current) => {
-        if (!edit || current[candidate.guestId] !== edit) return current;
-        const next = { ...current };
-        delete next[candidate.guestId];
-        return next;
-      });
-      toast.success("שם הפנייה נשמר לאירוע הזה.");
-    } catch {
-      if (version === lifecycleRef.current)
-        toast.error("לא ניתן לאמת את שמירת שם הפנייה. נסו לרענן ולבדוק שוב.");
-    } finally {
-      nameSaveInFlight.current = false;
-      if (version === lifecycleRef.current) setSavingNameGuestId(null);
-    }
-  };
-
   const metadata = canViewGuests ? (metadataQuery.data ?? EMPTY_METADATA) : EMPTY_METADATA;
   const recipientNames = recipientNamesQuery.data ?? EMPTY_RECIPIENT_NAMES;
   const metadataAvailable = canViewGuests && !!metadataQuery.data && !metadataQuery.error;
@@ -598,12 +543,99 @@ export function RsvpCampaignDraft({
   const selectedCandidates = candidates.filter((candidate) =>
     matchesCampaignSelection(candidate, selection),
   );
-  const lastNamePage = Math.max(0, Math.ceil(selectedCandidates.length / NAME_PAGE_SIZE) - 1);
-  const visibleNamePage = Math.min(namePage, lastNamePage);
-  const visibleNameCandidates = selectedCandidates.slice(
-    visibleNamePage * NAME_PAGE_SIZE,
-    (visibleNamePage + 1) * NAME_PAGE_SIZE,
-  );
+  const nameReview = campaignNameChanges(selectedCandidates, firstNames, recipientNames);
+  const editName = (candidate: CampaignCandidate, value: string | null) => {
+    if (!canEdit || !selectionSourceReady || nameSaveInFlight.current) return;
+    const { guestId, phone } = candidate;
+    if (!phone || !normalizePhone(phone)) return;
+    const saved = campaignNameForPhone(phone, recipientNames[guestId]);
+    setNameNotice(null);
+    setFirstNames((current) => {
+      const next = { ...current };
+      if (value === null || value === (saved ?? "")) delete next[guestId];
+      else
+        next[guestId] = {
+          phone_snapshot: phone,
+          first_name: value,
+          expected_name:
+            current[guestId] && !nameReview.conflicts.has(guestId)
+              ? current[guestId].expected_name
+              : saved,
+        };
+      return next;
+    });
+  };
+
+  const saveNames = async (oneId?: string) => {
+    if (!canEdit || !selectionSourceReady || !namesReady || nameSaveInFlight.current) return;
+    if (!oneId && (nameReview.conflicts.size || nameReview.invalid.size)) return;
+    const changes = oneId
+      ? nameReview.changes.filter((item) => item.guest_id === oneId)
+      : nameReview.changes;
+    if (!changes.length) return;
+    nameSaveInFlight.current = true;
+    setSavingNames(true);
+    setNameNotice(null);
+    const version = lifecycleRef.current;
+    try {
+      const { data, error } = await supabase.rpc("save_workspace_recipient_names", {
+        _event_id: eventId,
+        _changes: changes,
+      });
+      if (version !== lifecycleRef.current) return;
+      if (error?.code === "PT409") {
+        setNameNotice(
+          "הפרטים השתנו. השמות לא נשמרו. השוו את העריכות למידע המעודכן לפני שמירה נוספת.",
+        );
+        onRetryRows();
+        await recipientNamesQuery.refetch();
+        return;
+      }
+      if (error || data !== changes.length) {
+        setNameNotice(
+          error?.code === "42501"
+            ? "אין הרשאה לשמור שמות באירוע הזה."
+            : "לא ניתן לאמת את שמירת השמות. רעננו את נתוני הנמענים לפני ניסיון נוסף.",
+        );
+        return;
+      }
+      const refreshed = await recipientNamesQuery.refetch();
+      if (version !== lifecycleRef.current) return;
+      if (
+        refreshed.error ||
+        !changes.every((change) => {
+          const current = refreshed.data?.[change.guest_id];
+          return (
+            current?.first_name === change.first_name &&
+            current.phone_snapshot === change.expected_phone
+          );
+        })
+      ) {
+        setNameNotice(
+          "השרת אישר את השמירה, אך לא ניתן לאמת את הנתונים העדכניים. רעננו את הנמענים.",
+        );
+        return;
+      }
+      setFirstNames((current) => {
+        const next = { ...current };
+        for (const { guest_id } of changes) {
+          if (current[guest_id] === firstNames[guest_id]) delete next[guest_id];
+        }
+        return next;
+      });
+      toast.success(
+        changes.length === 1
+          ? "שם הפנייה נשמר לאירוע הזה."
+          : `נשמרו ${changes.length} שמות פנייה לאירוע.`,
+      );
+    } catch {
+      if (version === lifecycleRef.current)
+        setNameNotice("לא ניתן לאמת את שמירת השמות. רעננו את נתוני הנמענים לפני ניסיון נוסף.");
+    } finally {
+      nameSaveInFlight.current = false;
+      if (version === lifecycleRef.current) setSavingNames(false);
+    }
+  };
 
   const result = useMemo(() => {
     try {
@@ -776,8 +808,14 @@ export function RsvpCampaignDraft({
           </button>
           <button
             type="button"
-            disabled={savingDraft}
-            onClick={onClose}
+            disabled={savingDraft || savingNames}
+            onClick={() => {
+              if (
+                !Object.keys(firstNames).length ||
+                window.confirm("סגירת הטיוטה תמחק עריכות לשמות שטרם נשמרו. להמשיך?")
+              )
+                onClose();
+            }}
             className="rounded-lg border border-border px-3 py-2 text-sm"
           >
             סגירת הטיוטה
@@ -790,6 +828,8 @@ export function RsvpCampaignDraft({
           : savedDraftJson === currentDraftJson
             ? "כל שינויי התכנון נשמרו."
             : "יש שינויי תכנון שלא נשמרו."}
+        {Object.keys(firstNames).length > 0 &&
+          " עריכות לשמות פנייה נשמרות בנפרד. בדקו אותן לפני סגירה."}
       </p>
       <p role="note" className="rounded-xl bg-gold/10 p-3 text-sm text-foreground">
         לחיצה על ״שמור טיוטה״ שומרת את הנוסח, הנמענים שנבחרו ומקור השליחה לאירוע. קישורי RSVP אישיים
@@ -1020,94 +1060,16 @@ export function RsvpCampaignDraft({
         </button>
       </div>
       {needsFirstName && (
-        <details className="rounded-xl border border-border p-3">
-          <summary className="cursor-pointer font-semibold">
-            שמות פנייה אישיים ·{" "}
-            {result.preflight.filter((row) => row.problems.includes("missing_name")).length} דורשים
-            אימות
-          </summary>
-          <p className="mt-2 text-xs text-muted-foreground">
-            שם קבוצת ההזמנה אינו מוכיח מי בעל המספר. שם פרטי מובנה שיובא מאיש קשר נטען אוטומטית כאשר
-            המספר עדיין תואם; אחרת בדקו והזינו שם פנייה. לחצו ״שמור שם״ כדי להשתמש בו גם בפתיחה
-            הבאה. השדה שלא נשמר נשאר בטיוטה הנוכחית בלבד.
-          </p>
-          <div className="mt-3 max-h-64 space-y-2 overflow-y-auto">
-            {visibleNameCandidates.map((candidate) => (
-              <div key={candidate.guestId} className="rounded-lg bg-secondary/40 p-2 text-xs">
-                <span className="block font-medium">
-                  {candidate.fullName || "קבוצת הזמנה ללא שם"}
-                </span>
-                <label className="block text-muted-foreground">
-                  שם פרטי לפנייה
-                  <input
-                    type="text"
-                    autoComplete="off"
-                    maxLength={40}
-                    value={candidate.firstName ?? ""}
-                    disabled={!rowsSourceReady || !normalizePhone(candidate.phone ?? "")}
-                    onChange={(event) => {
-                      const phone = normalizePhone(candidate.phone ?? "");
-                      if (!phone) return;
-                      const edit = { first_name: event.target.value, phone_snapshot: phone };
-                      setFirstNames((current) => ({ ...current, [candidate.guestId]: edit }));
-                    }}
-                    className="mt-1 min-h-10 w-full rounded-lg border border-input bg-background px-3"
-                  />
-                </label>
-                <div className="mt-2 flex items-center justify-between gap-2">
-                  <span className="text-muted-foreground">
-                    {!normalizePhone(candidate.phone ?? "")
-                      ? "נדרש מספר טלפון תקין לשם פנייה"
-                      : candidate.firstName &&
-                          campaignNameForPhone(
-                            candidate.phone,
-                            recipientNames[candidate.guestId],
-                          ) === candidate.firstName
-                        ? "שם שמור למספר הנוכחי"
-                        : "טרם נשמר שם למספר הנוכחי"}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={
-                      !rowsSourceReady ||
-                      !namesReady ||
-                      !!savingNameGuestId ||
-                      !normalizePhone(candidate.phone ?? "") ||
-                      !normalizeCampaignFirstName(candidate.firstName)
-                    }
-                    onClick={() => void saveRecipientName(candidate)}
-                    className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-40"
-                  >
-                    {savingNameGuestId === candidate.guestId ? "שומר…" : "שמור שם"}
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-          {selectedCandidates.length > NAME_PAGE_SIZE && (
-            <div className="mt-3 flex items-center gap-3 text-xs">
-              <button
-                type="button"
-                disabled={visibleNamePage === 0}
-                onClick={() => setNamePage(visibleNamePage - 1)}
-                className="rounded-lg border border-border px-3 py-1.5 disabled:opacity-50"
-              >
-                הקודם
-              </button>
-              <span>
-                עמוד {visibleNamePage + 1} מתוך {lastNamePage + 1}
-              </span>
-              <button
-                type="button"
-                disabled={visibleNamePage === lastNamePage}
-                onClick={() => setNamePage(visibleNamePage + 1)}
-                className="rounded-lg border border-border px-3 py-1.5 disabled:opacity-50"
-              >
-                הבא
-              </button>
-            </div>
-          )}
-        </details>
+        <CampaignRecipientNames
+          recipients={selectedCandidates}
+          saved={recipientNames}
+          review={nameReview}
+          ready={selectionSourceReady && namesReady}
+          saving={savingNames}
+          notice={nameNotice}
+          onEdit={editName}
+          onSave={(id) => void saveNames(id)}
+        />
       )}
 
       {reviewAvailable ? (
@@ -1180,7 +1142,6 @@ export function RsvpCampaignDraft({
                   onSelectEligible={(ids) => {
                     setManualIds(new Set(ids));
                     setSelectionKind("manual");
-                    setNamePage(0);
                     toast.info(
                       `נבחרו ${ids.length} קבוצות לטיוטה. אפשר לערוך את הבחירה הידנית למעלה.`,
                     );
