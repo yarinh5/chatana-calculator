@@ -2073,6 +2073,14 @@ export type Database = {
           version: number;
         }[];
       };
+      import_workspace_contacts: {
+        Args: { _contacts: Json; _event_id: string };
+        Returns: {
+          imported_guest_id: string;
+          input_index: number;
+          outcome: string;
+        }[];
+      };
       issue_guest_rsvp_link: {
         Args: { _expires_at?: string; _guest_id: string };
         Returns: {

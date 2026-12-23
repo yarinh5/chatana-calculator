@@ -170,7 +170,178 @@ async function makeUser(label) {
   return { client, email, password, eventId: event.id, userId: created.user.id };
 }
 
+async function checkContactImport() {
+  const owner = await makeUser("contacts");
+  const peer = await makeUser("contacts-peer");
+  const eventId = owner.eventId;
+  const contact = (i) => ({
+    _event_id: eventId,
+    _request_id: randomUUID(),
+    _full_name: "QA group " + i,
+    _phone: "+97250" + (1000000 + i),
+    _first_name: "דנה",
+    _group_size: 2,
+    _side: "כלה",
+  });
+  const save = (contacts, client = owner.client) =>
+    client.rpc("import_workspace_contacts", { _event_id: eventId, _contacts: contacts });
+  const guestRows = async () =>
+    expectSuccess(
+      await owner.client.rpc("list_workspace_guests", { _event_id: eventId }),
+      "imported guests",
+    );
+  const greetings = async () =>
+    expectSuccess(
+      await owner.client.rpc("list_workspace_guest_recipient_names", { _event_id: eventId }),
+      "imported greetings",
+    );
+  const [first, second] = [contact(1), contact(2)];
+  assert.equal(
+    (await save([first], createClient(url, anonKey, clientOptions))).error?.code,
+    "42501",
+  );
+  assert.equal((await save([first], peer.client)).error?.code, "42501");
+  assert.equal((await save([first, { ...second, _event_id: peer.eventId }])).error?.code, "22023");
+  assert.equal((await save([first, { ...second, _first_name: "123" }])).error?.code, "22023");
+  assert.equal((await save([first, first])).error?.code, "22023");
+  assert.equal(
+    (await save([first, { ...second, _group_category: "deleted category" }])).error?.code,
+    "PT409",
+  );
+  assert.deepEqual(await guestRows(), []);
+  assert.deepEqual(await greetings(), []);
+  assert.deepEqual(
+    expectSuccess(
+      await admin.from("guest_import_requests").select("guest_id").eq("event_id", eventId),
+      "no partial ledger",
+    ),
+    [],
+  );
+
+  const both = [first, { ...second, _first_name: null }];
+  const [a, b] = await Promise.all([save(both), save(both)]);
+  const results = [a, b].map((res) => expectSuccess(res, "concurrent import"));
+  assert.deepEqual(results.map((rows) => rows[0].outcome).sort(), ["created", "replayed"]);
+  assert.deepEqual(
+    results[0].map((row) => row.imported_guest_id),
+    results[1].map((row) => row.imported_guest_id),
+  );
+  assert.equal((await guestRows()).length, 2);
+  const [identity] = await greetings();
+  assert.equal(identity.phone_snapshot, first._phone);
+  assert.equal(identity.first_name, first._first_name);
+  assert.equal((await greetings()).length, 1);
+  assert.equal((await save([{ ...first, _first_name: "עדן" }])).error?.code, "PT409");
+  expectSuccess(
+    await owner.client.rpc("save_workspace_recipient_names", {
+      _event_id: eventId,
+      _changes: [
+        {
+          guest_id: identity.guest_id,
+          expected_phone: first._phone,
+          expected_name: first._first_name,
+          first_name: "מיה",
+        },
+      ],
+    }),
+    "edit after import",
+  );
+  assert.equal(expectSuccess(await save(both), "retry")[0].outcome, "replayed");
+  assert.equal((await greetings())[0].first_name, "מיה");
+
+  // A different actor and request key must not duplicate or overwrite a contact.
+  const [inv] = expectSuccess(
+    await owner.client.rpc("create_event_invitation", {
+      _event_id: eventId,
+      _email: peer.email,
+      _role: "guest_manager",
+    }),
+    "contact manager",
+  );
+  expectSuccess(
+    await peer.client.rpc("accept_event_invitation", { _token: inv.token }),
+    "accept contact manager",
+  );
+  const duplicate = expectSuccess(await save([contact(1)], peer.client), "shared duplicate");
+  assert.equal(duplicate[0].outcome, "duplicate");
+  assert.equal(duplicate[0].imported_guest_id, null);
+  const [own, other] = await Promise.all([save([contact(3)]), save([contact(3)], peer.client)]);
+  assert.deepEqual(
+    [own, other].map((r) => expectSuccess(r, "concurrent editors")[0].outcome).sort(),
+    ["created", "duplicate"],
+  );
+  const legacy = { ...contact(4) };
+  delete legacy._first_name;
+  const [prior] = expectSuccess(
+    await owner.client.rpc("create_workspace_guest_from_contact", legacy),
+    "old single import",
+  );
+  const [restored] = expectSuccess(
+    await save([{ ...legacy, _first_name: "מיכל" }]),
+    "old draft retry",
+  );
+  assert.equal(restored.outcome, "replayed");
+  assert.equal(restored.imported_guest_id, prior.id);
+  assert.ok(!(await greetings()).some((row) => row.guest_id === prior.id));
+  assert.equal(
+    (
+      await owner.client.rpc("create_workspace_guest_from_contact", {
+        ...legacy,
+        _request_id: randomUUID(),
+        _phone: first._phone,
+      })
+    ).error?.message,
+    "IMPORT_PHONE_EXISTS",
+  );
+  for (const [i, formatted] of [
+    [5, "050-100-0005"],
+    [6, "00972 (50) 1000006"],
+    [7, "972501000007"],
+  ]) {
+    expectSuccess(
+      await owner.client.rpc("create_workspace_guest", {
+        _event_id: eventId,
+        _full_name: "Manual",
+        _phone: formatted,
+      }),
+      "manual contact",
+    );
+    assert.equal(
+      expectSuccess(await save([contact(i)]), "normalized duplicate")[0].outcome,
+      "duplicate",
+    );
+  }
+
+  assert.equal(
+    expectSuccess(
+      await owner.client.rpc("delete_workspace_guest", { _guest_id: identity.guest_id }),
+      "remove contact",
+    ),
+    true,
+  );
+  assert.equal(expectSuccess(await save([first]), "deleted replay")[0].outcome, "unavailable");
+  assert.equal((await guestRows()).length, 6);
+  const fullBatch = Array.from({ length: 100 }, (_, i) => contact(i + 100));
+  const many = expectSuccess(await save(fullBatch), "100 contacts");
+  assert.equal(many.length, 100);
+  assert.ok(many.every((r, i) => r.input_index === i && r.outcome === "created"));
+  assert.equal((await greetings()).length, 101);
+  expectSuccess(
+    await admin
+      .from("subscriptions")
+      .update({ trial_expires_at: new Date(Date.now() - 86400000).toISOString() })
+      .eq("event_id", eventId),
+    "expire trial",
+  );
+  assert.equal((await save([contact(888)])).error?.code, "42501");
+  assert.equal((await save([second])).error?.code, "42501");
+  console.log(
+    "PASS contact identity replay, batch rollback, mixed clients, roles, collision, 100 rows and expiry",
+  );
+}
+
 try {
+  await checkContactImport();
   const owner = await makeUser("owner");
   const stranger = await makeUser("stranger");
   const ownerRoles = expectSuccess(
