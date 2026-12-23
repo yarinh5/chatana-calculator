@@ -2367,6 +2367,10 @@ export type Database = {
           version: number;
         }[];
       };
+      save_workspace_recipient_names: {
+        Args: { _changes: Json; _event_id: string };
+        Returns: number;
+      };
       save_workspace_rsvp_campaign_draft: {
         Args: { _draft: Json; _event_id: string; _expected_version: number };
         Returns: {
