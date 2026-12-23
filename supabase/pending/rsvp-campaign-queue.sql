@@ -37,6 +37,9 @@ create table private.rsvp_campaign_batches (
   total_minor bigint not null check (total_minor between 0 and 9007199254740991),
   currency text not null check (currency ~ '^[A-Z]{3}$'),
   recipient_count integer not null check (recipient_count > 0),
+  -- Preserve the exact five-field acknowledgement, not request bodies or provider secrets.
+  confirmation jsonb not null,
+  origin_digest bytea not null check (octet_length(origin_digest) = 32),
   reserved_at timestamptz not null default clock_timestamp(),
   claimed_at timestamptz,
   released_at timestamptz,
@@ -48,7 +51,7 @@ create index campaign_batches_due_idx on private.rsvp_campaign_batches(scheduled
   where claimed_at is null and released_at is null;
 
 -- Keep immutable identifiers for delivery history if a guest, user or link is deleted.
--- A live group and the exact live link must still exist at claim time. Deleting the
+-- A claim requires a live group and its original link or explicit intent to issue. Deleting the
 -- event removes the entire queue. No guest names, destinations, tokens or templates.
 create table private.rsvp_campaign_attempts (
   campaign_id uuid not null,
@@ -56,7 +59,8 @@ create table private.rsvp_campaign_attempts (
   guest_id uuid not null,
   attempt integer not null check (attempt > 0),
   revision uuid not null,
-  link_id uuid not null,
+  issue_on_claim boolean not null,
+  link_id uuid check (link_id is not null or issue_on_claim),
   guest_updated_at timestamptz not null,
   name_updated_at timestamptz,
   status text not null default 'queued'
@@ -94,7 +98,7 @@ as $$
         'guestId', a.guest_id, 'revision', a.revision, 'attempt', a.attempt,
         'quoteId', b.quote_id, 'scheduledAtMs', b.scheduled_ms, 'expiresAtMs', b.expires_ms,
         'currency', b.currency, 'totalMinor', b.total_minor, 'claimed', b.claimed_at is not null,
-        'status', a.status, 'providerMessageId', a.provider_id
+        'status', a.status, 'providerMessageId', a.provider_id, 'issueOnClaim', a.issue_on_claim
       ) order by a.guest_id,a.attempt)
       from private.rsvp_campaign_attempts a
       join private.rsvp_campaign_batches b on b.quote_id = a.quote_id
@@ -110,7 +114,7 @@ $$;
 create function public.commit_campaign_batch(
   _actor_id uuid, _capacity_id uuid, _quote jsonb, _claim boolean
 )
-returns boolean language plpgsql security invoker
+returns jsonb language plpgsql security invoker
 set search_path = pg_catalog
 as $$
 declare
@@ -132,12 +136,19 @@ declare
   already_reserved boolean;
   pending jsonb;
   draft_data jsonb;
+  links jsonb := '[]'::jsonb;
+  no_claim constant jsonb := '{"committed":false,"links":[]}'::jsonb;
   now_ms bigint;
   previous_subject text := current_setting('request.jwt.claim.sub',true);
 begin
   if _actor_id is null or _capacity_id is null or _claim is null or n is null or n = 0
      or eid is null or cid is null or qid is null then
     raise exception 'CAMPAIGN_INVALID_BATCH' using errcode = '22023';
+  end if;
+  if (_quote->'confirmation') is distinct from jsonb_build_object(
+       'confirmed',true,'quoteId',qid,'recipientCount',n,'totalMinor',price,'currency',currency_code
+     ) then
+    raise exception 'CAMPAIGN_CONFIRMATION_REQUIRED' using errcode = '22023';
   end if;
   select d.draft into draft_data from public.rsvp_campaign_drafts d
   where d.event_id = eid and d.version = ver and d.draft->>'senderSource' = source_name
@@ -158,7 +169,7 @@ begin
      or run.sender_id is distinct from sender then
     raise exception 'CAMPAIGN_SCOPE_CHANGED' using errcode = 'PT409';
   end if;
-  if run.cancelled_at is not null then return false; end if;
+  if run.cancelled_at is not null then return no_claim; end if;
 
   select * into batch from private.rsvp_campaign_batches b where b.quote_id = qid;
   already_reserved := found;
@@ -166,35 +177,45 @@ begin
     if batch.campaign_id <> cid or batch.capacity_id <> _capacity_id or batch.actor_id <> _actor_id
        or batch.scheduled_ms is distinct from scheduled or batch.expires_ms is distinct from expires
        or batch.total_minor is distinct from price or batch.currency is distinct from currency_code
+       or batch.confirmation is distinct from (_quote->'confirmation')
+       or batch.origin_digest is distinct from decode(_quote->>'originDigest','hex')
        or batch.recipient_count <> n then
       raise exception 'CAMPAIGN_QUOTE_CHANGED' using errcode = 'PT409';
     end if;
     if not _claim or batch.claimed_at is not null or batch.released_at is not null then
-      return false;
+      return no_claim;
     end if;
   end if;
 
   -- Do not wait on a guest answering their invitation. A busy row aborts the
   -- whole operation, never a subset. Identity writes also take the guest lock.
+  -- Lock the guest even when it has no link. issue_guest_rsvp_link uses
+  -- the same row lock, so a competing issue cannot replace a link silently.
+  perform 1 from jsonb_to_recordset(targets) x("guestId" uuid)
+    join public.guests g on g.id = x."guestId" and g.event_id = eid
+    order by g.id for update of g nowait;
   perform 1 from jsonb_to_recordset(targets) x("guestId" uuid)
     join public.guests g on g.id = x."guestId" and g.event_id = eid
     join public.guest_rsvp_links l on l.guest_id = g.id and l.revoked_at is null
-    order by g.id for share of g,l nowait;
+    order by g.id for share of l nowait;
 
   -- Resolve again after acquiring the locks. Phone, name and bearer token
   -- proofs are transient. Keep only revision timestamps and opaque IDs.
   select jsonb_agg(to_jsonb(t)) into pending from (
     select g.id as guest_id,g.updated_at as guest_updated_at,l.id as link_id,
-           nme.updated_at as name_updated_at,l.expires_at,x.revision,x.attempt
+           nme.updated_at as name_updated_at,l.expires_at,x.revision,x.attempt,
+           coalesce(x."issueOnClaim",false) as issue_on_claim
     from jsonb_to_recordset(targets) as x("guestId" uuid,revision uuid,attempt int,
-      "linkDigest" text,"phoneDigest" text,"nameDigest" text)
+      "linkDigest" text,"phoneDigest" text,"nameDigest" text,"issueOnClaim" boolean)
     join public.guests g on g.id = x."guestId" and g.event_id = eid
-    join public.guest_rsvp_links l on l.guest_id = g.id and l.revoked_at is null
-      and l.token_hash = decode(x."linkDigest",'hex')
+    left join public.guest_rsvp_links l on l.guest_id = g.id and l.revoked_at is null
+      and l.expires_at > clock_timestamp()
     left join public.guest_recipient_names nme on nme.guest_id = g.id and nme.event_id = eid
       and g.phone = nme.phone_snapshot and position('$שם_פרטי' in draft_data->>'template') > 0
     left join public.guest_rsvps rv on rv.guest_id = g.id
-    where sha256(convert_to(g.phone,'UTF8')) = decode(x."phoneDigest",'hex')
+    where case when x."issueOnClaim" is true then l.id is null and x."linkDigest" is null
+               else l.token_hash = decode(x."linkDigest",'hex') end
+      and sha256(convert_to(g.phone,'UTF8')) = decode(x."phoneDigest",'hex')
       and (position('$שם_פרטי' in draft_data->>'template') = 0
         or sha256(convert_to(nme.first_name,'UTF8')) = decode(x."nameDigest",'hex'))
       and case draft_data->>'selectionKind'
@@ -214,7 +235,8 @@ begin
     if exists (
       select 1 from jsonb_populate_recordset(null::private.rsvp_campaign_attempts,pending) p
       left join private.rsvp_campaign_attempts a on a.quote_id = qid and a.guest_id = p.guest_id
-      where a.guest_id is null or a.status <> 'queued' or a.link_id <> p.link_id
+      where a.guest_id is null or a.status <> 'queued' or a.link_id is distinct from p.link_id
+        or a.issue_on_claim is distinct from p.issue_on_claim
         or a.revision is distinct from p.revision or a.attempt is distinct from p.attempt
         or a.guest_updated_at <> p.guest_updated_at or a.name_updated_at is distinct from p.name_updated_at
     ) then raise exception 'CAMPAIGN_TARGET_CHANGED' using errcode = 'PT409'; end if;
@@ -249,22 +271,49 @@ begin
        and private.has_event_capability(eid,'guests_view') is not true) then
     raise exception 'CAMPAIGN_EDIT_FORBIDDEN' using errcode = '42501';
   end if;
-  perform set_config('request.jwt.claim.sub', coalesce(previous_subject,''), true);
 
   if not already_reserved then
     insert into private.rsvp_campaign_batches(
-      quote_id,campaign_id,capacity_id,actor_id,scheduled_ms,expires_ms,total_minor,currency,recipient_count
-    ) values (qid,cid,_capacity_id,_actor_id,scheduled,expires,price,currency_code,n);
+      quote_id,campaign_id,capacity_id,actor_id,scheduled_ms,expires_ms,total_minor,currency,
+      recipient_count,confirmation,origin_digest
+    ) values (qid,cid,_capacity_id,_actor_id,scheduled,expires,price,currency_code,n,
+      _quote->'confirmation',decode(_quote->>'originDigest','hex'));
     insert into private.rsvp_campaign_attempts(
-      campaign_id,quote_id,guest_id,attempt,revision,link_id,guest_updated_at,name_updated_at
-    ) select cid,qid,p.guest_id,p.attempt,p.revision,p.link_id,p.guest_updated_at,p.name_updated_at
+      campaign_id,quote_id,guest_id,attempt,revision,link_id,guest_updated_at,name_updated_at,issue_on_claim
+    ) select cid,qid,p.guest_id,p.attempt,p.revision,p.link_id,p.guest_updated_at,p.name_updated_at,p.issue_on_claim
       from jsonb_populate_recordset(null::private.rsvp_campaign_attempts,pending) p;
   end if;
   if _claim then
+    -- Issue only after the entire audience, price, quota and access checks pass.
+    -- This invokes the existing RSVP issuer with the verified approver. A failed
+    -- attempt rolls back the whole batch including any newly issued links and audit.
+    select coalesce(jsonb_agg(jsonb_build_object(
+      'guestId',issued.guest_id,'token',issued.token,
+      'expiresAtMs',floor(extract(epoch from issued.expires_at)*1000)::bigint
+    )), '[]'::jsonb) into links
+    from (
+      select a.guest_id from private.rsvp_campaign_attempts a
+      where a.quote_id = qid and a.issue_on_claim and a.link_id is null
+    ) intended
+    cross join lateral public.issue_guest_rsvp_link(intended.guest_id) issued;
+    update private.rsvp_campaign_attempts a set link_id = l.id
+      from public.guest_rsvp_links l
+      where a.quote_id = qid and a.issue_on_claim and a.link_id is null
+        and l.guest_id = a.guest_id and l.revoked_at is null;
+    if jsonb_array_length(links) <> (
+      select count(*) from private.rsvp_campaign_attempts a where a.quote_id = qid and a.issue_on_claim
+    ) or exists (
+      select 1 from private.rsvp_campaign_attempts a
+      left join public.guest_rsvp_links l on l.id = a.link_id and l.guest_id = a.guest_id
+      where a.quote_id = qid and (l.id is null or l.revoked_at is not null or l.expires_at <= clock_timestamp())
+    ) or expires <= floor(extract(epoch from clock_timestamp())*1000)::bigint then
+      raise exception 'CAMPAIGN_LINK_ISSUE_FAILED' using errcode = 'PT409';
+    end if;
     update private.rsvp_campaign_runs set has_claims = true where id = cid and not has_claims;
     update private.rsvp_campaign_batches set claimed_at = clock_timestamp() where quote_id = qid;
   end if;
-  return true;
+  perform set_config('request.jwt.claim.sub', coalesce(previous_subject,''), true);
+  return jsonb_build_object('committed',true,'links',links);
 end;
 $$;
 
@@ -344,7 +393,7 @@ as $$
   from (
     select r.event_id as "eventId",r.id as "campaignId",b.actor_id as "actorId",
       b.capacity_id as "capacityId",b.quote_id as "quoteId",
-      b.scheduled_ms as "scheduledAtMs", b.expires_ms as "expiresAtMs"
+      b.scheduled_ms as "scheduledAtMs", b.expires_ms as "expiresAtMs", b.confirmation
     from private.rsvp_campaign_batches b
     join private.rsvp_campaign_runs r on r.id = b.campaign_id
     where r.cancelled_at is null and b.released_at is null and b.claimed_at is null

@@ -22,6 +22,7 @@ type PendingBatch = {
   quoteId: string;
   scheduledAtMs: number;
   expiresAtMs: number;
+  confirmation: CampaignConfirmation;
 };
 
 function internalId(value: string): string {
@@ -76,6 +77,7 @@ function restoreQueue(data: unknown, eventId: string, campaignId: string): Campa
       !Number.isSafeInteger(job.totalMinor) ||
       !/^[A-Z]{3}$/.test(job.currency) ||
       typeof job.claimed !== "boolean" ||
+      typeof job.issueOnClaim !== "boolean" ||
       !["queued", "sent", "delivered", "read", "failed", "cancelled"].includes(job.status) ||
       !(job.providerMessageId === null || typeof job.providerMessageId === "string")
     )
@@ -87,6 +89,60 @@ function restoreQueue(data: unknown, eventId: string, campaignId: string): Campa
     return { ...job, key };
   });
   return { ...queue, jobs };
+}
+
+// The issuer returns bearer tokens once, to the winning worker only. Map by
+// guest UUID, never by response order, and reject the entire response on error.
+function outboundMessages(
+  publicOrigin: string,
+  claims: readonly CampaignJob[],
+  current: CampaignChecks,
+  links: unknown[],
+  nowMs: number,
+) {
+  const missing = new Set(claims.filter((job) => job.issueOnClaim).map((job) => job.guestId));
+  const issued = new Map<string, string>();
+  const urls = new Set(current.recipients.flatMap((r) => (r.rsvpLink ? [r.rsvpLink.url] : [])));
+  for (const raw of links) {
+    const link = raw as { guestId: string; token: string; expiresAtMs: number };
+    if (
+      !link ||
+      !missing.delete(link.guestId) ||
+      typeof link.token !== "string" ||
+      !/^[A-Za-z0-9_-]{43}$/u.test(link.token) ||
+      !Number.isSafeInteger(link.expiresAtMs) ||
+      link.expiresAtMs <= nowMs
+    )
+      throw new Error("Invalid campaign link issue");
+    const url = publicOrigin + "/rsvp/" + link.token;
+    if (urls.has(url)) throw new Error("Repeated campaign link issue");
+    urls.add(url);
+    issued.set(link.guestId, url);
+  }
+  if (missing.size) throw new Error("Incomplete campaign link issue");
+  if (!claims.length) return [];
+  const previews = new Map(
+    prepareCampaignPreview(
+      current.recipients.map((row) => {
+        const url = issued.get(row.guestId);
+        return url ? { ...row, rsvpLink: { issuedForGuestId: row.guestId, url } } : row;
+      }),
+      { kind: "all" },
+      current.template,
+      current.variables,
+    ).map((row) => [row.guestId, row]),
+  );
+  return claims.map((job) => {
+    const row = previews.get(job.guestId);
+    if (!row?.message || !row.normalizedPhone) throw new Error("Invalid outbound message");
+    return {
+      key: job.key,
+      guestId: job.guestId,
+      senderId: current.senderId,
+      phone: row.normalizedPhone,
+      body: row.message,
+    };
+  });
 }
 
 /** Server only. Origin, actor, quote, recipient checks and receipt verification are trusted inputs. */
@@ -139,34 +195,9 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     const planned = planCampaignDispatch(prior, quote, confirmation, checks, nowMs);
     if (planned.queue === prior) return { ...planned, messages: [] };
 
-    // Only a winning worker receives these transient bodies. A scheduled booking,
-    // duplicate call or ambiguous commit must never return an outbound message.
-    const previews = new Map(
-      (planned.claims.length
-        ? prepareCampaignPreview(
-            current.recipients,
-            { kind: "all" },
-            current.template,
-            current.variables,
-          )
-        : []
-      ).map((row) => [row.guestId, row]),
-    );
-    const messages = planned.claims.map((job) => {
-      const row = previews.get(job.guestId);
-      if (!row?.message || !row.normalizedPhone) throw new Error("Invalid outbound message");
-      return {
-        key: job.key,
-        guestId: job.guestId,
-        senderId: quote.senderId,
-        phone: row.normalizedPhone,
-        body: row.message,
-      };
-    });
-
     // These checks bind the worker's snapshot to locked rows in the database.
     // Treat transient digests as sensitive. Never log request bodies.
-    const won = await write("commit_campaign_batch", {
+    const committed = await call("commit_campaign_batch", {
       _actor_id: internalId(actorId),
       _capacity_id: internalId(capacityId),
       _claim: planned.claims.length > 0,
@@ -181,20 +212,29 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
         expiresAtMs: quote.expiresAtMs,
         totalMinor: quote.totalMinor,
         currency: quote.currency,
+        confirmation: confirmation && {
+          confirmed: confirmation.confirmed,
+          quoteId: confirmation.quoteId,
+          recipientCount: confirmation.recipientCount,
+          totalMinor: confirmation.totalMinor,
+          currency: confirmation.currency,
+        },
+        originDigest: await fieldDigest(publicOrigin),
         templateDigest: await fieldDigest(current.template),
         coupleDigest: await fieldDigest(current.variables.coupleNames),
         venueDigest: await fieldDigest(current.variables.venueName),
         dateDigest: await fieldDigest(current.variables.weddingDate),
         targets: await Promise.all(
-          quote.targets.map(async ({ guestId, revision, attempt }) => {
+          quote.targets.map(async ({ guestId, revision, attempt, issueOnClaim = false }) => {
             const recipient = recipients.get(guestId);
             if (!recipient?.phone) throw new Error("Missing campaign destination");
-            const token = rsvpToken(publicOrigin, recipient.rsvpLink?.url);
+            const token = issueOnClaim ? null : rsvpToken(publicOrigin, recipient.rsvpLink?.url);
             return {
               guestId: internalId(guestId),
               revision: internalId(revision),
               attempt,
-              linkDigest: await fieldDigest(token),
+              issueOnClaim,
+              linkDigest: token === null ? null : await fieldDigest(token),
               phoneDigest: await fieldDigest(recipient.phone),
               nameDigest:
                 current.template.includes("$שם_פרטי") && recipient.firstName
@@ -205,10 +245,66 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
         ),
       },
     });
-    if (won) return { ...planned, messages };
+    if (
+      !committed ||
+      typeof committed !== "object" ||
+      !("committed" in committed) ||
+      typeof committed.committed !== "boolean" ||
+      !("links" in committed) ||
+      !Array.isArray(committed.links)
+    )
+      throw new Error("Invalid campaign commit result");
+    if (committed.committed) {
+      const messages = outboundMessages(
+        publicOrigin,
+        planned.claims,
+        current,
+        committed.links,
+        nowMs,
+      );
+      return { ...planned, messages };
+    }
+    if (committed.links.length) throw new Error("Unexpected campaign link issue");
     const winner = await load(eventId, campaignId);
     if (!winner) throw new Error("Committed campaign unavailable");
     return { queue: winner, claims: [], messages: [] };
+  }
+
+  /**
+   * Resume an already approved reservation. Rebuild its scope and price only from
+   * committed rows. Sender eligibility, content, consent and quota are checked
+   * again from fresh server inputs. A pending-list cursor alone is not approval.
+   */
+  async function resume(pendingBatch: PendingBatch, current: CampaignChecks, nowMs: number) {
+    const { eventId, campaignId, actorId, capacityId, quoteId, scheduledAtMs, expiresAtMs } =
+      pendingBatch;
+    const queue = await load(eventId, campaignId);
+    if (!queue || queue.cancelled) return null;
+    const jobs = queue.jobs.filter((job) => job.quoteId === quoteId);
+    const first = jobs[0];
+    if (!first || jobs.some((job) => job.claimed || job.status !== "queued")) return null;
+    if (first.scheduledAtMs !== scheduledAtMs || first.expiresAtMs !== expiresAtMs)
+      throw new Error("Campaign schedule changed");
+    if (nowMs < scheduledAtMs) return null;
+    const quote: CampaignQuote = {
+      eventId,
+      campaignId,
+      quoteId,
+      scheduledAtMs,
+      expiresAtMs,
+      draftVersion: queue.draftVersion,
+      senderSource: queue.senderSource,
+      senderId: queue.senderId,
+      currency: first.currency,
+      totalMinor: first.totalMinor,
+      targets: jobs.map(({ guestId, revision, attempt, issueOnClaim }) => ({
+        guestId,
+        revision,
+        attempt,
+        issueOnClaim,
+      })),
+    };
+    return plan(actorId, capacityId, quote, pendingBatch.confirmation, current, nowMs);
   }
 
   async function transition(
@@ -243,7 +339,12 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     });
     if (!Array.isArray(rows)) throw new Error("Invalid campaign schedule");
     return rows.map((row: PendingBatch) => {
-      if (!Number.isSafeInteger(row?.scheduledAtMs) || !Number.isSafeInteger(row.expiresAtMs))
+      if (
+        !Number.isSafeInteger(row?.scheduledAtMs) ||
+        !Number.isSafeInteger(row.expiresAtMs) ||
+        row.confirmation?.confirmed !== true ||
+        row.confirmation.quoteId !== row.quoteId
+      )
         throw new Error("Invalid pending batch");
       return {
         eventId: internalId(row.eventId),
@@ -253,6 +354,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
         quoteId: internalId(row.quoteId),
         scheduledAtMs: row.scheduledAtMs,
         expiresAtMs: row.expiresAtMs,
+        confirmation: row.confirmation,
       };
     });
   }
@@ -260,6 +362,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
   return {
     load,
     plan,
+    resume,
     pending,
     async expire(limit = 50) {
       if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Invalid batch limit");

@@ -112,9 +112,9 @@ async function issue(c, guestId) {
     expiresAtMs: Date.parse(link.expires_at),
   };
 }
-async function audience({ c, eid }, n) {
+async function audience({ c, eid }, n, { deferLinks = false, offset = 0 } = {}) {
   const recipients = [];
-  for (let i = 0; i < n; i++) {
+  for (let i = offset; i < offset + n; i++) {
     const phone = "+97250" + (1000000 + i);
     const [guest] = ok(
       await c.rpc("create_workspace_guest", {
@@ -133,7 +133,7 @@ async function audience({ c, eid }, n) {
         _first_name: firstName,
       }),
     );
-    const link = await issue(c, guest.id);
+    const link = deferLinks ? null : await issue(c, guest.id);
     recipients.push({
       eventId: eid,
       guestId: guest.id,
@@ -146,7 +146,7 @@ async function audience({ c, eid }, n) {
       lastInvitationSentAt: null,
       side: null,
       category: null,
-      rsvpLink: { ...link, eventId: eid },
+      rsvpLink: link ? { ...link, eventId: eid } : null,
     });
   }
   return recipients;
@@ -185,7 +185,12 @@ async function scenario(owner, recipients, source = "central", selectionKind = "
     expiresAtMs: Date.now() + 120000,
     totalMinor: 123,
     currency: "ILS",
-    targets: recipients.map(({ guestId, revision }) => ({ guestId, revision, attempt: 1 })),
+    targets: recipients.map(({ guestId, revision, rsvpLink }) => ({
+      guestId,
+      revision,
+      attempt: 1,
+      ...(rsvpLink === null ? { issueOnClaim: true } : {}),
+    })),
   };
   const current = {
     ...scope,
@@ -207,6 +212,200 @@ async function race(n, fn) {
 }
 async function rejected(p) {
   await assert.rejects(p, /Campaign storage failed: commit_campaign_batch/);
+}
+function linkCount(campaignId) {
+  return Number(
+    sql(`
+    select count(*) from public.guest_rsvp_links l
+    join private.rsvp_campaign_attempts a on a.guest_id = l.guest_id
+    where a.campaign_id = '${campaignId}'
+  `),
+  );
+}
+async function scheduleForRestart(owner, recipients) {
+  const batch = await scenario(owner, recipients);
+  const cap = capacity(owner.eid, recipients.length);
+  const booking = await plan(owner, cap, batch, batch.quote.scheduledAtMs - 1);
+  assert.equal(booking.messages.length, 0);
+  assert.equal(booking.claims.length, 0);
+  assert.equal(remaining(cap), 0);
+  const pending = (await store.pending()).find((row) => row.quoteId === batch.quote.quoteId);
+  assert.ok(pending);
+  return { pending, checks: { ...batch.current, remainingMessages: 0 } };
+}
+function resume({ pending, checks }) {
+  // The worker only gets the database pointer and fresh eligibility checks.
+  const worker = createCampaignStore(createClient(API_URL, SERVICE_ROLE_KEY, options), origin);
+  return worker.resume(pending, structuredClone(checks), Date.now());
+}
+async function verifyPublicLink(token, guest) {
+  const { data, error } = await anon.rpc("get_public_rsvp", { _token: token });
+  assert.ok(
+    !error &&
+      data?.length === 1 &&
+      data[0].link_status === "active" &&
+      data[0].can_submit &&
+      data[0].guest_name === guest.fullName,
+    "The public link must open only its intended invitation group",
+  );
+}
+async function checkDeferredLinks(owner) {
+  const { c, eid } = owner;
+  const group = await audience(owner, 3, { deferLinks: true, offset: 100 });
+  const cancelled = await scheduleForRestart(owner, group);
+  assert.equal(await store.cancel(eid, cancelled.pending.campaignId), true);
+  assert.equal((await resume(cancelled))?.messages.length ?? 0, 0);
+  assert.equal(linkCount(cancelled.pending.campaignId), 0);
+  assert.equal(remaining(cancelled.pending.capacityId), group.length);
+
+  // Another editor issues a link after reservation. Never revoke that invitation
+  // or issue links to just the unaffected groups.
+  const stale = await scheduleForRestart(owner, group);
+  const external = await issue(c, group[1].guestId);
+  await rejected(resume(stale));
+  assert.equal(linkCount(stale.pending.campaignId), 1);
+  await verifyPublicLink(external.url.split("/").at(-1), group[1]);
+  const unchanged = await store.load(eid, stale.pending.campaignId);
+  assert.ok(unchanged.jobs.every((job) => !job.claimed));
+  assert.equal(await store.cancel(eid, stale.pending.campaignId), true);
+
+  group[1].rsvpLink = { ...external, eventId: eid };
+  const mixed = await scheduleForRestart(owner, group);
+  assert.equal(linkCount(mixed.pending.campaignId), 1);
+  const noProof = structuredClone(mixed);
+  noProof.checks.recipients.find((row) => row.guestId === group[1].guestId).rsvpLink = null;
+  await assert.rejects(resume(noProof), /Recipient, consent or RSVP link unavailable/);
+  assert.equal(linkCount(mixed.pending.campaignId), 1);
+  const result = await resume(mixed);
+  assert.equal(result.messages.length, group.length);
+  assert.equal(linkCount(mixed.pending.campaignId), group.length);
+  const preserved = result.messages.find((m) => m.guestId === group[1].guestId);
+  assert.ok(preserved?.body.endsWith(" " + external.url), "Existing link must be reused");
+  await verifyPublicLink(external.url.split("/").at(-1), group[1]);
+  console.log("PASS deferred cancellation, intervening issuance and mixed personal links");
+
+  const protectedRun = await scheduleForRestart(
+    owner,
+    await audience(owner, 1, { deferLinks: true, offset: 150 }),
+  );
+  const pendingId = protectedRun.pending.campaignId;
+  const wrongOrigin = createCampaignStore(service, "https://other.example.test");
+  await rejected(wrongOrigin.resume(protectedRun.pending, protectedRun.checks, Date.now()));
+  const noApproval = structuredClone(protectedRun);
+  delete noApproval.pending.confirmation;
+  await assert.rejects(resume(noApproval), /confirmation/);
+  const wrongPrice = structuredClone(protectedRun);
+  wrongPrice.pending.confirmation.totalMinor += 1;
+  await assert.rejects(resume(wrongPrice), /confirmation/);
+  const noConsent = structuredClone(protectedRun);
+  noConsent.checks.recipients[0].consentedPhone = null;
+  await assert.rejects(resume(noConsent), /Recipient, consent or RSVP link unavailable/);
+  assert.equal(linkCount(pendingId), 0);
+  const lostResponse = createCampaignStore(
+    {
+      rpc: async (name, params) => {
+        const res = await service.rpc(name, params);
+        if (name === "commit_campaign_batch" && res.data?.committed === true)
+          throw Error("Lost link response");
+        return res;
+      },
+    },
+    origin,
+  );
+  await rejected(lostResponse.resume(protectedRun.pending, protectedRun.checks, Date.now()));
+  assert.equal(linkCount(pendingId), 1);
+  assert.equal((await resume(protectedRun))?.messages.length ?? 0, 0);
+  assert.equal(linkCount(pendingId), 1);
+  console.log(
+    "PASS original confirmation, origin, consent recheck and no reissue after lost response",
+  );
+
+  const people = await audience(owner, 100, { deferLinks: true, offset: 200 });
+  const work = await scheduleForRestart(owner, people);
+  const { campaignId, capacityId } = work.pending;
+  assert.equal(linkCount(campaignId), 0);
+  const workers = await race(3, () => resume(work));
+  const winners = workers.filter((response) => response?.messages.length);
+  assert.equal(winners.length, 1);
+  const [{ messages, claims }] = winners;
+  assert.equal(claims.length, people.length);
+  assert.equal(workers.flatMap((worker) => worker?.claims ?? []).length, people.length);
+  assert.equal(messages.length, people.length);
+  assert.equal(new Set(messages.map((m) => m.guestId)).size, people.length);
+  assert.equal(linkCount(campaignId), people.length);
+  assert.equal(remaining(capacityId), 0);
+  const tokens = new Set();
+  for (const message of messages) {
+    const person = people.find((p) => p.guestId === message.guestId);
+    const prefix = "שלום " + person.firstName + " " + origin + "/rsvp/";
+    const token = message.body.slice(prefix.length);
+    assert.ok(
+      message.phone === person.consentedPhone &&
+        message.body.startsWith(prefix) &&
+        /^[A-Za-z0-9_-]{43}$/.test(token),
+      "Each message must include its recipient's own name, phone and canonical personal link",
+    );
+    tokens.add(token);
+    await verifyPublicLink(token, person);
+  }
+  assert.equal(tokens.size, people.length);
+  assert.equal((await resume(work))?.messages.length ?? 0, 0);
+  assert.equal(linkCount(campaignId), people.length);
+
+  // A verified delivery receipt still belongs to the claimed job, never the RSVP.
+  const providerMessageId = "test." + randomUUID();
+  assert.equal(
+    await store.submission(eid, campaignId, messages[0].key, {
+      kind: "accepted",
+      providerMessageId,
+    }),
+    true,
+  );
+  assert.equal(
+    await store.receipt(eid, campaignId, {
+      verified: true,
+      senderId: work.checks.senderId,
+      providerMessageId,
+      status: "delivered",
+    }),
+    true,
+  );
+  const queue = await store.load(eid, campaignId);
+  assert.equal(queue.jobs.filter((job) => job.status === "delivered").length, 1);
+  assert.equal(queue.jobs.find((job) => job.key === messages[0].key)?.status, "delivered");
+  assert.equal(
+    Number(
+      sql(`
+      select count(*) from private.rsvp_campaign_attempts a
+      join public.guest_rsvp_links l on l.id = a.link_id and l.guest_id = a.guest_id
+      left join public.guest_rsvps rv on rv.guest_id = a.guest_id
+      where a.campaign_id = '${campaignId}' and l.revoked_at is null and l.expires_at > now()
+        and rv.guest_id is null
+    `),
+    ),
+    people.length,
+  );
+  const persisted = sql(`
+    select to_jsonb(d) from public.rsvp_campaign_drafts d where event_id = '${eid}'
+    union all select to_jsonb(r) from private.rsvp_campaign_runs r where id = '${campaignId}'
+    union all select to_jsonb(b) from private.rsvp_campaign_batches b where campaign_id = '${campaignId}'
+    union all select to_jsonb(a) from private.rsvp_campaign_attempts a where campaign_id = '${campaignId}'
+    union all select to_jsonb(e) from public.guest_rsvp_events e where event_id = '${eid}';
+  `);
+  const metadata = JSON.stringify({
+    pending: work.pending,
+    workers: workers.map((worker) => ({ claims: worker?.claims, queue: worker?.queue })),
+    queue,
+  });
+  for (const token of tokens) {
+    assert.ok(
+      !persisted.includes(token) && !metadata.includes(token),
+      "RSVP token outside outbound message",
+    );
+  }
+  console.log(
+    "PASS 100 unique deferred public links, three fresh workers, receipts and token isolation",
+  );
 }
 try {
   const owner = await account(),
@@ -242,13 +441,29 @@ try {
       );
     }
   }
-  assert.equal(await store.load(eid, cid), null);
+  assert.ok((await store.load(eid, cid)) === null);
   assert.equal(
     sql(
       "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='private' and c.relname like 'rsvp_campaign_%' and c.relkind='r' and c.relrowsecurity and not has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE') and not has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE')",
     ),
     "4",
   );
+  // Prove the RPC refuses to reserve work when an adapter omits or alters approval.
+  for (const patch of [null, { ...confirmation(q), totalMinor: q.totalMinor + 1 }]) {
+    const unconfirmed = createCampaignStore(
+      {
+        rpc: (name, args) =>
+          service.rpc(
+            name,
+            name === "commit_campaign_batch"
+              ? { ...args, _quote: { ...args._quote, confirmation: patch } }
+              : args,
+          ),
+      },
+      origin,
+    );
+    await rejected(unconfirmed.plan(owner.actor, cap, q, confirmation(q), current, Date.now()));
+  }
   const staleTemplate = structuredClone(batch);
   staleTemplate.current.template = "שינוי שלא אושר $קישור";
   await rejected(plan(owner, cap, staleTemplate));
@@ -279,7 +494,7 @@ try {
   assert.equal(remaining(insufficient), 1);
   assert.equal(remaining(cap), 2);
   assert.equal(remaining(foreign), 2);
-  assert.equal(await store.load(eid, cid), null);
+  assert.ok((await store.load(eid, cid)) === null);
   console.log(
     "PASS scoped roles, sender authorization, link ownership, database clock and rollback",
   );
@@ -313,7 +528,7 @@ try {
     );
     assert.equal((await ready)[0].toString().trim(), "1");
     await rejected(plan(owner, cap, batch));
-    assert.equal(await store.load(eid, cid), null);
+    assert.ok((await store.load(eid, cid)) === null);
     assert.equal(remaining(cap), 2);
   } finally {
     lock.stdin.end("rollback;\n");
@@ -325,7 +540,7 @@ try {
   assert.ok(reservations.every((r) => !r.claims.length));
   assert.equal(remaining(cap), 0);
   assert.equal((await store.pending()).filter((row) => row.quoteId === q.quoteId).length, 1);
-  assert.equal(await store.load(other.eid, cid), null);
+  assert.ok((await store.load(other.eid, cid)) === null);
   current.remainingMessages = 0;
   const claims = (await race(8, () => plan(owner, cap, batch))).flatMap((r) => r.claims);
   assert.equal(claims.length, 2);
@@ -338,10 +553,7 @@ try {
   const saved = await afterRestart.load(eid, cid);
   assert.equal(saved.jobs.length, 2);
   assert.ok(saved.jobs.every((j) => j.claimed));
-  assert.doesNotMatch(
-    JSON.stringify(saved),
-    /QA family|דנה|972501000000|\/rsvp\/|Digest|token|hash/i,
-  );
+  assert.ok(!/QA family|דנה|972501000000|\/rsvp\/|Digest|token|hash/i.test(JSON.stringify(saved)));
   assert.equal((await plan(owner, cap, batch)).claims.length, 0);
   console.log(
     "PASS concurrent scheduling, single allocation, eight claimants and reloading attempts",
@@ -530,6 +742,7 @@ try {
   console.log(
     "PASS 100 personal messages with distinct destinations and active links, no provider calls",
   );
+  await checkDeferredLinks(other);
   // The database can win the commit while the worker receives no response.
   const lost = await scenario(owner, people);
   const uncertain = capacity(eid, people.length);
@@ -537,7 +750,7 @@ try {
     {
       rpc: async (name, params) => {
         const result = await service.rpc(name, params);
-        if (name === "commit_campaign_batch" && result.data === true)
+        if (name === "commit_campaign_batch" && result.data?.committed === true)
           throw Error("Unobserved commit");
         return result;
       },
