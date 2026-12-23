@@ -46,6 +46,7 @@ export type ContactPreviewStatus =
   | "ready"
   | "duplicate_import"
   | "existing_guest"
+  | "import_unavailable"
   | "missing_name"
   | "missing_phone"
   | "invalid_phone";

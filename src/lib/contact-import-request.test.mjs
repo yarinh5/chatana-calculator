@@ -1,6 +1,57 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { newContactImportRequestId } from "./contact-import-request.ts";
+import {
+  newContactImportRequestId,
+  contactImportPayload,
+  verifiedContactOutcomes,
+} from "./contact-import-request.ts";
+
+test("only the selected phone, approved greeting and guest/request fields leave the device", () => {
+  const request = {
+    _request_id: "r",
+    _event_id: "e",
+    _full_name: "משפחת כהן",
+    _phone: "+972501234567",
+    _group_size: 2,
+    _side: "כלה",
+    _group_category: "חברים",
+  };
+  const restored = {
+    ...request,
+    phones: ["other"],
+    notes: "private",
+    photo: "blob",
+    _first_name: "unreviewed",
+  };
+  assert.deepEqual(contactImportPayload(restored, " יעל "), { ...request, _first_name: "יעל" });
+  assert.deepEqual(contactImportPayload(restored, ""), { ...request, _first_name: null });
+  assert.equal(contactImportPayload(restored, undefined)._first_name, null);
+});
+
+test("batch confirmation requires one matching answer per input and distinguishes skipped contacts", () => {
+  const created = { input_index: 0, outcome: "created", imported_guest_id: "a" };
+  const replayed = { input_index: 1, outcome: "replayed", imported_guest_id: "b" };
+  const skipped = { input_index: 2, outcome: "duplicate", imported_guest_id: null };
+  assert.deepEqual(verifiedContactOutcomes([created, replayed, skipped], 3), [
+    "created",
+    "replayed",
+    "duplicate",
+  ]);
+  for (const bad of [
+    null,
+    [],
+    [created],
+    [replayed, created],
+    [created, created],
+    [created, { ...replayed, imported_guest_id: null }],
+    [created, { ...replayed, imported_guest_id: "a" }],
+    [created, { ...replayed, outcome: "unknown" }],
+    [created, { ...replayed, outcome: "expired" }],
+    [created, null],
+  ]) {
+    assert.equal(verifiedContactOutcomes(bad, 2), null);
+  }
+});
 
 test("contact import UUID v4 works with getRandomValues and without randomUUID", () => {
   let calls = 0;

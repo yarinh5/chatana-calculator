@@ -46,9 +46,12 @@ const contacts = [
   { name: "יוסי הררי", phone: "+972501000103", greeting: null },
 ];
 const invited = contacts.filter((contact) => contact.greeting);
-const createGuest = "create_workspace_guest_from_contact";
-const setName = "set_workspace_guest_recipient_name";
+const corrected = [{ ...invited[0], greeting: "עדן" }, invited[1]];
+const importRpc = "import_workspace_contacts";
 const writes = [];
+const requests = [];
+let firstCommitted = false;
+let failShortBatch = false;
 
 function checked({ error, data }) {
   if (error) throw Error("Local account or workspace request failed");
@@ -67,7 +70,7 @@ async function qaPage(browser, mobile) {
     reducedMotion: "reduce",
     serviceWorkers: "block",
   });
-  await context.route("**/*", (route) => {
+  await context.route("**/*", async (route) => {
     const { origin, pathname } = new URL(route.request().url());
     if (origin !== app && origin !== API_URL) return route.abort();
     if (
@@ -78,7 +81,19 @@ async function qaPage(browser, mobile) {
       const rpc = pathname.split("/").at(-1);
       if (!/^(get|list|has|can|is)_/.test(rpc)) {
         writes.push(rpc);
-        if (rpc !== createGuest && rpc !== setName) return route.abort();
+        if (rpc !== importRpc || route.request().method() !== "POST") return route.abort();
+        requests.push(route.request().postDataJSON());
+        if (failShortBatch && requests.at(-1)._contacts.length === 2) {
+          failShortBatch = false;
+          return route.abort("failed");
+        }
+        if (requests.length === 1) {
+          // Commit the real batch, then drop only its response before the app can see it.
+          const response = await route.fetch({ maxRedirects: 0 });
+          firstCommitted = response.ok();
+          await response.dispose();
+          return route.abort("failed");
+        }
       }
     }
     return route.continue();
@@ -105,7 +120,7 @@ async function qaPage(browser, mobile) {
   return context.newPage();
 }
 
-async function importContacts(page) {
+async function importContacts(page, eventId) {
   await page.goto(app + "/guests");
   await button(page, "ייבוא אנשי קשר מהטלפון").click();
   const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
@@ -164,19 +179,74 @@ async function importContacts(page) {
   await review.waitFor({ state: "hidden" });
   await dialog.getByText("2 מתוך 2 עם שם לפנייה בטיוטה").waitFor();
   await checkWidth(dialog);
+  await dialog.getByRole("tab", { name: "ייבוא" }).click();
+  await button(dialog, "שמור את הטיוטה במכשיר הזה").click();
+  await dialog.getByText("הטיוטה שמורה במכשיר").waitFor();
+  await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
   assert.deepEqual(writes, [], "Reviewing names must never save guest or recipient data");
-  await button(dialog, "שמור 2 מוזמנים שנבחרו").click();
+  const save = button(dialog, "שמור 2 מוזמנים שנבחרו");
+  await save.click();
+  await dialog.getByRole("alert").first().waitFor();
+  assert.ok(firstCommitted, "The first batch must succeed on the local server");
+  assert.deepEqual(writes, [importRpc]);
+  assert.equal(requests[0]._event_id, eventId);
+  const batch = requests[0]._contacts;
+  assert.equal(batch.length, invited.length);
+  assert.equal(new Set(batch.map((item) => item._request_id)).size, invited.length);
+  for (const { name, phone, greeting } of invited) {
+    const item = batch.find((row) => row._phone === phone);
+    assert.ok(item?._request_id);
+    assert.equal(item._full_name, name);
+    assert.equal(item._first_name, greeting);
+  }
+  const original = await verifySaved(eventId, invited);
+  // A later name edit must win over the importer's frozen, previously committed payload.
+  const changes = checked(
+    await owner.rpc("save_workspace_recipient_names", {
+      _event_id: eventId,
+      _changes: [
+        {
+          guest_id: original.find((guest) => guest.phone === invited[0].phone).id,
+          expected_phone: invited[0].phone,
+          expected_name: invited[0].greeting,
+          first_name: corrected[0].greeting,
+        },
+      ],
+    }),
+  );
+  assert.equal(changes, 1);
+  await verifySaved(eventId, corrected);
+
+  await page.reload();
+  for (const person of invited)
+    await page.getByText(person.name, { exact: true }).filter({ visible: true }).waitFor();
+  await button(page, "ייבוא אנשי קשר מהטלפון").click();
+  await button(dialog, "המשך טיוטה שמורה במכשיר").click();
+  await dialog.getByRole("tab", { name: "סקירה ושמירה", selected: true }).waitFor();
+  await save.waitFor();
+  assert.deepEqual(writes, [importRpc], "Restoring the draft must not auto-submit it");
+  await save.click();
   await dialog.getByText("2 מוזמנים כבר נשמרו במערכת").waitFor();
-  assert.deepEqual(writes, [createGuest, setName, createGuest, setName]);
+  assert.deepEqual(writes, [importRpc, importRpc]);
+  assert.deepEqual(
+    requests[1],
+    requests[0],
+    "Retry must reuse both original request IDs and payloads",
+  );
+  const guests = await verifySaved(eventId, corrected);
+  assert.deepEqual(new Set(guests.map((g) => g.id)), new Set(original.map((g) => g.id)));
+  await button(dialog, "סגור ושמור טיוטה במכשיר").click();
+  await dialog.waitFor({ state: "hidden" });
+  return guests;
 }
 
-async function verifySaved(eventId) {
+async function verifySaved(eventId, expected) {
   const args = { _event_id: eventId };
   const guests = checked(await owner.rpc("list_workspace_guests", args));
   const names = checked(await owner.rpc("list_workspace_guest_recipient_names", args));
   assert.equal(guests.length, invited.length);
   assert.equal(names.length, invited.length);
-  for (const { name, phone, greeting } of invited) {
+  for (const { name, phone, greeting } of expected) {
     const guest = guests.find((row) => row.full_name === name);
     assert.equal(guest?.phone, phone);
     const recipient = names.find((row) => row.guest_id === guest.id);
@@ -194,7 +264,7 @@ async function preview(page, guests) {
   await open.click();
   await button(page, "נוסח עם שם פרטי").click();
   const picker = page.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
-  for (const { name, greeting } of invited) {
+  for (const { name, greeting } of corrected) {
     await picker.selectOption(guests.find((row) => row.full_name === name).id);
     const text = page.locator("pre").filter({ hasText: "היי " + greeting + "," });
     await text.waitFor();
@@ -202,7 +272,11 @@ async function preview(page, guests) {
     await checkWidth(text);
   }
   await checkWidth(page.locator("html"));
-  assert.equal(writes.length, 4, "Preview must not issue links or record messages");
+  assert.deepEqual(
+    writes,
+    [importRpc, importRpc],
+    "Preview must not issue links or record messages",
+  );
 }
 
 async function signIn(page, email, password) {
@@ -270,6 +344,60 @@ async function reviewDesktopFile(page) {
   assert.equal(writes.length, before, "Restoring a device draft must not write guests");
 }
 
+async function checkLargeImport(page, eventId) {
+  const before = requests.length;
+  await page.goto(app + "/guests");
+  await button(page, "ייבוא אנשי קשר מהטלפון").click();
+  const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
+  const people = Array.from({ length: 102 }, (_, i) => ({
+    name: "אורח בדיקה " + i,
+    phone: "050" + (1130000 + i),
+  }));
+  await dialog.locator("input[type=file]").setInputFiles({
+    name: "bulk.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(
+      "Name,Given Name,Phone\n" + people.map((row) => row.name + ",דניאל," + row.phone).join("\n"),
+    ),
+  });
+  await dialog.getByText(people[0].name, { exact: true }).waitFor();
+  await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
+  for (const [i, person] of people.entries()) {
+    if (i > 0 && i % 50 === 0)
+      await button(dialog.getByRole("navigation", { name: "עמודי סקירת אנשי קשר" }), "הבא").click();
+    await dialog.getByLabel("החלטה עבור " + person.name, { exact: true }).selectOption("invite");
+  }
+  // A concurrent manual addition appeared after preview.
+  const [manual] = checked(
+    await owner.rpc("create_workspace_guest", {
+      _event_id: eventId,
+      _full_name: "קבוצה ידנית",
+      _phone: people[0].phone,
+    }),
+  );
+  failShortBatch = true;
+  await button(dialog, "שמור 102 מוזמנים שנבחרו").click();
+  await dialog.getByRole("alert").filter({ hasText: "99" }).waitFor({ timeout: 8000 });
+  await dialog.getByText("קבוצה אחת לא נוספה", { exact: false }).waitFor();
+  assert.deepEqual(
+    requests.slice(before).map((q) => q._contacts.length),
+    [100, 2],
+  );
+  await button(dialog, "שמור 2 מוזמנים שנבחרו").click();
+  await dialog.getByText("101 מוזמנים כבר נשמרו במערכת").waitFor();
+  assert.equal(requests.length, before + 3);
+  assert.deepEqual(requests.at(-1), requests.at(-2));
+  const guests = checked(await owner.rpc("list_workspace_guests", { _event_id: eventId }));
+  const names = checked(
+    await owner.rpc("list_workspace_guest_recipient_names", { _event_id: eventId }),
+  );
+  assert.equal(guests.length, corrected.length + 102);
+  assert.equal(names.length, corrected.length + 101);
+  assert.ok(!names.some((item) => item.guest_id === manual.id));
+  assert.equal(guests.find((item) => item.id === manual.id)?.full_name, "קבוצה ידנית");
+  console.log("PASS 102 selections, normalized duplicate skipped, only unconfirmed tail retried");
+}
+
 const browser = await chromium.launch();
 let userId;
 try {
@@ -280,12 +408,15 @@ try {
   checked(await owner.auth.signInWithPassword({ email, password }));
   const event = checked(await owner.from("events").select("id").eq("owner_id", userId).single());
   await signIn(page, email, password);
-  await importContacts(page);
-  const guests = await verifySaved(event.id);
+  const guests = await importContacts(page, event.id);
   await preview(page, guests);
   const desktop = await qaPage(browser, false);
   await signIn(desktop, email, password);
   await reviewDesktopFile(desktop);
+  await desktop.context().close();
+  const bulk = await qaPage(browser, false);
+  await signIn(bulk, email, password);
+  await checkLargeImport(bulk, event.id);
   console.log("PASS desktop CSV, keyboard selection, number change and local draft restore");
 } finally {
   try {
@@ -295,5 +426,5 @@ try {
   }
 }
 console.log(
-  "PASS mobile contact review, cancel, explicit import, persisted names and RSVP previews",
+  "PASS mobile contact review, committed response loss, device draft replay, later name edit and RSVP previews",
 );

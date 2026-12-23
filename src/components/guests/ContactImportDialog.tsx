@@ -5,9 +5,14 @@ import { type Guest, type GuestSide } from "@/hooks/useGuests";
 import { useAuth } from "@/hooks/use-auth";
 import type { GuestCategory } from "@/hooks/useGuestCategories";
 import { supabase } from "@/integrations/supabase/client";
-import type { Database } from "@/integrations/supabase/types";
 import { SIDES } from "@/lib/guest-domain";
-import { newContactImportRequestId } from "@/lib/contact-import-request";
+import {
+  newContactImportRequestId,
+  CONTACT_BATCH_SIZE,
+  contactImportPayload,
+  verifiedContactOutcomes,
+  type ContactRequest,
+} from "@/lib/contact-import-request";
 import {
   clearAllContactDrafts,
   deleteContactDraft,
@@ -26,7 +31,6 @@ import {
   getContactReviewWindow,
   normalizeDraftCategoryName,
   normalizePhone,
-  normalizeRecipientFirstName,
   parseContactCsv,
   parseVCardContacts,
   prepareContactPreview,
@@ -45,8 +49,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ContactGreetingReview } from "./ContactGreetingReview";
 
 type CardTransition = ContactDecision | "undo";
-type ContactRequest =
-  Database["public"]["Functions"]["create_workspace_guest_from_contact"]["Args"];
 
 const CARD_VARIANTS = {
   enter: (choice: CardTransition) => ({
@@ -86,6 +88,7 @@ const STATUS_LABEL: Record<ContactPreviewStatus, string> = {
   ready: "מוכן לבחירה",
   duplicate_import: "כבר מופיע בקובץ",
   existing_guest: "כבר ברשימת המוזמנים",
+  import_unavailable: "הבקשה פגה או שהקבוצה אינה זמינה. לא נוצרה קבוצה חדשה.",
   missing_name: "חסר שם",
   missing_phone: "חסר מספר טלפון",
   invalid_phone: "מספר טלפון לא תקין",
@@ -188,6 +191,8 @@ export function ContactImportDialog({
   const [dragX, setDragX] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [saved, setSaved] = useState<number[]>([]);
+  const [replayed, setReplayed] = useState(false);
+  const [notImported, setNotImported] = useState(0);
   const [attempted, setAttempted] = useState<number[]>([]);
   const hasUnresolvedAttempt = attempted.some((index) => !saved.includes(index));
   const [step, setStep] = useState("import");
@@ -359,7 +364,12 @@ export function ContactImportDialog({
       if (row.groupSize) nextSizes[index] = row.groupSize;
       if (row.categoryId) nextCategories[index] = row.categoryId;
       if (row.side) nextSides[index] = row.side;
-      if (row.request) nextRequests.set(index, row.request);
+      if (row.request) {
+        // A lost response can make an already committed import look like a
+        // duplicate after reload. Only a frozen request is eligible to replay.
+        nextRequests.set(index, row.request);
+        restoredRows[index].status = "ready";
+      }
     });
     setRows(restoredRows);
     setStep(
@@ -376,17 +386,15 @@ export function ContactImportDialog({
     confirmedRef.current.clear();
     setSaved([]);
     setAttempted([...nextRequests.keys()]);
+    setReplayed(false);
+    setNotImported(0);
     setHistory([]);
     setFileName("טיוטה שמורה במכשיר");
     draftCreatedAt.current = availableDraft.createdAt;
     setDraftEnabled(true);
     setDraftStatus("saved");
     setAvailableDraft(null);
-    setError(
-      [...nextRequests.keys()].some((index) => restoredRows[index]?.status === "existing_guest")
-        ? "ניסיון שמירה קודם טרם אומת, והמספר מופיע כעת ברשימת המוזמנים. בדקו את הקבוצה לפני ייבוא חוזר כדי להימנע מכפילות."
-        : "",
-    );
+    setError("");
   };
 
   const enableDeviceDraft = async () => {
@@ -698,6 +706,8 @@ export function ContactImportDialog({
       requests.current.clear();
       setSaved([]);
       setAttempted([]);
+      setReplayed(false);
+      setNotImported(0);
       setReviewPage(0);
       setFileName(file.name);
     } catch (cause) {
@@ -736,135 +746,138 @@ export function ContactImportDialog({
     setError("");
     setBulkMessage("");
     let confirmedThisAttempt = 0;
-    let guestRowsConfirmed = 0;
+    let refreshNeeded = false;
+    const active = () =>
+      mounted.current && scopeRef.current === startingScope && !readOnlyRef.current;
     try {
-      for (const index of currentPending) {
-        if (!mounted.current || readOnlyRef.current || scopeRef.current !== startingScope) break;
-        const row = rows[index];
-        let request = requests.current.get(index);
-        try {
+      for (let offset = 0; offset < currentPending.length; offset += CONTACT_BATCH_SIZE) {
+        if (!active()) break;
+        const indexes = currentPending.slice(offset, offset + CONTACT_BATCH_SIZE);
+        const batch: ContactRequest[] = [];
+        for (const index of indexes) {
+          const row = rows[index];
+          let request = requests.current.get(index);
           if (!request) {
-            const guest = buildInvitedContactDraft(
-              row,
-              phones[index] ?? row.selectedPhone,
-              Number(groupSizes[index] ?? "1"),
-              categories.find((category) => category.id === categoryIds[index])?.name ?? null,
-              sides[index] ?? "משותף",
-            );
-            const createdRequest: ContactRequest = {
-              _event_id: startingScope,
-              _request_id: newContactImportRequestId(),
-              _full_name: guest.full_name,
-              _group_size: guest.group_size,
-              _phone: guest.phone,
-              _group_category: guest.group_category ?? undefined,
-              _side: guest.side,
-            };
-            request = createdRequest;
-            requests.current.set(index, createdRequest);
-            setAttempted((previous) =>
-              previous.includes(index) ? previous : [...previous, index],
-            );
+            try {
+              const guest = buildInvitedContactDraft(
+                row,
+                phones[index] ?? row.selectedPhone,
+                Number(groupSizes[index] ?? "1"),
+                categories.find((category) => category.id === categoryIds[index])?.name ?? null,
+                sides[index] ?? "משותף",
+              );
+              request = {
+                _event_id: startingScope,
+                _request_id: newContactImportRequestId(),
+                _full_name: guest.full_name,
+                _group_size: guest.group_size,
+                _phone: guest.phone,
+                _group_category: guest.group_category ?? undefined,
+                _side: guest.side,
+              };
+            } catch (cause) {
+              setError(
+                cause instanceof Error && cause.message.includes("מזהה מאובטח")
+                  ? cause.message
+                  : `בדקו את המספר ואת גודל הקבוצה של ${row.fullName}. יתר הבחירות נשארו בטיוטה.`,
+              );
+              return;
+            }
           }
-        } catch (cause) {
-          setError(
-            cause instanceof Error && cause.message.includes("מזהה מאובטח")
-              ? cause.message
-              : `${confirmedThisAttempt} מוזמנים נשמרו בסבב הזה. בדקו את מספר הטלפון ואת כמות המוזמנים של ${row.fullName}; יתר הבחירות עדיין בטיוטה.`,
-          );
-          break;
+          if (
+            !frozenContactCategoryIsCurrent(
+              categoryIds[index],
+              request._group_category,
+              categoriesAvailable,
+              categories,
+            )
+          ) {
+            setError(
+              `הקטגוריה של ${row.fullName} שונתה או נמחקה. בדקו את רשימת המוזמנים לפני ניסיון נוסף.`,
+            );
+            return;
+          }
+          batch.push(request);
         }
-        if (
-          !frozenContactCategoryIsCurrent(
-            categoryIds[index],
-            request._group_category,
-            categoriesAvailable,
-            categories,
-          )
-        ) {
-          setError(
-            `הקטגוריה של ${row.fullName} שונתה או נמחקה מאז ניסיון השמירה. לא נשלחה בקשה חוזרת. בדקו ברשימת המוזמנים אם הקבוצה כבר נוצרה. לאחר הבדיקה, מחקו את הטיוטה וסגרו את החלון; אפשר לבחור את איש הקשר מחדש עם קטגוריה קיימת.`,
+
+        // Freeze just this batch. Later groups stay editable if a request fails.
+        indexes.forEach((index, i) => requests.current.set(index, batch[i]));
+        setAttempted(
+          [...requests.current.keys()].filter((index) => !confirmedRef.current.has(index)),
+        );
+        if (draftEnabled) {
+          try {
+            await persistDraft();
+          } catch {
+            if (active())
+              setError("מזהי הייבוא לא נשמרו במכשיר. הקבוצות הממתינות לא נשלחו לשרת. נסו שוב.");
+            return;
+          }
+        }
+        if (!active()) return;
+        const payload = batch.map((request, i) =>
+          contactImportPayload(request, rows[indexes[i]].givenName),
+        );
+        const { data, error: rpcError } = await supabase.rpc("import_workspace_contacts", {
+          _event_id: startingScope,
+          _contacts: payload,
+        });
+        if (!active()) return;
+        if (rpcError?.code === "42501") {
+          setError("אין הרשאה לשמירת מוזמנים באירוע הזה. בדקו את ההרשאות ורעננו את הרשימה.");
+          return;
+        }
+        if (rpcError?.code === "PT409") {
+          setError("פרטי הייבוא או הקטגוריה השתנו. בדקו את רשימת המוזמנים לפני ייבוא נוסף.");
+          return;
+        }
+        const outcomes = rpcError ? null : verifiedContactOutcomes(data, indexes.length);
+        if (!outcomes) throw new Error("Unverified contact import");
+        refreshNeeded = true;
+
+        const confirmed: number[] = [];
+        const omitted = new Map<number, ContactPreviewStatus>();
+        outcomes.forEach((outcome, i) => {
+          const index = indexes[i];
+          confirmedRef.current.add(index);
+          requests.current.delete(index);
+          if (outcome === "created" || outcome === "replayed") confirmed.push(index);
+          else
+            omitted.set(index, outcome === "duplicate" ? "existing_guest" : "import_unavailable");
+        });
+        confirmedThisAttempt += confirmed.length;
+        setAttempted([...requests.current.keys()]);
+        setSaved((previous) => [...previous, ...confirmed]);
+        if (outcomes.includes("replayed")) setReplayed(true);
+        if (omitted.size) {
+          setRows(
+            (previous) =>
+              previous?.map((row, index) => {
+                const status = omitted.get(index);
+                return status ? { ...row, status } : row;
+              }) ?? null,
           );
-          break;
+          setNotImported((previous) => previous + omitted.size);
         }
         if (draftEnabled) {
           try {
-            // Commit the exact UUID and payload locally before the first RPC.
             await persistDraft();
           } catch {
-            if (mounted.current && scopeRef.current === startingScope) {
-              setError("מזהה בקשת השמירה לא נשמר במכשיר. לא נשלחה בקשה לשרת; נסו שוב.");
-            }
-            break;
-          }
-        }
-        if (!mounted.current || readOnlyRef.current || scopeRef.current !== startingScope) break;
-        let confirmed = false;
-        let identityFailed = false;
-        try {
-          const { data, error: rpcError } = await supabase.rpc(
-            "create_workspace_guest_from_contact",
-            request,
-          );
-          const createdGuest = data?.[0];
-          confirmed =
-            !rpcError &&
-            data?.length === 1 &&
-            !!createdGuest?.id &&
-            createdGuest.event_id === startingScope;
-          if (confirmed && createdGuest) {
-            guestRowsConfirmed += 1;
-            const givenName = normalizeRecipientFirstName(row.givenName ?? null);
-            if (givenName) {
-              identityFailed = true;
-              const { data: named, error: nameError } = await supabase.rpc(
-                "set_workspace_guest_recipient_name",
-                {
-                  _event_id: startingScope,
-                  _guest_id: createdGuest.id,
-                  _expected_phone: request._phone!,
-                  _first_name: givenName,
-                },
+            if (active())
+              setError(
+                "הייבוא אומת בשרת אך הטיוטה במכשיר לא עודכנה. בדקו את הרשימה לפני ייבוא נוסף.",
               );
-              identityFailed =
-                !!nameError ||
-                named?.length !== 1 ||
-                named[0].guest_id !== createdGuest.id ||
-                named[0].first_name !== givenName ||
-                named[0].phone_snapshot !== request._phone;
-              if (identityFailed) confirmed = false;
-            }
-          }
-        } catch {
-          confirmed = false;
-        }
-        if (!mounted.current || scopeRef.current !== startingScope) break;
-        if (!confirmed) {
-          setError(
-            identityFailed
-              ? `קבוצת ${row.fullName} נשמרה, אבל שם הפנייה לא אומת. נסו שוב באותו כפתור; מזהה הבקשה נשמר כדי לא ליצור קבוצה כפולה.`
-              : `${confirmedThisAttempt} מוזמנים נשמרו בוודאות בסבב הזה. שמירת ${row.fullName} לא אומתה. נסו שוב באמצעות אותו כפתור; אותה בקשה תישלח שוב בלי ליצור כפילות. פרטי השורה נעולים עד לאימות.`,
-          );
-          break;
-        }
-        confirmedThisAttempt += 1;
-        confirmedRef.current.add(index);
-        setSaved((previous) => (previous.includes(index) ? previous : [...previous, index]));
-        if (draftEnabled) {
-          try {
-            // Remove the confirmed row before another save or a page refresh.
-            await persistDraft();
-          } catch {
-            if (mounted.current && scopeRef.current === startingScope) {
-              setError((previous) =>
-                `${previous} המוזמן נשמר בשרת, אך הסרתו מהטיוטה המקומית נכשלה. אחרי רענון בדקו את רשימת המוזמנים לפני ניסיון נוסף.`.trim(),
-              );
-            }
+            return;
           }
         }
       }
+    } catch {
+      if (active())
+        setError(
+          `שמירת ${confirmedThisAttempt} קבוצות אומתה בסבב הזה. לחצו שוב על שמירה כדי לבדוק את הקבוצות שנותרו עם אותם מזהי בקשה. שמירה קודמת לא תדרוס תיקונים.`,
+        );
     } finally {
-      if (guestRowsConfirmed > 0 && mounted.current && scopeRef.current === startingScope) {
+      if (refreshNeeded && mounted.current && scopeRef.current === startingScope) {
         try {
           if (
             !(await onImportedRef.current()) &&
@@ -1879,6 +1892,18 @@ export function ContactImportDialog({
                 {saved.length} מוזמנים כבר נשמרו במערכת ויישארו גם לאחר סגירה. יתר הבחירות
                 {draftEnabled ? " יישמרו בטיוטה המקומית." : " יימחקו."}
                 הקטגוריות שנוצרו באירוע יישארו זמינות.
+              </p>
+            )}
+            {replayed && (
+              <p role="status" className="text-sm text-muted-foreground">
+                אומתה שמירה קודמת. פרטי הקבוצה ושמות הפנייה הקיימים נשמרו ללא שינוי. אפשר לבדוק את
+                השמות בטיוטת אישורי ההגעה.
+              </p>
+            )}
+            {notImported > 0 && (
+              <p role="status" className="text-sm text-muted-foreground">
+                {notImported === 1 ? "קבוצה אחת לא נוספה" : `${notImported} קבוצות לא נוספו`} כי
+                המספר קיים או שהבקשה אינה זמינה. בדקו את הסימון ליד כל קבוצה.
               </p>
             )}
             {attempted.some((index) => !saved.includes(index)) && (
