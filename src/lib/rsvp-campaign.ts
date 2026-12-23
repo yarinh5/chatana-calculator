@@ -56,6 +56,11 @@ export type CampaignCandidate = {
   rsvpLink: { issuedForGuestId: string; url: string } | null;
 };
 
+export type SelectedCampaignRecipient = Pick<
+  CampaignCandidate,
+  "guestId" | "phone" | "firstName" | "rsvpLink"
+>;
+
 export type CampaignVariables = {
   coupleNames: string;
   weddingDate: string;
@@ -283,6 +288,22 @@ export function prepareCampaignPreview(
   variables: CampaignVariables,
   options: { linkMode?: "issued" | "placeholder" } = {},
 ): RecipientPreview[] {
+  const selected = candidates.filter((candidate) => matchesCampaignSelection(candidate, selection));
+  return prepareSelectedCampaignPreview(selected, template, variables, options).map(
+    (row, index) => ({
+      ...row,
+      fullName: selected[index].fullName,
+    }),
+  );
+}
+
+/** The worker only needs the destination, greeting and link once groups have been selected. */
+export function prepareSelectedCampaignPreview(
+  selected: readonly SelectedCampaignRecipient[],
+  template: string,
+  variables: CampaignVariables,
+  options: { linkMode?: "issued" | "placeholder" } = {},
+): Omit<RecipientPreview, "fullName">[] {
   if (!template.trim()) throw new Error("יש להזין תוכן הודעה");
   if (
     containsPersonalRsvpLink(
@@ -297,7 +318,6 @@ export function prepareCampaignPreview(
   const unknownTokens = campaignTemplateTokens(template).filter((token) => !(token in TOKENS));
   if (unknownTokens.length) throw new Error(`משתנה הודעה לא מוכר: ${unknownTokens[0]}`);
 
-  const selected = candidates.filter((candidate) => matchesCampaignSelection(candidate, selection));
   const seenGuests = new Set<string>();
   const selectedWithPhones = selected.map((candidate) => {
     if (seenGuests.has(candidate.guestId)) throw new Error("רשימת הנמענים מכילה קבוצת הזמנה כפולה");
@@ -349,7 +369,6 @@ export function prepareCampaignPreview(
         );
     return {
       guestId: candidate.guestId,
-      fullName: candidate.fullName,
       normalizedPhone,
       message,
       problems,

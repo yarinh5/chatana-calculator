@@ -1,8 +1,8 @@
 import {
   campaignTemplateTokens,
-  prepareCampaignPreview,
-  type CampaignCandidate,
+  prepareSelectedCampaignPreview,
   type CampaignVariables,
+  type SelectedCampaignRecipient,
 } from "../../../src/lib/rsvp-campaign.ts";
 import {
   applyCampaignDeliveryEvent,
@@ -53,7 +53,7 @@ export type CampaignChecks = Scope & {
   remainingMessages: number;
   template: string;
   variables: CampaignVariables;
-  recipients: readonly (CampaignCandidate & {
+  recipients: readonly (SelectedCampaignRecipient & {
     eventId: string;
     revision: string;
     /** Current consent for this sender, purpose and guest, in normalized phone format. */
@@ -143,9 +143,8 @@ function checkBatch(
 
   // Validate all phones, names and variables together, including duplicates across
   // link modes. Check actual links separately against the approved target below.
-  const preview = prepareCampaignPreview(
+  const preview = prepareSelectedCampaignPreview(
     current.recipients,
-    { kind: "all" },
     current.template,
     current.variables,
     { linkMode: "placeholder" },
