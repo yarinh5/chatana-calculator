@@ -81,7 +81,7 @@ function checked({ error, data }, action) {
     );
   return data;
 }
-async function seed(userId, credentials) {
+async function seed(userId, credentials, scheduled) {
   const owner = createClient(API_URL, ANON_KEY, options);
   checked(await owner.auth.signInWithPassword(credentials), "sign in");
   const { id: eventId } = checked(
@@ -111,21 +111,37 @@ async function seed(userId, credentials) {
     assert.ok(row.outcome === "created" && row.imported_guest_id);
     people[row.input_index].guestId = row.imported_guest_id;
   }
+  // Tomorrow at noon UTC is outside the repeated or skipped Israeli wall hours.
+  const scheduledAtMs = scheduled ? new Date().setUTCHours(36, 0, 0, 0) : null;
+  const plannedSendLocal = scheduled
+    ? new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "Asia/Jerusalem",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+        .format(scheduledAtMs)
+        .replace(" ", "T")
+    : "";
+  const draft = {
+    selectionKind: "all",
+    category: "",
+    side: "משותף",
+    manualGuestIds: [],
+    senderSource: "couple",
+    template: original,
+    coupleNames: "",
+    venueName: "",
+    weddingDate: "",
+    plannedSendLocal,
+  };
   const [saved] = checked(
     await owner.rpc("save_workspace_rsvp_campaign_draft", {
       _event_id: eventId,
       _expected_version: null,
-      _draft: {
-        selectionKind: "all",
-        category: "",
-        side: "משותף",
-        manualGuestIds: [],
-        senderSource: "couple",
-        template: original,
-        coupleNames: "",
-        venueName: "",
-        weddingDate: "",
-      },
+      _draft: draft,
     }),
     "save draft",
   );
@@ -137,17 +153,33 @@ async function seed(userId, credentials) {
       eventId +
       "',2,2)",
   );
-  return { userId, eventId, people, capacityId, version: saved.version, owner };
+  return {
+    userId,
+    eventId,
+    people,
+    capacityId,
+    version: saved.version,
+    owner,
+    scheduledAtMs,
+    draft,
+  };
 }
 
-function reviewFixture({ userId, eventId, people, capacityId, version, owner }, mobile) {
+function reviewFixture(
+  { userId, eventId, people, capacityId, version, owner, scheduledAtMs, draft },
+  mobile,
+) {
+  const scheduled = scheduledAtMs !== null;
   const senderId = randomUUID();
   const calls = [];
   const accepted = [];
   const offers = new Map();
+  let approvedQuoteId;
+  let cancelled = false;
   const allowed = (request) =>
     request.eventId === eventId &&
     request.actorId === userId &&
+    (!scheduled || request.scheduledAtMs === scheduledAtMs) &&
     request.senderSource === "couple" &&
     request.guestIds.length === people.length &&
     people.every((person) => request.guestIds.includes(person.guestId)) &&
@@ -168,7 +200,7 @@ function reviewFixture({ userId, eventId, people, capacityId, version, owner }, 
           capacityId,
           totalMinor: 123,
           currency: "ILS",
-          expiresAtMs: Date.now() + 180000,
+          expiresAtMs: (scheduledAtMs ?? Date.now()) + 180000,
         };
       },
     },
@@ -244,6 +276,15 @@ function reviewFixture({ userId, eventId, people, capacityId, version, owner }, 
     assert.ok(!text.includes("["), "Review must not expose recipient lists");
   }
 
+  function checkStatus(status) {
+    assert.ok(status?.recipients === 2 && status.attempts === 2);
+    assert.equal(status.claimed, !scheduled);
+    assert.equal(status.cancelled, cancelled);
+    assert.equal(status.counts.queued, cancelled ? 0 : 2);
+    assert.equal(status.counts.cancelled, cancelled ? 2 : 0);
+    if (scheduled) assert.equal(status.scheduledAtMs, scheduledAtMs);
+  }
+
   async function routeReview(route) {
     const request = route.request();
     const headers = await request.allHeaders();
@@ -264,15 +305,29 @@ function reviewFixture({ userId, eventId, people, capacityId, version, owner }, 
     const payload = request.postDataJSON();
     metadataOnly(payload);
     const { action } = payload;
-    const extra = { quote: "previewDigest", confirm: "approval", status: "quoteId" }[action];
-    assert.ok(
-      extra &&
-        Object.keys(payload).length === 4 &&
-        Object.hasOwn(payload, extra) &&
-        payload.eventId === eventId &&
-        Number.isSafeInteger(payload.draftVersion),
-      "Invalid review request scope",
-    );
+    assert.ok(payload.eventId === eventId);
+    if (action === "history") {
+      assert.equal(Object.keys(payload).length, 2);
+    } else {
+      const extra = {
+        quote: "previewDigest",
+        confirm: "approval",
+        status: "quoteId",
+        cancel: "quoteId",
+      }[action];
+      assert.ok(
+        extra &&
+          Object.keys(payload).length === 4 &&
+          Object.hasOwn(payload, extra) &&
+          Number.isSafeInteger(payload.draftVersion),
+        "Invalid review request scope",
+      );
+    }
+    if (action === "cancel" || action === "status") {
+      assert.ok(
+        payload.quoteId === approvedQuoteId && payload.draftVersion === offers.get(approvedQuoteId),
+      );
+    }
     if (action === "confirm") {
       const ack = payload.approval;
       assert.ok(
@@ -284,11 +339,12 @@ function reviewFixture({ userId, eventId, people, capacityId, version, owner }, 
           Object.keys(ack).length === 5,
         "Incorrect confirmation",
       );
+      approvedQuoteId = ack.quoteId;
     }
     calls.push(action);
     // Change a greeting without changing the number of groups or the draft
     // version. The request must be rejected before asking for a price.
-    const stale = action === "quote" && !mobile && calls.length === 1;
+    const stale = action === "quote" && !mobile && !scheduled && calls.length === 1;
     const rename = async (name) =>
       checked(
         await owner.rpc("set_workspace_guest_recipient_name", {
@@ -312,7 +368,23 @@ function reviewFixture({ userId, eventId, people, capacityId, version, owner }, 
       }),
     );
     const data = await response.json();
-    metadataOnly(data);
+    if (action === "history") {
+      // Only the top-level history array is allowed. No recipient arrays in its records.
+      assert.ok(
+        Object.keys(data).length === 1 && Array.isArray(data.history) && data.history.length === 1,
+      );
+      const [row] = data.history;
+      metadataOnly(row);
+      assert.ok(
+        Object.keys(row).length === 5 &&
+          row.quoteId === approvedQuoteId &&
+          row.draftVersion === offers.get(approvedQuoteId) &&
+          row.senderSource === "couple",
+      );
+      checkStatus(row.status);
+    } else {
+      metadataOnly(data);
+    }
     if (stale) {
       assert.equal(response.status, 409);
       assert.equal(offers.size, 0);
@@ -332,11 +404,13 @@ function reviewFixture({ userId, eventId, people, capacityId, version, owner }, 
           offer.currency === "ILS" &&
           offer.senderSource === "couple",
       );
-    } else {
-      assert.ok(data.status?.claimed && data.status.recipients === 2 && data.status.attempts === 2);
+    } else if (action !== "history") {
+      if (action === "cancel") cancelled = true;
+      checkStatus(data.status);
     }
     // Lose just the successful POST response. Status must reconcile it without resubmitting.
-    if (mobile && action === "confirm") return route.abort("failed");
+    if (mobile && (scheduled ? action === "cancel" : action === "confirm"))
+      return route.abort("failed");
     await route.fulfill({
       status: response.status,
       headers: Object.fromEntries(response.headers),
@@ -360,10 +434,85 @@ function reviewFixture({ userId, eventId, people, capacityId, version, owner }, 
         eventId +
         "')",
     );
-    assert.equal(counts, confirmed ? "0|1|2|2" : "2|0|0|0");
-    assert.deepEqual(accepted, confirmed ? [true] : []);
+    if (!confirmed) assert.equal(counts, "2|0|0|0");
+    else if (scheduled) assert.equal(counts, cancelled ? "2|1|0|2" : "0|1|0|2");
+    else assert.equal(counts, "0|1|2|2");
+    assert.deepEqual(accepted, confirmed && !scheduled ? [true] : []);
   }
-  return { calls, routeReview, verifyQueue };
+  async function editDraft() {
+    checked(
+      await owner.rpc("save_workspace_rsvp_campaign_draft", {
+        _event_id: eventId,
+        _expected_version: version,
+        _draft: { ...draft, template: changed },
+      }),
+      "edit approved draft",
+    );
+  }
+  return { calls, routeReview, verifyQueue, scheduled, editDraft };
+}
+
+async function checkHistory(page, fixture, mobile) {
+  const expected = [...fixture.calls];
+  const region = page.getByRole("region", { name: "מעקב קמפיינים" });
+  const cancel = button(region, "ביטול תזמון");
+  const openHistory = async (label) => {
+    await page.reload();
+    const open = button(page, "מעקב קמפיינים");
+    await open.waitFor();
+    assert.deepEqual(fixture.calls, expected, "History must be requested explicitly");
+    await open.click();
+    await region.getByText(label, { exact: true }).waitFor();
+    expected.push("history");
+    assert.deepEqual(fixture.calls, expected);
+    assert.ok(await region.evaluate((el) => el.scrollWidth <= el.clientWidth), "History overflow");
+    fixture.verifyQueue(true);
+  };
+  if (!fixture.scheduled) {
+    await openHistory("הביצוע התחיל");
+    assert.equal(await cancel.count(), 0);
+    return;
+  }
+
+  await openHistory("ממתין לביצוע");
+  if (!mobile) {
+    await fixture.editDraft();
+    await openHistory("הביצוע חסום");
+    await region.getByText(/הטיוטה השתנתה/).waitFor();
+  }
+  await cancel.click();
+  const confirm = button(page, "אישור ביטול");
+  await confirm.waitFor();
+  assert.deepEqual(fixture.calls, expected, "Cancellation must require confirmation");
+  fixture.verifyQueue(true);
+  await confirm.click();
+  if (mobile) {
+    await region
+      .getByRole("alert")
+      .filter({ hasText: /לא ניתן לאמת את הביטול/ })
+      .waitFor();
+    assert.equal(await region.getByText("בוטל", { exact: true }).count(), 0);
+  } else {
+    await region.getByText("בוטל", { exact: true }).waitFor();
+  }
+  expected.push("cancel");
+  assert.deepEqual(fixture.calls, expected);
+  assert.equal(await cancel.count(), 0);
+  fixture.verifyQueue(true);
+
+  const refreshed = page.waitForResponse(
+    (r) =>
+      r.url() === endpoint &&
+      r.request().method() === "POST" &&
+      r.request().postDataJSON().action === "history",
+  );
+  await button(region, "רענון מצב").click();
+  await refreshed;
+  expected.push("history");
+  await region.getByText("בוטל", { exact: true }).waitFor();
+  assert.deepEqual(fixture.calls, expected);
+  await openHistory("בוטל");
+  assert.equal(await cancel.count(), 0);
 }
 
 async function exercise(page, credentials, mobile, fixture) {
@@ -377,7 +526,10 @@ async function exercise(page, credentials, mobile, fixture) {
     throw Error("Local browser login failed");
   }
   await page.goto(app + "/rsvp");
-  await button(page, "טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד").click();
+  const openDraft = button(page, "טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד");
+  await openDraft.waitFor();
+  if (withoutProvider) assert.equal(await button(page, "מעקב קמפיינים").count(), 0);
+  await openDraft.click();
   await page.getByText("כל שינויי התכנון נשמרו.").waitFor();
   const region = page.getByRole("region", { name: "עלות ואישור הקמפיין" });
   const price = button(region, "בדיקת עלות לכל הנמענים");
@@ -393,7 +545,7 @@ async function exercise(page, credentials, mobile, fixture) {
     assert.deepEqual(fixture.calls, []);
     return;
   }
-  if (!mobile) {
+  if (!mobile && !fixture.scheduled) {
     await price.click();
     assert.match(await region.getByRole("alert").innerText(), /לא התקבלה הצעת מחיר/);
     assert.equal(await confirm.count(), 0);
@@ -409,8 +561,8 @@ async function exercise(page, credentials, mobile, fixture) {
     fixture.verifyQueue(false);
   };
   await quote();
-  const expected = mobile ? ["quote"] : ["quote", "quote"];
-  if (mobile) {
+  const expected = mobile || fixture.scheduled ? ["quote"] : ["quote", "quote"];
+  if (mobile && !fixture.scheduled) {
     await checkbox.check();
     const refreshed = page.waitForResponse(
       (r) =>
@@ -446,7 +598,10 @@ async function exercise(page, credentials, mobile, fixture) {
   }
   assert.deepEqual(fixture.calls, expected);
   await checkbox.check();
-  if (mobile) {
+  if (fixture.scheduled) {
+    await confirm.click();
+    expected.push("confirm");
+  } else if (mobile) {
     await confirm.click();
     const lookup = button(region, "בדיקת מצב האישור");
     await lookup.waitFor();
@@ -460,6 +615,7 @@ async function exercise(page, credentials, mobile, fixture) {
   }
   const result = region.getByRole("status");
   await result.getByText(/^האישור נקלט/).waitFor();
+  if (fixture.scheduled) await result.getByText(/הקמפיין מתוזמן/).waitFor();
   await result.getByText(/קבוצות שאושרו 2/).waitFor();
   assert.deepEqual(fixture.calls, expected);
   fixture.verifyQueue(true);
@@ -467,9 +623,10 @@ async function exercise(page, credentials, mobile, fixture) {
     await page.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth),
     "Horizontal overflow",
   );
+  await checkHistory(page, fixture, mobile);
 }
 
-async function run(browser, mobile) {
+async function run(browser, mobile, scheduled = false) {
   const credentials = {
     email: "qa-review-" + randomUUID() + "@example.test",
     password: randomUUID() + randomUUID(),
@@ -480,7 +637,7 @@ async function run(browser, mobile) {
   );
   let context;
   try {
-    const fixture = reviewFixture(await seed(user.id, credentials), mobile);
+    const fixture = reviewFixture(await seed(user.id, credentials, scheduled), mobile);
     context = await browser.newContext({
       viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
       isMobile: mobile,
@@ -521,11 +678,15 @@ const browser = await chromium.launch();
 try {
   await run(browser, true);
   await run(browser, false);
+  if (!withoutProvider) {
+    await run(browser, true, true);
+    await run(browser, false, true);
+  }
 } finally {
   await browser.close();
 }
 console.log(
   withoutProvider
     ? "PASS mobile and desktop unavailable pricing without review requests"
-    : "PASS mobile and desktop saved campaign review, stale recipient, quote invalidation, explicit approval, dropped response and one claim",
+    : "PASS mobile and desktop saved campaign review, stale recipient, quote invalidation, explicit approval, dropped response, one claim, history and scheduled cancellation",
 );

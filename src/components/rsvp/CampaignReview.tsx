@@ -15,6 +15,7 @@ import {
 } from "@/lib/campaign-review";
 import type { RecipientPreview } from "@/lib/rsvp-campaign";
 import type { RsvpRow } from "@/lib/rsvp";
+import { campaignReviewQA } from "@/lib/campaign-review-qa";
 
 type Props = {
   eventId: string;
@@ -27,14 +28,6 @@ type Props = {
   refreshing: boolean;
   blocked: string | null;
 };
-
-// Never enable approval on the hosted app until the business number, provider,
-// consent, pricing and delivery worker have all been provisioned.
-const campaignReviewQA =
-  import.meta.env.DEV &&
-  import.meta.env.MODE === "qa" &&
-  import.meta.env.VITE_CAMPAIGN_REVIEW_QA === "true" &&
-  import.meta.env.VITE_SUPABASE_URL === "http://127.0.0.1:54321";
 
 export function CampaignReview(props: Props) {
   const { senderSource, plannedInstant, recipients, blocked } = props;

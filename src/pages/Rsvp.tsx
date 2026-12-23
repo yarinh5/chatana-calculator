@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppTopBar } from "@/components/AppTopBar";
+import { CampaignHistory } from "@/components/rsvp/CampaignHistory";
+import { campaignReviewQA } from "@/lib/campaign-review-qa";
 import { RsvpCampaignDraft } from "@/components/rsvp/RsvpCampaignDraft";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -150,9 +152,12 @@ export default function Rsvp() {
                   onClose={() => setShowCampaignDraft(false)}
                 />
               ) : (
-                <Button variant="outline" onClick={() => setShowCampaignDraft(true)}>
-                  טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד
-                </Button>
+                <>
+                  <Button variant="outline" onClick={() => setShowCampaignDraft(true)}>
+                    טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד
+                  </Button>
+                  {campaignReviewQA && <CampaignHistory eventId={eventId} canEdit={canEdit} />}
+                </>
               ))}
 
             <section className="rounded-2xl bg-card p-4 ring-1 ring-border">
