@@ -167,7 +167,7 @@ declare
 begin
   select jsonb_agg(jsonb_build_object(
     'guestId',g.id,'phone',g.phone,'firstName',nme.first_name,
-    'guestRevision',extract(epoch from g.updated_at),
+    'guestRevision',extract(epoch from g.updated_at),'fullName',g.full_name,'groupSize',g.group_size,
     'linkId',l.id,'expiresAtMs',floor(extract(epoch from l.expires_at)*1000)::bigint
   ) order by g.id) into people
   from public.guests g

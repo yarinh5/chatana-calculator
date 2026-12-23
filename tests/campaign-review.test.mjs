@@ -1,0 +1,196 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import {
+  campaignPrice,
+  previewDigest,
+  reviewedSelection,
+  consentForOffer,
+  validCampaignOffer,
+  validCampaignStatus,
+} from "../src/lib/campaign-review.ts";
+import { createCampaignReviewHandler } from "../supabase/functions/_shared/rsvp-campaign-review.ts";
+
+const origin = "https://example.test";
+const eventId = randomUUID(),
+  actorId = randomUUID(),
+  draftVersion = 2;
+const offer = {
+  quoteId: randomUUID(),
+  draftVersion,
+  senderSource: "central",
+  totalMinor: 123,
+  currency: "ILS",
+  recipientCount: 2,
+  scheduledAtMs: Date.now(),
+  expiresAtMs: Date.now() + 180000,
+};
+const approval = consentForOffer(offer);
+const status = {
+  claimed: true,
+  cancelled: false,
+  recipients: 2,
+  attempts: 2,
+  scheduledAtMs: offer.scheduledAtMs,
+  counts: { queued: 2, sent: 0, delivered: 0, read: 0, failed: 0, cancelled: 0 },
+};
+const quote = { action: "quote", eventId, draftVersion, previewDigest: "a".repeat(64) };
+const confirm = { action: "confirm", eventId, draftVersion, approval };
+const lookup = { action: "status", eventId, draftVersion, quoteId: offer.quoteId };
+function request(data, headers = {}) {
+  return new Request(origin + "/review", {
+    method: "POST",
+    headers: {
+      Origin: origin,
+      Authorization: "Bearer qa",
+      "content-type": "application/json",
+      ...headers,
+    },
+    body: JSON.stringify(data),
+  });
+}
+function fixture(overrides = {}) {
+  const calls = [];
+  const handler = createCampaignReviewHandler({
+    allowedOrigin: origin,
+    auth: {
+      getUser: async (token) =>
+        token === "qa"
+          ? { data: { user: { id: actorId } }, error: null }
+          : { data: { user: null }, error: {} },
+    },
+    store: {
+      async quoteDraft(scope, _, digest) {
+        calls.push(["quote", scope, digest]);
+        return offer;
+      },
+      async confirmDraft(scope, ack) {
+        calls.push(["confirm", scope, ack]);
+        return { messages: [{ body: "server-only-link" }] };
+      },
+      async draftStatus(scope, id) {
+        calls.push(["status", scope, id]);
+        return status;
+      },
+    },
+    pricing: { quote: async () => {} },
+    eligibility: { verify: async () => {} },
+    async acceptMessages(messages) {
+      calls.push(["accept", messages.length]);
+    },
+    ...overrides,
+  });
+  return { handler, calls };
+}
+
+test("different recipient, greeting, group size, number or wording invalidates a review of the same size", async () => {
+  const guest = {
+    guestId: randomUUID(),
+    fullName: "משפחת טל",
+    normalizedPhone: "+972501234567",
+    groupSize: 3,
+    message: "היי דנה",
+  };
+  const other = { ...guest, guestId: randomUUID(), normalizedPhone: "+972501234568" };
+  const digest = (person) => previewDigest(reviewedSelection([person, other]));
+  const initial = await digest(guest);
+  assert.equal(initial, await previewDigest(reviewedSelection([other, guest])));
+  for (const patch of [
+    { guestId: randomUUID() },
+    { fullName: "משפחת דן" },
+    { normalizedPhone: "+972501234569" },
+    { groupSize: 4 },
+    { message: "שלום דנה" },
+  ]) {
+    assert.notEqual(await digest({ ...guest, ...patch }), initial);
+  }
+});
+test("totals preserve exact minor units and cannot include another price, invalid count or a token", () => {
+  for (const [currency, amount, price] of [
+    ["ILS", 123, "1.23"],
+    ["JPY", 123, "123"],
+    ["KWD", 123, "0.123"],
+    ["ILS", Number.MAX_SAFE_INTEGER, "90071992547409.91"],
+  ]) {
+    assert.equal(
+      campaignPrice({ ...offer, totalMinor: amount, currency }).replace(/[^\d.]/g, ""),
+      price,
+    );
+  }
+  assert.equal(validCampaignOffer(offer), true);
+  for (const patch of [
+    { quoteId: "x" },
+    { totalMinor: -1 },
+    { totalMinor: 1.1 },
+    { currency: "aa" },
+    { recipientCount: 0 },
+    { expiresAtMs: offer.scheduledAtMs },
+    { token: "hidden" },
+    { price: 2 },
+  ])
+    assert.equal(validCampaignOffer({ ...offer, ...patch }), false);
+  assert.equal(validCampaignStatus(status), true);
+  for (const patch of [
+    { recipients: 3 },
+    { attempts: 1 },
+    { claimed: "true" },
+    { targets: [] },
+    { counts: { ...status.counts, queued: 1 } },
+  ])
+    assert.equal(validCampaignStatus({ ...status, ...patch }), false);
+});
+test("only verified actor and allowed origin reach the review store", async () => {
+  const { handler, calls } = fixture();
+  assert.equal((await handler(request(quote, { Origin: "https://other.test" }))).status, 403);
+  assert.equal((await handler(request(quote, { Authorization: "" }))).status, 401);
+  assert.equal((await handler(request(quote, { Authorization: "Bearer invalid" }))).status, 401);
+  for (const data of [
+    { ...quote, actorId: randomUUID() },
+    { ...quote, guestIds: [] },
+    { ...quote, previewDigest: "" },
+    { ...quote, draftVersion: 0 },
+    { ...confirm, approval: { ...approval, confirmed: false } },
+    { ...confirm, approval: { ...approval, senderId: "x" } },
+    { ...lookup, quoteId: "-" },
+    { ...lookup, action: "send" },
+  ]) {
+    assert.equal((await handler(request(data))).status, 400);
+  }
+  assert.deepEqual(calls, []);
+  const res = await handler(request(quote));
+  assert.equal(res.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(await res.json(), { offer });
+  assert.deepEqual(calls, [["quote", { actorId, eventId, draftVersion }, quote.previewDigest]]);
+});
+test("browser receives status only and looking it up cannot repeat a confirmation", async () => {
+  const { handler, calls } = fixture();
+  for (const body of [confirm, lookup, lookup])
+    assert.deepEqual(await (await handler(request(body))).json(), { status });
+  assert.deepEqual(
+    calls.map((c) => c[0]),
+    ["confirm", "accept", "status", "status", "status"],
+  );
+  assert.deepEqual(calls[0][2], approval);
+});
+test("no default provider, no exception details or unexpected fields in review responses", async () => {
+  const closed = fixture({ acceptMessages: undefined });
+  for (const body of [quote, confirm])
+    assert.equal((await closed.handler(request(body))).status, 503);
+  assert.deepEqual(closed.calls, []);
+  for (const [override, body] of [
+    [
+      {
+        acceptMessages() {
+          throw Error("secret");
+        },
+      },
+      confirm,
+    ],
+    [{ store: { quoteDraft: async () => ({ ...offer, token: "secret" }) } }, quote],
+    [{ store: { draftStatus: async () => ({ ...status, queue: "secret" }) } }, lookup],
+  ]) {
+    const result = await fixture(override).handler(request(body));
+    assert.equal(result.ok, false);
+    assert.deepEqual(await result.json(), { error: "campaign_review_unavailable" });
+  }
+});

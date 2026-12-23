@@ -1,0 +1,174 @@
+import type { RecipientPreview } from "./rsvp-campaign.ts";
+import type { CampaignDeliveryStatus } from "./rsvp-campaign-delivery.ts";
+
+export type CampaignOffer = {
+  quoteId: string;
+  senderSource: "central" | "couple";
+  recipientCount: number;
+  draftVersion: number;
+  scheduledAtMs: number;
+  expiresAtMs: number;
+  totalMinor: number;
+  currency: string;
+};
+
+export type CampaignApproval = Pick<
+  CampaignOffer,
+  "quoteId" | "recipientCount" | "totalMinor" | "currency"
+> & { confirmed: true };
+export type CampaignStatus = {
+  claimed: boolean;
+  cancelled: boolean;
+  scheduledAtMs: number;
+  recipients: number;
+  attempts: number;
+  counts: Record<CampaignDeliveryStatus, number>;
+};
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export const validReviewId = (v: unknown): v is string => typeof v === "string" && uuid.test(v);
+export const positiveCount = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+
+type Preview = Pick<RecipientPreview, "guestId" | "normalizedPhone" | "message" | "fullName"> & {
+  groupSize: number;
+};
+// Construct in memory only. Neither a pricing request nor a cache key contains the preview.
+export function reviewedSelection(rows: readonly Preview[]) {
+  return JSON.stringify(
+    rows
+      .map(
+        ({ guestId, fullName, groupSize, normalizedPhone, message }) =>
+          [guestId, fullName, groupSize, normalizedPhone, message] as const,
+      )
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+}
+
+export async function previewDigest(snapshot: string) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(snapshot));
+  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function consentForOffer({
+  quoteId,
+  recipientCount,
+  totalMinor,
+  currency,
+}: CampaignOffer): CampaignApproval {
+  return { confirmed: true, quoteId, recipientCount, totalMinor, currency };
+}
+
+export function exactRecord(
+  value: unknown,
+  keys: readonly string[],
+): value is Record<string, unknown> {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === keys.length &&
+    keys.every((k) => Object.hasOwn(value, k))
+  );
+}
+
+function validCost(row: Record<string, unknown>) {
+  return (
+    validReviewId(row.quoteId) &&
+    positiveCount(row.recipientCount) &&
+    typeof row.totalMinor === "number" &&
+    Number.isSafeInteger(row.totalMinor) &&
+    row.totalMinor >= 0 &&
+    typeof row.currency === "string" &&
+    /^[A-Z]{3}$/.test(row.currency)
+  );
+}
+
+export function validApproval(value: unknown): value is CampaignApproval {
+  return (
+    exactRecord(value, ["quoteId", "recipientCount", "totalMinor", "currency", "confirmed"]) &&
+    value.confirmed === true &&
+    validCost(value)
+  );
+}
+
+export function validCampaignOffer(value: unknown): value is CampaignOffer {
+  return (
+    exactRecord(value, [
+      "quoteId",
+      "recipientCount",
+      "totalMinor",
+      "currency",
+      "senderSource",
+      "draftVersion",
+      "scheduledAtMs",
+      "expiresAtMs",
+    ]) &&
+    validCost(value) &&
+    (value.senderSource === "central" || value.senderSource === "couple") &&
+    positiveCount(value.draftVersion) &&
+    positiveCount(value.scheduledAtMs) &&
+    positiveCount(value.expiresAtMs) &&
+    value.expiresAtMs <= 8640000000000000 &&
+    value.scheduledAtMs < value.expiresAtMs
+  );
+}
+const statuses: CampaignDeliveryStatus[] = [
+  "queued",
+  "sent",
+  "delivered",
+  "read",
+  "failed",
+  "cancelled",
+];
+export function validCampaignStatus(value: unknown): value is CampaignStatus {
+  if (
+    !exactRecord(value, [
+      "claimed",
+      "cancelled",
+      "recipients",
+      "attempts",
+      "counts",
+      "scheduledAtMs",
+    ]) ||
+    typeof value.claimed !== "boolean" ||
+    typeof value.cancelled !== "boolean" ||
+    !positiveCount(value.recipients) ||
+    !positiveCount(value.attempts) ||
+    value.attempts < value.recipients ||
+    !positiveCount(value.scheduledAtMs) ||
+    !exactRecord(value.counts, statuses)
+  )
+    return false;
+  let sum = 0;
+  for (const n of Object.values(value.counts)) {
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) return false;
+    sum += n;
+  }
+  return sum === value.recipients;
+}
+
+// Keep both the currency's minor unit and integers beyond floating-point cent precision.
+export function campaignPrice(offer: CampaignOffer) {
+  const format = new Intl.NumberFormat("he-IL", { style: "currency", currency: offer.currency });
+  const decimals = format.resolvedOptions().maximumFractionDigits ?? 0;
+  const amount = BigInt(offer.totalMinor);
+  const base = 10n ** BigInt(decimals);
+  return format
+    .formatToParts(amount / base)
+    .map(({ type, value }) =>
+      type === "fraction" ? (amount % base).toString().padStart(decimals, "0") : value,
+    )
+    .join("");
+}
+
+export const campaignTime = (ms: number) =>
+  new Intl.DateTimeFormat("he-IL", {
+    timeZone: "Asia/Jerusalem",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(ms);

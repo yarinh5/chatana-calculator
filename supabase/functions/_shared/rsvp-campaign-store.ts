@@ -1,3 +1,4 @@
+import { reviewedSelection, previewDigest } from "../../../src/lib/campaign-review.ts";
 import {
   campaignTemplateTokens,
   prepareSelectedCampaignPreview,
@@ -50,7 +51,10 @@ type DraftInputs = DraftScope &
   Pick<CampaignChecks, "senderSource" | "template" | "variables"> & {
     scheduledAtMs: number;
     audienceDigest: string;
-    recipients: Omit<PendingInputs["recipients"][number], "revision">[];
+    recipients: (Omit<PendingInputs["recipients"][number], "revision"> & {
+      fullName: string;
+      groupSize: number;
+    })[];
   };
 
 type OfferTerms = Pick<
@@ -373,27 +377,43 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     return inputs;
   }
 
-  async function quoteDraft(request: DraftScope, policy: CampaignPricingPolicy) {
+  async function quoteDraft(
+    request: DraftScope,
+    policy: CampaignPricingPolicy,
+    expectedPreview?: string,
+  ) {
     const { actorId, eventId, draftVersion } = request;
     const args = { actorId, eventId, draftVersion };
     const { senderSource, template, variables, scheduledAtMs, recipients, audienceDigest } =
       await draftInputs(args);
     const display = messageVariables(variables);
     const guestIds = recipients.map((r) => internalId(r.guestId));
+    const previews = prepareSelectedCampaignPreview(
+      recipients.map((r) => ({ ...r, rsvpLink: null })),
+      template,
+      display,
+      { linkMode: "placeholder" },
+    );
     if (
       !campaignTemplateTokens(template).includes("$קישור") ||
-      prepareSelectedCampaignPreview(
-        recipients.map((r) => ({ ...r, rsvpLink: null })),
-        template,
-        display,
-        { linkMode: "placeholder" },
-      ).some((row) => row.problems.length) ||
+      previews.some((row) => row.problems.length) ||
       recipients.some(
         (r) => r.linkId !== null && (!r.expiresAtMs || r.expiresAtMs <= scheduledAtMs),
       )
     )
       throw Error("Campaign requires recipient or template review");
 
+    if (expectedPreview !== undefined) {
+      const current = reviewedSelection(
+        previews.map((row, i) => ({
+          ...row,
+          fullName: recipients[i].fullName,
+          groupSize: recipients[i].groupSize,
+        })),
+      );
+      if ((await previewDigest(current)) !== expectedPreview)
+        throw Error("Campaign preview changed");
+    }
     let terms: OfferTerms;
     try {
       terms = await policy.quote({

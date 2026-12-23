@@ -1,0 +1,112 @@
+import {
+  exactRecord,
+  positiveCount,
+  validReviewId,
+  validApproval,
+  validCampaignOffer,
+  validCampaignStatus,
+} from "../../../src/lib/campaign-review.ts";
+import type {
+  createCampaignStore,
+  CampaignPricingPolicy,
+  CampaignWorkerPolicy,
+} from "./rsvp-campaign-store.ts";
+
+type Store = ReturnType<typeof createCampaignStore>;
+type Prepared = Awaited<ReturnType<Store["confirmDraft"]>>;
+type ReviewServices = {
+  allowedOrigin: string;
+  auth: {
+    getUser(jwt: string): Promise<{ data: { user: { id: string } | null }; error: unknown }>;
+  };
+  store: Pick<Store, "quoteDraft" | "confirmDraft" | "draftStatus">;
+  pricing: CampaignPricingPolicy;
+  eligibility: CampaignWorkerPolicy;
+  // Only a server-side delivery adapter may receive the one-time personal URLs.
+  acceptMessages: (messages: Prepared["messages"]) => Promise<void>;
+};
+
+// Deliberately no deployed endpoint or default provider. Authenticate the caller
+// with Supabase Auth before dispatch, keeping service-role queries server-side.
+export function createCampaignReviewHandler(services: ReviewServices) {
+  const { allowedOrigin, auth, store, pricing, eligibility, acceptMessages } = services;
+  const origin = new URL(allowedOrigin);
+  if (
+    origin.origin !== allowedOrigin ||
+    !(
+      origin.protocol === "https:" ||
+      (origin.protocol === "http:" && origin.hostname === "127.0.0.1")
+    )
+  )
+    throw Error("Invalid review origin");
+  return async (request: Request): Promise<Response> => {
+    const headers = {
+      "Access-Control-Allow-Origin": allowedOrigin,
+      "Access-Control-Allow-Methods": "POST, OPTIONS",
+      "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+      "Cache-Control": "no-store",
+      Vary: "Origin",
+    };
+    const fail = (status: number) =>
+      Response.json({ error: "campaign_review_unavailable" }, { status, headers });
+    if (request.headers.get("origin") !== allowedOrigin) return fail(403);
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
+    if (request.method !== "POST") return fail(405);
+    if (
+      request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json"
+    )
+      return fail(415);
+    const token = /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+    if (!token) return fail(401);
+    let actorId: string;
+    try {
+      const result = await auth.getUser(token);
+      if (result.error || !validReviewId(result.data.user?.id)) return fail(401);
+      actorId = result.data.user.id;
+    } catch {
+      return fail(401);
+    }
+    const body: unknown = await request.json().catch(() => null);
+    const action = body && typeof body === "object" && "action" in body ? body.action : null;
+    if (action !== "quote" && action !== "confirm" && action !== "status") return fail(400);
+    const field =
+      action === "quote" ? "previewDigest" : action === "confirm" ? "approval" : "quoteId";
+    if (
+      !exactRecord(body, ["action", "eventId", "draftVersion", field]) ||
+      !validReviewId(body.eventId) ||
+      !positiveCount(body.draftVersion)
+    )
+      return fail(400);
+    const scope = { actorId, eventId: body.eventId, draftVersion: body.draftVersion };
+    try {
+      if (action === "quote") {
+        if (typeof body.previewDigest !== "string" || !/^[0-9a-f]{64}$/.test(body.previewDigest))
+          return fail(400);
+        if (!pricing?.quote || !eligibility?.verify || typeof acceptMessages !== "function")
+          return fail(503);
+        const offer = await store.quoteDraft(scope, pricing, body.previewDigest);
+        if (!validCampaignOffer(offer) || offer.draftVersion !== scope.draftVersion)
+          return fail(502);
+        return Response.json({ offer }, { headers });
+      }
+      let quoteId: string;
+      if (action === "confirm") {
+        if (!validApproval(body.approval)) return fail(400);
+        if (!eligibility?.verify || typeof acceptMessages !== "function") return fail(503);
+        quoteId = body.approval.quoteId;
+        const { messages } = await store.confirmDraft(scope, body.approval, eligibility);
+        if (messages.length) await acceptMessages(messages);
+      } else {
+        if (!validReviewId(body.quoteId)) return fail(400);
+        quoteId = body.quoteId;
+      }
+      const status = await store.draftStatus(scope, quoteId);
+      if (status !== null && !validCampaignStatus(status)) return fail(502);
+      return Response.json({ status }, { headers });
+    } catch {
+      // A failed transport might follow a committed approval. The only safe
+      // browser follow-up is a status lookup. Never expose exception details.
+      return fail(action === "quote" ? 409 : 502);
+    }
+  };
+}
