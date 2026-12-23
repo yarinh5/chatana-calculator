@@ -283,6 +283,43 @@ try {
     "trial attendance blocked",
   );
 
+  const currentGuest = async () =>
+    expectSuccess(
+      await owner.client.rpc("list_workspace_guests", { _event_id: owner.eventId }),
+      "current reception row",
+    ).find((row) => row.id === guestId);
+  const reception = (client, version, change) =>
+    client.rpc("set_workspace_guest_reception", {
+      _event_id: owner.eventId,
+      _guest_id: guestId,
+      _expected_updated_at: version,
+      ...change,
+    });
+  const trialGuest = await currentGuest();
+  const trialVersion = trialGuest.updated_at;
+  const giftPatch = { _gift_amount: 150, _payment_method: "מזומן" };
+  const arrival = { _arrived_count: 1 };
+  const anonymous = createClient(url, anonKey, clientOptions);
+  for (const actor of [anonymous, stranger.client]) {
+    assert.equal((await reception(actor, trialVersion, giftPatch)).error?.code, "42501");
+  }
+  assert.equal((await reception(owner.client, trialVersion, arrival)).error?.code, "42501");
+  assert.equal(
+    (await reception(owner.client, trialVersion, { ...giftPatch, ...arrival })).error?.code,
+    "22023",
+  );
+  assert.equal((await reception(owner.client, null, giftPatch)).error?.code, "PT409");
+  const [trialGift] = expectSuccess(
+    await reception(owner.client, trialVersion, giftPatch),
+    "Trial allows protected gift",
+  );
+  assert.equal(trialGift.gift_amount, 150);
+  assert.notEqual(trialGift.updated_at, trialVersion);
+  const staleGift = await reception(owner.client, trialVersion, { _gift_amount: 990 });
+  assert.equal(staleGift.status, 409);
+  assert.equal(staleGift.error?.message, "GUEST_RECEPTION_CONFLICT");
+  assert.equal((await currentGuest()).gift_amount, 150);
+
   const expenseIds = [];
   for (let i = 0; i < 5; i += 1) {
     const row = expectSuccess(
@@ -673,6 +710,10 @@ try {
     }),
     "event manager cannot edit gift",
   );
+  assert.equal(
+    (await reception(stranger.client, managerGuest.updated_at, giftPatch)).error?.code,
+    "42501",
+  );
   const managerRsvp = expectSuccess(
     await stranger.client.rpc("set_guest_rsvp_state", {
       _guest_id: guestId,
@@ -910,6 +951,79 @@ try {
   assert.equal(afterOtherOperatorRefresh?.arrived, true);
   assert.equal(afterOtherOperatorRefresh?.arrived_count, 1);
 
+  assert.equal(
+    (await reception(secondOperator, beforeOtherOperatorUpdate.updated_at, { _arrived_count: 0 }))
+      .error?.code,
+    "PT409",
+    "legacy write changes the guest revision",
+  );
+  const original = afterOtherOperatorRefresh.updated_at;
+  for (const count of [-1, 3]) {
+    assert.equal(
+      (await reception(owner.client, original, { _arrived_count: count })).error?.code,
+      "22023",
+    );
+  }
+  const simultaneous = await Promise.all([
+    reception(owner.client, original, { _arrived_count: 0 }),
+    reception(secondOperator, original, { _arrived_count: 2 }),
+  ]);
+  const winner = simultaneous.find((result) => !result.error);
+  const loser = simultaneous.find((result) => result.error);
+  assert.equal(loser?.error.code, "PT409", "one conflicting operation");
+  assert.equal(winner?.data?.length, 1, "one successful write");
+  const saved = await currentGuest();
+  assert.equal(saved.arrived_count, winner.data[0].arrived_count);
+  assert.equal(saved.arrived, saved.arrived_count > 0);
+  assert.equal(saved.updated_at, winner.data[0].updated_at);
+  assert.equal(saved.gift_amount, 150);
+  const [corrected] = expectSuccess(
+    await reception(secondOperator, saved.updated_at, arrival),
+    "explicit retry with latest version",
+  );
+  assert.equal(corrected.arrived_count, 1);
+
+  // Editing only check metadata in the detailed ledger can leave guests.updated_at unchanged.
+  const [check] = expectSuccess(
+    await reception(owner.client, corrected.updated_at, {
+      _gift_amount: 150,
+      _payment_method: "צ'ק",
+    }),
+    "quick check entry",
+  );
+  const readCheck = async () =>
+    expectSuccess(
+      await owner.client.rpc("list_guest_gifts", { _event_id: owner.eventId }),
+      "read check ledger",
+    ).find((entry) => entry.guest_id === guestId && entry.legacy_slot);
+  const legacy = await readCheck();
+  expectSuccess(
+    await owner.client.rpc("save_guest_gift", {
+      _event_id: owner.eventId,
+      _guest_id: guestId,
+      _gift_id: legacy.id,
+      _expected_version: legacy.version,
+      _member_id: null,
+      _amount: 150,
+      _payment_method: "צ'ק",
+      _received_on: null,
+      _check_due_on: "2026-01-10",
+      _deposit_status: "deposited",
+      _deposited_on: "2026-01-12",
+      _notes: "QA",
+    }),
+    "record deposit from ledger",
+  );
+  assert.equal((await currentGuest()).updated_at, check.updated_at);
+  for (const amount of [170, 0]) {
+    const result = await reception(secondOperator, check.updated_at, { _gift_amount: amount });
+    assert.equal(result.error?.message, "GIFT_DETAILS_EXIST", "protect check metadata");
+  }
+  const kept = await readCheck();
+  assert.equal(kept.deposited_on, "2026-01-12");
+  assert.equal(kept.amount, 150);
+  assert.equal(kept.notes, "QA");
+
   const reset = expectSuccess(
     await stranger.client.rpc("admin_set_subscription", {
       _event_id: owner.eventId,
@@ -938,6 +1052,10 @@ try {
       .eq("event_id", owner.eventId),
     "local expired setup",
   );
+  const expiredRevision = (await currentGuest()).updated_at;
+  for (const patch of [arrival, giftPatch]) {
+    assert.equal((await reception(owner.client, expiredRevision, patch)).error?.code, "42501");
+  }
   const visibleExpenses = expectSuccess(
     await owner.client.from("expenses").select("id").eq("event_id", owner.eventId),
     "expired read",

@@ -2419,6 +2419,38 @@ export type Database = {
           updated_at: string;
         }[];
       };
+      set_workspace_guest_reception: {
+        Args: {
+          _arrived_count?: number;
+          _event_id: string;
+          _expected_updated_at: string;
+          _gift_amount?: number;
+          _guest_id: string;
+          _payment_method?: string;
+        };
+        Returns: {
+          arrived: boolean;
+          arrived_count: number;
+          can_view_attendance: boolean;
+          can_view_gifts: boolean;
+          created_at: string;
+          email: string;
+          event_id: string;
+          full_name: string;
+          gift_amount: number;
+          group_category: string;
+          group_size: number;
+          id: string;
+          needs_transport: boolean;
+          notes: string;
+          payment_method: string;
+          phone: string;
+          pickup_location: string;
+          relationship: string;
+          side: string;
+          updated_at: string;
+        }[];
+      };
       set_workspace_guest_recipient_name: {
         Args: {
           _event_id: string;
