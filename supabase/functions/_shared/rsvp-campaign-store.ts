@@ -1,8 +1,12 @@
-import { prepareSelectedCampaignPreview } from "../../../src/lib/rsvp-campaign.ts";
+import {
+  campaignTemplateTokens,
+  prepareSelectedCampaignPreview,
+} from "../../../src/lib/rsvp-campaign.ts";
 import {
   applyCampaignReceipt,
   planCampaignDispatch,
   recordCampaignSubmission,
+  summarizeCampaignQueue,
   type CampaignChecks,
   type CampaignConfirmation,
   type CampaignJob,
@@ -40,6 +44,49 @@ type PendingInputs = PendingBatch &
     }[];
   };
 
+type DraftScope = Pick<PendingBatch, "eventId" | "actorId"> & { draftVersion: number };
+
+type DraftInputs = DraftScope &
+  Pick<CampaignChecks, "senderSource" | "template" | "variables"> & {
+    scheduledAtMs: number;
+    audienceDigest: string;
+    recipients: Omit<PendingInputs["recipients"][number], "revision">[];
+  };
+
+type OfferTerms = Pick<
+  CampaignQuote,
+  "quoteId" | "senderId" | "expiresAtMs" | "totalMinor" | "currency"
+> & {
+  capacityId: string;
+};
+
+type StoredOffer = OfferTerms & {
+  campaignId: string;
+  originDigest: string;
+  recipientCount: number;
+  remainingMessages: number;
+};
+
+/** Trusted pricing adapter, not a browser-supplied quote. No default price or sender. */
+export type CampaignPricingPolicy = {
+  quote(
+    request: Omit<DraftInputs, "audienceDigest" | "recipients"> & { guestIds: readonly string[] },
+  ): Promise<OfferTerms>;
+};
+
+function draftArgs({ actorId, eventId, draftVersion }: DraftScope) {
+  if (!Number.isSafeInteger(draftVersion) || draftVersion < 1) throw Error("Invalid draft version");
+  return {
+    _actor_id: internalId(actorId),
+    _event_id: internalId(eventId),
+    _draft_version: draftVersion,
+  };
+}
+
+function messageVariables(variables: CampaignChecks["variables"]) {
+  return { ...variables, weddingDate: variables.weddingDate.split("-").reverse().join("/") };
+}
+
 /** Server-side dependencies only. No default sender, consent or stored bearer tokens. */
 export type CampaignWorkerPolicy = {
   verify(
@@ -53,7 +100,14 @@ export type CampaignWorkerPolicy = {
       | "senderSource"
       | "draftVersion"
       | "template"
-    > & { guestIds: readonly string[] },
+    > & {
+      guestIds: readonly string[];
+      scheduledAtMs: number;
+      expiresAtMs: number;
+      totalMinor: number;
+      currency: string;
+      variables: CampaignChecks["variables"];
+    },
   ): Promise<{
     quoteId: string;
     senderId: string;
@@ -208,7 +262,18 @@ async function workerChecks(
   } = inputs;
   const guestIds = inputs.recipients.map((row) => internalId(row.guestId));
   const scope = { eventId, campaignId, draftVersion, senderId: internalId(senderId), senderSource };
-  const decision = await policy.verify({ ...scope, actorId, quoteId, template, guestIds });
+  const decision = await policy.verify({
+    ...scope,
+    actorId,
+    quoteId,
+    template,
+    guestIds,
+    scheduledAtMs: inputs.scheduledAtMs,
+    expiresAtMs: inputs.expiresAtMs,
+    totalMinor: inputs.confirmation.totalMinor,
+    currency: inputs.confirmation.currency,
+    variables: messageVariables(variables),
+  });
   if (
     decision.quoteId !== quoteId ||
     decision.senderId !== senderId ||
@@ -251,7 +316,7 @@ async function workerChecks(
     ...scope,
     template,
     remainingMessages: inputs.remainingMessages,
-    variables: { ...variables, weddingDate: variables.weddingDate.split("-").reverse().join("/") },
+    variables: messageVariables(variables),
     canSend: decision.canSend,
     senderReady: decision.senderReady,
     templateAllowed: decision.templateAllowed,
@@ -284,6 +349,188 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
   async function load(eventId: string, campaignId: string) {
     const data = await call("read_campaign_queue", scope(eventId, campaignId));
     return restoreQueue(data, eventId, campaignId);
+  }
+
+  // Both steps start with the authenticated server actor and a saved draft
+  // version. The client never gets to submit recipients, sender IDs or prices.
+  async function draftInputs(request: DraftScope, quoteId?: string) {
+    const inputs = (await call("read_campaign_draft_inputs", {
+      ...draftArgs(request),
+      _quote_id: quoteId ?? null,
+    })) as DraftInputs & { offer: StoredOffer | null };
+    if (
+      inputs?.eventId !== request.eventId ||
+      inputs.actorId !== request.actorId ||
+      inputs.draftVersion !== request.draftVersion ||
+      !["central", "couple"].includes(inputs.senderSource) ||
+      !Number.isSafeInteger(inputs.scheduledAtMs) ||
+      !Array.isArray(inputs.recipients) ||
+      !inputs.recipients.length ||
+      !/^[a-f0-9]{64}$/.test(inputs.audienceDigest) ||
+      (inputs.offer?.quoteId ?? undefined) !== quoteId
+    )
+      throw Error("Invalid campaign draft");
+    return inputs;
+  }
+
+  async function quoteDraft(request: DraftScope, policy: CampaignPricingPolicy) {
+    const { actorId, eventId, draftVersion } = request;
+    const args = { actorId, eventId, draftVersion };
+    const { senderSource, template, variables, scheduledAtMs, recipients, audienceDigest } =
+      await draftInputs(args);
+    const display = messageVariables(variables);
+    const guestIds = recipients.map((r) => internalId(r.guestId));
+    if (
+      !campaignTemplateTokens(template).includes("$קישור") ||
+      prepareSelectedCampaignPreview(
+        recipients.map((r) => ({ ...r, rsvpLink: null })),
+        template,
+        display,
+        { linkMode: "placeholder" },
+      ).some((row) => row.problems.length) ||
+      recipients.some(
+        (r) => r.linkId !== null && (!r.expiresAtMs || r.expiresAtMs <= scheduledAtMs),
+      )
+    )
+      throw Error("Campaign requires recipient or template review");
+
+    let terms: OfferTerms;
+    try {
+      terms = await policy.quote({
+        ...args,
+        senderSource,
+        guestIds,
+        scheduledAtMs,
+        template,
+        variables: display,
+      });
+    } catch {
+      throw Error("Campaign pricing unavailable");
+    }
+    const { quoteId, senderId, capacityId, totalMinor, currency, expiresAtMs } = terms;
+    if (
+      !Number.isSafeInteger(totalMinor) ||
+      totalMinor < 0 ||
+      typeof currency !== "string" ||
+      !/^[A-Z]{3}$/.test(currency) ||
+      !Number.isSafeInteger(expiresAtMs) ||
+      expiresAtMs <= Math.max(Date.now(), scheduledAtMs)
+    ) {
+      throw Error("Invalid campaign pricing");
+    }
+    const review = {
+      quoteId: internalId(quoteId),
+      recipientCount: recipients.length,
+      senderSource,
+      scheduledAtMs,
+      expiresAtMs,
+      totalMinor,
+      currency,
+      draftVersion,
+    };
+    const saved = await write("save_campaign_offer", {
+      ...draftArgs(args),
+      _offer: {
+        ...review,
+        senderId: internalId(senderId),
+        capacityId: internalId(capacityId),
+        originDigest: await fieldDigest(publicOrigin),
+        audienceDigest,
+      },
+    });
+    if (!saved) throw Error("Campaign pricing unavailable");
+    return review;
+  }
+
+  /** Server only. The result contains personal messages for the winning worker. */
+  async function confirmDraft(
+    request: DraftScope,
+    approval: CampaignConfirmation | null,
+    policy: CampaignWorkerPolicy,
+  ) {
+    if (approval?.confirmed !== true) throw Error("Campaign confirmation required");
+    const { quoteId, recipientCount, currency, totalMinor } = approval;
+    const confirmation = {
+      confirmed: true,
+      quoteId: internalId(quoteId),
+      recipientCount,
+      currency,
+      totalMinor,
+    };
+    const { actorId, eventId, draftVersion } = request;
+    const { senderSource, scheduledAtMs, template, variables, recipients, offer } =
+      await draftInputs({ actorId, eventId, draftVersion }, confirmation.quoteId);
+    if (
+      !offer ||
+      offer.recipientCount !== recipientCount ||
+      recipients.length !== recipientCount ||
+      offer.totalMinor !== totalMinor ||
+      offer.currency !== currency ||
+      offer.originDigest !== (await fieldDigest(publicOrigin)) ||
+      offer.expiresAtMs <= Date.now()
+    )
+      throw Error("Campaign confirmation changed");
+    const { capacityId, campaignId, senderId, expiresAtMs, remainingMessages } = offer;
+    const scope = { eventId, campaignId, draftVersion, senderSource, senderId };
+    const people = recipients.map((row) => ({ ...row, revision: crypto.randomUUID() }));
+    const quote: CampaignQuote = {
+      ...scope,
+      quoteId,
+      scheduledAtMs,
+      expiresAtMs,
+      totalMinor,
+      currency,
+      targets: people.map(({ guestId, revision, linkId }) => ({
+        guestId,
+        revision,
+        attempt: 1,
+        issueOnClaim: linkId === null,
+      })),
+    };
+    let checks: CampaignChecks;
+    try {
+      checks = await workerChecks(
+        {
+          ...scope,
+          actorId,
+          capacityId,
+          quoteId,
+          scheduledAtMs,
+          expiresAtMs,
+          confirmation,
+          remainingMessages,
+          template,
+          variables,
+          recipients: people,
+        },
+        policy,
+        publicOrigin,
+      );
+    } catch {
+      throw Error("Campaign eligibility verification failed");
+    }
+    return plan(actorId, capacityId, quote, confirmation, checks, Date.now());
+  }
+
+  // A response lost after claiming work must never lead to a second claim.
+  // Only the original actor with current RSVP access can look up this summary.
+  async function draftStatus(request: DraftScope, quoteId: string) {
+    const { eventId, actorId, draftVersion } = request;
+    const campaign = await call("find_campaign_approval", {
+      ...draftArgs({ eventId, actorId, draftVersion }),
+      _quote_id: internalId(quoteId),
+    });
+    if (campaign === null) return null;
+    const queue = await load(eventId, internalId(campaign as string));
+    const jobs = queue?.jobs.filter((job) => job.quoteId === quoteId);
+    if (!queue || queue.draftVersion !== draftVersion || !jobs?.length)
+      throw Error("Campaign approval unavailable");
+    return {
+      cancelled: queue.cancelled,
+      claimed: jobs.every((job) => job.claimed),
+      scheduledAtMs: jobs[0].scheduledAtMs,
+      ...summarizeCampaignQueue(queue),
+    };
   }
 
   async function plan(
@@ -520,6 +767,9 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
 
   return {
     load,
+    quoteDraft,
+    confirmDraft,
+    draftStatus,
     plan,
     resume,
     resumePending,

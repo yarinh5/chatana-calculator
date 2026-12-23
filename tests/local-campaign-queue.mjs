@@ -9,6 +9,8 @@ import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { createClient } from "@supabase/supabase-js";
 import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
+import { checkSavedAudience } from "./campaign-draft-scenarios.mjs";
+import { plannedCampaignInstant } from "../src/lib/rsvp-campaign.ts";
 import { summarizeCampaignQueue } from "../supabase/functions/_shared/rsvp-campaign-queue.ts";
 
 const dir = process.argv[2];
@@ -564,7 +566,187 @@ async function checkRestartedWorker(owner) {
     "PASS 100 unique deferred public links, three fresh workers, receipts and token isolation",
   );
 }
+// Exercise the same saved-draft path as the browser, including filters whose
+// membership can change independently of the draft version.
+async function checkDraftFiltersAndSchedule() {
+  const owner = await account();
+  const { eid, actor, c } = owner;
+  const people = await audience(owner, 4, { deferLinks: true });
+  const [a, b, d, e] = people;
+  const capacityId = capacity(eid, people.length);
+  const senderId = randomUUID();
+  let version = null;
+  async function save(selectionKind, extras = {}) {
+    const [saved] = ok(
+      await c.rpc("save_workspace_rsvp_campaign_draft", {
+        _event_id: eid,
+        _expected_version: version,
+        _draft: {
+          selectionKind,
+          category: "",
+          side: "משותף",
+          manualGuestIds: [],
+          senderSource: "central",
+          template,
+          ...variables,
+          ...extras,
+        },
+      }),
+    );
+    version = saved.version;
+    return { actorId: actor, eventId: eid, draftVersion: version };
+  }
+  async function quote(scope, expected, overrides = {}) {
+    let ids;
+    const reviewed = await store.quoteDraft(scope, {
+      async quote(request) {
+        ids = request.guestIds;
+        return {
+          quoteId: randomUUID(),
+          senderId,
+          capacityId,
+          totalMinor: 207,
+          currency: "ILS",
+          expiresAtMs: request.scheduledAtMs + 120000,
+          ...overrides,
+        };
+      },
+    });
+    assert.deepEqual(new Set(ids), new Set(expected.map((r) => r.guestId)));
+    assert.equal(reviewed.recipientCount, expected.length);
+    assert.equal(reviewed.senderSource, "central");
+    const { quoteId, recipientCount, totalMinor, currency } = reviewed;
+    return {
+      scope,
+      reviewed,
+      approval: { confirmed: true, quoteId, recipientCount, totalMinor, currency },
+    };
+  }
+  const confirm = (q, policy) => store.confirmDraft(q.scope, q.approval, policy);
+  const verify = policyFor(consentEvidence(people));
+  const bySide = await c.rpc("update_workspace_guest_details", {
+    _guest_id: a.guestId,
+    _phone: a.phone,
+    _side: "כלה",
+    _group_category: "חברים",
+  });
+  ok(bySide);
+  ok(
+    await c.rpc("update_workspace_guest_details", {
+      _guest_id: b.guestId,
+      _phone: b.phone,
+      _side: "חתן",
+    }),
+  );
+  ok(await c.rpc("mark_guest_rsvp_contact", { _guest_id: a.guestId }));
+  ok(await c.rpc("set_guest_rsvp_state", { _guest_id: b.guestId, _status: "confirmed" }));
+  ok(await c.rpc("set_guest_rsvp_state", { _guest_id: d.guestId, _status: "declined" }));
+  await quote(await save("side", { side: "כלה" }), [a]);
+  await quote(await save("side", { side: "חתן" }), [b]);
+  await quote(await save("category", { category: "חברים" }), [a]);
+  await quote(await save("unanswered"), [a, e]);
+  await quote(await save("not_sent"), [b, d, e]);
+  const manual = await quote(await save("manual", { manualGuestIds: [d.guestId, b.guestId] }), [
+    b,
+    d,
+  ]);
+  const scope = await save("all");
+  await assert.rejects(confirm(manual, verify));
+  const open = await quote(scope, people);
+  await assert.rejects(confirm(open, policyFor([])));
+  await assert.rejects(
+    confirm(open, policyFor(consentEvidence(people), { templateAllowed: false })),
+  );
+  await assert.rejects(confirm(open, policyFor(consentEvidence(people), { senderReady: false })));
+  await assert.rejects(confirm(open, policyFor(consentEvidence(people), { canSend: false })));
+  await assert.rejects(
+    createCampaignStore(service, "https://other.example.test").confirmDraft(
+      scope,
+      open.approval,
+      verify,
+    ),
+  );
+  await assert.rejects(quote(scope, people, { totalMinor: -1 }));
+  const foreign = await account();
+  await assert.rejects(quote(scope, people, { capacityId: capacity(foreign.eid, people.length) }));
+  const changed = await quote(scope, people);
+  ok(
+    await c.rpc("update_workspace_guest_details", {
+      _guest_id: d.guestId,
+      _phone: d.phone,
+      _side: "משותף",
+      _full_name: "משפחה אחרת",
+      _group_size: 3,
+    }),
+  );
+  await assert.rejects(confirm(changed, verify), "group identity changed before approval");
+  assert.equal(remaining(capacityId), people.length);
+  assert.equal(
+    sql("select count(*) from private.rsvp_campaign_runs where event_id='" + eid + "'"),
+    "0",
+  );
+  console.log(
+    "PASS all saved campaign filters, identity, stale version, capacity, origin and policy checks",
+  );
+  // Exercise expiry through the real service account, without granting UPDATE.
+  const aging = await quote(scope, people, { expiresAtMs: Date.now() + 1600 });
+  await wait(Math.max(0, aging.reviewed.expiresAtMs - Date.now() + 20));
+  await assert.rejects(confirm(aging, verify));
+  assert.equal(await store.expire(50), 0);
+  assert.equal(
+    sql(
+      "select count(*) from private.rsvp_campaign_offers where quote_id='" +
+        aging.reviewed.quoteId +
+        "'",
+    ),
+    "0",
+  );
+  assert.equal(remaining(capacityId), people.length);
+  const planned = sql(
+    "select to_char((clock_timestamp()+interval '70 seconds') at time zone 'Asia/Jerusalem','YYYY-MM-DD\"T\"HH24:MI')",
+  );
+  const future = await quote(await save("all", { plannedSendLocal: planned }), people);
+  assert.equal(future.reviewed.scheduledAtMs, plannedCampaignInstant(planned));
+  assert.ok(future.reviewed.scheduledAtMs > Date.now());
+  assert.equal(await store.draftStatus(future.scope, future.approval.quoteId), null);
+  const booked = await confirm(future, verify);
+  assert.equal((await store.draftStatus(future.scope, future.approval.quoteId)).claimed, false);
+  const id = booked.queue.campaignId;
+  assert.equal(booked.messages.length, 0);
+  assert.equal(linkCount(id), 0);
+  assert.equal(remaining(capacityId), 0);
+  assert.ok(!(await store.pending()).some((row) => row.campaignId === id));
+  const [extra] = await audience(owner, 1, { deferLinks: true, offset: 8 });
+  await wait(Math.max(0, future.reviewed.scheduledAtMs - Date.now() + 100));
+  const cursor = (await store.pending()).find((row) => row.campaignId === id);
+  assert.ok(cursor);
+  const result = await restart(cursor, verify);
+  assert.equal(result.messages.length, people.length);
+  assert.ok(result.messages.every((m) => m.guestId !== extra.guestId));
+  assert.equal(await restart(cursor, verify), null);
+  assert.equal(linkCount(id), people.length);
+  const status = await store.draftStatus(future.scope, future.approval.quoteId);
+  assert.equal(status.claimed, true);
+  assert.equal(status.counts.queued, people.length);
+  assert.equal(status.counts.delivered, 0);
+  console.log(
+    "PASS service expiry cleanup, Israeli wall time, restart and frozen audience after approval",
+  );
+}
 try {
+  await checkSavedAudience({
+    account,
+    ok,
+    sql,
+    capacity,
+    remaining,
+    service,
+    anon,
+    store,
+    origin,
+    policyFor,
+    createCampaignStore,
+  });
   const owner = await account(),
     other = await account();
   const { eid, c } = owner;
@@ -572,6 +754,11 @@ try {
   const [one, two] = people;
   const cap = capacity(eid, 2);
   const foreign = capacity(other.eid, 2);
+  const incomplete = await scenario(owner, [one], "central", "all");
+  await rejected(plan(owner, cap, incomplete));
+  assert.equal(remaining(cap), 2);
+  assert.equal(await store.load(eid, incomplete.quote.campaignId), null);
+  console.log("PASS partial initial selection cannot reserve an all-groups draft");
   const batch = await scenario(owner, people, "couple");
   const { quote: q, current } = batch;
   const cid = q.campaignId;
@@ -579,6 +766,23 @@ try {
   for (const external of [anon, c, other.c]) {
     for (const [name, params] of [
       ["read_campaign_queue", scoped],
+      [
+        "find_campaign_approval",
+        {
+          _actor_id: owner.actor,
+          _event_id: eid,
+          _draft_version: q.draftVersion,
+          _quote_id: q.quoteId,
+        },
+      ],
+      [
+        "read_campaign_draft_inputs",
+        { _event_id: eid, _actor_id: owner.actor, _draft_version: q.draftVersion },
+      ],
+      [
+        "save_campaign_offer",
+        { _event_id: eid, _actor_id: owner.actor, _draft_version: q.draftVersion, _offer: {} },
+      ],
       ["read_pending_campaign_inputs", { ...scoped, _quote_id: q.quoteId }],
       [
         "commit_campaign_batch",
@@ -604,7 +808,7 @@ try {
     sql(
       "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='private' and c.relname like 'rsvp_campaign_%' and c.relkind='r' and c.relrowsecurity and not has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE') and not has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE')",
     ),
-    "4",
+    "5",
   );
   // Prove the RPC refuses to reserve work when an adapter omits or alters approval.
   for (const patch of [null, { ...confirmation(q), totalMinor: q.totalMinor + 1 }]) {
@@ -943,9 +1147,11 @@ try {
   assert.equal(await store.cancel(eid, expiredOwner.quote.campaignId), true);
   assert.equal(remaining(expiredCapacity), 2);
   console.log("PASS expired quote, expired trial and cancellation while read-only");
+  await checkDraftFiltersAndSchedule();
 } finally {
   for (const id of users.reverse()) ok(await service.auth.admin.deleteUser(id));
 }
+assert.equal(sql("select count(*) from private.rsvp_campaign_offers"), "0");
 assert.equal(sql("select count(*) from private.rsvp_campaign_runs"), "0");
 assert.equal(sql("select count(*) from private.rsvp_campaign_capacity"), "0");
 assert.equal(sql("select count(*) from private.rsvp_campaign_batches"), "0");

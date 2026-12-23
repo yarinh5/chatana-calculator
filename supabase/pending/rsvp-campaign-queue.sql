@@ -12,6 +12,32 @@ create table private.rsvp_campaign_capacity (
 );
 create index campaign_capacity_event_idx on private.rsvp_campaign_capacity(event_id);
 
+-- An offer is neither approval nor a reservation. Bind it to the server-read
+-- audience and verified actor across requests, without storing contact details.
+create table private.rsvp_campaign_offers (
+  quote_id uuid primary key,
+  campaign_id uuid not null default gen_random_uuid() unique,
+  event_id uuid not null references public.events(id) on delete cascade,
+  actor_id uuid not null,
+  draft_version bigint not null check (draft_version between 1 and 9007199254740991),
+  capacity_id uuid not null references private.rsvp_campaign_capacity(id) on delete cascade,
+  sender_id uuid not null,
+  sender_source text not null check (sender_source in ('central','couple')),
+  scheduled_ms bigint not null check (scheduled_ms >= 0),
+  expires_ms bigint not null check (expires_ms > scheduled_ms and expires_ms <= 9007199254740991),
+  total_minor bigint not null check (total_minor between 0 and 9007199254740991),
+  currency text not null check (currency ~ '^[A-Z]{3}$'),
+  recipient_count integer not null check (recipient_count > 0),
+  origin_digest bytea not null check (octet_length(origin_digest) = 32),
+  audience_digest bytea not null check (octet_length(audience_digest) = 32)
+);
+create index campaign_offers_capacity_idx on private.rsvp_campaign_offers(capacity_id);
+create index campaign_offers_event_idx on private.rsvp_campaign_offers(event_id, draft_version);
+create index campaign_offers_expiry_idx on private.rsvp_campaign_offers(expires_ms);
+alter table private.rsvp_campaign_offers enable row level security;
+revoke all on private.rsvp_campaign_offers from public, anon, authenticated;
+grant select, insert, delete on private.rsvp_campaign_offers to service_role;
+
 create table private.rsvp_campaign_runs (
   id uuid primary key,
   event_id uuid not null references public.events(id) on delete cascade,
@@ -131,6 +157,153 @@ as $$
       or private.has_event_capability(_event_id,'guests_view'))
 $$;
 
+-- Resolve the whole selection once, in a stable order, without PostgREST's
+-- row cap. A missing member of a manual selection invalidates that selection.
+create function private.campaign_draft_audience(_event_id uuid, _draft jsonb)
+returns jsonb language plpgsql stable security invoker set search_path = pg_catalog
+as $$
+declare
+  people jsonb;
+begin
+  select jsonb_agg(jsonb_build_object(
+    'guestId',g.id,'phone',g.phone,'firstName',nme.first_name,
+    'guestRevision',extract(epoch from g.updated_at),
+    'linkId',l.id,'expiresAtMs',floor(extract(epoch from l.expires_at)*1000)::bigint
+  ) order by g.id) into people
+  from public.guests g
+    left join public.guest_rsvps rv on rv.guest_id = g.id
+    left join public.guest_recipient_names nme on nme.guest_id = g.id and nme.event_id = _event_id
+      and nme.phone_snapshot = g.phone and position('$שם_פרטי' in _draft->>'template') > 0
+    left join public.guest_rsvp_links l on l.guest_id = g.id
+      and l.revoked_at is null and l.expires_at > statement_timestamp()
+  where g.event_id = _event_id and private.campaign_selected(_draft,g,rv);
+  if people is null or (_draft->>'selectionKind' = 'manual'
+     and jsonb_array_length(people) <> jsonb_array_length(_draft->'manualGuestIds')) then
+    raise exception 'CAMPAIGN_INCOMPLETE_SELECTION' using errcode = 'PT409';
+  end if;
+  return people;
+end;
+$$;
+
+-- Service-only. The actor comes from server authentication, never the browser body.
+-- No bearer links, RSVP details, groups outside the filter or consent assumptions.
+create function public.read_campaign_draft_inputs(
+  _actor_id uuid, _event_id uuid, _draft_version bigint, _quote_id uuid default null
+) returns jsonb language plpgsql security invoker set search_path = pg_catalog
+as $$
+declare
+  previous_subject text := current_setting('request.jwt.claim.sub',true);
+  draft_data jsonb;
+  people jsonb;
+  fingerprint bytea;
+  proposed bigint;
+  offer private.rsvp_campaign_offers;
+  available integer;
+  now_ms bigint := floor(extract(epoch from statement_timestamp())*1000)::bigint;
+begin
+  select d.draft into draft_data from public.rsvp_campaign_drafts d
+    where d.event_id = _event_id and d.version = _draft_version;
+  if not found or _actor_id is null then
+    raise exception 'CAMPAIGN_DRAFT_UNAVAILABLE' using errcode = 'PT409';
+  end if;
+  perform set_config('request.jwt.claim.sub',_actor_id::text,true);
+  if private.campaign_can_edit(_event_id,draft_data) is not true then
+    raise exception 'CAMPAIGN_EDIT_FORBIDDEN' using errcode = '42501';
+  end if;
+  perform set_config('request.jwt.claim.sub',coalesce(previous_subject,''),true);
+  proposed := (extract(epoch from (nullif(draft_data->>'plannedSendLocal','')::timestamp
+    at time zone 'Asia/Jerusalem'))*1000)::bigint;
+  if proposed <= now_ms then
+    raise exception 'CAMPAIGN_PLANNED_TIME_PASSED' using errcode = 'PT409';
+  end if;
+  people := private.campaign_draft_audience(_event_id,draft_data);
+  fingerprint := sha256(convert_to(people::text,'UTF8'));
+  if _quote_id is not null then
+    select o.* into offer from private.rsvp_campaign_offers o
+    where o.quote_id = _quote_id and o.event_id = _event_id and o.actor_id = _actor_id
+      and o.draft_version = _draft_version and o.sender_source = draft_data->>'senderSource'
+      and o.audience_digest = fingerprint and o.expires_ms > now_ms
+      and (proposed is null or proposed = o.scheduled_ms);
+    if not found then raise exception 'CAMPAIGN_OFFER_CHANGED' using errcode = 'PT409'; end if;
+    select c.remaining into available from private.rsvp_campaign_capacity c
+      where c.id = offer.capacity_id and c.event_id = _event_id;
+  end if;
+  return jsonb_build_object(
+    'eventId',_event_id,'actorId',_actor_id,'draftVersion',_draft_version,
+    'senderSource',draft_data->>'senderSource','template',draft_data->>'template',
+    'variables',jsonb_build_object(
+      'coupleNames',draft_data->>'coupleNames','venueName',draft_data->>'venueName',
+      'weddingDate',draft_data->>'weddingDate'
+    ),
+    'scheduledAtMs',coalesce(offer.scheduled_ms,proposed,now_ms),
+    'recipients',people,'audienceDigest',encode(fingerprint,'hex'),
+    'offer',case when _quote_id is not null then jsonb_build_object(
+      'quoteId',offer.quote_id,'campaignId',offer.campaign_id,'capacityId',offer.capacity_id,
+      'senderId',offer.sender_id,'expiresAtMs',offer.expires_ms,'remainingMessages',available,
+      'recipientCount',offer.recipient_count,'totalMinor',offer.total_minor,'currency',offer.currency,
+      'originDigest',encode(offer.origin_digest,'hex')
+    ) end
+  );
+end;
+$$;
+
+-- Re-read after any wait for policy/pricing. Only a current offer may be reviewed.
+create function public.save_campaign_offer(
+  _actor_id uuid, _event_id uuid, _draft_version bigint, _offer jsonb
+) returns boolean language plpgsql security invoker set search_path = pg_catalog
+as $$
+declare
+  inputs jsonb := public.read_campaign_draft_inputs(_actor_id,_event_id,_draft_version);
+  n integer := jsonb_array_length(inputs->'recipients');
+  planned bigint := (inputs->>'scheduledAtMs')::bigint;
+  scheduled bigint := (_offer->>'scheduledAtMs')::bigint;
+  now_ms bigint := floor(extract(epoch from statement_timestamp())*1000)::bigint;
+begin
+  if inputs->>'audienceDigest' is distinct from _offer->>'audienceDigest'
+    or n is distinct from (_offer->>'recipientCount')::integer
+    or inputs->>'senderSource' is distinct from _offer->>'senderSource'
+    or (planned > now_ms and scheduled is distinct from planned)
+    or (planned = now_ms and scheduled > now_ms)
+    or (_offer->>'expiresAtMs')::bigint <= now_ms
+    or not exists (select 1 from private.rsvp_campaign_capacity c
+      where c.id = (_offer->>'capacityId')::uuid and c.event_id = _event_id and c.remaining >= n)
+  then raise exception 'CAMPAIGN_OFFER_CHANGED' using errcode = 'PT409'; end if;
+  insert into private.rsvp_campaign_offers(
+    quote_id,event_id,actor_id,draft_version,capacity_id,sender_id,sender_source,
+    scheduled_ms,expires_ms,total_minor,currency,recipient_count,origin_digest,audience_digest
+  ) values (
+    (_offer->>'quoteId')::uuid,_event_id,_actor_id,_draft_version,(_offer->>'capacityId')::uuid,
+    (_offer->>'senderId')::uuid,inputs->>'senderSource',scheduled,(_offer->>'expiresAtMs')::bigint,
+    (_offer->>'totalMinor')::bigint,_offer->>'currency',n,decode(_offer->>'originDigest','hex'),
+    decode(inputs->>'audienceDigest','hex')
+  );
+  return true;
+end;
+$$;
+
+-- Recover a missing acknowledgement from the committed reservation, even
+-- after the offer expires or the draft is edited. Never reissue links here.
+create function public.find_campaign_approval(
+  _actor_id uuid, _event_id uuid, _draft_version bigint, _quote_id uuid
+) returns uuid language plpgsql security invoker set search_path = pg_catalog
+as $$
+declare
+  previous_subject text := current_setting('request.jwt.claim.sub',true);
+  result uuid;
+begin
+  if _actor_id is null then return null; end if;
+  perform set_config('request.jwt.claim.sub',_actor_id::text,true);
+  if private.has_event_capability(_event_id,'rsvp_view') is true then
+    select r.id into result from private.rsvp_campaign_batches b
+    join private.rsvp_campaign_runs r on r.id = b.campaign_id
+    where r.event_id = _event_id and r.draft_version = _draft_version
+      and b.quote_id = _quote_id and b.actor_id = _actor_id;
+  end if;
+  perform set_config('request.jwt.claim.sub',coalesce(previous_subject,''),true);
+  return result;
+end;
+$$;
+
 -- Recover only the approved targets after a restart, never everyone currently
 -- matching the draft. No bearer token, hash, group title or RSVP details leave
 -- the database here. This read does not claim work or issue a personal link.
@@ -232,6 +405,8 @@ declare
   n integer := jsonb_array_length(targets);
   run private.rsvp_campaign_runs;
   batch private.rsvp_campaign_batches;
+  offer private.rsvp_campaign_offers;
+  audience jsonb;
   is_initial boolean;
   already_reserved boolean;
   pending jsonb;
@@ -362,6 +537,27 @@ begin
     raise exception 'CAMPAIGN_EDIT_FORBIDDEN' using errcode = '42501';
   end if;
 
+  -- Initial approval must cover every currently selected group. For a
+  -- scheduled reservation and for retries, only the original targets apply.
+  if is_initial then
+    audience := private.campaign_draft_audience(eid,draft_data);
+    if jsonb_array_length(audience) <> n then
+      raise exception 'CAMPAIGN_INCOMPLETE_SELECTION' using errcode = 'PT409';
+    end if;
+    select o.* into offer from private.rsvp_campaign_offers o where o.quote_id = qid;
+    if found then
+      if offer.actor_id <> _actor_id or offer.event_id <> eid or offer.campaign_id <> cid
+        or offer.draft_version <> ver or offer.sender_source <> source_name or offer.sender_id <> sender
+        or offer.scheduled_ms <> scheduled or offer.expires_ms <> expires
+        or offer.total_minor <> price or offer.currency <> currency_code or offer.recipient_count <> n
+        or offer.capacity_id <> _capacity_id
+        or offer.origin_digest is distinct from decode(_quote->>'originDigest','hex')
+        or offer.audience_digest <> sha256(convert_to(audience::text,'UTF8'))
+        or (nullif(draft_data->>'plannedSendLocal','') is not null and (_claim or scheduled <= now_ms))
+      then raise exception 'CAMPAIGN_OFFER_CHANGED' using errcode = 'PT409'; end if;
+    end if;
+  end if;
+
   if not already_reserved then
     insert into private.rsvp_campaign_batches(
       quote_id,campaign_id,capacity_id,actor_id,scheduled_ms,expires_ms,total_minor,currency,
@@ -469,6 +665,11 @@ begin
       released := released + 1;
     end if;
   end loop;
+  delete from private.rsvp_campaign_offers where quote_id in (
+    select o.quote_id from private.rsvp_campaign_offers o
+    where o.expires_ms <= floor(extract(epoch from statement_timestamp())*1000)::bigint
+    order by o.expires_ms,o.quote_id limit _limit
+  );
   return released;
 end;
 $$;
@@ -534,6 +735,10 @@ end;
 $$;
 
 revoke all on function
+  public.find_campaign_approval(uuid,uuid,bigint,uuid),
+  private.campaign_draft_audience(uuid,jsonb),
+  public.read_campaign_draft_inputs(uuid,uuid,bigint,uuid),
+  public.save_campaign_offer(uuid,uuid,bigint,jsonb),
   private.campaign_selected(jsonb,public.guests,public.guest_rsvps),
   private.campaign_can_edit(uuid,jsonb),public.read_pending_campaign_inputs(uuid,uuid,uuid),
   public.read_campaign_queue(uuid,uuid),public.commit_campaign_batch(uuid,uuid,jsonb,boolean),
@@ -542,6 +747,10 @@ revoke all on function
   public.transition_campaign_attempt(uuid,uuid,uuid,integer,text,text)
   from public,anon,authenticated;
 grant execute on function
+  public.find_campaign_approval(uuid,uuid,bigint,uuid),
+  private.campaign_draft_audience(uuid,jsonb),
+  public.read_campaign_draft_inputs(uuid,uuid,bigint,uuid),
+  public.save_campaign_offer(uuid,uuid,bigint,jsonb),
   private.campaign_selected(jsonb,public.guests,public.guest_rsvps),
   private.campaign_can_edit(uuid,jsonb),public.read_pending_campaign_inputs(uuid,uuid,uuid),
   public.read_campaign_queue(uuid,uuid),public.commit_campaign_batch(uuid,uuid,jsonb,boolean),
