@@ -28,7 +28,13 @@ const workspaceRoleLabels: Record<string, string> = {
   event_manager: "ניהול יום האירוע",
 };
 
-export function AppTopBar({ subscription }: { subscription?: SubscriptionState }) {
+export function AppTopBar({
+  subscription,
+  sticky = true,
+}: {
+  subscription?: SubscriptionState;
+  sticky?: boolean;
+}) {
   const { profile, isAdmin, signOut } = useAuth();
   const { workspaces, activeEventId, activeWorkspace, can, selectWorkspace, clearSelection } =
     useWorkspace();
@@ -65,7 +71,9 @@ export function AppTopBar({ subscription }: { subscription?: SubscriptionState }
     : null;
 
   return (
-    <div className="no-print sticky top-0 z-40 border-b border-border bg-card/80 backdrop-blur">
+    <div
+      className={`no-print border-b border-border bg-card/80 backdrop-blur ${sticky ? "sticky top-0 z-40" : ""}`}
+    >
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:px-4 sm:py-3 md:px-6">
         <Link to="/" className="font-display text-base text-foreground sm:text-lg">
           <span className="sm:hidden">💍 WB IL</span>

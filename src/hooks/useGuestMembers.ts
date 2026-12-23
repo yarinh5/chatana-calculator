@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
+import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 
 export type GuestMember = Database["public"]["Tables"]["guest_members"]["Row"];
 export type NewGuestMember = Omit<
@@ -27,32 +28,47 @@ export function useGuestMembers(eventId: string | null) {
       setLoading(false);
       setError(null);
       setLoadedEventId(null);
-      return;
+      return false;
     }
 
     setLoading(true);
     setError(null);
-    const { data, error: loadError } = await supabase.rpc("list_workspace_guest_members", {
-      _event_id: eventId,
-    });
-
-    if (requestId !== loadSeq.current) return;
-    if (loadError) {
-      setError(loadError.message);
+    try {
+      const rows = await loadCompleteGuestRows<GuestMember>((from, to) => {
+        if (requestId !== loadSeq.current) throw new Error("Superseded member request");
+        return supabase
+          .rpc("list_workspace_guest_members", { _event_id: eventId }, { count: "exact" })
+          .order("id")
+          .range(from, to);
+      });
+      if (requestId !== loadSeq.current) return false;
+      // Page by a unique key, then restore the RPC's display order.
+      rows.sort(
+        (a, b) =>
+          a.position - b.position ||
+          a.created_at.localeCompare(b.created_at) ||
+          a.id.localeCompare(b.id),
+      );
+      setMembers(rows);
+      setLoadedEventId(eventId);
+      return true;
+    } catch {
+      if (requestId !== loadSeq.current) return false;
+      setError("טעינת פירוט המוזמנים נכשלה");
       toast.error("טעינת פירוט המוזמנים נכשלה");
-      setLoading(false);
-      return;
+      return false;
+    } finally {
+      if (requestId === loadSeq.current) setLoading(false);
     }
-
-    setMembers((data ?? []) as GuestMember[]);
-    setLoadedEventId(eventId);
-    setLoading(false);
   }, [eventId]);
 
   useEffect(() => {
     setMembers([]);
     setError(null);
     void refresh();
+    return () => {
+      loadSeq.current += 1;
+    };
   }, [refresh]);
 
   const membersByGuest = useMemo(

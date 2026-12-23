@@ -28,7 +28,10 @@ import type { UpgradeReason } from "@/lib/subscription";
 import { formatGiftAmount, summarizeGifts } from "@/lib/gifts";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 import { estimateCommittedExpenses } from "@/lib/expense-pricing";
-import { guestTableNumbers } from "@/lib/seating-wedding-day";
+import { receptionTables } from "@/lib/seating-wedding-day";
+import { receptionRsvpLabel } from "@/lib/wedding-day";
+import { usePlanningRsvp } from "@/hooks/usePlanningAudience";
+import type { ReceptionSeating } from "@/components/guests/ReceptionSeating";
 
 const FILTERS: { key: GuestFilter; label: string }[] = [
   { key: "all", label: "הכל" },
@@ -105,8 +108,20 @@ export default function GuestList({
   }, [dayMode, forceReadOnly]);
 
   useEffect(() => {
-    if (dayMode && !subscription.loading && !subscription.canUseAttendance) setDayMode(false);
-  }, [dayMode, subscription.canUseAttendance, subscription.loading]);
+    if (
+      dayMode &&
+      !subscription.loading &&
+      (!subscription.canUseAttendance || !canViewAttendance || !canEditAttendance)
+    ) {
+      setDayMode(false);
+    }
+  }, [
+    dayMode,
+    subscription.canUseAttendance,
+    subscription.loading,
+    canViewAttendance,
+    canEditAttendance,
+  ]);
 
   const loadEvent = useCallback(async () => {
     const requestId = ++loadSeq.current;
@@ -238,29 +253,61 @@ export default function GuestList({
     deleteGuest,
     importGuests,
   } = useGuests(guestEventId, effectiveReadOnly, memberSearchByGuestId);
-  const canViewSeating = !adminView && workspace.can("seating_view");
-  const seating = useActiveSeatingLayout(guestEventId, userId, dayMode && canViewSeating);
-  const receptionSeating = useMemo(() => {
-    if (!canViewSeating) return { kind: "hidden" } as const;
+  const inReception =
+    dayMode &&
+    !adminView &&
+    canViewGuests &&
+    canViewAttendance &&
+    canEditAttendance &&
+    subscription.canUseAttendance &&
+    !!guestEventId;
+  const canViewSeating = inReception && workspace.can("seating_view");
+  const canViewResponses = inReception && workspace.can("rsvp_view");
+  const seating = useActiveSeatingLayout(guestEventId, userId, canViewSeating);
+  const responses = usePlanningRsvp(guestEventId, userId, canViewResponses);
+  const responseLabels = useMemo(() => {
+    if (!canViewResponses) return null;
+    const labels = new Map<string, string>();
+    if (responses.error || responses.isFetching || !responses.data || guestsError) return labels;
+    const answers = new Map(responses.data.rows.map((row) => [row.guest_id, row]));
+    for (const guest of allGuests) {
+      if (guest.event_id !== guestEventId) continue;
+      const label = receptionRsvpLabel(guest.group_size, answers.get(guest.id));
+      if (label) labels.set(guest.id, label);
+    }
+    return labels;
+  }, [
+    allGuests,
+    guestEventId,
+    canViewResponses,
+    guestsError,
+    responses.data,
+    responses.error,
+    responses.isFetching,
+  ]);
+
+  const receptionSeating = useMemo<ReceptionSeating>(() => {
+    if (!canViewSeating) return { kind: "hidden" };
+    if (seating.loading || seating.refreshing || loading) return { kind: "loading" };
     if (
       !seating.available ||
-      loading ||
       guestsError ||
       !guestEventId ||
       allGuests.some((guest) => guest.event_id !== guestEventId)
     )
-      return { kind: "unavailable" } as const;
-    if (!seating.activeLayout) return { kind: "no_layout" } as const;
+      return { kind: "unavailable" };
+    if (!seating.activeLayout) return { kind: "no_layout" };
     try {
+      const { name, plan } = seating.activeLayout;
       return {
-        kind: "ready" as const,
-        byGuestId: guestTableNumbers(
-          seating.activeLayout.plan,
-          allGuests.map((guest) => guest.id),
-        ),
+        kind: "ready",
+        layoutId: seating.activeLayout.id,
+        layoutName: name,
+        plan,
+        byGuestId: receptionTables(plan, allGuests, memberDataReady ? guestMembers.members : null),
       };
     } catch {
-      return { kind: "unavailable" } as const;
+      return { kind: "unavailable" };
     }
   }, [
     allGuests,
@@ -270,7 +317,20 @@ export default function GuestList({
     loading,
     seating.activeLayout,
     seating.available,
+    seating.refreshing,
+    seating.loading,
+    memberDataReady,
+    guestMembers.members,
   ]);
+  const receptionMembers = useMemo(() => {
+    const names: Record<string, string[]> = Object.create(null);
+    if (inReception && memberDataReady && !guestsError) {
+      for (const member of guestMembers.members) {
+        if (member.full_name?.trim()) (names[member.guest_id] ??= []).push(member.full_name.trim());
+      }
+    }
+    return names;
+  }, [guestMembers.members, memberDataReady, inReception, guestsError]);
   const guestListReadOnly = effectiveReadOnly || !!guestsError;
   const canManageCategories =
     !!guestEventId && !adminView && !guestListReadOnly && (workspace.isOwner || isAdmin);
@@ -455,7 +515,7 @@ export default function GuestList({
 
   return (
     <div className="min-h-screen bg-background" dir="rtl">
-      {topBar ?? <AppTopBar subscription={subscription} />}
+      {topBar ?? <AppTopBar subscription={subscription} sticky={!inReception} />}
       {banner}
       {subscription.error && (
         <div className="border-b border-destructive/20 bg-destructive/10 text-destructive">
@@ -506,13 +566,13 @@ export default function GuestList({
                 setDayMode((v) => !v);
               }}
               className={`inline-flex min-h-10 items-center gap-1.5 rounded-full px-4 text-sm font-medium ring-1 ${
-                dayMode
+                inReception
                   ? "bg-rose text-white ring-rose"
                   : "bg-card text-foreground ring-border hover:bg-secondary"
               }`}
             >
-              {dayMode ? <List size={16} /> : <PartyPopper size={16} />}
-              {dayMode ? "חזרה לניהול" : "מצב יום החתונה"}
+              {inReception ? <List size={16} /> : <PartyPopper size={16} />}
+              {inReception ? "חזרה לניהול" : "מצב יום החתונה"}
             </button>
           )}
         </header>
@@ -537,18 +597,24 @@ export default function GuestList({
           </div>
         )}
 
-        {!canViewGuests || (guestsError && allGuests.length === 0) ? null : dayMode ? (
+        {!canViewGuests || (guestsError && allGuests.length === 0) ? null : inReception ? (
           <WeddingDayMode
             key={eventId}
             guests={allGuests}
             stats={dayStats}
             onUpdate={handleUpdateGuest}
             onRefresh={async () => {
-              const [guestsUpdated] = await Promise.all([
-                reloadGuests(),
-                canViewSeating ? seating.refresh() : Promise.resolve(true),
-              ]);
-              return guestsUpdated;
+              const [guestsUpdated, layoutUpdated, membersUpdated, responsesUpdated] =
+                await Promise.all([
+                  reloadGuests(),
+                  canViewSeating ? seating.refresh() : true,
+                  guestMembers.refresh(),
+                  canViewResponses ? responses.refetch().then((result) => result.isSuccess) : true,
+                ]);
+              return {
+                guestsUpdated,
+                detailsUpdated: layoutUpdated && membersUpdated && responsesUpdated,
+              };
             }}
             readOnly={guestListReadOnly}
             attendanceLocked={attendanceLocked}
@@ -562,6 +628,10 @@ export default function GuestList({
               )
             }
             seating={receptionSeating}
+            memberNames={receptionMembers}
+            memberError={!!guestMembers.error}
+            responseLabels={responseLabels}
+            responsesLoading={canViewResponses && responses.isFetching}
           />
         ) : (
           <div className="space-y-5">

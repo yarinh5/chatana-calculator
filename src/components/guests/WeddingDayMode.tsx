@@ -5,14 +5,14 @@ import { formatILS } from "@/lib/wedding-data";
 import { arrivalPatch, receptionSearchResult, receptionSummary } from "@/lib/wedding-day";
 import { PAYMENT_METHODS, type Guest, type PaymentMethod } from "@/hooks/useGuests";
 import { parseGiftDraft, storedGiftDraftAmount } from "@/lib/gifts";
-import { guestTableLabel } from "@/lib/seating-wedding-day";
+import {
+  ReceptionMapDialog,
+  ReceptionPlacements,
+  type ReceptionMapSelection,
+  type ReceptionSeating,
+} from "./ReceptionSeating";
 
 type GiftDraft = { amount: string; method: string };
-type ReceptionSeating =
-  | { kind: "hidden" }
-  | { kind: "unavailable" }
-  | { kind: "no_layout" }
-  | { kind: "ready"; byGuestId: Record<string, number[]> };
 
 export function WeddingDayMode({
   guests,
@@ -27,11 +27,15 @@ export function WeddingDayMode({
   giftsLedgerReady,
   detailedGiftGuestIds,
   seating,
+  memberNames,
+  memberError,
+  responseLabels,
+  responsesLoading,
 }: {
   guests: Guest[];
   stats: { arrivedCount: number; totalInvited: number; totalGifts: number | null };
   onUpdate: (id: string, updates: Partial<Guest>) => Promise<boolean>;
-  onRefresh: () => Promise<boolean>;
+  onRefresh: () => Promise<{ guestsUpdated: boolean; detailsUpdated: boolean }>;
   readOnly?: boolean;
   attendanceLocked?: boolean;
   onAttendanceBlocked?: () => void;
@@ -40,9 +44,16 @@ export function WeddingDayMode({
   giftsLedgerReady: boolean;
   detailedGiftGuestIds: ReadonlySet<string>;
   seating: ReceptionSeating;
+  memberNames: Readonly<Record<string, readonly string[]>>;
+  memberError: boolean;
+  responseLabels: ReadonlyMap<string, string> | null;
+  responsesLoading: boolean;
 }) {
   const [term, setTerm] = useState("");
   const [visibleLimit, setVisibleLimit] = useState(40);
+  const [mapSelection, setMapSelection] = useState<ReceptionMapSelection | null>(null);
+  const mapTrigger = useRef<HTMLButtonElement | null>(null);
+  const searchInput = useRef<HTMLInputElement | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [arrivalDrafts, setArrivalDrafts] = useState<Record<string, string>>({});
   const [giftDrafts, setGiftDrafts] = useState<Record<string, GiftDraft>>({});
@@ -61,17 +72,30 @@ export function WeddingDayMode({
     };
   }, []);
 
+  const tableSearch = useMemo(() => {
+    if (seating.kind !== "ready") return null;
+    const numbers: Record<string, number[]> = Object.create(null);
+    const names: Record<string, string[]> = Object.create(null);
+    for (const [guestId, tables] of Object.entries(seating.byGuestId)) {
+      numbers[guestId] = tables.map((table) => table.number);
+      names[guestId] = tables.map((table) => table.name);
+    }
+    return { numbers, names };
+  }, [seating]);
   const search = useMemo(
     () =>
       receptionSearchResult(
         guests,
         term,
         visibleLimit,
-        seating.kind === "ready" ? seating.byGuestId : undefined,
+        tableSearch?.numbers,
+        memberNames,
+        tableSearch?.names,
       ),
-    [guests, term, visibleLimit, seating],
+    [guests, term, visibleLimit, tableSearch, memberNames],
   );
   const results = search.rows;
+  const normalizedTerm = term.trim().toLocaleLowerCase("he-IL");
   const calculated = useMemo(() => receptionSummary(guests), [guests]);
   const arrivedCount = calculated.arrived;
   const invitedCount = calculated.invited;
@@ -188,9 +212,9 @@ export function WeddingDayMode({
     setRefreshing(true);
     setRefreshStatus("idle");
     try {
-      const updated = await onRefresh();
+      const { guestsUpdated, detailsUpdated } = await onRefresh();
       if (!mountedRef.current) return;
-      if (!updated) {
+      if (!guestsUpdated) {
         setRefreshStatus("failed");
         return;
       }
@@ -199,7 +223,7 @@ export function WeddingDayMode({
       setArrivalDrafts({});
       setGiftDrafts({});
       setErrors({});
-      setRefreshStatus("success");
+      setRefreshStatus(detailsUpdated ? "success" : "failed");
     } catch {
       if (mountedRef.current) setRefreshStatus("failed");
     } finally {
@@ -228,7 +252,7 @@ export function WeddingDayMode({
       )}
       {refreshStatus === "failed" && (
         <p role="alert" className="text-xs text-destructive">
-          הרענון נכשל. הנתונים המוצגים עשויים להיות ישנים; נסו שוב לפני עריכה.
+          חלק מנתוני הקבלה לא התרעננו. נסו שוב לפני עריכה.
         </p>
       )}
       <div
@@ -260,6 +284,11 @@ export function WeddingDayMode({
         {arrivedCount} מתוך {invitedCount} מוזמנים סומנו כהגיעו. כברירת מחדל מוצגות קבוצות שטרם
         הגיעו או שהגיעו חלקית.
       </p>
+      {memberError && (
+        <p role="alert" className="text-xs text-destructive">
+          שמות המשתתפים אינם זמינים. חפשו לפי שם הקבוצה או רעננו את הרשימה.
+        </p>
+      )}
       {seating.kind !== "hidden" && (
         <div className="flex flex-wrap items-center gap-2">
           <Link
@@ -269,24 +298,26 @@ export function WeddingDayMode({
             סקיצת אולם
           </Link>
           <span className="text-xs text-muted-foreground">
-            {seating.kind === "unavailable"
-              ? "שיבוץ לא זמין"
-              : seating.kind === "no_layout"
-                ? "טרם נשמרה סקיצה פעילה"
-                : "מספרי השולחנות מוצגים לפי הסקיצה הפעילה."}
+            {seating.kind === "ready"
+              ? `השיבוצים לפי הסקיצה הפעילה ״${seating.layoutName}״`
+              : seating.kind === "loading"
+                ? "טוענים את השיבוצים…"
+                : seating.kind === "no_layout"
+                  ? "טרם נשמרה סקיצה פעילה"
+                  : "שיבוץ לא זמין. רעננו את הרשימה."}
           </span>
         </div>
       )}
-      <div className="sticky top-16 z-10 rounded-2xl bg-card p-2 shadow-sm ring-1 ring-border">
+      <div className="sticky top-0 z-10 rounded-2xl bg-card p-2 shadow-sm ring-1 ring-border">
         <label className="flex items-center gap-2">
           <Search size={18} className="text-muted-foreground" />
           <span className="sr-only">
             {seating.kind === "ready"
-              ? "חיפוש מהיר לפי שם, טלפון או מספר שולחן"
+              ? "חיפוש מהיר לפי שם, טלפון, שם שולחן או מספר שולחן"
               : "חיפוש מהיר לפי שם או טלפון"}
           </span>
           <input
-            autoFocus
+            ref={searchInput}
             value={term}
             onChange={(event) => {
               setTerm(event.target.value);
@@ -295,7 +326,7 @@ export function WeddingDayMode({
             placeholder={
               seating.kind === "ready" ? "שם, טלפון או שולחן 7..." : "חיפוש מהיר לפי שם או טלפון..."
             }
-            className="min-h-12 w-full bg-transparent text-base outline-none"
+            className="min-h-12 w-full rounded-lg bg-transparent text-base outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         </label>
       </div>
@@ -308,6 +339,11 @@ export function WeddingDayMode({
         {results.map((guest) => {
           const open = openId === guest.id;
           const busy = pendingId === guest.id;
+          const matchingNames = normalizedTerm
+            ? memberNames[guest.id]?.filter((name) =>
+                name.toLocaleLowerCase("he-IL").includes(normalizedTerm),
+              )
+            : undefined;
           const currentCount = guest.arrived
             ? Math.max(0, Math.min(guest.group_size, guest.arrived_count ?? guest.group_size))
             : 0;
@@ -323,9 +359,16 @@ export function WeddingDayMode({
                     {currentCount} מתוך {guest.group_size} הגיעו
                     {guest.side ? ` · ${guest.side}` : ""}
                   </p>
-                  {seating.kind === "ready" && (
-                    <p className="mt-1 text-sm font-medium text-foreground">
-                      {guestTableLabel(seating.byGuestId[guest.id] ?? [])}
+                  {responseLabels && (
+                    <p className="mt-1 text-sm">
+                      {responsesLoading
+                        ? "טוענים אישור הגעה…"
+                        : (responseLabels.get(guest.id) ?? "אישור הגעה לא זמין")}
+                    </p>
+                  )}
+                  {!!matchingNames?.length && (
+                    <p className="mt-1 break-words text-sm text-muted-foreground">
+                      בקבוצה · {matchingNames.join(" · ")}
                     </p>
                   )}
                 </div>
@@ -366,6 +409,17 @@ export function WeddingDayMode({
                   </button>
                 </div>
               </div>
+              {seating.kind === "ready" && (
+                <ReceptionPlacements
+                  seating={seating}
+                  guestId={guest.id}
+                  groupSize={guest.group_size}
+                  showMap={(selection, trigger) => {
+                    mapTrigger.current = trigger;
+                    setMapSelection(selection);
+                  }}
+                />
+              )}
               {errors[guest.id] && (
                 <p role="alert" className="mt-2 text-sm text-destructive">
                   {errors[guest.id]}
@@ -517,6 +571,18 @@ export function WeddingDayMode({
           </button>
         )}
       </div>
+      {mapSelection && (
+        <ReceptionMapDialog
+          seating={seating}
+          selection={mapSelection}
+          onClose={() => setMapSelection(null)}
+          restoreFocus={() => {
+            const trigger = mapTrigger.current;
+            (trigger?.isConnected ? trigger : searchInput.current)?.focus();
+            mapTrigger.current = null;
+          }}
+        />
+      )}
     </div>
   );
 }

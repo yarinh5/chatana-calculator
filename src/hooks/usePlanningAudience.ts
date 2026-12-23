@@ -8,6 +8,28 @@ import { loadCompleteRsvpRows } from "@/lib/rsvp-pagination";
 import { calculateRsvpStats } from "@/lib/rsvp";
 import { summarizeActiveSeating } from "@/lib/seating-overview";
 
+// Reception only needs these four RSVP fields, never notes or contact details.
+export function usePlanningRsvp(eventId: string | null, userId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: ["planning-audience", userId, eventId, "rsvp"],
+    enabled: !!eventId && !!userId && enabled,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
+    queryFn: async ({ signal }) => {
+      if (!eventId) throw new Error("Missing event");
+      const rows = await loadCompleteRsvpRows((from, to) =>
+        supabase
+          .rpc("list_workspace_rsvps", { _event_id: eventId }, { count: "exact" })
+          .select("guest_id,group_size,status,confirmed_count")
+          .order("guest_id")
+          .range(from, to)
+          .abortSignal(signal),
+      );
+      return { rows, summary: calculateRsvpStats(rows) };
+    },
+  });
+}
+
 // Both pages use the same authorized, paginated snapshots. No names or contact
 // details are required for seating totals, meal estimates or RSVP reminders.
 export function usePlanningAudience(
@@ -34,24 +56,7 @@ export function usePlanningAudience(
     },
   });
 
-  const rsvp = useQuery({
-    queryKey: ["planning-audience", userId, eventId, "rsvp"],
-    enabled: !!eventId && !!userId && permissions.rsvp,
-    refetchOnWindowFocus: true,
-    refetchInterval: 60_000,
-    queryFn: async ({ signal }) => {
-      if (!eventId) throw new Error("Missing event");
-      const rows = await loadCompleteRsvpRows((from, to) =>
-        supabase
-          .rpc("list_workspace_rsvps", { _event_id: eventId }, { count: "exact" })
-          .select("guest_id,group_size,status,confirmed_count")
-          .order("guest_id")
-          .range(from, to)
-          .abortSignal(signal),
-      );
-      return { rows, summary: calculateRsvpStats(rows) };
-    },
-  });
+  const rsvp = usePlanningRsvp(eventId, userId, permissions.rsvp);
 
   const enabled = !!eventId && !!userId && permissions.seating && permissions.guests;
   const layout = useActiveSeatingLayout(eventId, userId, enabled);

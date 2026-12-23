@@ -1,0 +1,266 @@
+import { MapPin } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import {
+  hallCanvasSize,
+  hallForPlan,
+  isTableInsideHall,
+  seatingTableLabel,
+  tableDimensions,
+  type SeatingPlan,
+  type SeatingTable,
+} from "@/lib/seating-domain";
+import type { ReceptionTable } from "@/lib/seating-wedding-day";
+
+export type ReceptionSeating =
+  | { kind: "hidden" | "unavailable" | "no_layout" | "loading" }
+  | {
+      kind: "ready";
+      plan: SeatingPlan;
+      layoutId: string;
+      layoutName: string;
+      byGuestId: Record<string, ReceptionTable[]>;
+    };
+
+function MapTable({ table, focus }: { table: SeatingTable; focus: boolean }) {
+  const { width, height } = tableDimensions(table);
+  const fill = focus ? "var(--primary-deep)" : "var(--secondary)";
+  const stroke = focus ? "var(--accent-foreground)" : "var(--muted-foreground)";
+  const size = Math.min(height * 0.54, (width * 0.96) / String(table.number).length, 35);
+  return (
+    <g transform={`translate(${table.x} ${table.y})`}>
+      {focus && (
+        <circle
+          r={Math.max(width, height) * 0.78}
+          fill="var(--primary)"
+          fillOpacity={0.16}
+          stroke="var(--primary-deep)"
+          strokeDasharray="6 4"
+          strokeWidth={4}
+        />
+      )}
+      <g transform={`rotate(${table.rotation})`} fill={fill} stroke={stroke} strokeWidth={3}>
+        {table.shape === "round" ? (
+          <circle r={width / 2} />
+        ) : (
+          <rect x={-width / 2} y={-height / 2} width={width} height={height} rx={8} />
+        )}
+      </g>
+      <text
+        textAnchor="middle"
+        dominantBaseline="central"
+        direction="ltr"
+        fontSize={size}
+        fontWeight={700}
+        fill={focus ? "var(--primary-foreground)" : "var(--secondary-foreground)"}
+      >
+        {table.number}
+      </text>
+    </g>
+  );
+}
+
+// Read-only floor plan. Use the studio's units and transforms without rendering notes or names.
+function ReceptionMap({ plan, tableId }: { plan: SeatingPlan; tableId: string }) {
+  const hall = hallForPlan(plan);
+  const { width, height } = hallCanvasSize(hall);
+  const selected = plan.tables.find((table) => table.id === tableId);
+  if (!selected || !isTableInsideHall(selected, hall))
+    return (
+      <p role="alert" className="text-sm text-destructive">
+        מיקום השולחן חורג מגבולות האולם. בדקו את הסקיצה לפני ההכוונה.
+      </p>
+    );
+  return (
+    <svg
+      role="img"
+      aria-label={`סקיצת האולם · שולחן ${selected.number} מודגש`}
+      viewBox={`-16 -16 ${width + 32} ${height + 32}`}
+      className="block max-h-[58dvh] w-full rounded-xl bg-secondary/50 p-2"
+    >
+      <g fill="var(--card)" stroke="var(--muted-foreground)" strokeWidth={3}>
+        {hall.shape === "rectangle" ? (
+          <rect width={width} height={height} rx={8} />
+        ) : (
+          <ellipse cx={width / 2} cy={height / 2} rx={width / 2} ry={height / 2} />
+        )}
+      </g>
+      {plan.objects.map((item) => (
+        <g
+          key={item.id}
+          transform={`translate(${item.x} ${item.y}) rotate(${item.rotation} ${item.width / 2} ${item.height / 2})`}
+        >
+          <rect
+            width={item.width}
+            height={item.height}
+            rx={6}
+            fill={item.kind === "zone" ? "var(--cat-rings)" : "var(--cat-transport)"}
+            stroke="var(--muted-foreground)"
+            strokeWidth={2}
+          />
+          {item.kind !== "wall" && (
+            <text
+              x={item.width / 2}
+              y={item.height / 2}
+              direction="rtl"
+              textAnchor="middle"
+              dominantBaseline="central"
+              fontSize={Math.min(
+                25,
+                item.height * 0.55,
+                (item.width * 1.5) / Math.max(item.label.length, 1),
+              )}
+              fill="var(--foreground)"
+            >
+              {item.label}
+            </text>
+          )}
+        </g>
+      ))}
+      {plan.tables.map(
+        (table) => table.id !== tableId && <MapTable key={table.id} table={table} focus={false} />,
+      )}
+      <MapTable table={selected} focus />
+    </svg>
+  );
+}
+
+export type ReceptionMapSelection = {
+  layoutId: string;
+  guestId: string;
+  tableId: string;
+};
+
+// Keep the dialog mounted during refetch, without retaining an old floor plan.
+export function ReceptionMapDialog({
+  seating,
+  selection,
+  onClose,
+  restoreFocus,
+}: {
+  seating: ReceptionSeating;
+  selection: ReceptionMapSelection;
+  onClose: () => void;
+  restoreFocus: () => void;
+}) {
+  if (seating.kind === "hidden") return null;
+  const table =
+    seating.kind === "ready" && seating.layoutId === selection.layoutId
+      ? seating.byGuestId[selection.guestId]?.find((item) => item.id === selection.tableId)
+      : null;
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent
+        dir="rtl"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          restoreFocus();
+        }}
+        className="max-h-[92dvh] w-[calc(100%-1rem)] max-w-3xl overflow-y-auto rounded-2xl p-4 sm:p-6"
+      >
+        <DialogTitle className="break-words px-7 text-center font-display text-xl">
+          {table ? seatingTableLabel(table) : "סקיצת האולם"}
+        </DialogTitle>
+        <DialogDescription aria-live="polite" className="break-words text-center">
+          {seating.kind === "loading"
+            ? "בודקים את השיבוץ המעודכן…"
+            : table && seating.kind === "ready"
+              ? `${seating.layoutName} · השולחן הנבחר מסומן בעיגול מקווקו`
+              : "השיבוץ שנבחר אינו זמין כעת. חזרו לרשימה ובדקו את השיבוץ העדכני."}
+        </DialogDescription>
+        {table && seating.kind === "ready" && (
+          <ReceptionMap plan={seating.plan} tableId={table.id} />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function ReceptionPlacements({
+  seating,
+  guestId,
+  groupSize,
+  showMap,
+}: {
+  seating: Extract<ReceptionSeating, { kind: "ready" }>;
+  guestId: string;
+  groupSize: number;
+  showMap: (selection: ReceptionMapSelection, trigger: HTMLButtonElement) => void;
+}) {
+  const tables = seating.byGuestId[guestId];
+  if (!tables?.length)
+    return <p className="mt-2 text-sm text-muted-foreground">טרם שובצו לשולחן</p>;
+  const total = tables.reduce((sum, table) => sum + table.count, 0);
+  return (
+    <section aria-label="שיבוץ הקבוצה" className="mt-3 space-y-2">
+      {(tables.length > 1 || total < groupSize) && (
+        <p className="text-xs font-medium text-muted-foreground">
+          {total} מתוך {groupSize} שובצו
+          {tables.length > 1 && ` · הקבוצה מפוצלת בין ${tables.length} שולחנות`}
+        </p>
+      )}
+      {tables.map((table) => {
+        const label = seatingTableLabel(table);
+        const details = table.places.filter(
+          (place) => place.memberName || place.seatNumber !== null,
+        );
+        return (
+          <div
+            key={table.id}
+            className="rounded-xl border border-border bg-secondary/30 p-3 text-sm"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h4 className="break-words font-semibold">{label}</h4>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {table.count === 1 ? "מקום אחד לקבוצה" : `${table.count} מקומות לקבוצה`} · תפוסת
+                  השולחן {table.occupied} מתוך {table.capacity}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-label={`הצגת שולחן ${table.number} בסקיצה`}
+                onClick={(event) =>
+                  showMap(
+                    { layoutId: seating.layoutId, guestId, tableId: table.id },
+                    event.currentTarget,
+                  )
+                }
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-semibold hover:bg-secondary"
+              >
+                <MapPin aria-hidden="true" size={16} /> הצגה בסקיצה
+              </button>
+            </div>
+            {details.length > 0 && (
+              <ul className="mt-2 flex flex-wrap gap-2">
+                {details.map((place, i) => (
+                  <li
+                    key={i}
+                    className="min-w-0 break-words rounded-lg bg-card px-2 py-1 text-sm ring-1 ring-border"
+                  >
+                    {place.memberName}
+                    {place.memberName && place.seatNumber !== null && " · "}
+                    {place.seatNumber !== null &&
+                      (place.seatNumber > table.capacity
+                        ? "מושב מחוץ לקיבולת"
+                        : `מושב ${place.seatNumber}`)}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {(table.overCapacity || table.invalidSeats) && (
+              <p className="mt-1 text-xs text-destructive">
+                יש חריגה בקיבולת או במספור המושבים. בדקו את השיבוץ לפני ההכוונה.
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
