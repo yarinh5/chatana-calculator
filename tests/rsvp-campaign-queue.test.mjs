@@ -69,6 +69,11 @@ function plan({ current, quote, confirmation }, queue = null, now = due) {
   return planCampaignDispatch(queue, quote, confirmation, current, now);
 }
 
+function deferLink(input, index) {
+  input.quote.targets[index].issueOnClaim = true;
+  input.current.recipients[index].rsvpLink = null;
+}
+
 function accept(queue, index, providerMessageId) {
   return recordCampaignSubmission(queue, queue.jobs[index].key, {
     kind: "accepted",
@@ -108,6 +113,100 @@ test("a scheduled bulk run creates claims exactly once and keeps personal conten
     JSON.stringify(queue),
     /private-|example\.test|0501000|97250|דנה|Guest family|awaiting/,
   );
+});
+
+test("a mixed batch preserves the approved link mode per guest and is claimed only once", () => {
+  const input = fixture(3);
+  deferLink(input, 1);
+  const scheduled = plan(input, null, due - 1);
+  assert.equal(scheduled.claims.length, 0);
+  assert.equal(scheduled.queue.jobs[1].issueOnClaim, true);
+  assert.doesNotMatch(JSON.stringify(scheduled.queue), /private-|example\.test|קישור/);
+  input.current.recipients.reverse();
+  input.quote.targets[0].issueOnClaim = false;
+  const claimed = plan(input, scheduled.queue);
+  assert.equal(claimed.claims.length, 3);
+  assert.deepEqual(
+    claimed.claims.filter((job) => job.issueOnClaim).map((job) => job.guestId),
+    ["guest-1"],
+  );
+  assert.deepEqual(plan(input, claimed.queue), { queue: claimed.queue, claims: [] });
+});
+
+test("only explicit issuance and a null link qualify for deferred creation", () => {
+  const input = fixture(1);
+  const target = input.quote.targets[0];
+  for (const flag of [true, "true", 1, 0, null]) {
+    target.issueOnClaim = flag;
+    assert.throws(() => plan(input), /Recipient/);
+  }
+  input.current.recipients[0].rsvpLink = null;
+  for (const flag of [false, undefined, "true", 1, 0, null]) {
+    target.issueOnClaim = flag;
+    assert.throws(() => plan(input), /Recipient/);
+  }
+  target.issueOnClaim = true;
+  input.current.recipients[0].rsvpLink = undefined;
+  assert.throws(() => plan(input), /Recipient/);
+});
+
+test("deferred creation cannot bypass audience, ownership or link checks in a mixed batch", () => {
+  const input = fixture(3);
+  deferLink(input, 0);
+  const [deferred, first, second] = input.current.recipients;
+  const scheduled = plan(input, null, due - 1).queue;
+  for (const patch of [
+    { consentedPhone: null },
+    { firstName: null },
+    { phone: first.phone, consentedPhone: first.consentedPhone },
+    { rsvpLink: first.rsvpLink },
+  ]) {
+    const current = { ...input.current, recipients: [{ ...deferred, ...patch }, first, second] };
+    assert.throws(() => plan({ ...input, current }, scheduled), /Recipient/);
+  }
+  for (const patch of [
+    { issuedForGuestId: deferred.guestId },
+    { url: first.rsvpLink.url },
+    { url: "" },
+    { active: false },
+    { expiresAtMs: due },
+  ]) {
+    const last = { ...second, rsvpLink: { ...second.rsvpLink, ...patch } };
+    const current = { ...input.current, recipients: [deferred, first, last] };
+    assert.throws(() => plan({ ...input, current }, scheduled), /Recipient/);
+  }
+  assert.ok(scheduled.jobs.every((job) => !job.claimed));
+});
+
+test("the same quote cannot switch between pending issuance and an existing link", () => {
+  const linked = fixture(1);
+  const deferred = fixture(1);
+  deferLink(deferred, 0);
+  const pending = plan(deferred, null, due - 1).queue;
+  const reserved = plan(linked, null, due - 1).queue;
+  assert.throws(() => plan(linked, pending), /changed/);
+  assert.throws(() => plan(deferred, reserved), /changed/);
+  linked.quote.targets[0].issueOnClaim = false;
+  reserved.jobs[0].issueOnClaim = null;
+  assert.throws(() => plan(linked, reserved), /changed/);
+  delete reserved.jobs[0].issueOnClaim;
+  assert.equal(plan(linked, reserved).claims.length, 1);
+});
+
+test("a fresh retry records the link mode approved for that attempt", () => {
+  const input = fixture(1);
+  deferLink(input, 0);
+  const initial = plan(input);
+  const failed = recordCampaignSubmission(initial.queue, initial.claims[0].key, {
+    kind: "rejected",
+  });
+  const retry = fixture(1, 2);
+  deferLink(retry, 0);
+  const next = plan(retry, failed);
+  assert.equal(next.claims.length, 1);
+  assert.equal(next.claims[0].issueOnClaim, true);
+  assert.equal(next.claims[0].attempt, 2);
+  assert.equal(plan(retry, next.queue).claims.length, 0);
 });
 
 test("cost, audience, schedule, permissions, usage and explicit approval must agree", () => {

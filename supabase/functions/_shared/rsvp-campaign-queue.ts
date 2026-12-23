@@ -23,6 +23,8 @@ type Target = {
   /** Opaque server revision of the recipient, destination and personalized content. */
   revision: string;
   attempt: number;
+  /** Authorize the claiming transaction to issue a link only if none is active. */
+  issueOnClaim?: boolean;
 };
 
 /** Immutable, server-issued quote for exactly these attempts, sender, draft and schedule. */
@@ -139,11 +141,14 @@ function checkBatch(
   if (!campaignTemplateTokens(current.template).includes("$קישור"))
     throw new Error("RSVP link required");
 
+  // Validate all phones, names and variables together, including duplicates across
+  // link modes. Check actual links separately against the approved target below.
   const preview = prepareCampaignPreview(
     current.recipients,
     { kind: "all" },
     current.template,
     current.variables,
+    { linkMode: "placeholder" },
   );
   const byGuest = new Map(targets.map((target) => [target.guestId, target]));
   if (byGuest.size !== targets.length) throw new Error("Duplicate delivery target");
@@ -159,7 +164,15 @@ function checkBatch(
       recipient.eventId !== quote.eventId ||
       preview[index].problems.length ||
       preview[index].normalizedPhone !== recipient.consentedPhone ||
+      (target.issueOnClaim !== undefined && typeof target.issueOnClaim !== "boolean")
+    )
+      throw new Error("Recipient, consent or RSVP link unavailable");
+    if (target.issueOnClaim === true && link === null) continue;
+    if (
+      target.issueOnClaim === true ||
       !link ||
+      link.issuedForGuestId !== recipient.guestId ||
+      !link.url ||
       link.eventId !== quote.eventId ||
       link.active !== true ||
       !Number.isSafeInteger(link.expiresAtMs) ||
@@ -202,6 +215,8 @@ export function planCampaignDispatch(
         !target ||
         target.attempt !== job.attempt ||
         target.revision !== job.revision ||
+        (target.issueOnClaim ?? false) !==
+          (job.issueOnClaim === undefined ? false : job.issueOnClaim) ||
         job.scheduledAtMs !== scheduledAtMs ||
         job.expiresAtMs !== quote.expiresAtMs ||
         job.totalMinor !== quote.totalMinor ||
@@ -220,31 +235,34 @@ export function planCampaignDispatch(
   }
 
   const latest = new Map(jobs.map((job) => [job.guestId, job]));
-  const batch = quote.targets.map(({ guestId, revision, attempt }): CampaignJob => {
-    const prior = latest.get(guestId);
-    const retry = prior && applyCampaignDeliveryEvent(prior, { kind: "retry" });
-    if (
-      !Number.isSafeInteger(attempt) ||
-      (queue
-        ? !retry?.applied || retry.state.attempt !== attempt || prior?.revision !== revision
-        : attempt !== 1)
-    )
-      throw new Error("Duplicate or invalid delivery attempt");
-    return {
-      guestId,
-      revision,
-      attempt,
-      quoteId,
-      scheduledAtMs,
-      expiresAtMs: quote.expiresAtMs,
-      totalMinor: quote.totalMinor,
-      currency: quote.currency,
-      key: JSON.stringify([eventId, campaignId, guestId, attempt]),
-      status: "queued",
-      claimed: due,
-      providerMessageId: null,
-    };
-  });
+  const batch = quote.targets.map(
+    ({ guestId, revision, attempt, issueOnClaim = false }): CampaignJob => {
+      const prior = latest.get(guestId);
+      const retry = prior && applyCampaignDeliveryEvent(prior, { kind: "retry" });
+      if (
+        !Number.isSafeInteger(attempt) ||
+        (queue
+          ? !retry?.applied || retry.state.attempt !== attempt || prior?.revision !== revision
+          : attempt !== 1)
+      )
+        throw new Error("Duplicate or invalid delivery attempt");
+      return {
+        guestId,
+        revision,
+        attempt,
+        issueOnClaim,
+        quoteId,
+        scheduledAtMs,
+        expiresAtMs: quote.expiresAtMs,
+        totalMinor: quote.totalMinor,
+        currency: quote.currency,
+        key: JSON.stringify([eventId, campaignId, guestId, attempt]),
+        status: "queued",
+        claimed: due,
+        providerMessageId: null,
+      };
+    },
+  );
   return {
     queue: {
       eventId,
