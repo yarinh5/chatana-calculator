@@ -33,6 +33,121 @@ function expectBlocked(result, label) {
   assert.ok(result.error || result.data === null || result.data?.length === 0, label);
 }
 
+const planColumns =
+  "id,event_id,plan,trial_started_at,trial_expires_at,premium_started_at,premium_expires_at";
+
+async function checkPlanPrivacy(actor, eventId) {
+  const read = (columns) => actor.from("subscriptions").select(columns).eq("event_id", eventId);
+  const plan = expectSuccess(await read(planColumns).single(), "workspace subscription");
+  assert.equal(plan.event_id, eventId);
+  assert.equal(plan.plan, "trial");
+  for (const field of ["price_paid", "payment_reference", "currency"]) {
+    assert.equal((await read(field)).error?.code, "42501", "private billing column " + field);
+  }
+  const wildcard = await read("*");
+  if (wildcard.error) assert.equal(wildcard.error.code, "42501");
+  else assert.deepEqual(wildcard.data, [plan]);
+}
+
+async function checkGiftDeletion(owner, manager, memberId, legacyGroupId) {
+  const eventId = owner.eventId;
+  const [group] = expectSuccess(
+    await owner.client.rpc("create_workspace_guest", {
+      _event_id: eventId,
+      _full_name: "QA grouped gifts",
+      _group_size: 2,
+    }),
+    "create guest for gift deletion",
+  );
+  const members = expectSuccess(
+    await owner.client
+      .from("guest_members")
+      .insert(
+        [1, 2].map((position) => ({
+          guest_id: group.id,
+          full_name: "QA member " + position,
+          position,
+        })),
+      )
+      .select("id,position"),
+    "create members",
+  );
+  const linkedId = members.find((row) => row.position === 1).id;
+  const [gift] = expectSuccess(
+    await owner.client.rpc("save_guest_gift", {
+      _event_id: eventId,
+      _guest_id: group.id,
+      _gift_id: null,
+      _expected_version: null,
+      _member_id: linkedId,
+      _amount: 100,
+      _payment_method: "Bit",
+      _received_on: null,
+      _check_due_on: null,
+      _deposit_status: "not_applicable",
+      _deposited_on: null,
+      _notes: null,
+    }),
+    "create personal gift",
+  );
+  const readGift = async () =>
+    expectSuccess(
+      await owner.client.rpc("list_guest_gifts", { _event_id: eventId }),
+      "read personal gift",
+    ).find((item) => item.id === gift.id);
+  const removeMember = (actor, id) =>
+    actor.from("guest_members").delete().eq("id", id).select("id").single();
+  const removeGroup = (actor, id) => actor.rpc("delete_workspace_guest", { _guest_id: id });
+  const setRole = async (role) =>
+    assert.equal(
+      expectSuccess(
+        await owner.client.rpc("update_event_member_role", {
+          _member_id: memberId,
+          _role: role,
+        }),
+        "assign " + role,
+      ),
+      true,
+    );
+  for (const role of ["event_manager", "guest_manager"]) {
+    if (role === "guest_manager") await setRole(role);
+    await checkPlanPrivacy(manager, eventId);
+    for (const id of [group.id, legacyGroupId]) {
+      assert.equal(
+        (await removeGroup(manager, id)).error?.code,
+        "42501",
+        role + " cannot cascade gifts",
+      );
+    }
+    const direct = await manager.from("guests").delete().eq("id", group.id);
+    if (direct.error) assert.equal(direct.error.code, "42501");
+    assert.equal((await removeMember(manager, linkedId)).error?.code, "42501");
+    const preserved = await readGift();
+    assert.equal(preserved?.member_id, linkedId);
+    assert.equal(preserved?.version, gift.version);
+    assert.equal(preserved?.amount, 100);
+  }
+  const plainId = members.find((row) => row.position === 2).id;
+  assert.equal(
+    expectSuccess(await removeMember(manager, plainId), "delete unlinked member").id,
+    plainId,
+  );
+  await setRole("event_manager");
+  assert.equal(
+    expectSuccess(await removeMember(owner.client, linkedId), "owner detaches member").id,
+    linkedId,
+  );
+  const detached = await readGift();
+  assert.equal(detached?.member_id, null);
+  assert.equal(detached?.amount, 100);
+  assert.equal(detached?.version, gift.version + 1);
+  assert.equal(
+    expectSuccess(await removeGroup(owner.client, group.id), "owner deletes group"),
+    true,
+  );
+  assert.equal(await readGift(), undefined);
+}
+
 async function makeUser(label) {
   const email = `qa-wedding-os-${label}-${randomUUID()}@example.invalid`;
   const password = randomUUID() + randomUUID();
@@ -191,6 +306,28 @@ try {
   );
   assert.equal(issuedLink.length, 1);
   const publicClient = createClient(url, anonKey, clientOptions);
+  const billing = { price_paid: 132, payment_reference: "synthetic-local-reference" };
+  assert.deepEqual(
+    expectSuccess(
+      await admin
+        .from("subscriptions")
+        .update(billing)
+        .eq("event_id", owner.eventId)
+        .select("price_paid,payment_reference")
+        .single(),
+      "service billing access",
+    ),
+    billing,
+  );
+  await checkPlanPrivacy(owner.client, owner.eventId);
+  assert.deepEqual(
+    expectSuccess(
+      await stranger.client.from("subscriptions").select(planColumns).eq("event_id", owner.eventId),
+      "cross-event plan read",
+    ),
+    [],
+  );
+  assert.equal((await publicClient.from("subscriptions").select("plan")).error?.code, "42501");
   expectBlocked(
     await publicClient.from("guest_rsvp_links").select("id"),
     "anonymous direct RSVP link table access blocked",
@@ -714,6 +851,11 @@ try {
     (await reception(stranger.client, managerGuest.updated_at, giftPatch)).error?.code,
     "42501",
   );
+  await checkGiftDeletion(owner, stranger.client, memberId, guestId);
+  expectBlocked(
+    await stranger.client.from("subscription_events").select("id").eq("event_id", owner.eventId),
+    "billing audit hidden",
+  );
   const managerRsvp = expectSuccess(
     await stranger.client.rpc("set_guest_rsvp_state", {
       _guest_id: guestId,
@@ -850,6 +992,15 @@ try {
     "admin grants premium",
   );
   assert.equal(granted.plan, "premium");
+  const adminRow = expectSuccess(
+    await stranger.client
+      .from("events")
+      .select(`id,owner_id,event_name,wedding_date,subscriptions(${planColumns})`)
+      .eq("id", owner.eventId)
+      .single(),
+    "admin sees nested event plan",
+  );
+  assert.equal([adminRow.subscriptions].flat()[0].plan, "premium");
   expectSuccess(
     await owner.client
       .from("expenses")
