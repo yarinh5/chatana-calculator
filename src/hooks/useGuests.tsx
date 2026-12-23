@@ -48,6 +48,7 @@ export function useGuests(
   const contextVersion = useRef(0);
   const importPendingVersion = useRef<number | null>(null);
   const receptionPending = useRef(new Map<string, number>());
+  const deletePending = useRef(new Map<string, number>());
   const [receptionConflicts, setReceptionConflicts] = useState<ReadonlySet<string>>(new Set());
 
   useLayoutEffect(() => {
@@ -346,20 +347,32 @@ export function useGuests(
   const deleteGuest = async (id: string): Promise<boolean> => {
     if (!eventId || guard()) return false;
     const version = contextVersion.current;
-    setGuests((prev) => prev.filter((g) => g.id !== id));
-    const { data, error } = await supabase.rpc("delete_workspace_guest", { _guest_id: id });
-    if (version !== contextVersion.current) return false;
-    if (error) {
+    if (deletePending.current.get(id) === version) return false;
+    deletePending.current.set(id, version);
+    try {
+      const { data, error } = await supabase.rpc("delete_workspace_guest", { _guest_id: id });
+      if (version !== contextVersion.current) return false;
+      if (error?.code === "42501") {
+        toast.error("אין הרשאה למחיקה הזו");
+        return false;
+      }
+      if (error || data !== true) throw new Error("Guest deletion not confirmed");
+
+      // Discard in-flight snapshots taken before the confirmed deletion.
+      loadSeq.current += 1;
+      setRefreshing(false);
+      setGuests((prev) =>
+        version === contextVersion.current ? prev.filter((guest) => guest.id !== id) : prev,
+      );
+      return true;
+    } catch {
+      if (version !== contextVersion.current) return false;
       toast.error("המחיקה נכשלה");
       await loadGuests();
       return false;
+    } finally {
+      if (deletePending.current.get(id) === version) deletePending.current.delete(id);
     }
-    if (!data) {
-      toast.error("המחיקה נכשלה");
-      await loadGuests();
-      return false;
-    }
-    return true;
   };
 
   const importGuests = async (list: NewGuest[]): Promise<GuestImportResult> => {

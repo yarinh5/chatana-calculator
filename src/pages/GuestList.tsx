@@ -452,10 +452,19 @@ export default function GuestList({
       openBlocked(subscription.isExpired ? expiredReason : "generic");
       return false;
     }
+    const guest = allGuests.find((row) => row.id === id && row.event_id === guestEventId);
+    if (!guest) return false;
+    const warning = canViewGifts ? " גם מתנות המשויכות לקבוצה יימחקו." : "";
+    if (
+      !window.confirm(
+        `למחוק את קבוצת ההזמנה ״${guest.full_name}״ ואת פירוט המשתתפים שלה?${warning}`,
+      )
+    )
+      return false;
     const ok = await deleteGuest(id);
     if (ok) {
       if (selectedGuestId === id) setSelectedGuestId(null);
-      await guestMembers.refresh();
+      await Promise.all([guestMembers.refresh(), canViewGifts && guestGifts.refresh()]);
     }
     return ok;
   };
@@ -942,6 +951,7 @@ export default function GuestList({
         />
       )}
       <GuestDetailsDialog
+        canViewGifts={canViewGifts}
         categories={guestCategories.categories}
         categoriesAvailable={categoriesAvailable}
         open={!!selectedGuest}
@@ -982,7 +992,9 @@ export default function GuestList({
             openBlocked(subscription.isExpired ? expiredReason : "generic");
             return false;
           }
-          return await guestMembers.deleteMember(id);
+          const deleted = await guestMembers.deleteMember(id);
+          if (deleted && canViewGifts) await guestGifts.refresh();
+          return deleted;
         }}
       />
       <UpgradeDialog

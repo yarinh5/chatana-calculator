@@ -20,6 +20,7 @@ export function useGuestMembers(eventId: string | null) {
   const [error, setError] = useState<string | null>(null);
   const [loadedEventId, setLoadedEventId] = useState<string | null>(null);
   const loadSeq = useRef(0);
+  const contextVersion = useRef(0);
 
   const refresh = useCallback(async () => {
     const requestId = ++loadSeq.current;
@@ -68,6 +69,7 @@ export function useGuestMembers(eventId: string | null) {
     void refresh();
     return () => {
       loadSeq.current += 1;
+      contextVersion.current += 1;
     };
   }, [refresh]);
 
@@ -130,6 +132,7 @@ export function useGuestMembers(eventId: string | null) {
 
   const deleteMember = useCallback(
     async (id: string) => {
+      const version = contextVersion.current;
       try {
         const { data, error: deleteError } = await supabase
           .from("guest_members")
@@ -137,11 +140,18 @@ export function useGuestMembers(eventId: string | null) {
           .eq("id", id)
           .select("id")
           .single();
-        if (deleteError) throw deleteError;
-        if (!data?.id) throw new Error("No member was deleted");
+        if (version !== contextVersion.current) return false;
+        if (deleteError?.code === "42501") {
+          toast.error("אין הרשאה למחיקה הזו");
+          return false;
+        }
+        if (deleteError || data?.id !== id) throw new Error("Member deletion not confirmed");
+        loadSeq.current += 1;
+        setLoading(false);
         setMembers((prev) => prev.filter((member) => member.id !== id));
         return true;
       } catch {
+        if (version !== contextVersion.current) return false;
         toast.error("מחיקת משתתף נכשלה");
         await refresh();
         return false;

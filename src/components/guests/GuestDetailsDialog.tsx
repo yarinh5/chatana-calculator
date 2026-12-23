@@ -27,6 +27,7 @@ type MemberDraft = {
 };
 
 type Props = {
+  canViewGifts: boolean;
   categories: readonly import("@/hooks/useGuestCategories").GuestCategory[];
   categoriesAvailable: boolean;
   guest: Guest | null;
@@ -66,6 +67,7 @@ function toMemberPayload(draft: MemberDraft): NewGuestMember {
 }
 
 export function GuestDetailsDialog({
+  canViewGifts,
   categories,
   categoriesAvailable,
   guest,
@@ -203,7 +205,8 @@ export function GuestDetailsDialog({
 
   const deleteMember = async (member: GuestMember) => {
     if (readOnly || savingMemberId) return;
-    if (!window.confirm("למחוק את המשתתף מהפירוט האישי?")) return;
+    const warning = canViewGifts ? " מתנות משויכות יישמרו בקבוצה ללא שיוך אישי." : "";
+    if (!window.confirm(`למחוק את המשתתף מהפירוט האישי?${warning}`)) return;
     setSavingMemberId(member.id);
     try {
       await onDeleteMember(member.id);
