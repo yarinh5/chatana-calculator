@@ -1,4 +1,4 @@
-import { prepareCampaignPreview } from "../../../src/lib/rsvp-campaign.ts";
+import { prepareSelectedCampaignPreview } from "../../../src/lib/rsvp-campaign.ts";
 import {
   applyCampaignReceipt,
   planCampaignDispatch,
@@ -23,6 +23,50 @@ type PendingBatch = {
   scheduledAtMs: number;
   expiresAtMs: number;
   confirmation: CampaignConfirmation;
+};
+
+type PendingInputs = PendingBatch &
+  Pick<
+    CampaignChecks,
+    "draftVersion" | "senderSource" | "senderId" | "remainingMessages" | "template" | "variables"
+  > & {
+    recipients: {
+      guestId: string;
+      revision: string;
+      firstName: string | null;
+      phone: string;
+      linkId: string | null;
+      expiresAtMs: number | null;
+    }[];
+  };
+
+/** Server-side dependencies only. No default sender, consent or stored bearer tokens. */
+export type CampaignWorkerPolicy = {
+  verify(
+    request: Pick<
+      PendingInputs,
+      | "eventId"
+      | "campaignId"
+      | "actorId"
+      | "quoteId"
+      | "senderId"
+      | "senderSource"
+      | "draftVersion"
+      | "template"
+    > & { guestIds: readonly string[] },
+  ): Promise<{
+    quoteId: string;
+    senderId: string;
+    canSend: boolean;
+    senderReady: boolean;
+    templateAllowed: boolean;
+    consents: readonly { guestId: string; consentedPhone: string | null }[];
+  }>;
+  resolveLink?(request: {
+    eventId: string;
+    guestId: string;
+    linkId: string;
+  }): Promise<string | null>;
 };
 
 function internalId(value: string): string {
@@ -122,12 +166,11 @@ function outboundMessages(
   if (missing.size) throw new Error("Incomplete campaign link issue");
   if (!claims.length) return [];
   const previews = new Map(
-    prepareCampaignPreview(
+    prepareSelectedCampaignPreview(
       current.recipients.map((row) => {
         const url = issued.get(row.guestId);
         return url ? { ...row, rsvpLink: { issuedForGuestId: row.guestId, url } } : row;
       }),
-      { kind: "all" },
       current.template,
       current.variables,
     ).map((row) => [row.guestId, row]),
@@ -143,6 +186,77 @@ function outboundMessages(
       body: row.message,
     };
   });
+}
+
+// Keep the server callback narrowly scoped. It must obtain fresh consent for the
+// approved sender independently of the destination we read from guest records.
+async function workerChecks(
+  inputs: PendingInputs,
+  policy: CampaignWorkerPolicy,
+  publicOrigin: string,
+): Promise<CampaignChecks> {
+  const {
+    eventId,
+    campaignId,
+    actorId,
+    quoteId,
+    senderId,
+    senderSource,
+    draftVersion,
+    template,
+    variables,
+  } = inputs;
+  const guestIds = inputs.recipients.map((row) => internalId(row.guestId));
+  const scope = { eventId, campaignId, draftVersion, senderId: internalId(senderId), senderSource };
+  const decision = await policy.verify({ ...scope, actorId, quoteId, template, guestIds });
+  if (
+    decision.quoteId !== quoteId ||
+    decision.senderId !== senderId ||
+    decision.canSend !== true ||
+    decision.senderReady !== true ||
+    decision.templateAllowed !== true ||
+    !Array.isArray(decision.consents) ||
+    decision.consents.length !== inputs.recipients.length
+  )
+    throw new Error("Invalid campaign decision");
+  const phones = new Map(
+    decision.consents.map((row) => [internalId(row.guestId), row.consentedPhone]),
+  );
+  if (phones.size !== inputs.recipients.length) throw new Error("Duplicate campaign consent");
+
+  const recipients: CampaignChecks["recipients"][number][] = [];
+  for (const row of inputs.recipients) {
+    const { guestId, phone, firstName, linkId, expiresAtMs } = row;
+    const consentedPhone = phones.get(guestId);
+    if (!consentedPhone) throw new Error("Missing campaign consent");
+    let rsvpLink = null;
+    if (linkId !== null) {
+      if (!expiresAtMs || !policy.resolveLink) throw new Error("Missing original RSVP link");
+      const url = await policy.resolveLink({ eventId, guestId, linkId: internalId(linkId) });
+      if (!url) throw new Error("Missing original RSVP link");
+      rsvpToken(publicOrigin, url);
+      rsvpLink = { eventId, issuedForGuestId: guestId, active: true, expiresAtMs, url };
+    }
+    recipients.push({
+      eventId,
+      guestId,
+      revision: internalId(row.revision),
+      firstName,
+      phone,
+      consentedPhone,
+      rsvpLink,
+    });
+  }
+  return {
+    ...scope,
+    template,
+    remainingMessages: inputs.remainingMessages,
+    variables: { ...variables, weddingDate: variables.weddingDate.split("-").reverse().join("/") },
+    canSend: decision.canSend,
+    senderReady: decision.senderReady,
+    templateAllowed: decision.templateAllowed,
+    recipients,
+  };
 }
 
 /** Server only. Origin, actor, quote, recipient checks and receipt verification are trusted inputs. */
@@ -307,6 +421,51 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     return plan(actorId, capacityId, quote, pendingBatch.confirmation, current, nowMs);
   }
 
+  // A restarted process only needs the schedule cursor. Never reuse the initial
+  // preview as a live audience or rely on caller-supplied eligibility flags.
+  async function resumePending(cursor: PendingBatch, policy: CampaignWorkerPolicy, nowMs: number) {
+    const batch = structuredClone(cursor);
+    const inputs = (await call("read_pending_campaign_inputs", {
+      ...scope(batch.eventId, batch.campaignId),
+      _quote_id: internalId(batch.quoteId),
+    })) as PendingInputs | null;
+    if (inputs === null) return null;
+    if (
+      inputs.eventId !== batch.eventId ||
+      inputs.campaignId !== batch.campaignId ||
+      inputs.quoteId !== batch.quoteId ||
+      inputs.actorId !== batch.actorId ||
+      inputs.capacityId !== batch.capacityId ||
+      inputs.scheduledAtMs !== batch.scheduledAtMs ||
+      inputs.expiresAtMs !== batch.expiresAtMs ||
+      inputs.confirmation?.confirmed !== true ||
+      batch.confirmation?.confirmed !== true ||
+      inputs.confirmation.quoteId !== batch.quoteId ||
+      batch.confirmation.quoteId !== batch.quoteId ||
+      inputs.confirmation.recipientCount !== batch.confirmation.recipientCount ||
+      inputs.confirmation.totalMinor !== batch.confirmation.totalMinor ||
+      inputs.confirmation.currency !== batch.confirmation.currency ||
+      !Array.isArray(inputs.recipients) ||
+      !inputs.recipients.length ||
+      inputs.recipients.length !== inputs.confirmation.recipientCount
+    )
+      throw new Error("Campaign reservation changed");
+    if (nowMs < batch.scheduledAtMs) return null;
+    if (!Number.isSafeInteger(nowMs) || nowMs >= batch.expiresAtMs)
+      throw new Error("Invalid schedule or expired quote");
+
+    let current: CampaignChecks;
+    try {
+      current = await workerChecks(inputs, policy, publicOrigin);
+    } catch {
+      // Provider-side failures may include contact data or personal URLs.
+      throw new Error("Campaign eligibility verification failed");
+    }
+    // Recheck the exact audience, links, authorization and approval at commit
+    // time under lock, including changes that happened while verifying consent.
+    return resume(batch, current, nowMs);
+  }
+
   async function transition(
     eventId: string,
     campaignId: string,
@@ -363,6 +522,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     load,
     plan,
     resume,
+    resumePending,
     pending,
     async expire(limit = 50) {
       if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Invalid batch limit");

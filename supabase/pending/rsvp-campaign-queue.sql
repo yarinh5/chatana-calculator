@@ -107,6 +107,106 @@ as $$
   ) from private.rsvp_campaign_runs r where r.event_id = _event_id and r.id = _campaign_id
 $$;
 
+-- The worker and the final locked claim must apply the same audience rule.
+create function private.campaign_selected(
+  _draft jsonb, _guest public.guests, _response public.guest_rsvps
+) returns boolean language sql immutable security invoker set search_path = pg_catalog
+as $$
+  select case _draft->>'selectionKind'
+    when 'all' then true
+    when 'manual' then (_draft->'manualGuestIds') ? (_guest.id::text)
+    when 'category' then _guest.group_category = _draft->>'category'
+    when 'side' then _guest.side = _draft->>'side'
+    when 'not_sent' then _response.sent_at is null
+    when 'unanswered' then _response.status is null or _response.status not in ('confirmed','declined')
+    else false end
+$$;
+
+create function private.campaign_can_edit(_event_id uuid, _draft jsonb)
+returns boolean language sql stable security invoker set search_path = pg_catalog
+as $$
+  select private.has_event_capability(_event_id,'rsvp_edit')
+    and private.can_edit_event(_event_id)
+    and (_draft->>'selectionKind' not in ('category','side')
+      or private.has_event_capability(_event_id,'guests_view'))
+$$;
+
+-- Recover only the approved targets after a restart, never everyone currently
+-- matching the draft. No bearer token, hash, group title or RSVP details leave
+-- the database here. This read does not claim work or issue a personal link.
+create function public.read_pending_campaign_inputs(
+  _event_id uuid, _campaign_id uuid, _quote_id uuid
+) returns jsonb language plpgsql security invoker set search_path = pg_catalog
+as $$
+declare
+  reservation record;
+  recipients jsonb;
+  previous_subject text := current_setting('request.jwt.claim.sub',true);
+  now_ms bigint := floor(extract(epoch from statement_timestamp())*1000)::bigint;
+begin
+  select b.actor_id,b.capacity_id,b.recipient_count,b.confirmation,b.scheduled_ms,b.expires_ms,
+      r.sender_id,r.sender_source,r.draft_version,d.draft,c.remaining
+    into reservation
+    from private.rsvp_campaign_batches b
+    join private.rsvp_campaign_runs r on r.id = b.campaign_id
+    join private.rsvp_campaign_capacity c on c.id = b.capacity_id and c.event_id = r.event_id
+    left join public.rsvp_campaign_drafts d on d.event_id = r.event_id
+      and d.version = r.draft_version and d.draft->>'senderSource' = r.sender_source
+    where b.quote_id = _quote_id and r.id = _campaign_id and r.event_id = _event_id
+      and r.cancelled_at is null and b.released_at is null and b.claimed_at is null
+      and b.scheduled_ms <= now_ms and b.expires_ms > now_ms;
+  if not found then return null; end if;
+  if reservation.draft is null then
+    raise exception 'CAMPAIGN_STALE_DRAFT' using errcode = 'PT409';
+  end if;
+
+  perform set_config('request.jwt.claim.sub',reservation.actor_id::text,true);
+  if private.campaign_can_edit(_event_id,reservation.draft) is not true then
+    raise exception 'CAMPAIGN_EDIT_FORBIDDEN' using errcode = '42501';
+  end if;
+  perform set_config('request.jwt.claim.sub',coalesce(previous_subject,''),true);
+
+  select jsonb_agg(jsonb_build_object(
+      'guestId',g.id,'revision',a.revision,'phone',g.phone,'firstName',nme.first_name,
+      'linkId',l.id,'expiresAtMs',floor(extract(epoch from l.expires_at)*1000)::bigint
+    ) order by a.guest_id)
+    into recipients
+    from private.rsvp_campaign_attempts a
+    join public.guests g on g.id = a.guest_id and g.event_id = _event_id
+    left join public.guest_recipient_names nme on nme.guest_id = g.id and nme.event_id = _event_id
+      and nme.phone_snapshot = g.phone and position('$שם_פרטי' in reservation.draft->>'template') > 0
+    left join public.guest_rsvps rv on rv.guest_id = g.id
+    left join public.guest_rsvp_links l on l.guest_id = g.id
+      and l.revoked_at is null and l.expires_at > statement_timestamp()
+    where a.campaign_id = _campaign_id and a.quote_id = _quote_id and a.status = 'queued'
+      and a.guest_updated_at = g.updated_at and a.name_updated_at is not distinct from nme.updated_at
+      and a.link_id is not distinct from l.id and a.issue_on_claim = (l.id is null)
+      and private.campaign_selected(reservation.draft,g,rv);
+
+  -- A simultaneous claim may just have issued the links. Its messages belong
+  -- exclusively to the winner, not this reader.
+  if not exists (
+    select 1 from private.rsvp_campaign_batches b where b.quote_id = _quote_id
+      and b.released_at is null and b.claimed_at is null
+  ) then return null; end if;
+  if jsonb_array_length(recipients) is distinct from reservation.recipient_count then
+    raise exception 'CAMPAIGN_TARGET_CHANGED' using errcode = 'PT409';
+  end if;
+  return jsonb_build_object(
+    'eventId',_event_id,'campaignId',_campaign_id,'quoteId',_quote_id,
+    'actorId',reservation.actor_id,'capacityId',reservation.capacity_id,
+    'scheduledAtMs',reservation.scheduled_ms,'expiresAtMs',reservation.expires_ms,
+    'confirmation',reservation.confirmation,'remainingMessages',reservation.remaining,
+    'draftVersion',reservation.draft_version,'senderSource',reservation.sender_source,
+    'senderId',reservation.sender_id,'template',reservation.draft->>'template',
+    'variables',jsonb_build_object(
+      'coupleNames',reservation.draft->>'coupleNames','venueName',reservation.draft->>'venueName',
+      'weddingDate',reservation.draft->>'weddingDate'
+    ),'recipients',recipients
+  );
+end;
+$$;
+
 -- All mutations serialize on the campaign row, then capacity. The server must
 -- use the verified actor from the approval, never a client-supplied role or ID.
 -- Scope auth.uid() to that actor only for the duration of this service invocation
@@ -218,14 +318,7 @@ begin
       and sha256(convert_to(g.phone,'UTF8')) = decode(x."phoneDigest",'hex')
       and (position('$שם_פרטי' in draft_data->>'template') = 0
         or sha256(convert_to(nme.first_name,'UTF8')) = decode(x."nameDigest",'hex'))
-      and case draft_data->>'selectionKind'
-        when 'all' then true
-        when 'manual' then (draft_data->'manualGuestIds') ? (g.id::text)
-        when 'category' then g.group_category = draft_data->>'category'
-        when 'side' then g.side = draft_data->>'side'
-        when 'not_sent' then rv.sent_at is null
-        when 'unanswered' then rv.status is null or rv.status not in ('confirmed','declined')
-        else false end
+      and private.campaign_selected(draft_data,g,rv)
   ) t;
   if jsonb_array_length(pending) is distinct from n or
      (select count(distinct j->>'guest_id') from jsonb_array_elements(pending) j) <> n then
@@ -265,10 +358,7 @@ begin
     raise exception 'CAMPAIGN_INVALID_TIME' using errcode = '22023';
   end if;
   perform set_config('request.jwt.claim.sub', _actor_id::text, true);
-  if private.has_event_capability(eid,'rsvp_edit') is not true
-     or private.can_edit_event(eid) is not true
-     or (draft_data->>'selectionKind' in ('category','side')
-       and private.has_event_capability(eid,'guests_view') is not true) then
+  if private.campaign_can_edit(eid,draft_data) is not true then
     raise exception 'CAMPAIGN_EDIT_FORBIDDEN' using errcode = '42501';
   end if;
 
@@ -444,12 +534,16 @@ end;
 $$;
 
 revoke all on function
+  private.campaign_selected(jsonb,public.guests,public.guest_rsvps),
+  private.campaign_can_edit(uuid,jsonb),public.read_pending_campaign_inputs(uuid,uuid,uuid),
   public.read_campaign_queue(uuid,uuid),public.commit_campaign_batch(uuid,uuid,jsonb,boolean),
   private.release_campaign_batch(uuid,uuid),public.cancel_campaign_queue(uuid,uuid),
   public.expire_campaign_batches(integer),public.list_pending_campaign_batches(integer,bigint,uuid),
   public.transition_campaign_attempt(uuid,uuid,uuid,integer,text,text)
   from public,anon,authenticated;
 grant execute on function
+  private.campaign_selected(jsonb,public.guests,public.guest_rsvps),
+  private.campaign_can_edit(uuid,jsonb),public.read_pending_campaign_inputs(uuid,uuid,uuid),
   public.read_campaign_queue(uuid,uuid),public.commit_campaign_batch(uuid,uuid,jsonb,boolean),
   private.release_campaign_batch(uuid,uuid),public.cancel_campaign_queue(uuid,uuid),
   public.expire_campaign_batches(integer),public.list_pending_campaign_batches(integer,bigint,uuid),

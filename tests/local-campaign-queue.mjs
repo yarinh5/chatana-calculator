@@ -153,8 +153,15 @@ async function audience({ c, eid }, n, { deferLinks = false, offset = 0 } = {}) 
 }
 const template = "שלום $שם_פרטי $קישור";
 const variables = { coupleNames: "", venueName: "", weddingDate: "" };
-async function scenario(owner, recipients, source = "central", selectionKind = "manual") {
+async function scenario(
+  owner,
+  recipients,
+  source = "central",
+  selectionKind = "manual",
+  content = { template, ...variables },
+) {
   const { c, eid } = owner;
+  const { template: text, ...fields } = content;
   const previous = ok(await c.rpc("get_workspace_rsvp_campaign_draft", { _event_id: eid }))[0];
   const [draft] = ok(
     await c.rpc("save_workspace_rsvp_campaign_draft", {
@@ -164,10 +171,9 @@ async function scenario(owner, recipients, source = "central", selectionKind = "
         selectionKind,
         category: "",
         side: "משותף",
-        manualGuestIds: recipients.map((r) => r.guestId),
+        manualGuestIds: selectionKind === "manual" ? recipients.map((r) => r.guestId) : [],
         senderSource: source,
-        template,
-        ...variables,
+        ...content,
       },
     }),
   );
@@ -195,8 +201,8 @@ async function scenario(owner, recipients, source = "central", selectionKind = "
   const current = {
     ...scope,
     recipients: [...recipients].reverse(),
-    template,
-    variables,
+    template: text,
+    variables: { ...fields, weddingDate: fields.weddingDate.split("-").reverse().join("/") },
     canSend: true,
     senderReady: true,
     templateAllowed: true,
@@ -222,21 +228,48 @@ function linkCount(campaignId) {
   `),
   );
 }
-async function scheduleForRestart(owner, recipients) {
-  const batch = await scenario(owner, recipients);
-  const cap = capacity(owner.eid, recipients.length);
+async function reserve(owner, batch) {
+  const cap = capacity(owner.eid, batch.quote.targets.length);
   const booking = await plan(owner, cap, batch, batch.quote.scheduledAtMs - 1);
   assert.equal(booking.messages.length, 0);
   assert.equal(booking.claims.length, 0);
   assert.equal(remaining(cap), 0);
   const pending = (await store.pending()).find((row) => row.quoteId === batch.quote.quoteId);
   assert.ok(pending);
+  return pending;
+}
+async function scheduleForRestart(owner, recipients) {
+  const batch = await scenario(owner, recipients);
+  const pending = await reserve(owner, batch);
   return { pending, checks: { ...batch.current, remainingMessages: 0 } };
 }
 function resume({ pending, checks }) {
   // The worker only gets the database pointer and fresh eligibility checks.
   const worker = createCampaignStore(createClient(API_URL, SERVICE_ROLE_KEY, options), origin);
   return worker.resume(pending, structuredClone(checks), Date.now());
+}
+function restart(pending, policy) {
+  const worker = createCampaignStore(createClient(API_URL, SERVICE_ROLE_KEY, options), origin);
+  return worker.resumePending(pending, policy, Date.now());
+}
+function consentEvidence(people) {
+  // Synthetic policy evidence comes from the fixtures, not the worker's request.
+  return people.map(({ guestId, consentedPhone }) => ({ guestId, consentedPhone })).reverse();
+}
+function policyFor(consents, patch = {}) {
+  return {
+    async verify({ quoteId, senderId }) {
+      return {
+        quoteId,
+        senderId,
+        canSend: true,
+        senderReady: true,
+        templateAllowed: true,
+        consents,
+        ...patch,
+      };
+    },
+  };
 }
 async function verifyPublicLink(token, guest) {
   const { data, error } = await anon.rpc("get_public_rsvp", { _token: token });
@@ -255,6 +288,7 @@ async function checkDeferredLinks(owner) {
   const cancelled = await scheduleForRestart(owner, group);
   assert.equal(await store.cancel(eid, cancelled.pending.campaignId), true);
   assert.equal((await resume(cancelled))?.messages.length ?? 0, 0);
+  assert.ok((await restart(cancelled.pending, policyFor(consentEvidence(group)))) === null);
   assert.equal(linkCount(cancelled.pending.campaignId), 0);
   assert.equal(remaining(cancelled.pending.capacityId), group.length);
 
@@ -275,12 +309,35 @@ async function checkDeferredLinks(owner) {
   const noProof = structuredClone(mixed);
   noProof.checks.recipients.find((row) => row.guestId === group[1].guestId).rsvpLink = null;
   await assert.rejects(resume(noProof), /Recipient, consent or RSVP link unavailable/);
+  const policy = policyFor(consentEvidence(group));
+  await assert.rejects(restart(mixed.pending, policy));
+  await assert.rejects(restart(mixed.pending, { ...policy, resolveLink: async () => null }));
   assert.equal(linkCount(mixed.pending.campaignId), 1);
   const result = await resume(mixed);
   assert.equal(result.messages.length, group.length);
   assert.equal(linkCount(mixed.pending.campaignId), group.length);
   const preserved = result.messages.find((m) => m.guestId === group[1].guestId);
   assert.ok(preserved?.body.endsWith(" " + external.url), "Existing link must be reused");
+  const [next] = await audience(owner, 1, { deferLinks: true, offset: 104 });
+  const pair = [group[1], next];
+  const pending = await reserve(owner, await scenario(owner, pair));
+  const originalId = sql(
+    `select id from public.guest_rsvp_links where guest_id='${group[1].guestId}' and revoked_at is null`,
+  );
+  const resolved = await restart(pending, {
+    ...policyFor(consentEvidence(pair)),
+    resolveLink: async ({ eventId, guestId, linkId }) =>
+      eventId === eid && guestId === group[1].guestId && linkId === originalId
+        ? external.url
+        : null,
+  });
+  assert.equal(resolved.messages.length, pair.length);
+  assert.equal(linkCount(pending.campaignId), pair.length);
+  assert.ok(
+    resolved.messages
+      .find((m) => m.guestId === group[1].guestId)
+      ?.body.endsWith(" " + external.url),
+  );
   await verifyPublicLink(external.url.split("/").at(-1), group[1]);
   console.log("PASS deferred cancellation, intervening issuance and mixed personal links");
 
@@ -319,12 +376,107 @@ async function checkDeferredLinks(owner) {
   console.log(
     "PASS original confirmation, origin, consent recheck and no reissue after lost response",
   );
+}
 
+async function checkWorkerGuards(owner) {
+  const { eid, c, actor } = owner;
+  const people = await audience(owner, 2, { deferLinks: true, offset: 160 });
+  const pending = await reserve(owner, await scenario(owner, people));
+  const consents = consentEvidence(people);
+  const [a, b] = consents;
+  const approved = policyFor(consents);
+  let called = 0;
+  const observed = {
+    async verify(request) {
+      called++;
+      return approved.verify(request);
+    },
+  };
+  const changed = structuredClone(pending);
+  changed.confirmation.totalMinor++;
+  await assert.rejects(restart(changed, observed));
+  await assert.rejects(restart({ ...pending, actorId: randomUUID() }, observed));
+  sql(`update public.profiles set is_active=false where id='${actor}'`);
+  try {
+    await assert.rejects(restart(pending, observed));
+  } finally {
+    sql(`update public.profiles set is_active=true where id='${actor}'`);
+  }
+  assert.equal(called, 0, "Do not request eligibility when approval or actor has changed");
+  for (const patch of [
+    { quoteId: randomUUID() },
+    { senderId: randomUUID() },
+    { canSend: false },
+    { senderReady: false },
+    { templateAllowed: false },
+    { consents: [a] },
+    { consents: [a, a] },
+    { consents: [a, { ...b, consentedPhone: a.consentedPhone }] },
+    { consents: [a, { ...b, guestId: randomUUID() }] },
+  ]) {
+    await assert.rejects(restart(pending, policyFor(consents, patch)));
+  }
+  const first = people[0];
+  await assert.rejects(
+    restart(pending, {
+      async verify(request) {
+        ok(
+          await c.rpc("set_workspace_guest_recipient_name", {
+            _event_id: eid,
+            _guest_id: first.guestId,
+            _expected_phone: first.phone,
+            _first_name: "שירה",
+          }),
+        );
+        return observed.verify(request);
+      },
+    }),
+  );
+  assert.equal(called, 1, "Change the name while the eligibility check is in progress");
+  await assert.rejects(restart(pending, observed));
+  assert.equal(called, 1, "A stale recipient must fail before a new policy check");
+  assert.equal(linkCount(pending.campaignId), 0);
+  assert.equal(await store.cancel(eid, pending.campaignId), true);
+  assert.equal(remaining(pending.capacityId), people.length);
+  console.log(
+    "PASS stale approval and actor, incomplete or mismatched consent, identity change during verification",
+  );
+}
+
+async function checkRestartedWorker(owner) {
+  const { eid } = owner;
   const people = await audience(owner, 100, { deferLinks: true, offset: 200 });
-  const work = await scheduleForRestart(owner, people);
-  const { campaignId, capacityId } = work.pending;
+  const content = {
+    template: "שלום $שם_פרטי, $שמות_הזוג · $שם_האולם · $תאריך_החתונה $קישור",
+    coupleNames: "אלון ונועה",
+    venueName: "גן העמק",
+    weddingDate: "2028-04-07",
+  };
+  const pending = await reserve(owner, await scenario(owner, people, "couple", "all", content));
+  const { campaignId, capacityId } = pending;
+  const [extra] = await audience(owner, 1, { deferLinks: true, offset: 301 });
+  const oldQueue = await store.load(eid, campaignId);
+  const approvedIds = new Set(people.map((p) => p.guestId));
+  const proof = policyFor(consentEvidence(people));
+  const policy = {
+    async verify(request) {
+      assert.equal(request.eventId, eid);
+      assert.equal(request.actorId, owner.actor);
+      assert.equal(request.campaignId, campaignId);
+      assert.equal(request.quoteId, pending.quoteId);
+      assert.equal(request.senderSource, "couple");
+      assert.equal(request.senderId, oldQueue.senderId);
+      assert.equal(request.template, content.template);
+      assert.equal(request.draftVersion, oldQueue.draftVersion);
+      assert.equal(request.guestIds.length, approvedIds.size);
+      assert.deepEqual(new Set(request.guestIds), approvedIds);
+      assert.ok(!("recipients" in request) && !("current" in request));
+      assert.ok(!request.guestIds.includes(extra.guestId));
+      return proof.verify(request);
+    },
+  };
   assert.equal(linkCount(campaignId), 0);
-  const workers = await race(3, () => resume(work));
+  const workers = await race(3, () => restart(pending, policy));
   const winners = workers.filter((response) => response?.messages.length);
   assert.equal(winners.length, 1);
   const [{ messages, claims }] = winners;
@@ -337,7 +489,8 @@ async function checkDeferredLinks(owner) {
   const tokens = new Set();
   for (const message of messages) {
     const person = people.find((p) => p.guestId === message.guestId);
-    const prefix = "שלום " + person.firstName + " " + origin + "/rsvp/";
+    const prefix =
+      "שלום " + person.firstName + ", אלון ונועה · גן העמק · 07/04/2028 " + origin + "/rsvp/";
     const token = message.body.slice(prefix.length);
     assert.ok(
       message.phone === person.consentedPhone &&
@@ -349,7 +502,11 @@ async function checkDeferredLinks(owner) {
     await verifyPublicLink(token, person);
   }
   assert.equal(tokens.size, people.length);
-  assert.equal((await resume(work))?.messages.length ?? 0, 0);
+  assert.ok((await restart(pending, policy)) === null);
+  assert.equal(
+    sql(`select count(*) from public.guest_rsvp_links where guest_id='${extra.guestId}'`),
+    "0",
+  );
   assert.equal(linkCount(campaignId), people.length);
 
   // A verified delivery receipt still belongs to the claimed job, never the RSVP.
@@ -364,7 +521,7 @@ async function checkDeferredLinks(owner) {
   assert.equal(
     await store.receipt(eid, campaignId, {
       verified: true,
-      senderId: work.checks.senderId,
+      senderId: oldQueue.senderId,
       providerMessageId,
       status: "delivered",
     }),
@@ -393,7 +550,7 @@ async function checkDeferredLinks(owner) {
     union all select to_jsonb(e) from public.guest_rsvp_events e where event_id = '${eid}';
   `);
   const metadata = JSON.stringify({
-    pending: work.pending,
+    pending,
     workers: workers.map((worker) => ({ claims: worker?.claims, queue: worker?.queue })),
     queue,
   });
@@ -422,6 +579,7 @@ try {
   for (const external of [anon, c, other.c]) {
     for (const [name, params] of [
       ["read_campaign_queue", scoped],
+      ["read_pending_campaign_inputs", { ...scoped, _quote_id: q.quoteId }],
       [
         "commit_campaign_batch",
         { _actor_id: owner.actor, _capacity_id: cap, _quote: q, _claim: true },
@@ -743,6 +901,8 @@ try {
     "PASS 100 personal messages with distinct destinations and active links, no provider calls",
   );
   await checkDeferredLinks(other);
+  await checkWorkerGuards(other);
+  await checkRestartedWorker(await account());
   // The database can win the commit while the worker receives no response.
   const lost = await scenario(owner, people);
   const uncertain = capacity(eid, people.length);
