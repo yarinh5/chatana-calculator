@@ -766,6 +766,16 @@ try {
   for (const external of [anon, c, other.c]) {
     for (const [name, params] of [
       ["read_campaign_queue", scoped],
+      ["list_campaign_approvals", { _actor_id: owner.actor, _event_id: eid }],
+      [
+        "cancel_campaign_approval",
+        {
+          _actor_id: owner.actor,
+          _event_id: eid,
+          _draft_version: q.draftVersion,
+          _quote_id: q.quoteId,
+        },
+      ],
       [
         "find_campaign_approval",
         {
@@ -962,6 +972,20 @@ try {
     ),
   );
   assert.equal(await receipt("failed", { providerMessageId: freshId }), false);
+  const mine = { eventId: eid, actorId: owner.actor };
+  const scopeFor = ({ draftVersion }) => ({ ...mine, draftVersion });
+  const tracked = await store.history(mine);
+  assert.equal(tracked.length, 1);
+  assert.equal(tracked[0].senderSource, "couple");
+  assert.equal(tracked[0].quoteId, q.quoteId);
+  assert.deepEqual(tracked[0].status, await store.draftStatus(scopeFor(q), q.quoteId));
+  assert.equal(tracked[0].status.attempts, 3);
+  assert.equal(tracked[0].status.counts.read, 1);
+  assert.equal(await store.cancelApproval(scopeFor(q), q.quoteId), false);
+  assert.equal((await store.history(mine))[0].status.cancelled, false);
+  console.log(
+    "PASS approved history aggregates retries once and claimed work cannot be cancelled by the actor",
+  );
   assert.equal(await store.cancel(eid, cid), true);
   assert.equal(await store.cancel(eid, cid), false);
   assert.equal(remaining(cap), 0);
@@ -988,6 +1012,32 @@ try {
   const cancelled = await scenario(owner, people);
   await plan(owner, available, cancelled, cancelled.quote.scheduledAtMs - 1);
   const cancelId = cancelled.quote.campaignId;
+  const original = scopeFor(cancelled.quote);
+  const stop = (scope) => store.cancelApproval(scope, cancelled.quote.quoteId);
+  assert.equal(await stop({ ...original, draftVersion: original.draftVersion + 1 }), false);
+  assert.equal(await stop({ ...original, eventId: other.eid }), false);
+  const someoneElse = { ...original, actorId: other.actor };
+  await assert.rejects(store.history(someoneElse));
+  sql(
+    `insert into public.event_members(event_id,user_id,role) values ('${eid}','${other.actor}','event_manager')`,
+  );
+  try {
+    assert.deepEqual(await store.history(someoneElse), []);
+    assert.equal(await stop(someoneElse), false);
+  } finally {
+    sql(`delete from public.event_members where event_id='${eid}' and user_id='${other.actor}'`);
+  }
+  sql(`update public.profiles set is_active=false where id='${owner.actor}'`);
+  try {
+    await assert.rejects(store.history(mine));
+    assert.equal(await stop(original), false);
+  } finally {
+    sql(`update public.profiles set is_active=true where id='${owner.actor}'`);
+  }
+  assert.equal(remaining(available), 0);
+  console.log(
+    "PASS campaign history and cancellation scoped by actor, workspace, active profile and version",
+  );
   assert.equal((await race(4, () => store.cancel(eid, cancelId))).filter(Boolean).length, 1);
   assert.equal(remaining(available), 2);
   assert.equal((await plan(owner, available, cancelled)).claims.length, 0);
@@ -1008,7 +1058,24 @@ try {
     new Set([replacement.quote.quoteId, another.quote.quoteId]),
   );
   assert.equal((await store.pending(1, page2[0])).length, 0);
-  await store.cancel(eid, replacement.quote.campaignId);
+  const sameVersion = (await store.history(mine)).filter(
+    (row) => row.draftVersion === original.draftVersion,
+  );
+  assert.deepEqual(
+    sameVersion.map((row) => row.status.cancelled),
+    [false, true],
+  );
+  assert.equal(await stop(original), false);
+  assert.equal(remaining(available), 0);
+  const cancellations = await race(4, () =>
+    store.cancelApproval(original, replacement.quote.quoteId),
+  );
+  assert.equal(cancellations.filter(Boolean).length, 1);
+  assert.equal(remaining(available), 2);
+  assert.equal((await store.history(mine))[0].status.counts.cancelled, 2);
+  console.log(
+    "PASS simultaneous cancellations release capacity once and a stale approval cannot cancel its replacement",
+  );
   await store.cancel(other.eid, another.quote.campaignId);
   console.log(
     "PASS fresh approval after unclaimed cancellation and paging due work with identical times",
@@ -1017,7 +1084,9 @@ try {
   await plan(owner, available, stale, stale.quote.scheduledAtMs - 1);
   const updated = await scenario(owner, people);
   await rejected(plan(owner, available, stale));
-  await store.cancel(eid, stale.quote.campaignId);
+  assert.equal((await store.history(mine))[0].blockedBy, "draft");
+  assert.equal(await store.cancelApproval(scopeFor(stale.quote), stale.quote.quoteId), true);
+  assert.equal((await store.history(mine))[0].blockedBy, null);
   await plan(owner, available, updated, updated.quote.scheduledAtMs - 1);
   const newLink = await issue(c, one.guestId);
   await rejected(plan(owner, available, updated));
@@ -1035,6 +1104,7 @@ try {
   expiring.quote.expiresAtMs = Date.now() + 1500;
   await plan(owner, available, expiring, expiring.quote.scheduledAtMs - 1);
   await wait(Math.max(0, expiring.quote.expiresAtMs - Date.now() + 50));
+  assert.equal((await store.history(mine))[0].blockedBy, "expired");
   assert.equal((await store.pending()).length, 0);
   assert.equal(await store.expire(10), 1);
   assert.equal(await store.expire(10), 0);
@@ -1079,6 +1149,19 @@ try {
   assert.equal(final.jobs.filter((j) => j.claimed).length, attempt.messages.length);
   assert.equal(final.jobs.filter((j) => j.status === "cancelled").length, remaining(available));
   console.log("PASS cancellation concurrent with batch dispatch");
+  const concurrent = await scenario(owner, people);
+  const concurrentCap = capacity(eid, people.length);
+  await plan(owner, concurrentCap, concurrent, concurrent.quote.scheduledAtMs - 1);
+  const [started, stopped] = await Promise.all([
+    plan(owner, concurrentCap, concurrent),
+    store.cancelApproval(scopeFor(concurrent.quote), concurrent.quote.quoteId),
+  ]);
+  const outcome = (await store.history(mine))[0].status;
+  assert.equal(outcome.cancelled, stopped);
+  assert.equal(outcome.claimed, !stopped);
+  assert.equal(started.messages.length, stopped ? 0 : people.length);
+  assert.equal(remaining(concurrentCap), stopped ? people.length : 0);
+  console.log("PASS actor cancellation and worker claim have mutually exclusive outcomes");
   const large = await audience(other, 100);
   const bulk = await scenario(other, large);
   const allocation = capacity(other.eid, large.length);
@@ -1144,6 +1227,13 @@ try {
       "';",
   );
   await rejected(plan(owner, expiredCapacity, expiredOwner));
+  assert.equal((await store.history(mine))[0].blockedBy, "access");
+  assert.equal((await store.history(mine))[0].status.cancelled, false);
+  assert.equal(
+    await store.cancelApproval(scopeFor(expiredOwner.quote), expiredOwner.quote.quoteId),
+    false,
+  );
+  assert.equal(remaining(expiredCapacity), 0);
   assert.equal(await store.cancel(eid, expiredOwner.quote.campaignId), true);
   assert.equal(remaining(expiredCapacity), 2);
   console.log("PASS expired quote, expired trial and cancellation while read-only");

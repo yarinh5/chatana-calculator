@@ -643,6 +643,90 @@ begin
 end;
 $$;
 
+-- One entry per approved campaign, independent of the current editable draft
+-- and of temporary price offers. Aggregate only the last attempt per guest.
+create function public.list_campaign_approvals(_actor_id uuid, _event_id uuid)
+returns jsonb language plpgsql security invoker set search_path = pg_catalog
+as $$
+declare
+  previous_subject text := current_setting('request.jwt.claim.sub',true);
+  result jsonb;
+begin
+  if _actor_id is null then return null; end if;
+  perform set_config('request.jwt.claim.sub',_actor_id::text,true);
+  if private.has_event_capability(_event_id,'rsvp_view') is true then
+    select coalesce(jsonb_agg(jsonb_build_object(
+      'quoteId', b.quote_id, 'draftVersion', r.draft_version, 'senderSource', r.sender_source,
+      'blockedBy', case
+        when r.has_claims or r.cancelled_at is not null then null
+        when b.expires_ms <= floor(extract(epoch from statement_timestamp())*1000)::bigint then 'expired'
+        when d.draft is null then 'draft'
+        when private.campaign_can_edit(r.event_id,d.draft) is not true then 'access'
+      end,
+      'status', jsonb_build_object(
+        'claimed', r.has_claims, 'cancelled', r.cancelled_at is not null,
+        'scheduledAtMs', b.scheduled_ms, 'recipients', b.recipient_count,
+        'attempts', totals.attempts, 'counts', totals.counts
+      )
+    ) order by b.reserved_at desc, b.quote_id), '[]'::jsonb) into result
+    from private.rsvp_campaign_runs r
+    join private.rsvp_campaign_batches b on b.campaign_id = r.id
+    left join public.rsvp_campaign_drafts d on d.event_id = r.event_id
+      and d.version = r.draft_version and d.draft->>'senderSource' = r.sender_source
+    cross join lateral (
+      select max(last_job.attempts) as attempts, jsonb_build_object(
+        'queued', count(*) filter (where status = 'queued'),
+        'sent', count(*) filter (where status = 'sent'),
+        'delivered', count(*) filter (where status = 'delivered'),
+        'read', count(*) filter (where status = 'read'),
+        'failed', count(*) filter (where status = 'failed'),
+        'cancelled', count(*) filter (where status = 'cancelled')
+      ) as counts
+      from (
+        select distinct on (a.guest_id) a.status, count(*) over () as attempts
+        from private.rsvp_campaign_attempts a where a.campaign_id = r.id
+        order by a.guest_id, a.attempt desc
+      ) last_job
+    ) totals
+    where r.event_id = _event_id and b.actor_id = _actor_id
+      and exists (select 1 from private.rsvp_campaign_attempts first_job
+                  where first_job.quote_id = b.quote_id and first_job.attempt = 1);
+  end if;
+  perform set_config('request.jwt.claim.sub',coalesce(previous_subject,''),true);
+  return result;
+end;
+$$;
+
+-- Use the same run lock as commit_campaign_batch. The operator's stop/release
+-- primitive must never be exposed to a caller after any work has been claimed.
+create function public.cancel_campaign_approval(
+  _actor_id uuid, _event_id uuid, _draft_version bigint, _quote_id uuid
+) returns boolean language plpgsql security invoker set search_path = pg_catalog
+as $$
+declare
+  previous_subject text := current_setting('request.jwt.claim.sub',true);
+  target uuid;
+  changed boolean := false;
+begin
+  select r.id into target from private.rsvp_campaign_runs r
+    join private.rsvp_campaign_batches b on b.campaign_id = r.id
+    where r.event_id = _event_id and r.draft_version = _draft_version
+      and b.quote_id = _quote_id and b.actor_id = _actor_id
+      and not r.has_claims and r.cancelled_at is null
+      and b.claimed_at is null and b.released_at is null
+    for update of r;
+  if target is null then return false; end if;
+  perform set_config('request.jwt.claim.sub',_actor_id::text,true);
+  if private.has_event_capability(_event_id,'rsvp_view')
+    and private.has_event_capability(_event_id,'rsvp_edit')
+    and private.can_edit_event(_event_id) then
+    changed := public.cancel_campaign_queue(_event_id,target);
+  end if;
+  perform set_config('request.jwt.claim.sub',coalesce(previous_subject,''),true);
+  return changed;
+end;
+$$;
+
 create function public.expire_campaign_batches(_limit integer)
 returns integer language plpgsql security invoker set search_path = pg_catalog
 as $$
@@ -735,6 +819,8 @@ end;
 $$;
 
 revoke all on function
+  public.list_campaign_approvals(uuid,uuid),
+  public.cancel_campaign_approval(uuid,uuid,bigint,uuid),
   public.find_campaign_approval(uuid,uuid,bigint,uuid),
   private.campaign_draft_audience(uuid,jsonb),
   public.read_campaign_draft_inputs(uuid,uuid,bigint,uuid),
@@ -747,6 +833,8 @@ revoke all on function
   public.transition_campaign_attempt(uuid,uuid,uuid,integer,text,text)
   from public,anon,authenticated;
 grant execute on function
+  public.list_campaign_approvals(uuid,uuid),
+  public.cancel_campaign_approval(uuid,uuid,bigint,uuid),
   public.find_campaign_approval(uuid,uuid,bigint,uuid),
   private.campaign_draft_audience(uuid,jsonb),
   public.read_campaign_draft_inputs(uuid,uuid,bigint,uuid),

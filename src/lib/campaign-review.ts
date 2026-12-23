@@ -137,6 +137,7 @@ export function validCampaignStatus(value: unknown): value is CampaignStatus {
     !positiveCount(value.attempts) ||
     value.attempts < value.recipients ||
     !positiveCount(value.scheduledAtMs) ||
+    value.scheduledAtMs > 8640000000000000 ||
     !exactRecord(value.counts, statuses)
   )
     return false;
@@ -146,6 +147,36 @@ export function validCampaignStatus(value: unknown): value is CampaignStatus {
     sum += n;
   }
   return sum === value.recipients;
+}
+
+export type CampaignHistoryEntry = Pick<
+  CampaignOffer,
+  "quoteId" | "draftVersion" | "senderSource"
+> & {
+  status: CampaignStatus;
+  blockedBy: "draft" | "expired" | "access" | null;
+};
+
+export function validCampaignHistory(value: unknown): value is CampaignHistoryEntry[] {
+  if (!Array.isArray(value)) return false;
+  const seen = new Set<string>();
+  for (const row of value) {
+    if (
+      !exactRecord(row, ["quoteId", "draftVersion", "senderSource", "status", "blockedBy"]) ||
+      !validReviewId(row.quoteId) ||
+      seen.has(row.quoteId) ||
+      !positiveCount(row.draftVersion) ||
+      (row.senderSource !== "central" && row.senderSource !== "couple") ||
+      !validCampaignStatus(row.status) ||
+      (row.blockedBy !== null &&
+        (row.status.claimed ||
+          row.status.cancelled ||
+          (row.blockedBy !== "draft" && row.blockedBy !== "expired" && row.blockedBy !== "access")))
+    )
+      return false;
+    seen.add(row.quoteId);
+  }
+  return true;
 }
 
 // Keep both the currency's minor unit and integers beyond floating-point cent precision.

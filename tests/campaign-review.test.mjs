@@ -8,6 +8,7 @@ import {
   consentForOffer,
   validCampaignOffer,
   validCampaignStatus,
+  validCampaignHistory,
 } from "../src/lib/campaign-review.ts";
 import { createCampaignReviewHandler } from "../supabase/functions/_shared/rsvp-campaign-review.ts";
 
@@ -172,6 +173,80 @@ test("browser receives status only and looking it up cannot repeat a confirmatio
   );
   assert.deepEqual(calls[0][2], approval);
 });
+test("history is actor scoped, contains summaries only and cannot request another user's data", async () => {
+  const entry = {
+    quoteId: offer.quoteId,
+    draftVersion,
+    senderSource: "couple",
+    status,
+    blockedBy: null,
+  };
+  const body = { action: "history", eventId };
+  const calls = [];
+  const { handler } = fixture({
+    store: {
+      history: async (scope) => {
+        calls.push(scope);
+        return [entry];
+      },
+    },
+  });
+  for (const extra of [{ actorId }, { draftVersion }, { quoteId: offer.quoteId }, { eventId: "" }])
+    assert.equal((await handler(request({ ...body, ...extra }))).status, 400);
+  assert.equal((await handler(request(body, { Authorization: "" }))).status, 401);
+  assert.deepEqual(await (await handler(request(body))).json(), { history: [entry] });
+  assert.deepEqual(calls, [{ actorId, eventId }]);
+  for (const rows of [
+    [entry, entry],
+    [{ ...entry, phone: "private" }],
+    [{ ...entry, status: { ...status, url: "secret" } }],
+    [{ ...entry, senderSource: "invalid" }],
+    [{ ...entry, blockedBy: "draft" }],
+    [{ ...entry, blockedBy: "unknown", status: { ...status, claimed: false } }],
+    null,
+  ]) {
+    assert.equal(validCampaignHistory(rows), false);
+    const response = await fixture({ store: { history: async () => rows } }).handler(request(body));
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: "campaign_review_unavailable" });
+  }
+});
+
+test("cancel requires an exact reference, successful write and verified unclaimed cancellation", async () => {
+  const cancelled = {
+    ...status,
+    claimed: false,
+    cancelled: true,
+    counts: { ...status.counts, queued: 0, cancelled: 2 },
+  };
+  const body = { ...lookup, action: "cancel" };
+  const calls = [];
+  const { handler } = fixture({
+    store: {
+      cancelApproval: async (scope, id) => {
+        calls.push([scope, id]);
+        return true;
+      },
+      draftStatus: async () => cancelled,
+    },
+  });
+  for (const patch of [{ actorId }, { quoteId: "" }, { draftVersion: 0 }, { approval }])
+    assert.equal((await handler(request({ ...body, ...patch }))).status, 400);
+  assert.deepEqual(await (await handler(request(body))).json(), { status: cancelled });
+  assert.deepEqual(calls, [[{ eventId, actorId, draftVersion }, offer.quoteId]]);
+  for (const [written, snapshot, expected] of [
+    [false, cancelled, 409],
+    [true, status, 502],
+    [true, null, 502],
+    [true, { ...cancelled, claimed: true }, 502],
+  ]) {
+    const response = await fixture({
+      store: { cancelApproval: async () => written, draftStatus: async () => snapshot },
+    }).handler(request(body));
+    assert.equal(response.status, expected);
+  }
+});
+
 test("no default provider, no exception details or unexpected fields in review responses", async () => {
   const closed = fixture({ acceptMessages: undefined });
   for (const body of [quote, confirm])

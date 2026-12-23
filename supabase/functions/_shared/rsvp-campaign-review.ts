@@ -4,6 +4,7 @@ import {
   validReviewId,
   validApproval,
   validCampaignOffer,
+  validCampaignHistory,
   validCampaignStatus,
 } from "../../../src/lib/campaign-review.ts";
 import type {
@@ -19,7 +20,7 @@ type ReviewServices = {
   auth: {
     getUser(jwt: string): Promise<{ data: { user: { id: string } | null }; error: unknown }>;
   };
-  store: Pick<Store, "quoteDraft" | "confirmDraft" | "draftStatus">;
+  store: Pick<Store, "quoteDraft" | "confirmDraft" | "draftStatus" | "history" | "cancelApproval">;
   pricing: CampaignPricingPolicy;
   eligibility: CampaignWorkerPolicy;
   // Only a server-side delivery adapter may receive the one-time personal URLs.
@@ -68,7 +69,19 @@ export function createCampaignReviewHandler(services: ReviewServices) {
     }
     const body: unknown = await request.json().catch(() => null);
     const action = body && typeof body === "object" && "action" in body ? body.action : null;
-    if (action !== "quote" && action !== "confirm" && action !== "status") return fail(400);
+    if (action === "history") {
+      if (!exactRecord(body, ["action", "eventId"]) || !validReviewId(body.eventId))
+        return fail(400);
+      try {
+        const history = await store.history({ actorId, eventId: body.eventId });
+        if (!validCampaignHistory(history)) return fail(502);
+        return Response.json({ history }, { headers });
+      } catch {
+        return fail(502);
+      }
+    }
+    if (action !== "quote" && action !== "confirm" && action !== "status" && action !== "cancel")
+      return fail(400);
     const field =
       action === "quote" ? "previewDigest" : action === "confirm" ? "approval" : "quoteId";
     if (
@@ -99,9 +112,11 @@ export function createCampaignReviewHandler(services: ReviewServices) {
       } else {
         if (!validReviewId(body.quoteId)) return fail(400);
         quoteId = body.quoteId;
+        if (action === "cancel" && !(await store.cancelApproval(scope, quoteId))) return fail(409);
       }
       const status = await store.draftStatus(scope, quoteId);
       if (status !== null && !validCampaignStatus(status)) return fail(502);
+      if (action === "cancel" && (!status?.cancelled || status.claimed)) return fail(502);
       return Response.json({ status }, { headers });
     } catch {
       // A failed transport might follow a committed approval. The only safe

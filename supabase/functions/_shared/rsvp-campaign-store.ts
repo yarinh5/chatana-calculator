@@ -1,4 +1,8 @@
-import { reviewedSelection, previewDigest } from "../../../src/lib/campaign-review.ts";
+import {
+  reviewedSelection,
+  previewDigest,
+  validCampaignHistory,
+} from "../../../src/lib/campaign-review.ts";
 import {
   campaignTemplateTokens,
   prepareSelectedCampaignPreview,
@@ -790,6 +794,20 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     quoteDraft,
     confirmDraft,
     draftStatus,
+    async history({ actorId, eventId }: Pick<DraftScope, "actorId" | "eventId">) {
+      const result = await call("list_campaign_approvals", {
+        _actor_id: internalId(actorId),
+        _event_id: internalId(eventId),
+      });
+      if (!validCampaignHistory(result)) throw Error("Campaign history unavailable");
+      return result;
+    },
+    cancelApproval(request: DraftScope, quoteId: string) {
+      return write("cancel_campaign_approval", {
+        ...draftArgs(request),
+        _quote_id: internalId(quoteId),
+      });
+    },
     plan,
     resume,
     resumePending,
