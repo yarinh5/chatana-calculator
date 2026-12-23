@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { UserRoundPen } from "lucide-react";
 import {
   Dialog,
@@ -25,6 +25,7 @@ type Props = {
 const PAGE_SIZE = 50;
 
 export function ContactGreetingReview({ rows, indexes, phones, disabled, onApply }: Props) {
+  const title = useRef<HTMLHeadingElement>(null);
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState(0);
   const [names, setNames] = useState<Record<number, string>>({});
@@ -84,10 +85,18 @@ export function ContactGreetingReview({ rows, indexes, phones, disabled, onApply
         </DialogTrigger>
         <DialogContent
           dir="rtl"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            title.current?.focus();
+          }}
           className="max-h-[92dvh] w-[calc(100%-1rem)] max-w-xl grid-rows-[auto_minmax(0,1fr)_auto] gap-3 rounded-2xl p-4 sm:p-6"
         >
           <header className="space-y-2">
-            <DialogTitle className="px-6 text-center font-display text-xl">
+            <DialogTitle
+              ref={title}
+              tabIndex={-1}
+              className="rounded-lg px-6 text-center font-display text-xl focus-visible:ring-2 focus-visible:ring-rose"
+            >
               שמות לפנייה אישית
             </DialogTitle>
             <DialogDescription className="leading-relaxed">

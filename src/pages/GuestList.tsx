@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, UserPlus, Upload, PartyPopper, List } from "lucide-react";
+import { Loader2, UserPlus, Upload, PartyPopper, List, ContactRound } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
@@ -726,7 +726,7 @@ export default function GuestList({
                     disabled={!!guestsError}
                     className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-border bg-card px-4 text-sm hover:bg-secondary disabled:opacity-50"
                   >
-                    <Upload size={16} /> ייבוא אנשי קשר
+                    <ContactRound size={16} /> ייבוא אנשי קשר מהטלפון
                   </button>
                 </>
               )}

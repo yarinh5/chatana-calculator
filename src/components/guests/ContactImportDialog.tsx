@@ -41,6 +41,7 @@ import {
   type RawContact,
 } from "@/lib/contact-import";
 import { readContactSpreadsheet } from "@/lib/excel-files";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ContactGreetingReview } from "./ContactGreetingReview";
 
 type CardTransition = ContactDecision | "undo";
@@ -189,6 +190,11 @@ export function ContactImportDialog({
   const [saved, setSaved] = useState<number[]>([]);
   const [attempted, setAttempted] = useState<number[]>([]);
   const hasUnresolvedAttempt = attempted.some((index) => !saved.includes(index));
+  const [step, setStep] = useState("import");
+  const pane = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    pane.current?.scrollTo({ top: 0 });
+  }, [step]);
   const [reviewPage, setReviewPage] = useState(0);
   const [fileName, setFileName] = useState("");
   const [error, setError] = useState("");
@@ -356,6 +362,11 @@ export function ContactImportDialog({
       if (row.request) nextRequests.set(index, row.request);
     });
     setRows(restoredRows);
+    setStep(
+      restoredRows.some((row, i) => row.status === "ready" && !nextChoices[i])
+        ? "choose"
+        : "review",
+    );
     setChoices(nextChoices);
     setPhones(nextPhones);
     setGroupSizes(nextSizes);
@@ -586,6 +597,7 @@ export function ContactImportDialog({
   };
 
   const appendContacts = (contacts: RawContact[]) => {
+    setStep("choose");
     setRows((previous) => {
       const existingRows = previous ?? [];
       const existingRaw = existingRows.map(({ fullName, phones }) => ({ fullName, phones }));
@@ -660,7 +672,15 @@ export function ContactImportDialog({
       if (!mounted.current || version !== fileVersion.current) return;
       if (!contacts.length) throw new Error("לא נמצאו אנשי קשר בקובץ.");
       const nextRows = prepareContactPreview(contacts, existingGuests);
+      if (
+        rows?.some((row, index) => row.status === "ready" && !confirmedRef.current.has(index)) &&
+        !window.confirm(
+          "טעינת הקובץ תחליף את אנשי הקשר ואת הבחירות שטרם נשמרו באירוע. להחליף את הטיוטה?",
+        )
+      )
+        return;
       setRows(nextRows);
+      setStep(nextRows.some((row) => row.status === "ready") ? "choose" : "review");
       swipeStart.current = null;
       setDragX(0);
       setDragging(false);
@@ -887,6 +907,21 @@ export function ContactImportDialog({
     onClose();
   };
 
+  const undoButton = (
+    <button
+      type="button"
+      onClick={undo}
+      disabled={
+        saving ||
+        readOnly ||
+        !history.some((entry) => !saved.includes(entry.index) && !attempted.includes(entry.index))
+      }
+      className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-border px-3 text-sm disabled:opacity-50"
+    >
+      <RotateCcw size={15} /> בטל בחירה אחרונה
+    </button>
+  );
+
   return (
     <div
       role="dialog"
@@ -895,14 +930,21 @@ export function ContactImportDialog({
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4"
       dir="rtl"
     >
-      <div className="max-h-[94vh] w-full max-w-2xl overflow-y-auto rounded-t-2xl border border-border bg-card p-5 shadow-xl sm:rounded-2xl">
+      <Tabs
+        dir="rtl"
+        ref={pane}
+        value={step}
+        onValueChange={setStep}
+        className="max-h-[94dvh] w-full max-w-2xl overflow-y-auto overscroll-contain rounded-t-2xl border border-border bg-card p-4 shadow-xl sm:rounded-2xl sm:p-5"
+      >
         <header className="mb-4 flex items-start justify-between gap-3">
           <div>
             <h2 className="font-display text-xl text-foreground">ייבוא אנשי קשר להזמנה</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              בוחרים אנשי קשר, מחליטים את מי להזמין, ושומרים רק את מי שסימנתם. אין שליחה ל־WhatsApp
-              בשלב הזה.
-            </p>
+            {step === "import" && (
+              <p className="mt-1 text-sm text-muted-foreground">
+                הבחירה נעשית במכשיר. רק מוזמנים שתבחרו לשמור יתווספו לאירוע. לא יישלחו הודעות.
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -914,102 +956,46 @@ export function ContactImportDialog({
             <X size={18} />
           </button>
         </header>
-
-        <section className="mb-4 rounded-xl border border-border bg-secondary/30 p-3 text-sm">
-          <p>
-            אנשי הקשר מעובדים במכשיר. שמירת טיוטה מקומית היא לבחירתכם; היא כוללת שם ומספרי טלפון
-            שנבחרו, החלטות ושיוכים, וניתן למחוק אותה בכל עת. תמונות וקובץ המקור אינם נשמרים.
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            הטיוטה נשמרת בדפדפן הזה בלבד, לחשבון ולאירוע הנוכחיים, עד 30 יום. במכשיר משותף מומלץ
-            למחוק אותה לאחר השימוש.
-          </p>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            {availableDraft && !draftEnabled && (
-              <button
-                type="button"
-                onClick={restoreSavedDraft}
-                disabled={saving || reading}
-                className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
-              >
-                המשך טיוטה שמורה במכשיר
-              </button>
-            )}
-            {!draftEnabled ? (
-              <button
-                type="button"
-                onClick={() => void enableDeviceDraft()}
-                disabled={saving || reading || !userId}
-                className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
-              >
-                שמור את הטיוטה במכשיר הזה
-              </button>
-            ) : null}
-            {(draftEnabled || availableDraft) && (
-              <button
-                type="button"
-                onClick={() => void removeDeviceDraft()}
-                disabled={saving}
-                className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
-              >
-                מחק טיוטה מהמכשיר
-              </button>
-            )}
-            {draftEnabled && (
-              <span role="status" className="text-xs text-muted-foreground">
-                {draftStatus === "saved"
-                  ? rows?.some(
-                      (row, index) =>
-                        (row.status === "ready" || requests.current.has(index)) &&
-                        !confirmedRef.current.has(index),
-                    )
-                    ? "הטיוטה שמורה במכשיר"
-                    : "אין אנשי קשר ממתינים בטיוטה"
-                  : draftStatus === "saving"
-                    ? "שומרים טיוטה…"
-                    : "שמירת הטיוטה נכשלה"}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => void removeAllDeviceDrafts()}
-            disabled={saving}
-            className="mt-2 text-xs text-muted-foreground underline disabled:opacity-50"
-          >
-            מחק את כל טיוטות אנשי הקשר מהמכשיר הזה
-          </button>
-          {draftStatus === "error" && (
-            <p role="alert" className="mt-2 text-xs text-destructive">
-              אחסון מקומי אינו זמין או שהתמלא. אפשר להמשיך בחלון הזה, אך רענון ימחק בחירות שלא
-              נשמרו.
-            </p>
-          )}
-        </section>
-
-        <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-border p-4 text-center hover:bg-secondary/40">
-          <Upload className="mb-2 text-rose" size={20} />
-          <span className="text-sm font-medium">בחרו קובץ אנשי קשר XLSX, CSV או VCF</span>
-          <span className="mt-1 text-xs text-muted-foreground">
-            הקובץ נקרא בדפדפן בלבד · עד 5MB · ב־XLSX נקרא הגיליון הראשון, עד 2,000 שורות
-          </span>
-          <span className="text-xs text-muted-foreground">
-            ב־Excel יש לשמור מספרי טלפון כטקסט כדי לשמר אפס מוביל.
-          </span>
-          <input
-            type="file"
-            accept=".xlsx,.xls,.csv,.vcf,text/csv,text/vcard"
+        <TabsList
+          aria-label="שלבי בחירת מוזמנים"
+          className="grid h-auto w-full grid-cols-[auto_1fr_auto]"
+        >
+          <TabsTrigger
+            className="min-h-10 px-2 text-xs sm:text-sm"
+            value="import"
             disabled={saving || reading}
-            className="sr-only"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) void readFile(file);
-              event.target.value = "";
-            }}
-          />
-        </label>
-
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          >
+            ייבוא
+          </TabsTrigger>
+          <TabsTrigger
+            className="min-h-10 whitespace-normal px-1 text-xs sm:text-sm"
+            value="choose"
+            disabled={!rows?.length || saving || reading}
+          >
+            בוחרים את המוזמנים
+          </TabsTrigger>
+          <TabsTrigger
+            className="min-h-10 px-2 text-xs sm:text-sm"
+            value="review"
+            disabled={!rows?.length || saving || reading}
+          >
+            סקירה ושמירה
+          </TabsTrigger>
+        </TabsList>
+        {step !== "import" && draftEnabled && draftStatus === "error" && (
+          <p role="alert" className="mt-2 text-sm text-destructive">
+            שמירת הטיוטה במכשיר נכשלה. אל תרעננו לפני שמירת המוזמנים.
+          </p>
+        )}
+        {error && (
+          <p
+            role="alert"
+            className="mt-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive"
+          >
+            {error}
+          </p>
+        )}
+        <TabsContent value="import" className="mt-4 space-y-3">
           {pickerSupported === null ? (
             <p
               role="status"
@@ -1023,7 +1009,7 @@ export function ContactImportDialog({
                 type="button"
                 onClick={() => void pickContacts()}
                 disabled={saving || reading || readOnly}
-                className="min-h-11 w-full rounded-xl border border-border px-4 text-sm hover:bg-secondary disabled:opacity-50"
+                className="min-h-12 w-full rounded-xl bg-rose px-4 font-medium text-white hover:bg-rose/90 disabled:opacity-50"
               >
                 בחרו אנשי קשר מהמכשיר
               </button>
@@ -1037,6 +1023,27 @@ export function ContactImportDialog({
               אפשר לייבא קובץ VCF, CSV או Excel, או להזין אנשי קשר ידנית.
             </p>
           )}
+          <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-border p-4 text-center hover:bg-secondary/40">
+            <Upload className="mb-2 text-rose" size={20} />
+            <span className="text-sm font-medium">בחרו קובץ אנשי קשר XLSX, CSV או VCF</span>
+            <span className="mt-1 text-xs text-muted-foreground">
+              הקובץ נקרא בדפדפן בלבד · עד 5MB · ב־XLSX נקרא הגיליון הראשון, עד 2,000 שורות
+            </span>
+            <span className="text-xs text-muted-foreground">
+              ב־Excel יש לשמור מספרי טלפון כטקסט כדי לשמר אפס מוביל.
+            </span>
+            <input
+              type="file"
+              accept=".xlsx,.xls,.csv,.vcf,text/csv,text/vcard"
+              disabled={saving || reading || readOnly}
+              className="sr-only"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void readFile(file);
+                event.target.value = "";
+              }}
+            />
+          </label>
           <div className="grid gap-2 rounded-xl border border-border p-3 sm:col-span-2 sm:grid-cols-[1fr_1fr_auto]">
             <input
               value={manualName}
@@ -1065,46 +1072,92 @@ export function ContactImportDialog({
               הוסף לבדיקה
             </button>
           </div>
-        </div>
-
-        {fileName && <p className="mt-2 text-xs text-muted-foreground">קובץ: {fileName}</p>}
-        {reading && (
-          <p className="mt-3 flex items-center gap-2 text-sm">
-            <Loader2 size={16} className="animate-spin" /> קוראים אנשי קשר…
-          </p>
-        )}
-        {error && (
-          <p
-            role="alert"
-            className="mt-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive"
-          >
-            {error}
-          </p>
-        )}
+          {fileName && <p className="mt-2 text-xs text-muted-foreground">קובץ: {fileName}</p>}
+          {reading && (
+            <p className="mt-3 flex items-center gap-2 text-sm">
+              <Loader2 size={16} className="animate-spin" /> קוראים אנשי קשר…
+            </p>
+          )}
+          <section className="mb-4 rounded-xl border border-border bg-secondary/30 p-3 text-sm">
+            <p>
+              אנשי הקשר מעובדים במכשיר. שמירת טיוטה מקומית היא לבחירתכם; היא כוללת שם ומספרי טלפון
+              שנבחרו, החלטות ושיוכים, וניתן למחוק אותה בכל עת. תמונות וקובץ המקור אינם נשמרים.
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              הטיוטה נשמרת בדפדפן הזה בלבד, לחשבון ולאירוע הנוכחיים, עד 30 יום. במכשיר משותף מומלץ
+              למחוק אותה לאחר השימוש.
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {availableDraft && !draftEnabled && (
+                <button
+                  type="button"
+                  onClick={restoreSavedDraft}
+                  disabled={saving || reading}
+                  className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
+                >
+                  המשך טיוטה שמורה במכשיר
+                </button>
+              )}
+              {!draftEnabled ? (
+                <button
+                  type="button"
+                  onClick={() => void enableDeviceDraft()}
+                  disabled={saving || reading || !userId}
+                  className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
+                >
+                  שמור את הטיוטה במכשיר הזה
+                </button>
+              ) : null}
+              {(draftEnabled || availableDraft) && (
+                <button
+                  type="button"
+                  onClick={() => void removeDeviceDraft()}
+                  disabled={saving}
+                  className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
+                >
+                  מחק טיוטה מהמכשיר
+                </button>
+              )}
+              {draftEnabled && (
+                <span role="status" className="text-xs text-muted-foreground">
+                  {draftStatus === "saved"
+                    ? rows?.some(
+                        (row, index) =>
+                          (row.status === "ready" || requests.current.has(index)) &&
+                          !confirmedRef.current.has(index),
+                      )
+                      ? "הטיוטה שמורה במכשיר"
+                      : "אין אנשי קשר ממתינים בטיוטה"
+                    : draftStatus === "saving"
+                      ? "שומרים טיוטה…"
+                      : "שמירת הטיוטה נכשלה"}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void removeAllDeviceDrafts()}
+              disabled={saving}
+              className="mt-2 text-xs text-muted-foreground underline disabled:opacity-50"
+            >
+              מחק את כל טיוטות אנשי הקשר מהמכשיר הזה
+            </button>
+            {draftStatus === "error" && (
+              <p role="alert" className="mt-2 text-xs text-destructive">
+                אחסון מקומי אינו זמין או שהתמלא. אפשר להמשיך בחלון הזה, אך רענון ימחק בחירות שלא
+                נשמרו.
+              </p>
+            )}
+          </section>
+        </TabsContent>
 
         {rows && (
-          <div className="mt-4 space-y-4">
-            <div className="flex flex-wrap gap-2 text-xs">
-              <span className="rounded-full bg-secondary px-3 py-1">{rows.length} בתצוגה</span>
-              <span className="rounded-full bg-secondary px-3 py-1">
-                {summary.invited} קבוצות להזמנה
-              </span>
-              <span className="rounded-full bg-secondary px-3 py-1">
-                {summary.declined} לא מוזמנים
-              </span>
-              <span className="rounded-full bg-secondary px-3 py-1">{summary.maybe} אולי</span>
-              <span className="rounded-full bg-secondary px-3 py-1">{summary.skipped} דולגו</span>
-              <span className="rounded-full bg-secondary px-3 py-1">
-                {summary.blocked} דורשים בדיקה
-              </span>
-              <span className="rounded-full bg-secondary px-3 py-1">{summary.saved} נשמרו</span>
-              <span className="rounded-full bg-secondary px-3 py-1">
-                {summary.undecided} טרם נבדקו
-              </span>
-            </div>
+          <TabsContent value="choose" className="mt-4 space-y-3">
             <div className="space-y-1 text-xs text-muted-foreground">
               <div className="flex justify-between gap-2">
-                <span>התקדמות בבחירה</span>
+                <span>
+                  {rows.length} אנשי קשר · {summary.invited} להזמנה
+                </span>
                 <span>
                   {summary.decided} מתוך {summary.eligible} · {summary.percent}%
                 </span>
@@ -1125,153 +1178,36 @@ export function ContactImportDialog({
                 />
               </div>
             </div>
-
-            {invitedByCategory.length > 0 && (
-              <div
-                className="rounded-xl border border-border bg-background p-3 text-sm"
-                aria-label="קבוצות הזמנה לפי קטגוריה"
-              >
-                <h3 className="font-medium">קבוצות הזמנה לפי קטגוריה</h3>
-                <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
-                  {invitedByCategory.map((category) => (
-                    <li
-                      key={category.categoryId ?? "unassigned"}
-                      className="flex flex-wrap justify-between gap-2"
-                    >
-                      <span>{category.name}</span>
-                      <span>
-                        {category.count} קבוצות · {category.saved} נשמרו · {category.pending}{" "}
-                        ממתינות לשמירה
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            <details className="rounded-xl border border-border bg-background p-3 text-sm">
-              <summary className="cursor-pointer font-medium">
-                קטגוריות שמורות באירוע ({categories.length})
-              </summary>
-              <p className="mt-2 text-xs text-muted-foreground">
-                הקטגוריות נשמרות לאירוע וניתן לשייך אותן לקבוצות מוזמנים. צד נשאר שדה נפרד.
-              </p>
-              {!categoriesAvailable && (
-                <p role="alert" className="mt-2 text-destructive">
-                  הקטגוריות עדיין לא נטענו. אי אפשר לשמור שיוך עד לטעינה מוצלחת.
-                </p>
-              )}
-              {canManageCategories && (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <input
-                    value={newCategoryName}
-                    onChange={(event) => setNewCategoryName(event.target.value)}
-                    maxLength={60}
-                    disabled={saving || readOnly || categorySaving || !categoriesAvailable}
-                    placeholder="שם קטגוריה חדשה"
-                    aria-label="שם קטגוריה חדשה"
-                    className="min-h-10 min-w-36 flex-1 rounded-lg border border-border bg-card px-3"
-                  />
-                  <input
-                    type="color"
-                    value={newCategoryColor}
-                    onChange={(event) => setNewCategoryColor(event.target.value)}
-                    disabled={saving || readOnly || categorySaving || !categoriesAvailable}
-                    aria-label="צבע קטגוריה חדשה"
-                    className="h-10 w-12 rounded-lg border border-border bg-card p-1"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void createCategory()}
-                    disabled={
-                      saving ||
-                      readOnly ||
-                      categorySaving ||
-                      !categoriesAvailable ||
-                      !newCategoryName.trim()
-                    }
-                    className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
-                  >
-                    {categorySaving ? "שומרים…" : "צור קטגוריה"}
-                  </button>
-                </div>
-              )}
-              {categories.length > 0 && (
-                <ul className="mt-3 flex flex-wrap gap-2">
-                  {categories.map((category) => (
-                    <li
-                      key={category.id}
-                      className="inline-flex items-center gap-2 rounded-full border border-border px-3 py-1"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="size-3 rounded-full"
-                        style={{ backgroundColor: category.color }}
-                      />
-                      {category.name}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </details>
-            <section
-              className="rounded-xl border border-border bg-background p-3 text-sm"
-              aria-label="שיוך קטגוריה למספר קבוצות"
-            >
-              <h3 className="font-medium">שיוך קטגוריה לקבוצות שנבחרו</h3>
-              <p className="mt-1 text-xs text-muted-foreground">
-                השיוך יחול רק על {pending.length} קבוצות שנבחרו להזמנה ועדיין לא נשמרו. הוא לא ישנה
-                מוזמנים שכבר נשמרו.
-              </p>
-              {pending.length === 0 ? (
-                <p className="mt-2 text-xs text-muted-foreground">
-                  אין קבוצות מוזמנים ממתינות לשיוך.
-                </p>
-              ) : (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <select
-                    value={bulkCategoryId}
-                    onChange={(event) => {
-                      setBulkCategoryId(event.target.value);
-                      setBulkMessage("");
-                    }}
-                    disabled={saving || readOnly}
-                    aria-label="קטגוריה לשיוך קבוצתי"
-                    className="min-h-10 min-w-40 flex-1 rounded-lg border border-border bg-card px-3 disabled:opacity-50"
-                  >
-                    <option value="">בחרו קטגוריה</option>
-                    <option value={BULK_UNASSIGNED}>ללא קטגוריה (הסרת שיוך)</option>
-                    {categories.map((category) => (
-                      <option key={category.id} value={category.id}>
-                        {category.name}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={bulkAssignCategory}
-                    disabled={saving || readOnly || !bulkCategoryId}
-                    className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
-                  >
-                    החל על {pending.length} קבוצות
-                  </button>
-                </div>
-              )}
-              {pending.length > 0 && !bulkCategoryId && (
-                <p className="mt-2 text-xs text-muted-foreground">
-                  בחרו קטגוריה כדי לשייך אותה לכל הקבוצות הממתינות, או בחרו ״ללא קטגוריה״ להסרת
-                  שיוך.
-                </p>
-              )}
-              {bulkMessage && (
-                <p role="status" className="mt-2 text-xs text-foreground">
-                  {bulkMessage}
-                </p>
-              )}
-            </section>
-
             {summary.eligible > 0 && (
-              <div className="relative pb-3">
+              <div
+                className="relative rounded-2xl pb-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose"
+                tabIndex={current ? 0 : -1}
+                role="group"
+                aria-label={
+                  current
+                    ? `${current.fullName}, ${phones[currentIndex] ?? current.selectedPhone}. החלקה ימינה להזמנה או שמאלה ללא הזמנה. חצים מאפשרים גם אולי ודילוג`
+                    : "הבחירה הסתיימה"
+                }
+                onKeyDown={(event) => {
+                  if (!current || event.target !== event.currentTarget) return;
+                  const keyboardChoices: Partial<Record<string, ContactDecision>> = {
+                    ArrowRight: "invite",
+                    ArrowLeft: "decline",
+                    ArrowUp: "maybe",
+                    ArrowDown: "skip",
+                  };
+                  const choice = keyboardChoices[event.key];
+                  if (!choice) return;
+                  event.preventDefault();
+                  // Ignore held keys and a second choice while the previous card exits.
+                  if (
+                    event.repeat ||
+                    !event.currentTarget.querySelector(`[data-card-index="${currentIndex}"]`)
+                  )
+                    return;
+                  choose(currentIndex, choice);
+                }}
+              >
                 {current && (
                   <>
                     <div
@@ -1309,22 +1245,7 @@ export function ContactImportDialog({
                             ? { duration: 0 }
                             : { type: "spring", stiffness: 390, damping: 32, mass: 0.8 }
                         }
-                        tabIndex={0}
-                        aria-label={`${current.fullName}, ${current.selectedPhone}. החלקה ימינה להזמנה או שמאלה ללא הזמנה. חצים מאפשרים גם אולי ודילוג`}
-                        onKeyDown={(event) => {
-                          if ((event.target as HTMLElement).closest("button, select, input"))
-                            return;
-                          const keyboardChoices: Partial<Record<string, ContactDecision>> = {
-                            ArrowRight: "invite",
-                            ArrowLeft: "decline",
-                            ArrowUp: "maybe",
-                            ArrowDown: "skip",
-                          };
-                          const choice = keyboardChoices[event.key];
-                          if (!choice) return;
-                          event.preventDefault();
-                          choose(currentIndex, choice);
-                        }}
+                        data-card-index={currentIndex}
                         onPointerDown={(event) => {
                           if (
                             (event.target as HTMLElement).closest("button, select, input, label") ||
@@ -1374,7 +1295,7 @@ export function ContactImportDialog({
                           setDragging(false);
                         }}
                         style={{ touchAction: "pan-y" }}
-                        className={`relative z-10 rounded-2xl border p-5 shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-rose ${
+                        className={`relative z-10 rounded-2xl border p-5 shadow-sm ${
                           dragX >= 40
                             ? "border-success bg-success/10"
                             : dragX <= -40
@@ -1399,9 +1320,16 @@ export function ContactImportDialog({
                         </p>
                         <div className="mt-3 flex items-center gap-3">
                           <ContactAvatar photo={current.photo} fullName={current.fullName} />
-                          <h3 className="font-display text-xl">{current.fullName}</h3>
+                          <div className="min-w-0">
+                            <h3 className="break-words font-display text-xl">{current.fullName}</h3>
+                            {current.normalizedPhones.length === 1 && (
+                              <bdi className="text-sm tabular-nums text-muted-foreground" dir="ltr">
+                                {current.selectedPhone}
+                              </bdi>
+                            )}
+                          </div>
                         </div>
-                        {current.normalizedPhones.length > 1 ? (
+                        {current.normalizedPhones.length > 1 && (
                           <label className="mt-3 block text-sm">
                             מספר להזמנה
                             <select
@@ -1420,10 +1348,6 @@ export function ContactImportDialog({
                               ))}
                             </select>
                           </label>
-                        ) : (
-                          <p className="mt-1 text-sm" dir="ltr">
-                            {current.selectedPhone}
-                          </p>
                         )}
                         <div className="mt-4 grid gap-2 sm:grid-cols-2">
                           <label className="text-sm">
@@ -1520,8 +1444,7 @@ export function ContactImportDialog({
                           </button>
                         </div>
                         <p className="mt-2 text-center text-xs text-muted-foreground">
-                          במגע: החלקה ימינה להזמין או שמאלה לא להזמין. גלילה למעלה ולמטה נשארת
-                          זמינה. במקלדת: חצים לארבע ההחלטות.
+                          החליקו ימינה להזמנה או שמאלה לדחייה. אפשר לבחור גם במקשי החצים.
                         </p>
                       </motion.div>
                     </motion.div>
@@ -1529,19 +1452,121 @@ export function ContactImportDialog({
                 </AnimatePresence>
               </div>
             )}
-
-            {!current && summary.eligible > 0 && (
+            {!current && (
               <p
                 className="rounded-xl border border-border bg-secondary/50 p-3 text-sm"
                 role="status"
               >
-                כל אנשי הקשר הזמינים סווגו. אפשר לשנות החלטות ברשימה למטה, לשמור את המוזמנים שנבחרו
-                או לסגור ולהשליך את הטיוטה.
+                {summary.eligible
+                  ? "סיימתם לבחור. בסקירה אפשר לשנות החלטות ולבדוק שמות לפני השמירה."
+                  : "אין אנשי קשר זמינים לבחירה. בסקירה תוכלו לראות מה דורש בדיקה."}
               </p>
             )}
-
+            {summary.blocked > 0 && (
+              <p className="text-xs text-muted-foreground">
+                {summary.blocked} אנשי קשר דורשים בדיקה בלשונית הסקירה.
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {undoButton}
+              <button
+                type="button"
+                onClick={() => setStep("review")}
+                className="min-h-11 rounded-xl bg-rose px-3 text-sm font-medium text-white hover:bg-rose/90"
+              >
+                לסקירה ושמירה
+              </button>
+            </div>
+            <details className="rounded-xl border border-border bg-background p-3 text-sm">
+              <summary className="cursor-pointer font-medium">
+                קטגוריות שמורות באירוע ({categories.length})
+              </summary>
+              <p className="mt-2 text-xs text-muted-foreground">
+                הקטגוריות נשמרות לאירוע וניתן לשייך אותן לקבוצות מוזמנים. צד נשאר שדה נפרד.
+              </p>
+              {!categoriesAvailable && (
+                <p role="alert" className="mt-2 text-destructive">
+                  הקטגוריות עדיין לא נטענו. אי אפשר לשמור שיוך עד לטעינה מוצלחת.
+                </p>
+              )}
+              {canManageCategories && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <input
+                    value={newCategoryName}
+                    onChange={(event) => setNewCategoryName(event.target.value)}
+                    maxLength={60}
+                    disabled={saving || readOnly || categorySaving || !categoriesAvailable}
+                    placeholder="שם קטגוריה חדשה"
+                    aria-label="שם קטגוריה חדשה"
+                    className="min-h-10 min-w-36 flex-1 rounded-lg border border-border bg-card px-3"
+                  />
+                  <input
+                    type="color"
+                    value={newCategoryColor}
+                    onChange={(event) => setNewCategoryColor(event.target.value)}
+                    disabled={saving || readOnly || categorySaving || !categoriesAvailable}
+                    aria-label="צבע קטגוריה חדשה"
+                    className="h-10 w-12 rounded-lg border border-border bg-card p-1"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void createCategory()}
+                    disabled={
+                      saving ||
+                      readOnly ||
+                      categorySaving ||
+                      !categoriesAvailable ||
+                      !newCategoryName.trim()
+                    }
+                    className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
+                  >
+                    {categorySaving ? "שומרים…" : "צור קטגוריה"}
+                  </button>
+                </div>
+              )}
+              {categories.length > 0 && (
+                <ul className="mt-3 flex flex-wrap gap-2">
+                  {categories.map((category) => (
+                    <li
+                      key={category.id}
+                      className="inline-flex items-center gap-2 rounded-full border border-border px-3 py-1"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="size-3 rounded-full"
+                        style={{ backgroundColor: category.color }}
+                      />
+                      {category.name}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </details>
+          </TabsContent>
+        )}
+        {rows && (
+          <TabsContent value="review" className="mt-4 space-y-4">
+            <div className="flex flex-wrap gap-2 text-xs">
+              <span className="rounded-full bg-secondary px-3 py-1">{rows.length} בתצוגה</span>
+              <span className="rounded-full bg-secondary px-3 py-1">
+                {summary.invited} קבוצות להזמנה
+              </span>
+              <span className="rounded-full bg-secondary px-3 py-1">
+                {summary.declined} לא מוזמנים
+              </span>
+              <span className="rounded-full bg-secondary px-3 py-1">{summary.maybe} אולי</span>
+              <span className="rounded-full bg-secondary px-3 py-1">{summary.skipped} דולגו</span>
+              <span className="rounded-full bg-secondary px-3 py-1">
+                {summary.blocked} דורשים בדיקה
+              </span>
+              <span className="rounded-full bg-secondary px-3 py-1">{summary.saved} נשמרו</span>
+              <span className="rounded-full bg-secondary px-3 py-1">
+                {summary.undecided} טרם נבדקו
+              </span>
+            </div>
             <div
-              className="max-h-64 space-y-2 overflow-y-auto rounded-xl border border-border p-2 text-sm"
+              key={reviewWindow.page}
+              className="max-h-80 space-y-2 overflow-y-auto rounded-xl border border-border p-2 text-sm"
               aria-label="סקירת החלטות אנשי קשר"
             >
               {rows.slice(reviewWindow.start, reviewWindow.end).map((row, offset) => {
@@ -1551,7 +1576,14 @@ export function ContactImportDialog({
                 return (
                   <div key={`${index}-${row.fullName}`} className="rounded-lg bg-secondary/50 p-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="min-w-0 font-medium">{row.fullName || "ללא שם"}</span>
+                      <div className="min-w-0">
+                        <p className="break-words font-medium">{row.fullName || "ללא שם"}</p>
+                        {row.selectedPhone && (
+                          <bdi dir="ltr" className="text-xs tabular-nums text-muted-foreground">
+                            {phones[index] ?? row.selectedPhone}
+                          </bdi>
+                        )}
+                      </div>
                       {row.status === "ready" && !isSaved ? (
                         <select
                           aria-label={`החלטה עבור ${row.fullName}`}
@@ -1579,9 +1611,9 @@ export function ContactImportDialog({
                       )}
                     </div>
                     {row.status === "ready" && choices[index] === "invite" && (
-                      <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
                         {row.normalizedPhones.length > 1 && (
-                          <label className="text-xs">
+                          <label className="col-span-2 text-xs sm:col-span-3">
                             מספר להזמנה
                             <select
                               value={phones[index] ?? row.selectedPhone ?? ""}
@@ -1601,7 +1633,7 @@ export function ContactImportDialog({
                             </select>
                           </label>
                         )}
-                        <label className="text-xs">
+                        <label className="min-w-0 text-xs">
                           כמות בקבוצה
                           <input
                             type="number"
@@ -1618,7 +1650,7 @@ export function ContactImportDialog({
                             className="mt-1 min-h-9 w-full rounded-lg border border-border bg-card px-2"
                           />
                         </label>
-                        <label className="text-xs">
+                        <label className="min-w-0 text-xs">
                           קטגוריה
                           <select
                             value={categoryIds[index] ?? ""}
@@ -1639,7 +1671,7 @@ export function ContactImportDialog({
                             ))}
                           </select>
                         </label>
-                        <label className="text-xs">
+                        <label className="col-span-2 min-w-0 text-xs sm:col-span-1">
                           צד באירוע
                           <select
                             value={sides[index] ?? "משותף"}
@@ -1725,21 +1757,85 @@ export function ContactImportDialog({
               disabled={saving || reading || readOnly}
               onApply={applyGreetings}
             />
-            <footer className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={undo}
-                disabled={
-                  saving ||
-                  readOnly ||
-                  !history.some(
-                    (entry) => !saved.includes(entry.index) && !attempted.includes(entry.index),
-                  )
-                }
-                className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-border px-3 text-sm disabled:opacity-50"
+            {invitedByCategory.length > 0 && (
+              <div
+                className="rounded-xl border border-border bg-background p-3 text-sm"
+                aria-label="קבוצות הזמנה לפי קטגוריה"
               >
-                <RotateCcw size={15} /> בטל בחירה אחרונה
-              </button>
+                <h3 className="font-medium">קבוצות הזמנה לפי קטגוריה</h3>
+                <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
+                  {invitedByCategory.map((category) => (
+                    <li
+                      key={category.categoryId ?? "unassigned"}
+                      className="flex flex-wrap justify-between gap-2"
+                    >
+                      <span>{category.name}</span>
+                      <span>
+                        {category.count} קבוצות · {category.saved} נשמרו · {category.pending}{" "}
+                        ממתינות לשמירה
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <section
+              className="rounded-xl border border-border bg-background p-3 text-sm"
+              aria-label="שיוך קטגוריה למספר קבוצות"
+            >
+              <h3 className="font-medium">שיוך קטגוריה לקבוצות שנבחרו</h3>
+              <p className="mt-1 text-xs text-muted-foreground">
+                השיוך יחול רק על {pending.length} קבוצות שנבחרו להזמנה ועדיין לא נשמרו. הוא לא ישנה
+                מוזמנים שכבר נשמרו.
+              </p>
+              {pending.length === 0 ? (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  אין קבוצות מוזמנים ממתינות לשיוך.
+                </p>
+              ) : (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <select
+                    value={bulkCategoryId}
+                    onChange={(event) => {
+                      setBulkCategoryId(event.target.value);
+                      setBulkMessage("");
+                    }}
+                    disabled={saving || readOnly}
+                    aria-label="קטגוריה לשיוך קבוצתי"
+                    className="min-h-10 min-w-40 flex-1 rounded-lg border border-border bg-card px-3 disabled:opacity-50"
+                  >
+                    <option value="">בחרו קטגוריה</option>
+                    <option value={BULK_UNASSIGNED}>ללא קטגוריה (הסרת שיוך)</option>
+                    {categories.map((category) => (
+                      <option key={category.id} value={category.id}>
+                        {category.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={bulkAssignCategory}
+                    disabled={saving || readOnly || !bulkCategoryId}
+                    className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
+                  >
+                    החל על {pending.length} קבוצות
+                  </button>
+                </div>
+              )}
+              {pending.length > 0 && !bulkCategoryId && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  בחרו קטגוריה כדי לשייך אותה לכל הקבוצות הממתינות, או בחרו ״ללא קטגוריה״ להסרת
+                  שיוך.
+                </p>
+              )}
+              {bulkMessage && (
+                <p role="status" className="mt-2 text-xs text-foreground">
+                  {bulkMessage}
+                </p>
+              )}
+            </section>
+            <footer className="flex flex-wrap items-center justify-between gap-2">
+              {undoButton}
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -1799,9 +1895,9 @@ export function ContactImportDialog({
                 סביבת העבודה במצב צפייה בלבד. שמירת מוזמנים אינה זמינה.
               </p>
             )}
-          </div>
+          </TabsContent>
         )}
-      </div>
+      </Tabs>
     </div>
   );
 }

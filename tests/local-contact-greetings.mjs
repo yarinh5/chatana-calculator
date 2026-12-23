@@ -59,11 +59,11 @@ async function checkWidth(locator) {
   assert.ok(await locator.evaluate((el) => el.scrollWidth <= el.clientWidth), "Mobile overflow");
 }
 
-async function mobilePage(browser) {
+async function qaPage(browser, mobile) {
   const context = await browser.newContext({
-    viewport: { width: 390, height: 844 },
-    isMobile: true,
-    hasTouch: true,
+    viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
+    isMobile: mobile,
+    hasTouch: mobile,
     reducedMotion: "reduce",
     serviceWorkers: "block",
   });
@@ -84,33 +84,64 @@ async function mobilePage(browser) {
     return route.continue();
   });
   await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
-  await context.addInitScript(
-    (picked) => {
-      Object.defineProperty(navigator, "contacts", {
-        value: {
-          async getProperties() {
-            return ["name", "tel"];
+  if (mobile)
+    await context.addInitScript(
+      (picked) => {
+        Object.defineProperty(navigator, "contacts", {
+          value: {
+            async getProperties() {
+              return ["name", "tel"];
+            },
+            async select(fields, options) {
+              if (!options.multiple || !fields.includes("name") || !fields.includes("tel"))
+                throw Error("Expected a multi-contact selection");
+              return picked;
+            },
           },
-          async select(fields, options) {
-            if (!options.multiple || !fields.includes("name") || !fields.includes("tel"))
-              throw Error("Expected a multi-contact selection");
-            return picked;
-          },
-        },
-      });
-    },
-    contacts.map(({ name, phone }) => ({ name: [name], tel: [phone] })),
-  );
+        });
+      },
+      contacts.map(({ name, phone }) => ({ name: [name], tel: [phone] })),
+    );
   return context.newPage();
 }
 
 async function importContacts(page) {
   await page.goto(app + "/guests");
-  await button(page, "ייבוא אנשי קשר").click();
+  await button(page, "ייבוא אנשי קשר מהטלפון").click();
   const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
   await button(dialog, "בחרו אנשי קשר מהמכשיר").click();
-  for (const { name, greeting } of contacts)
-    await dialog.getByLabel("החלטה עבור " + name).selectOption(greeting ? "invite" : "decline");
+  await dialog.getByRole("tab", { name: "בוחרים את המוזמנים", selected: true }).waitFor();
+  const firstCard = dialog.getByText(contacts[0].name, { exact: true });
+  await firstCard.waitFor();
+  const box = await firstCard.boundingBox();
+  assert.ok(
+    box && box.y >= 0 && box.y + box.height < page.viewportSize().height,
+    "First card visible without scrolling",
+  );
+  await button(dialog, "להזמין").click();
+  await button(dialog, "בטל בחירה אחרונה").click();
+  await firstCard.waitFor();
+  const swipe = async (name, delta) => {
+    const heading = dialog.getByRole("heading", { name, exact: true });
+    await heading.waitFor();
+    const rect = await heading.boundingBox();
+    const x = page.viewportSize().width / 2;
+    const y = rect.y + rect.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + delta, y, { steps: 6 });
+    await page.mouse.up();
+  };
+  await swipe(contacts[0].name, 105);
+  await swipe(contacts[1].name, -105);
+  await dialog.getByRole("heading", { name: contacts[2].name }).waitFor();
+  await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
+  const decision = (i) => dialog.getByLabel("החלטה עבור " + contacts[i].name);
+  assert.equal(await decision(0).inputValue(), "invite");
+  assert.equal(await decision(1).inputValue(), "decline");
+  assert.equal(await decision(2).inputValue(), "");
+  await decision(1).selectOption("invite");
+  await decision(2).selectOption("decline");
   const review = page.getByRole("dialog", { name: "שמות לפנייה אישית" });
   const fields = contacts.map(({ name }) => review.getByLabel("שם לפנייה עבור " + name));
   const openReview = async () => {
@@ -174,15 +205,7 @@ async function preview(page, guests) {
   assert.equal(writes.length, 4, "Preview must not issue links or record messages");
 }
 
-const browser = await chromium.launch();
-let userId;
-try {
-  const page = await mobilePage(browser);
-  const email = "qa-greetings-" + randomUUID() + "@example.test";
-  const password = randomUUID() + randomUUID();
-  userId = checked(await admin.createUser({ email, password, email_confirm: true })).user.id;
-  checked(await owner.auth.signInWithPassword({ email, password }));
-  const event = checked(await owner.from("events").select("id").eq("owner_id", userId).single());
+async function signIn(page, email, password) {
   try {
     await page.goto(app + "/login");
     await page.locator('input[type="email"]').fill(email);
@@ -192,9 +215,78 @@ try {
   } catch {
     throw Error("Local browser login failed");
   }
+}
+
+async function reviewDesktopFile(page) {
+  const before = writes.length;
+  await page.goto(app + "/guests");
+  await button(page, "ייבוא אנשי קשר מהטלפון").click();
+  const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
+  const tab = (name) => dialog.getByRole("tab", { name, exact: true });
+  await dialog.getByText("בחירת אנשי קשר מהמכשיר דורשת", { exact: false }).waitFor();
+  const file = {
+    name: "contacts.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(
+      "Name,Given Name,Phone,Phone 2\nשירה בר,שירה,0501000700,0501000701\nגל אור,,0501000702,",
+    ),
+  };
+  await dialog.locator("input[type=file]").setInputFiles(file);
+  const card = dialog.locator('[aria-label^="שירה בר,"]');
+  await card.press("ArrowRight");
+  await dialog.getByText("גל אור", { exact: true }).waitFor();
+  await page.keyboard.press("ArrowLeft");
+  await dialog.getByText("סיימתם לבחור.", { exact: false }).waitFor({ timeout: 3500 });
+  await button(dialog, "לסקירה ושמירה").click();
+  await dialog.getByText("1 מתוך 1 עם שם לפנייה בטיוטה").waitFor();
+  await dialog.getByLabel("מספר להזמנה").selectOption("+972501000701");
+  await dialog.getByText("0 מתוך 1 עם שם לפנייה בטיוטה").waitFor();
+  await button(dialog, "בדיקת שמות לפנייה").click();
+  const review = page.getByRole("dialog", { name: "שמות לפנייה אישית" });
+  const field = review.getByLabel("שם לפנייה עבור שירה בר");
+  assert.equal(await field.inputValue(), "");
+  await field.fill("שם123");
+  assert.ok(await button(review, "החילו על הטיוטה").isDisabled());
+  await field.fill("שיר");
+  await button(review, "החילו על הטיוטה").click();
+  await review.waitFor({ state: "hidden" });
+  await tab("ייבוא").click();
+  const cancelled = page.waitForEvent("dialog", { timeout: 5000 }).then(async (question) => {
+    assert.equal(question.type(), "confirm");
+    await question.dismiss();
+  });
+  await dialog.locator("input[type=file]").setInputFiles(file);
+  await cancelled;
+  await button(dialog, "שמור את הטיוטה במכשיר הזה").click();
+  await dialog.getByText("הטיוטה שמורה במכשיר").waitFor();
+  await page.reload();
+  await button(page, "ייבוא אנשי קשר מהטלפון").click();
+  await button(dialog, "המשך טיוטה שמורה במכשיר").click();
+  assert.equal(await dialog.getByLabel("מספר להזמנה").inputValue(), "+972501000701");
+  await button(dialog, "בדיקת שמות לפנייה").click();
+  assert.equal(await field.inputValue(), "שיר");
+  await button(review, "ביטול").click();
+  await checkWidth(dialog);
+  assert.equal(writes.length, before, "Restoring a device draft must not write guests");
+}
+
+const browser = await chromium.launch();
+let userId;
+try {
+  const page = await qaPage(browser, true);
+  const email = "qa-greetings-" + randomUUID() + "@example.test";
+  const password = randomUUID() + randomUUID();
+  userId = checked(await admin.createUser({ email, password, email_confirm: true })).user.id;
+  checked(await owner.auth.signInWithPassword({ email, password }));
+  const event = checked(await owner.from("events").select("id").eq("owner_id", userId).single());
+  await signIn(page, email, password);
   await importContacts(page);
   const guests = await verifySaved(event.id);
   await preview(page, guests);
+  const desktop = await qaPage(browser, false);
+  await signIn(desktop, email, password);
+  await reviewDesktopFile(desktop);
+  console.log("PASS desktop CSV, keyboard selection, number change and local draft restore");
 } finally {
   try {
     await browser.close();
