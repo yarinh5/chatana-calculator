@@ -4,6 +4,7 @@ import {
   arrivalPatch,
   receptionSearch,
   receptionSearchResult,
+  receptionRsvpLabel,
   receptionSummary,
 } from "../src/lib/wedding-day.ts";
 
@@ -25,6 +26,46 @@ const guests = [
     group_size: 2,
   },
 ];
+
+test("reception searches table labels and individual names without using unrelated fields", () => {
+  const labels = { a: ["תמר שקד"], b: ["ניר תבור"] };
+  const tableNames = { a: ["אורנים כחולים"] };
+  const tables = { a: [2, 8], b: [18] };
+  for (const term of ["שקד", "תמר שקד", "אורנים", "שולחן אורנים כחולים"]) {
+    assert.deepEqual(
+      receptionSearchResult(guests, term, 40, tables, labels, tableNames).rows.map((g) => g.id),
+      ["a"],
+    );
+  }
+  assert.deepEqual(
+    receptionSearchResult(guests, "תבור", 40, undefined, { b: ["ניר תבור"] }).rows.map((g) => g.id),
+    ["b"],
+  );
+  assert.equal(receptionSearchResult(guests, "אורנים", 40, tables).total, 0);
+  assert.equal(receptionSearchResult(guests, "#18", 40, tables, labels).rows[0].id, "b");
+});
+
+test("reception displays RSVP separately and never treats missing or stale responses as a confirmation", () => {
+  const partial = { status: "partially_confirmed", group_size: 4, confirmed_count: 3 };
+  assert.equal(receptionRsvpLabel(4, partial), "אישרו חלקית · 3 מתוך 4");
+  assert.equal(
+    receptionRsvpLabel(4, { ...partial, status: "confirmed", confirmed_count: 4 }),
+    "אישרו · 4 מתוך 4",
+  );
+  assert.equal(
+    receptionRsvpLabel(4, { ...partial, status: "declined", confirmed_count: 0 }),
+    "לא מגיעים",
+  );
+  assert.equal(
+    receptionRsvpLabel(4, { ...partial, status: "not_sent", confirmed_count: null }),
+    "טרם נשלח",
+  );
+  assert.equal(receptionRsvpLabel(4, undefined), null);
+  assert.equal(receptionRsvpLabel(3, partial), null);
+  for (const count of [0, null, 2.5, 4, 5])
+    assert.equal(receptionRsvpLabel(4, { ...partial, confirmed_count: count }), null);
+  assert.equal(receptionRsvpLabel(4, { ...partial, status: "confirmed" }), null);
+});
 
 test("partial arrival is bounded by group size and zero means not arrived", () => {
   assert.deepEqual(arrivalPatch(2, 3), { arrived: true, arrived_count: 2 });

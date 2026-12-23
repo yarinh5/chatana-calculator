@@ -110,7 +110,7 @@ export function nextSeatingTableNumber(tables: readonly SeatingTable[]): number 
   return largest + 1;
 }
 
-export function seatingTableLabel(table: SeatingTable): string {
+export function seatingTableLabel(table: Pick<SeatingTable, "number" | "name">): string {
   const numberLabel = `שולחן ${table.number}`;
   const name = table.name.trim();
   return name && name !== numberLabel ? `${numberLabel} · ${name}` : numberLabel;

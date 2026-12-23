@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { guestTableLabel, guestTableNumbers } from "./seating-wedding-day.ts";
+import { guestTableLabel, guestTableNumbers, receptionTables } from "./seating-wedding-day.ts";
 
 const plan = {
   tables: [
@@ -45,4 +45,154 @@ test("reception rejects a stale guest list or broken table references", () => {
       ["group"],
     ),
   );
+});
+
+const groups = [
+  { id: "group", group_size: 5 },
+  { id: "other", group_size: 2 },
+  { id: "unassigned", group_size: 1 },
+];
+const members = [
+  { id: "member-a", guest_id: "group", full_name: "יעל", dietary_notes: "private" },
+  { id: "member-b", guest_id: "group", full_name: null },
+];
+const layout = {
+  ...plan,
+  tables: [
+    { id: "table-b", number: 8, name: "חברים", capacity: 5, notes: "private" },
+    { id: "table-a", number: 2, name: "משפחה", capacity: 3, zone: "private" },
+  ],
+  assignments: [
+    { ...plan.assignments[0], memberId: "member-a", seatNumber: 4 },
+    { ...plan.assignments[1], memberId: null, seatNumber: null },
+    { ...plan.assignments[2], memberId: null, seatNumber: 1 },
+    { ...plan.assignments[2], id: "fourth", memberId: "member-b", seatNumber: null },
+    {
+      ...plan.assignments[1],
+      id: "fifth",
+      guestId: "other",
+      tableId: "table-b",
+      memberId: null,
+      seatNumber: null,
+    },
+  ],
+};
+
+test("split groups see their own seats, counts and names with whole-table occupancy", () => {
+  const result = receptionTables(layout, groups, members);
+  assert.deepEqual(result.group, [
+    {
+      id: "table-a",
+      number: 2,
+      name: "משפחה",
+      capacity: 3,
+      occupied: 2,
+      count: 2,
+      overCapacity: false,
+      invalidSeats: false,
+      places: [{ count: 2, seatNumber: null, memberName: null }],
+    },
+    {
+      id: "table-b",
+      number: 8,
+      name: "חברים",
+      capacity: 5,
+      occupied: 5,
+      count: 3,
+      overCapacity: false,
+      invalidSeats: false,
+      places: [
+        { count: 1, seatNumber: 1, memberName: null },
+        { count: 1, seatNumber: 4, memberName: "יעל" },
+        { count: 1, seatNumber: null, memberName: null },
+      ],
+    },
+  ]);
+  assert.equal(result.unassigned, undefined);
+  assert.deepEqual(result.other[0].places, [{ count: 2, seatNumber: null, memberName: null }]);
+  assert.equal(result.other[0].occupied, 5);
+  assert.doesNotMatch(JSON.stringify(result), /private|notes|member-a|member-b/);
+  assert.doesNotMatch(JSON.stringify(result.other), /יעל/);
+});
+
+test("missing member access leaves seat numbers visible with no identities", () => {
+  const result = receptionTables(layout, groups, null);
+  assert.deepEqual(
+    result.group[1].places.map((p) => p.seatNumber),
+    [1, 4, null],
+  );
+  assert.ok(result.group[1].places.every((p) => p.memberName === null));
+  assert.doesNotMatch(JSON.stringify(result), /private|member-a|יעל/);
+  assert.throws(() => receptionTables(layout, groups, []));
+  assert.throws(() =>
+    receptionTables(layout, groups, [{ ...members[0], guest_id: "other" }, members[1]]),
+  );
+});
+
+test("a smaller table preserves placements and flags overload and out-of-range seats independently", () => {
+  const smaller = { ...layout, tables: [{ ...layout.tables[0], capacity: 3 }, layout.tables[1]] };
+  const result = receptionTables(smaller, groups, members);
+  assert.equal(result.group[1].overCapacity, true);
+  assert.equal(result.other[0].invalidSeats, true);
+  assert.equal(result.group[1].places[1].seatNumber, 4);
+  const [single] = receptionTables(
+    { ...smaller, assignments: [layout.assignments[0]] },
+    groups,
+    members,
+  ).group;
+  assert.equal(single.invalidSeats, true);
+  assert.equal(single.overCapacity, false);
+  const [full] = receptionTables(
+    {
+      ...smaller,
+      assignments: [layout.assignments[1], { ...layout.assignments[4], tableId: "table-a" }],
+    },
+    groups,
+    members,
+  ).group;
+  assert.equal(full.invalidSeats, false);
+  assert.equal(full.overCapacity, true);
+});
+
+test("inconsistent assignment references, seats and group totals fail closed", () => {
+  const [first, second] = layout.assignments;
+  const check = (assignments) => receptionTables({ ...layout, assignments }, groups, null);
+  for (const patch of [
+    { guestId: "unknown" },
+    { tableId: "missing" },
+    { count: 0 },
+    { count: 1.5 },
+    { count: 2 },
+    { seatNumber: 0 },
+    { seatNumber: -1 },
+    { seatNumber: 1.5 },
+    { memberId: null, count: 2 },
+    { seatNumber: null, count: 2 },
+  ])
+    assert.throws(() => check([{ ...first, ...patch }]));
+  assert.throws(() => check([first, { ...first, id: "new", guestId: "other", memberId: null }]));
+  assert.throws(() =>
+    check([first, { ...first, id: "new", seatNumber: null, tableId: "table-a" }]),
+  );
+  assert.throws(() => check([second, { ...second, id: "new", tableId: "table-b", count: 4 }]));
+  assert.throws(() => receptionTables(layout, groups, [...members, members[1]]));
+  assert.throws(() => receptionTables(layout, [...groups, groups[1]], members));
+  assert.throws(() =>
+    receptionTables(
+      { ...layout, tables: [...layout.tables, { ...layout.tables[0], id: "new" }] },
+      groups,
+      members,
+    ),
+  );
+  assert.doesNotThrow(() =>
+    check([first, { ...first, id: "new", memberId: null, tableId: "table-a" }]),
+  );
+});
+
+test("large anonymous bookings remain a single allocation without placeholder seats", () => {
+  const count = 1_000_000;
+  const large = { ...layout, assignments: [{ ...layout.assignments[1], count }] };
+  const [table] = receptionTables(large, [{ id: "group", group_size: count }], null).group;
+  assert.equal(table.occupied, count);
+  assert.deepEqual(table.places, [{ count, seatNumber: null, memberName: null }]);
 });

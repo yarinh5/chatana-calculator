@@ -1,4 +1,29 @@
 import { normalizePhone } from "./contact-import.ts";
+import {
+  getConfirmedCountForStatus,
+  RSVP_STATUS_LABELS,
+  RSVP_STATUSES,
+  type RsvpStatus,
+} from "./rsvp.ts";
+
+export function receptionRsvpLabel(
+  groupSize: number,
+  answer?: { group_size: number; status: RsvpStatus; confirmed_count: number | null },
+): string | null {
+  if (!answer || answer.group_size !== groupSize || !RSVP_STATUSES.includes(answer.status))
+    return null;
+  const { status, confirmed_count: count } = answer;
+  if (
+    status === "partially_confirmed" &&
+    (count === null || !Number.isSafeInteger(count) || count < 1 || count >= groupSize)
+  )
+    return null;
+  if (count !== getConfirmedCountForStatus(status, groupSize, count)) return null;
+  const label = RSVP_STATUS_LABELS[status];
+  return status === "confirmed" || status === "partially_confirmed"
+    ? `${label} · ${count} מתוך ${groupSize}`
+    : label;
+}
 
 export type ReceptionGuest = {
   id: string;
@@ -28,10 +53,13 @@ export function receptionSearchResult<T extends ReceptionGuest>(
   term: string,
   limit = 40,
   tablesByGuestId?: Readonly<Record<string, readonly number[]>>,
+  membersByGuestId?: Readonly<Record<string, readonly string[]>>,
+  tableNamesByGuestId?: Readonly<Record<string, readonly string[]>>,
 ): { rows: T[]; total: number } {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("Invalid reception page size");
   const text = term.trim().toLocaleLowerCase("he-IL");
   const tableNumber = tablesByGuestId ? tableSearchNumber(text) : null;
+  const tableText = text.replace(/^(שולחן|שולחנות)\s+/u, "");
   const digits = text.replace(/\D/g, "");
   const israeliPrefix = digits.length >= 3 ? israeliSearchPrefix(digits) : null;
   const rows: T[] = [];
@@ -42,6 +70,12 @@ export function receptionSearchResult<T extends ReceptionGuest>(
         ? (tablesByGuestId?.[guest.id] ?? []).includes(tableNumber)
         : text
           ? guest.full_name.toLocaleLowerCase("he-IL").includes(text) ||
+            membersByGuestId?.[guest.id]?.some((name) =>
+              name.toLocaleLowerCase("he-IL").includes(text),
+            ) ||
+            tableNamesByGuestId?.[guest.id]?.some((name) =>
+              name.toLocaleLowerCase("he-IL").includes(tableText),
+            ) ||
             (digits.length >= 3 &&
               (israeliPrefix
                 ? (normalizePhone(guest.phone ?? "") ?? "").startsWith(`+${israeliPrefix}`)
