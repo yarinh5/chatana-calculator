@@ -3,7 +3,7 @@ import { SIDES, type GuestSide } from "./guest-domain.ts";
 export type RawContact = {
   fullName: string;
   phones: string[];
-  /** Only a structured given-name field, never guessed from the display name. */
+  /** Structured or explicitly reviewed. An empty string records a deliberate omission. */
   givenName?: string;
   photo?: Blob;
 };
@@ -56,6 +56,22 @@ export type ContactPreview = RawContact & {
   status: ContactPreviewStatus;
   existingGuestId?: string;
 };
+
+/** A local hint for the optional review. Never use this as a saved identity without approval. */
+export function contactGreetingSuggestion(row: ContactPreview): string {
+  if (row.status !== "ready") return "";
+  if (row.givenName !== undefined) return normalizeRecipientFirstName(row.givenName) ?? "";
+  if (row.normalizedPhones.length !== 1) return "";
+  const name = normalizeRecipientFirstName(row.fullName);
+  if (!name) return "";
+  const parts = name.split(" ");
+  if (
+    parts.length > 2 ||
+    parts.some((word) => /^(משפחת|משפחה|משפחות|מר|גברת|הרב|family|mr|mrs|ms|dr|and)$/iu.test(word))
+  )
+    return "";
+  return parts[0];
+}
 
 export type ContactDecision = "invite" | "decline" | "maybe" | "skip";
 export type ContactDecisionHistoryEntry = {

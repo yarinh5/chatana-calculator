@@ -4,6 +4,7 @@ import {
   assignCategoryToPendingInvites,
   buildInvitedContactDraft,
   classifyContactSwipe,
+  contactGreetingSuggestion,
   fromPickedContacts,
   getPendingInvitedContactIndexes,
   getContactReviewWindow,
@@ -312,6 +313,36 @@ test("uses only structured given names for a recipient greeting", () => {
   assert.deepEqual(parseVCardContacts("BEGIN:VCARD\nFN:משפחת כהן\nTEL:0501234567\nEND:VCARD"), [
     { fullName: "משפחת כהן", phones: ["0501234567"] },
   ]);
+});
+
+test("suggests greetings only in review, preserving structured names and deliberate omissions", () => {
+  const [contact] = fromPickedContacts([{ name: ["דנה כהן"], tel: ["0501234567"] }]);
+  const [row] = prepareContactPreview([contact], []);
+  assert.equal(contactGreetingSuggestion(row), "דנה");
+  assert.equal(row.givenName, undefined);
+  assert.equal(contactGreetingSuggestion({ ...row, givenName: "דנה לי" }), "דנה לי");
+  assert.equal(contactGreetingSuggestion({ ...row, givenName: "" }), "");
+  assert.equal(contactGreetingSuggestion({ ...row, fullName: "Anne-Marie Lévy" }), "Anne-Marie");
+  assert.equal(contactGreetingSuggestion({ ...row, fullName: "אורי" }), "אורי");
+});
+
+test("does not suggest a name for ambiguous contacts or unselectable numbers", () => {
+  const [row] = prepareContactPreview([{ fullName: "דנה כהן", phones: ["0501234567"] }], []);
+  for (const fullName of [
+    "משפחת לוי",
+    "יואב ומיכל כהן",
+    "דנה & גל",
+    "מר לוי",
+    "Cohen Family",
+    "נועה 2",
+  ]) {
+    assert.equal(contactGreetingSuggestion({ ...row, fullName }), "", fullName);
+  }
+  assert.equal(
+    contactGreetingSuggestion({ ...row, normalizedPhones: ["+972501234567", "+972521234567"] }),
+    "",
+  );
+  assert.equal(contactGreetingSuggestion({ ...row, status: "existing_guest" }), "");
 });
 
 test("parses grouped Apple vCard telephone properties", () => {

@@ -41,6 +41,7 @@ import {
   type RawContact,
 } from "@/lib/contact-import";
 import { readContactSpreadsheet } from "@/lib/excel-files";
+import { ContactGreetingReview } from "./ContactGreetingReview";
 
 type CardTransition = ContactDecision | "undo";
 type ContactRequest =
@@ -336,7 +337,7 @@ export function ContactImportDialog({
       availableDraft.rows.map((row) => ({
         fullName: row.fullName,
         phones: row.phones,
-        ...(row.givenName ? { givenName: row.givenName } : {}),
+        ...(row.givenName !== undefined ? { givenName: row.givenName } : {}),
       })),
       existingGuests,
     );
@@ -449,6 +450,42 @@ export function ContactImportDialog({
     () => getPendingInvitedContactIndexes(rows ?? [], choices, new Set(saved)),
     [choices, rows, saved],
   );
+  const reviewable = useMemo(
+    () => getPendingInvitedContactIndexes(rows ?? [], choices, new Set(saved), new Set(attempted)),
+    [attempted, choices, rows, saved],
+  );
+
+  const applyGreetings = (names: ReadonlyMap<number, string>) => {
+    if (saving || saveInFlight.current || reading || readOnlyRef.current) return;
+    setRows(
+      (previous) =>
+        previous?.map((row, index) =>
+          names.has(index) ? { ...row, givenName: names.get(index) } : row,
+        ) ?? null,
+    );
+  };
+
+  const changeContactPhone = (index: number, phone: string) => {
+    if (
+      !rows ||
+      readOnlyRef.current ||
+      saving ||
+      reading ||
+      saveInFlight.current ||
+      confirmedRef.current.has(index) ||
+      requests.current.has(index) ||
+      phone === (phones[index] ?? rows[index].selectedPhone)
+    )
+      return;
+    setPhones((previous) => ({ ...previous, [index]: phone }));
+    // A greeting for one number must never silently follow a different destination.
+    if (rows[index].givenName)
+      setRows(
+        (previous) =>
+          previous?.map((row, i) => (i === index ? { ...row, givenName: "" } : row)) ?? null,
+      );
+  };
+
   const summary = useMemo(
     () => summarizeContactDecisions(rows ?? [], choices, new Set(saved)),
     [choices, rows, saved],
@@ -1370,11 +1407,9 @@ export function ContactImportDialog({
                             <select
                               value={phones[currentIndex] ?? current.selectedPhone ?? ""}
                               onChange={(event) =>
-                                setPhones((previous) => ({
-                                  ...previous,
-                                  [currentIndex]: event.target.value,
-                                }))
+                                changeContactPhone(currentIndex, event.target.value)
                               }
+                              disabled={saving || reading || readOnly}
                               className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
                               dir="ltr"
                             >
@@ -1550,12 +1585,7 @@ export function ContactImportDialog({
                             מספר להזמנה
                             <select
                               value={phones[index] ?? row.selectedPhone ?? ""}
-                              onChange={(event) =>
-                                setPhones((previous) => ({
-                                  ...previous,
-                                  [index]: event.target.value,
-                                }))
-                              }
+                              onChange={(event) => changeContactPhone(index, event.target.value)}
                               disabled={saving || readOnly || isSaved || isAttempted}
                               dir="ltr"
                               className="mt-1 min-h-9 w-full rounded-lg border border-border bg-card px-2"
@@ -1688,6 +1718,13 @@ export function ContactImportDialog({
               </nav>
             )}
 
+            <ContactGreetingReview
+              rows={rows}
+              indexes={reviewable}
+              phones={phones}
+              disabled={saving || reading || readOnly}
+              onApply={applyGreetings}
+            />
             <footer className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"

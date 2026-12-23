@@ -52,6 +52,31 @@ test("retains only a valid structured given name in an opted-in draft", () => {
   );
 });
 
+test("a deliberately cleared greeting stays empty after restoring the device draft", () => {
+  const draft = makeContactDraft({
+    ...scope,
+    now: 1_000,
+    rows: [
+      {
+        fullName: "דנה לוי",
+        givenName: "",
+        phones: ["0541234567"],
+        normalizedPhones: ["+972541234567"],
+        selectedPhone: "+972541234567",
+        status: "ready",
+      },
+    ],
+    choices: { 0: "invite" },
+    phones: {},
+    groupSizes: {},
+    categoryIds: {},
+    sides: {},
+    requests: new Map(),
+    saved: new Set(),
+  });
+  assert.equal(readContactDraft(draft, scope, 1_001)?.rows[0].givenName, "");
+});
+
 test("stores only unsaved normalized contacts and preserves an exact pending RPC request", () => {
   const photo = new Blob(["private photo"], { type: "image/png" });
   const draft = makeContactDraft({

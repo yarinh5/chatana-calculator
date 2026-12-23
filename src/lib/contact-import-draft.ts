@@ -77,7 +77,7 @@ export function makeContactDraft(
     rows.push({
       fullName: row.fullName,
       phones: [...row.normalizedPhones],
-      ...(givenName ? { givenName } : {}),
+      ...(row.givenName === "" ? { givenName: "" } : givenName ? { givenName } : {}),
       ...(input.choices[index] ? { decision: input.choices[index] } : {}),
       ...(input.phones[index] ? { selectedPhone: input.phones[index] } : {}),
       ...(input.groupSizes[index] ? { groupSize: input.groupSizes[index] } : {}),
@@ -124,6 +124,7 @@ export function readContactDraft(
       typeof row.fullName !== "string" ||
       !row.fullName.trim() ||
       (row.givenName !== undefined &&
+        row.givenName !== "" &&
         (typeof row.givenName !== "string" ||
           normalizeRecipientFirstName(row.givenName) !== row.givenName)) ||
       !Array.isArray(row.phones) ||
