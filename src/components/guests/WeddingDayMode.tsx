@@ -19,6 +19,7 @@ export function WeddingDayMode({
   stats,
   onUpdate,
   onRefresh,
+  receptionConflicts,
   readOnly,
   attendanceLocked,
   onAttendanceBlocked,
@@ -36,6 +37,7 @@ export function WeddingDayMode({
   stats: { arrivedCount: number; totalInvited: number; totalGifts: number | null };
   onUpdate: (id: string, updates: Partial<Guest>) => Promise<boolean>;
   onRefresh: () => Promise<{ guestsUpdated: boolean; detailsUpdated: boolean }>;
+  receptionConflicts: ReadonlySet<string>;
   readOnly?: boolean;
   attendanceLocked?: boolean;
   onAttendanceBlocked?: () => void;
@@ -118,13 +120,15 @@ export function WeddingDayMode({
   }
 
   async function save(guest: Guest, updates: Partial<Guest>, kind: "attendance" | "gift") {
-    if (readOnly || pendingRef.current || refreshRef.current) return;
+    if (readOnly || receptionConflicts.has(guest.id) || pendingRef.current || refreshRef.current)
+      return;
     if (kind === "attendance" && attendanceLocked) {
       onAttendanceBlocked?.();
       return;
     }
     if (kind === "gift" && giftsReadOnly) return;
     pendingRef.current = true;
+    setRefreshStatus("idle");
     setPendingId(guest.id);
     setErrors((current) => ({ ...current, [guest.id]: "" }));
     try {
@@ -337,6 +341,7 @@ export function WeddingDayMode({
       )}
       <div className="space-y-3">
         {results.map((guest) => {
+          const conflicted = receptionConflicts.has(guest.id);
           const open = openId === guest.id;
           const busy = pendingId === guest.id;
           const matchingNames = normalizedTerm
@@ -375,7 +380,7 @@ export function WeddingDayMode({
                 <div className="flex shrink-0 gap-2">
                   <button
                     type="button"
-                    disabled={readOnly || refreshing || !!pendingId}
+                    disabled={readOnly || conflicted || refreshing || !!pendingId}
                     onClick={() =>
                       void save(
                         guest,
@@ -390,7 +395,7 @@ export function WeddingDayMode({
                   </button>
                   <button
                     type="button"
-                    disabled={readOnly || refreshing || !!pendingId}
+                    disabled={readOnly || conflicted || refreshing || !!pendingId}
                     onClick={() =>
                       void save(guest, arrivalPatch(0, guest.group_size), "attendance")
                     }
@@ -420,7 +425,26 @@ export function WeddingDayMode({
                   }}
                 />
               )}
-              {errors[guest.id] && (
+              {conflicted && (
+                <div
+                  role="alert"
+                  className="mt-3 rounded-xl border border-destructive/30 p-3 text-sm"
+                >
+                  <p>
+                    פרטי הקבוצה עודכנו בעמדה אחרת. השינוי שלכם לא נשמר. רעננו את הרשימה ובדקו את
+                    הנתונים לפני תיקון.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void refreshReception()}
+                    disabled={refreshing || !!pendingId}
+                    className="mt-2 min-h-11 rounded-lg border border-border px-3 font-medium disabled:opacity-50"
+                  >
+                    רענון וסגירת הטיוטה
+                  </button>
+                </div>
+              )}
+              {!conflicted && errors[guest.id] && (
                 <p role="alert" className="mt-2 text-sm text-destructive">
                   {errors[guest.id]}
                 </p>
@@ -435,7 +459,7 @@ export function WeddingDayMode({
                         min="0"
                         max={guest.group_size}
                         inputMode="numeric"
-                        disabled={readOnly || refreshing || busy}
+                        disabled={readOnly || conflicted || refreshing || busy}
                         value={arrivalDrafts[guest.id] ?? String(currentCount)}
                         onChange={(event) =>
                           setArrivalDrafts((current) => ({
@@ -448,7 +472,7 @@ export function WeddingDayMode({
                     </label>
                     <button
                       type="button"
-                      disabled={readOnly || refreshing || !!pendingId}
+                      disabled={readOnly || conflicted || refreshing || !!pendingId}
                       onClick={() => savePartial(guest)}
                       className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50"
                     >
@@ -465,6 +489,7 @@ export function WeddingDayMode({
                           inputMode="decimal"
                           disabled={
                             readOnly ||
+                            conflicted ||
                             giftsReadOnly ||
                             !giftsLedgerReady ||
                             detailedGiftGuestIds.has(guest.id) ||
@@ -491,6 +516,7 @@ export function WeddingDayMode({
                         <select
                           disabled={
                             readOnly ||
+                            conflicted ||
                             giftsReadOnly ||
                             !giftsLedgerReady ||
                             detailedGiftGuestIds.has(guest.id) ||
@@ -523,6 +549,7 @@ export function WeddingDayMode({
                         type="button"
                         disabled={
                           readOnly ||
+                          conflicted ||
                           giftsReadOnly ||
                           !giftsLedgerReady ||
                           detailedGiftGuestIds.has(guest.id) ||

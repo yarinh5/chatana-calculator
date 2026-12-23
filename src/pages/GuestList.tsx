@@ -236,6 +236,25 @@ export default function GuestList({
   );
   const guestEventId = adminView || eventId === workspace.activeEventId ? eventId : null;
   const guestGifts = useGuestGifts(canViewGifts ? guestEventId : null);
+  const detailedGiftGuestIds = useMemo(
+    () =>
+      new Set(
+        guestGifts.entries
+          .filter(
+            (gift) =>
+              !gift.legacy_slot ||
+              gift.received_on !== null ||
+              gift.check_due_on !== null ||
+              gift.deposited_on !== null ||
+              gift.deposit_status === "deposited" ||
+              gift.notes !== null ||
+              gift.payment_method === "Bit" ||
+              gift.payment_method === "PayBox",
+          )
+          .map((gift) => gift.guest_id),
+      ),
+    [guestGifts.entries],
+  );
 
   const {
     allGuests,
@@ -243,6 +262,9 @@ export default function GuestList({
     loading,
     error: guestsError,
     reload: reloadGuests,
+    refreshReceptionGuests,
+    refreshing: refreshingGuests,
+    receptionConflicts,
     stats,
     searchTerm,
     setSearchTerm,
@@ -415,15 +437,13 @@ export default function GuestList({
       toast.error("אין הרשאה לעריכת מתנות");
       return false;
     }
-    if (
-      touchesGift &&
-      guestGifts.loadedEventId === eventId &&
-      guestGifts.entries.some((gift) => gift.guest_id === id && !gift.legacy_slot)
-    ) {
+    if (touchesGift && guestGifts.loadedEventId === eventId && detailedGiftGuestIds.has(id)) {
       toast.error("לקבוצה יש מתנות מפורטות. ערכו אותן באזור ׳מתנות מפורטות׳ בהמשך העמוד.");
       return false;
     }
-    return await updateGuest(id, updates);
+    const saved = await updateGuest(id, updates);
+    if (saved && touchesGift) void guestGifts.refresh();
+    return saved;
   };
 
   const handleDeleteGuest = async (id: string) => {
@@ -603,17 +623,19 @@ export default function GuestList({
             guests={allGuests}
             stats={dayStats}
             onUpdate={handleUpdateGuest}
+            receptionConflicts={receptionConflicts}
             onRefresh={async () => {
-              const [guestsUpdated, layoutUpdated, membersUpdated, responsesUpdated] =
+              const [guestsUpdated, layoutUpdated, membersUpdated, responsesUpdated, giftsUpdated] =
                 await Promise.all([
-                  reloadGuests(),
+                  refreshReceptionGuests(),
                   canViewSeating ? seating.refresh() : true,
                   guestMembers.refresh(),
                   canViewResponses ? responses.refetch().then((result) => result.isSuccess) : true,
+                  canViewGifts ? guestGifts.refresh() : true,
                 ]);
               return {
                 guestsUpdated,
-                detailsUpdated: layoutUpdated && membersUpdated && responsesUpdated,
+                detailsUpdated: layoutUpdated && membersUpdated && responsesUpdated && giftsUpdated,
               };
             }}
             readOnly={guestListReadOnly}
@@ -622,11 +644,7 @@ export default function GuestList({
             canViewGifts={canViewGifts}
             giftsReadOnly={giftsReadOnly}
             giftsLedgerReady={guestGifts.loadedEventId === eventId && !guestGifts.error}
-            detailedGiftGuestIds={
-              new Set(
-                guestGifts.entries.filter((gift) => !gift.legacy_slot).map((gift) => gift.guest_id),
-              )
-            }
+            detailedGiftGuestIds={detailedGiftGuestIds}
             seating={receptionSeating}
             memberNames={receptionMembers}
             memberError={!!guestMembers.error}
@@ -739,7 +757,7 @@ export default function GuestList({
             )}
             {giftSummary && (
               <GiftLedger
-                key={eventId}
+                key={`ledger:${eventId}`}
                 guests={allGuests}
                 canViewGifts={canViewGifts}
                 invalidGiftRows={giftSummary.invalidGiftRows}
@@ -747,7 +765,7 @@ export default function GuestList({
             )}
             {canViewGifts && (
               <GuestGiftDetails
-                key={eventId}
+                key={`gift-details:${eventId}`}
                 eventId={eventId}
                 guests={allGuests}
                 membersByGuest={guestMembers.membersByGuest}
@@ -759,7 +777,7 @@ export default function GuestList({
 
             {guestEventId && (
               <GuestCategoryManager
-                key={guestEventId}
+                key={`categories:${guestEventId}`}
                 state={guestCategories}
                 canManage={canManageCategories}
                 assignedCounts={categoryCounts}
@@ -856,8 +874,31 @@ export default function GuestList({
               </div>
             </div>
 
+            {receptionConflicts.size > 0 && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-card p-3 text-sm"
+              >
+                <span>
+                  פרטי הקבוצה עודכנו בעמדה אחרת. השינוי שלכם לא נשמר. רעננו ובדקו את הנתונים לפני
+                  תיקון.
+                </span>
+                <button
+                  type="button"
+                  disabled={refreshingGuests}
+                  onClick={() => {
+                    void refreshReceptionGuests();
+                    if (canViewGifts) void guestGifts.refresh();
+                  }}
+                  className="min-h-11 rounded-xl border border-border px-3 font-medium disabled:opacity-50"
+                >
+                  רענון רשימת המוזמנים
+                </button>
+              </div>
+            )}
             <GuestTable
               guests={guests}
+              receptionConflicts={receptionConflicts}
               membersByGuest={memberDataReady ? guestMembers.membersByGuest : {}}
               onUpdate={handleUpdateGuest}
               onDelete={handleDeleteGuest}
@@ -881,14 +922,14 @@ export default function GuestList({
         categoriesAvailable={categoriesAvailable}
       />
       <ImportGuestModal
-        key={guestEventId ?? "no-event"}
+        key={`import:${guestEventId ?? "no-event"}`}
         open={showImport}
         onClose={() => setShowImport(false)}
         onImport={handleImportGuests}
       />
       {showContacts && (
         <ContactImportDialog
-          key={workspace.activeEventId ?? eventId}
+          key={`contacts:${workspace.activeEventId ?? eventId}`}
           scopeId={workspace.activeEventId ?? eventId}
           existingGuests={allGuests}
           readOnly={effectiveReadOnly || !!guestsError}

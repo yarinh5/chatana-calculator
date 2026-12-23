@@ -47,6 +47,8 @@ export function useGuests(
   const loadSeq = useRef(0);
   const contextVersion = useRef(0);
   const importPendingVersion = useRef<number | null>(null);
+  const receptionPending = useRef(new Map<string, number>());
+  const [receptionConflicts, setReceptionConflicts] = useState<ReadonlySet<string>>(new Set());
 
   useLayoutEffect(() => {
     contextVersion.current += 1;
@@ -55,46 +57,52 @@ export function useGuests(
     };
   }, [eventId]);
 
-  const loadGuests = useCallback(async (): Promise<boolean> => {
-    const requestId = ++loadSeq.current;
-    const version = contextVersion.current;
-    if (!eventId) {
-      setGuests([]);
-      setError(null);
-      setLoading(false);
-      setRefreshing(false);
-      return false;
-    }
-    setRefreshing(true);
-    try {
-      const rows = await loadCompleteGuestRows<WorkspaceGuestRow>((from, to) => {
-        if (requestId !== loadSeq.current || version !== contextVersion.current) {
-          throw new Error("Guest request is no longer active");
-        }
-        return supabase
-          .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
-          .order("id")
-          .range(from, to);
-      });
-      if (requestId !== loadSeq.current || version !== contextVersion.current) return false;
-      setGuests(rows.map(rowToGuest));
-      setError(null);
-      return true;
-    } catch {
-      if (requestId !== loadSeq.current || version !== contextVersion.current) return false;
-      toast.error("שגיאה בטעינת רשימת המוזמנים");
-      setError("שגיאה בטעינת רשימת המוזמנים");
-      return false;
-    } finally {
-      if (requestId === loadSeq.current && version === contextVersion.current) {
+  const loadGuests = useCallback(
+    async (reviewConflicts = false): Promise<boolean> => {
+      const requestId = ++loadSeq.current;
+      const version = contextVersion.current;
+      if (!eventId) {
+        setGuests([]);
+        setError(null);
         setLoading(false);
         setRefreshing(false);
+        return false;
       }
-    }
-  }, [eventId]);
+      setRefreshing(true);
+      try {
+        const rows = await loadCompleteGuestRows<WorkspaceGuestRow>((from, to) => {
+          if (requestId !== loadSeq.current || version !== contextVersion.current) {
+            throw new Error("Guest request is no longer active");
+          }
+          return supabase
+            .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
+            .order("id")
+            .range(from, to);
+        });
+        if (requestId !== loadSeq.current || version !== contextVersion.current) return false;
+        setGuests(rows.map(rowToGuest));
+        // Background reloads from categories, import and the ledger must not unlock older drafts.
+        if (reviewConflicts) setReceptionConflicts(new Set());
+        setError(null);
+        return true;
+      } catch {
+        if (requestId !== loadSeq.current || version !== contextVersion.current) return false;
+        toast.error("שגיאה בטעינת רשימת המוזמנים");
+        setError("שגיאה בטעינת רשימת המוזמנים");
+        return false;
+      } finally {
+        if (requestId === loadSeq.current && version === contextVersion.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [eventId],
+  );
 
   useEffect(() => {
     setGuests([]);
+    setReceptionConflicts(new Set());
     setError(null);
     setSearchTerm("");
     setFilter("all");
@@ -200,11 +208,94 @@ export function useGuests(
     return true;
   };
 
+  const updateReception = async (
+    guest: Guest,
+    updates: Partial<Guest>,
+    version: number,
+  ): Promise<boolean> => {
+    const { id } = guest;
+    if (
+      !eventId ||
+      guest.event_id !== eventId ||
+      !guest.updated_at ||
+      receptionConflicts.has(id) ||
+      receptionPending.current.get(id) === version
+    )
+      return false;
+
+    const arrival = updates.arrived !== undefined || updates.arrived_count !== undefined;
+    const gift = updates.gift_amount !== undefined || updates.payment_method !== undefined;
+    if (arrival === gift) return false;
+    const count = updates.arrived_count;
+    if (
+      arrival &&
+      (count == null ||
+        !Number.isSafeInteger(count) ||
+        count < 0 ||
+        count > guest.group_size ||
+        (updates.arrived !== undefined && updates.arrived !== count > 0))
+    )
+      return false;
+    if (gift && updates.gift_amount == null) return false;
+
+    receptionPending.current.set(id, version);
+    try {
+      const { data, error } = await supabase
+        .rpc("set_workspace_guest_reception", {
+          _event_id: eventId,
+          _guest_id: id,
+          // The raw DB value preserves the fractional seconds used by the row lock.
+          _expected_updated_at: guest.updated_at,
+          ...(arrival
+            ? { _arrived_count: count ?? undefined }
+            : {
+                _gift_amount: updates.gift_amount ?? undefined,
+                _payment_method: updates.payment_method ?? undefined,
+              }),
+        })
+        .single();
+      if (version !== contextVersion.current) return false;
+      if (error?.code === "PT409") {
+        setReceptionConflicts((previous) => new Set(previous).add(id));
+        if (error.message === "GIFT_DETAILS_EXIST") {
+          toast.error("למתנה יש פרטים נוספים. ערכו אותה באזור מתנות מפורטות.");
+        }
+        return false;
+      }
+      if (error || !data || data.id !== id || data.event_id !== eventId)
+        throw error ?? new Error("Guest mismatch");
+      const updated = rowToGuest(data);
+      loadSeq.current += 1;
+      setRefreshing(false);
+      setGuests((previous) =>
+        version === contextVersion.current
+          ? previous.map((row) => (row.id === id ? updated : row))
+          : previous,
+      );
+      return true;
+    } catch {
+      // Never rebase an unsaved draft onto an unreviewed newer server version.
+      if (version === contextVersion.current)
+        toast.error("השמירה לא אושרה. רעננו את הרשימה ובדקו את הנתון.");
+      return false;
+    } finally {
+      if (receptionPending.current.get(id) === version) receptionPending.current.delete(id);
+    }
+  };
+
   const updateGuest = async (id: string, updates: Partial<Guest>): Promise<boolean> => {
     if (!eventId || guard()) return false;
     const version = contextVersion.current;
     const current = guests.find((g) => g.id === id);
     if (!current) return false;
+    if (
+      updates.arrived !== undefined ||
+      updates.arrived_count !== undefined ||
+      updates.gift_amount !== undefined ||
+      updates.payment_method !== undefined
+    ) {
+      return updateReception(current, updates, version);
+    }
     const next = { ...current, ...updates };
     setGuests((prev) => prev.map((g) => (g.id === id ? { ...g, ...updates } : g)));
     try {
@@ -238,26 +329,6 @@ export function useGuests(
         if (error) throw error;
         updated = rowToGuest((data ?? [])[0]);
       }
-      if (updates.gift_amount !== undefined || updates.payment_method !== undefined) {
-        const { data, error } = await supabase.rpc("update_workspace_guest_gift", {
-          _gift_amount: next.gift_amount ?? 0,
-          _guest_id: id,
-          _payment_method: next.payment_method ?? undefined,
-        });
-        if (version !== contextVersion.current) return false;
-        if (error) throw error;
-        updated = rowToGuest((data ?? [])[0]);
-      }
-      if (updates.arrived !== undefined || updates.arrived_count !== undefined) {
-        const { data, error } = await supabase.rpc("update_workspace_guest_attendance", {
-          _arrived: next.arrived ?? false,
-          _arrived_count: next.arrived_count ?? undefined,
-          _guest_id: id,
-        });
-        if (version !== contextVersion.current) return false;
-        if (error) throw error;
-        updated = rowToGuest((data ?? [])[0]);
-      }
       if (updated && version === contextVersion.current) {
         setGuests((prev) =>
           version === contextVersion.current ? prev.map((g) => (g.id === id ? updated : g)) : prev,
@@ -266,18 +337,7 @@ export function useGuests(
       return version === contextVersion.current;
     } catch (cause) {
       if (version !== contextVersion.current) return false;
-      const giftConflict =
-        typeof cause === "object" &&
-        cause !== null &&
-        "code" in cause &&
-        cause.code === "PT409" &&
-        "message" in cause &&
-        cause.message === "GIFT_DETAILS_EXIST";
-      toast.error(
-        giftConflict
-          ? "לקבוצה יש מתנות מפורטות. ערכו אותן באזור ׳מתנות מפורטות׳ בהמשך העמוד."
-          : "העדכון נכשל",
-      );
+      toast.error("העדכון נכשל");
       await loadGuests();
       return false;
     }
@@ -384,6 +444,8 @@ export function useGuests(
     deleteGuest,
     importGuests,
     reload: loadGuests,
+    refreshReceptionGuests: () => loadGuests(true),
+    receptionConflicts,
   };
 }
 

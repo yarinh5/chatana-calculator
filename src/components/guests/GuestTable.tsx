@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Trash2, Check, X, Info } from "lucide-react";
 import { PAYMENT_METHODS, type Guest, type PaymentMethod } from "@/hooks/useGuests";
+import { arrivalPatch } from "@/lib/wedding-day";
 import {
   parseGiftDraft,
   summarizeGifts,
@@ -16,6 +17,7 @@ import type { GuestMember } from "@/hooks/useGuestMembers";
 
 type Props = {
   guests: Guest[];
+  receptionConflicts: ReadonlySet<string>;
   membersByGuest?: Record<string, GuestMember[]>;
   readOnly?: boolean;
   attendanceLocked?: boolean;
@@ -28,7 +30,68 @@ type Props = {
   onDelete: (id: string) => void;
 };
 
-function ArrivalButtons({
+function useReceptionSave(g: Guest, onUpdate: Props["onUpdate"], readOnly?: boolean) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [draftRevision, setDraftRevision] = useState<string | null>(null);
+  const needsReview = draftRevision !== null && draftRevision !== g.updated_at;
+  const pendingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  async function save(updates: Partial<Guest>, onSuccess: () => void) {
+    if (readOnly || needsReview || pendingRef.current) return;
+    pendingRef.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      const ok = await onUpdate(g.id, updates);
+      if (!mountedRef.current) return;
+      if (ok) {
+        setDraftRevision(null);
+        onSuccess();
+      } else setError("השמירה לא אושרה. בדקו את הנתונים לפני ניסיון נוסף.");
+    } catch {
+      if (mountedRef.current) setError("שגיאת תקשורת. לא התקבל אישור לשמירה.");
+    } finally {
+      pendingRef.current = false;
+      if (mountedRef.current) setSaving(false);
+    }
+  }
+  const review =
+    needsReview && !readOnly ? (
+      <div className="basis-full text-xs" role="alert">
+        הנתונים השתנו מאז תחילת העריכה. השוו את הטיוטה לנתון שברשימה.
+        <button
+          type="button"
+          className="mt-1 block min-h-10 rounded-lg border border-border px-2 font-medium"
+          onClick={() => {
+            setDraftRevision(g.updated_at);
+            setError(null);
+          }}
+        >
+          בדקתי, המשך עריכה
+        </button>
+      </div>
+    ) : null;
+  return {
+    saving,
+    error,
+    setError,
+    save,
+    needsReview,
+    review,
+    startDraft: () => setDraftRevision((initial) => initial ?? g.updated_at),
+    clearDraft: () => setDraftRevision(null),
+  };
+}
+
+function ArrivalEditor({
   g,
   onUpdate,
   readOnly,
@@ -41,21 +104,48 @@ function ArrivalButtons({
   attendanceLocked?: boolean;
   onAttendanceBlocked?: () => void;
 }) {
-  const blocked = readOnly || attendanceLocked;
-  const handleBlocked = () => {
-    if (attendanceLocked && !readOnly) onAttendanceBlocked?.();
+  const [draft, setDraft] = useState<string | null>(null);
+  const { saving, error, setError, save, startDraft, clearDraft, needsReview, review } =
+    useReceptionSave(g, onUpdate, readOnly);
+  const storedCount = g.arrived === null ? "" : g.arrived ? (g.arrived_count ?? g.group_size) : 0;
+  const positiveCount =
+    typeof storedCount === "number" && storedCount > 0 && storedCount <= g.group_size
+      ? storedCount
+      : g.group_size;
+  const cancel = () => {
+    setDraft(null);
+    clearDraft();
+    setError(null);
+  };
+  const submit = (raw: string) => {
+    if (readOnly || saving) return;
+    if (attendanceLocked) {
+      onAttendanceBlocked?.();
+      return;
+    }
+    try {
+      const count = /^\d+$/.test(raw) ? Number(raw) : NaN;
+      void save(arrivalPatch(count, g.group_size), cancel);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "כמות המגיעים אינה תקינה.");
+    }
   };
 
   return (
-    <div className="flex items-center gap-1">
+    <form
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (draft !== null) submit(draft);
+      }}
+      className="flex flex-wrap items-center gap-1.5"
+    >
       <button
-        onClick={() =>
-          blocked
-            ? handleBlocked()
-            : onUpdate(g.id, { arrived: true, arrived_count: g.arrived_count ?? g.group_size })
-        }
+        type="button"
+        disabled={readOnly || saving || draft !== null}
+        onClick={() => submit(String(positiveCount))}
         aria-label="סמן הגיע"
-        className={`inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg border text-xs ${
+        className={`inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg border text-xs disabled:opacity-50 ${
           g.arrived === true
             ? "border-emerald-600 bg-emerald-600/15 text-emerald-700"
             : "border-border bg-card text-muted-foreground hover:bg-secondary"
@@ -64,11 +154,11 @@ function ArrivalButtons({
         <Check size={16} />
       </button>
       <button
-        onClick={() =>
-          blocked ? handleBlocked() : onUpdate(g.id, { arrived: false, arrived_count: 0 })
-        }
+        type="button"
+        disabled={readOnly || saving || draft !== null}
+        onClick={() => submit("0")}
         aria-label="סמן לא הגיע"
-        className={`inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg border text-xs ${
+        className={`inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg border text-xs disabled:opacity-50 ${
           g.arrived === false
             ? "border-destructive bg-destructive/10 text-destructive"
             : "border-border bg-card text-muted-foreground hover:bg-secondary"
@@ -76,7 +166,67 @@ function ArrivalButtons({
       >
         <X size={16} />
       </button>
-    </div>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={0}
+        max={g.group_size}
+        step={1}
+        disabled={readOnly || saving}
+        readOnly={attendanceLocked}
+        className="min-h-9 w-20 rounded-lg border border-border bg-background px-2 text-sm"
+        value={draft ?? storedCount}
+        aria-label="כמה הגיעו"
+        aria-invalid={!!error}
+        onClick={() => {
+          if (attendanceLocked && !readOnly) onAttendanceBlocked?.();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !saving) cancel();
+        }}
+        onChange={(event) => {
+          startDraft();
+          setDraft(event.target.value);
+          setError(null);
+        }}
+      />
+      {draft !== null && !readOnly && !attendanceLocked && (
+        <>
+          <button
+            type="submit"
+            disabled={saving || needsReview}
+            className="min-h-9 rounded-lg border border-border px-2 text-xs font-medium hover:bg-secondary disabled:opacity-50"
+          >
+            שמור כמות
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            className="min-h-9 rounded-lg px-2 text-xs hover:bg-secondary"
+            onClick={cancel}
+          >
+            ביטול
+          </button>
+        </>
+      )}
+      {saving && (
+        <span role="status" className="text-xs">
+          שומר…
+        </span>
+      )}
+      {draft !== null && !saving && (
+        <span className="basis-full text-xs text-muted-foreground">
+          הכמות בשדה היא טיוטה. ברשימה כרגע{" "}
+          {storedCount === "" ? "טרם סומנה הגעה" : `${storedCount} מתוך ${g.group_size} הגיעו`}.
+        </span>
+      )}
+      {review}
+      {error && !needsReview && (
+        <span role="alert" className="basis-full text-xs text-destructive">
+          {error}
+        </span>
+      )}
+    </form>
   );
 }
 
@@ -92,24 +242,16 @@ function GiftEditor({
   const [amountDraft, setAmountDraft] = useState("");
   const [methodDraft, setMethodDraft] = useState("");
   const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const pendingRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const [saved, setSaved] = useState<ReturnType<typeof parseGiftDraft> | null>(null);
+  const { saving, error, setError, save, startDraft, clearDraft, needsReview, review } =
+    useReceptionSave(g, onUpdate, readOnly);
   const persistedAmount = storedGiftDraftAmount(g.gift_amount);
-  const amount = readOnly || !dirty ? persistedAmount : amountDraft;
-  const method = readOnly || !dirty ? (g.payment_method ?? "") : methodDraft;
+  const amount = dirty ? amountDraft : persistedAmount;
+  const method = dirty ? methodDraft : (g.payment_method ?? "");
 
-  const save = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (readOnly || !dirty || pendingRef.current) return;
+    if (readOnly || !dirty || saving) return;
     let parsed: ReturnType<typeof parseGiftDraft>;
     try {
       parsed = parseGiftDraft(amount, method, PAYMENT_METHODS);
@@ -117,32 +259,21 @@ function GiftEditor({
       setError(cause instanceof Error ? cause.message : "פרטי המתנה אינם תקינים.");
       return;
     }
-    pendingRef.current = true;
-    setSaving(true);
-    setError(null);
-    setSaved(false);
-    try {
-      const ok = await onUpdate(g.id, {
+    setSaved(null);
+    void save(
+      {
         gift_amount: parsed.amount,
         payment_method: parsed.paymentMethod as PaymentMethod | null,
-      });
-      if (!mountedRef.current) return;
-      if (!ok) {
-        setError("המתנה לא נשמרה. הפרטים נשארו לעריכה.");
-        return;
-      }
-      setDirty(false);
-      setSaved(true);
-    } catch {
-      if (mountedRef.current) setError("שגיאת תקשורת. המתנה לא נשמרה; נסו שוב.");
-    } finally {
-      pendingRef.current = false;
-      if (mountedRef.current) setSaving(false);
-    }
+      },
+      () => {
+        setDirty(false);
+        setSaved(parsed);
+      },
+    );
   };
 
   return (
-    <form onSubmit={(event) => void save(event)} className="flex flex-wrap items-center gap-1.5">
+    <form onSubmit={submit} className="flex flex-wrap items-center gap-1.5">
       <input
         type="text"
         inputMode="decimal"
@@ -150,10 +281,11 @@ function GiftEditor({
         className="min-h-9 w-24 rounded-lg border border-border bg-background px-2 text-sm"
         value={amount}
         onChange={(event) => {
+          startDraft();
           setAmountDraft(event.target.value);
           setMethodDraft(method);
           setDirty(true);
-          setSaved(false);
+          setSaved(null);
           setError(null);
         }}
         aria-label={`סכום מתנה עבור ${g.full_name}`}
@@ -163,10 +295,11 @@ function GiftEditor({
         className="min-h-9 rounded-lg border border-border bg-background px-2 text-sm"
         value={method}
         onChange={(event) => {
+          startDraft();
           setMethodDraft(event.target.value);
           setAmountDraft(amount);
           setDirty(true);
-          setSaved(false);
+          setSaved(null);
           setError(null);
         }}
         aria-label={`אמצעי תשלום עבור ${g.full_name}`}
@@ -181,18 +314,43 @@ function GiftEditor({
       {!readOnly && (
         <button
           type="submit"
-          disabled={!dirty || saving}
+          disabled={!dirty || saving || needsReview}
           className="min-h-9 rounded-lg border border-border px-2 text-xs font-medium hover:bg-secondary disabled:opacity-50"
         >
           {saving ? "שומר…" : "שמור מתנה"}
         </button>
       )}
-      {saved && !dirty && (
-        <span role="status" className="text-xs text-emerald-700">
-          נשמר
+      {dirty && !saving && !readOnly && (
+        <button
+          type="button"
+          className="min-h-9 rounded-lg px-2 text-xs hover:bg-secondary"
+          onClick={() => {
+            clearDraft();
+            setDirty(false);
+            setError(null);
+          }}
+          aria-label={`ביטול עריכת מתנה עבור ${g.full_name}`}
+        >
+          ביטול
+        </button>
+      )}
+      {dirty && !saving && (
+        <span className="basis-full text-xs text-muted-foreground">
+          פרטי המתנה בשדות הם טיוטה. ברשימה כרגע {formatGiftAmount(g.gift_amount ?? 0)} ·{" "}
+          {g.payment_method ?? "ללא אמצעי תשלום"}.
         </span>
       )}
-      {error && (
+      {saved &&
+        !dirty &&
+        !readOnly &&
+        saved.amount === (g.gift_amount ?? 0) &&
+        saved.paymentMethod === g.payment_method && (
+          <span role="status" className="text-xs text-emerald-700">
+            נשמר
+          </span>
+        )}
+      {review}
+      {error && !needsReview && (
         <span role="alert" className="basis-full text-xs text-destructive">
           {error}
         </span>
@@ -249,6 +407,7 @@ function memberMealSummary(members: GuestMember[]) {
 function GuestCard({
   g,
   members,
+  receptionConflicts,
   onUpdate,
   onDelete,
   onOpenDetails,
@@ -259,6 +418,7 @@ function GuestCard({
   canEditGifts = true,
   canViewAttendance = true,
 }: { g: Guest; members: GuestMember[] } & Omit<Props, "guests" | "membersByGuest">) {
+  const receptionReadOnly = readOnly || receptionConflicts.has(g.id);
   return (
     <div className="rounded-2xl bg-card p-4 shadow-sm ring-1 ring-border transition-all duration-300 hover:shadow-md">
       <div className="flex items-start justify-between gap-2">
@@ -269,33 +429,19 @@ function GuestCard({
           </div>
           <GroupSummary g={g} members={members} />
         </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         {canViewAttendance && (
-          <ArrivalButtons
+          <ArrivalEditor
             g={g}
             onUpdate={onUpdate}
-            readOnly={readOnly}
+            readOnly={receptionReadOnly}
             attendanceLocked={attendanceLocked}
             onAttendanceBlocked={onAttendanceBlocked}
           />
         )}
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
         {canViewGifts && (
-          <GiftEditor g={g} onUpdate={onUpdate} readOnly={readOnly || !canEditGifts} />
-        )}
-        {canViewAttendance && (
-          <input
-            type="number"
-            disabled={readOnly}
-            className="min-h-9 w-20 rounded-lg border border-border bg-background px-2 text-sm"
-            value={g.arrived_count ?? ""}
-            onChange={(e) =>
-              attendanceLocked && !readOnly
-                ? onAttendanceBlocked?.()
-                : onUpdate(g.id, { arrived_count: Number(e.target.value) || 0 })
-            }
-            aria-label="כמה הגיעו"
-          />
+          <GiftEditor g={g} onUpdate={onUpdate} readOnly={receptionReadOnly || !canEditGifts} />
         )}
         <button
           onClick={() => onOpenDetails(g)}
@@ -324,6 +470,7 @@ function GuestCard({
 
 export function GuestTable({
   guests,
+  receptionConflicts,
   membersByGuest = {},
   onUpdate,
   onDelete,
@@ -360,6 +507,7 @@ export function GuestTable({
           <GuestCard
             key={g.id}
             g={g}
+            receptionConflicts={receptionConflicts}
             members={membersByGuest[g.id] ?? []}
             onUpdate={onUpdate}
             onDelete={onDelete}
@@ -384,8 +532,7 @@ export function GuestTable({
               <th className="p-3 font-medium">צד</th>
               <th className="p-3 font-medium">פרטים</th>
               <th className="p-3 font-medium">טלפון</th>
-              {canViewAttendance && <th className="p-3 font-medium">הגעה</th>}
-              {canViewAttendance && <th className="p-3 font-medium">הגיעו</th>}
+              {canViewAttendance && <th className="p-3 font-medium">הגעה וכמות</th>}
               {canViewGifts && (
                 <th colSpan={2} className="p-3 font-medium">
                   מתנה ואמצעי תשלום
@@ -409,34 +556,22 @@ export function GuestTable({
                 <td className="p-3 text-muted-foreground">{g.phone ?? "—"}</td>
                 {canViewAttendance && (
                   <td className="p-3">
-                    <ArrivalButtons
+                    <ArrivalEditor
                       g={g}
                       onUpdate={onUpdate}
-                      readOnly={readOnly}
+                      readOnly={readOnly || receptionConflicts.has(g.id)}
                       attendanceLocked={attendanceLocked}
                       onAttendanceBlocked={onAttendanceBlocked}
                     />
                   </td>
                 )}
-                {canViewAttendance && (
-                  <td className="p-3">
-                    <input
-                      type="number"
-                      disabled={readOnly}
-                      className="min-h-9 w-16 rounded-lg border border-border bg-background px-2 text-sm"
-                      value={g.arrived_count ?? ""}
-                      onChange={(e) =>
-                        attendanceLocked && !readOnly
-                          ? onAttendanceBlocked?.()
-                          : onUpdate(g.id, { arrived_count: Number(e.target.value) || 0 })
-                      }
-                      aria-label="כמה הגיעו"
-                    />
-                  </td>
-                )}
                 {canViewGifts && (
                   <td colSpan={2} className="p-3">
-                    <GiftEditor g={g} onUpdate={onUpdate} readOnly={readOnly || !canEditGifts} />
+                    <GiftEditor
+                      g={g}
+                      onUpdate={onUpdate}
+                      readOnly={readOnly || !canEditGifts || receptionConflicts.has(g.id)}
+                    />
                   </td>
                 )}
                 <td className="p-3">
