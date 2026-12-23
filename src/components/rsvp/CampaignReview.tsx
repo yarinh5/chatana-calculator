@@ -1,0 +1,322 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CalendarDays, CheckCircle2, Clock3, MessageCircle, Users } from "lucide-react";
+import { supabase } from "@/integrations/supabase/client";
+import { Button } from "@/components/ui/button";
+import {
+  campaignPrice,
+  campaignTime,
+  consentForOffer,
+  previewDigest,
+  reviewedSelection,
+  validCampaignOffer,
+  validCampaignStatus,
+  type CampaignOffer,
+  type CampaignStatus,
+} from "@/lib/campaign-review";
+import type { RecipientPreview } from "@/lib/rsvp-campaign";
+import type { RsvpRow } from "@/lib/rsvp";
+
+type Props = {
+  eventId: string;
+  draftVersion: number | null;
+  senderSource: CampaignOffer["senderSource"];
+  plannedInstant: number | null;
+  recipients: readonly RecipientPreview[];
+  rows: ReadonlyMap<string, RsvpRow>;
+  countAvailable: boolean;
+  refreshing: boolean;
+  blocked: string | null;
+};
+
+// Never enable approval on the hosted app until the business number, provider,
+// consent, pricing and delivery worker have all been provisioned.
+const campaignReviewQA =
+  import.meta.env.DEV &&
+  import.meta.env.MODE === "qa" &&
+  import.meta.env.VITE_CAMPAIGN_REVIEW_QA === "true" &&
+  import.meta.env.VITE_SUPABASE_URL === "http://127.0.0.1:54321";
+
+export function CampaignReview(props: Props) {
+  const { senderSource, plannedInstant, recipients, blocked } = props;
+  return (
+    <section
+      aria-label="עלות ואישור הקמפיין"
+      className="space-y-4 rounded-xl border border-gold/40 bg-card p-4 text-sm"
+      dir="rtl"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-display text-lg font-semibold">עלות ואישור הקמפיין</h3>
+        <span className="rounded-full bg-secondary px-3 py-1 text-xs font-medium">
+          {campaignReviewQA ? "סביבת בדיקה בלבד" : "טיוטה בלבד"}
+        </span>
+      </div>
+      <dl className="grid gap-3 sm:grid-cols-3">
+        <div>
+          <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Users aria-hidden size={15} />
+            קבוצות שנבחרו
+          </dt>
+          <dd className="mt-1 font-semibold tabular-nums">
+            {props.countAvailable ? recipients.length : "טרם אומת"}
+          </dd>
+        </div>
+        <div>
+          <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <MessageCircle aria-hidden size={15} />
+            מקור השליחה
+          </dt>
+          <dd className="mt-1 font-semibold">
+            {senderSource === "central" ? "המספר העסקי של המערכת" : "המספר העסקי של הזוג"}
+          </dd>
+        </div>
+        <div>
+          <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <CalendarDays aria-hidden size={15} />
+            מועד מתוכנן
+          </dt>
+          <dd className="mt-1 font-semibold">
+            {plannedInstant === null ? (
+              "לא נקבע מועד"
+            ) : (
+              <>
+                <bdi>{campaignTime(plannedInstant)}</bdi> · שעון ישראל
+              </>
+            )}
+          </dd>
+        </div>
+      </dl>
+      {!campaignReviewQA ? (
+        <div className="space-y-1 border-t border-border pt-3">
+          <p className="font-semibold">הצעת מחיר עדיין אינה זמינה</p>
+          <p className="text-muted-foreground">
+            שירות השליחה המרוכזת ב־WhatsApp טרם חובר. אפשר לשמור את הטיוטה ולבדוק את ההודעות האישיות
+            ללא שליחה או חיוב.
+          </p>
+        </div>
+      ) : (
+        <ReviewActions {...props} />
+      )}
+      {blocked && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {blocked}
+        </p>
+      )}
+    </section>
+  );
+}
+
+type Action = "quote" | "confirm" | "status";
+function ReviewActions({
+  eventId,
+  draftVersion,
+  senderSource,
+  plannedInstant,
+  recipients,
+  rows,
+  blocked,
+  refreshing,
+}: Props) {
+  const snapshot = reviewedSelection(
+    recipients.map((r) => ({ ...r, groupSize: rows.get(r.guestId)?.group_size ?? 0 })),
+  );
+  const [offer, setOffer] = useState<CampaignOffer | null>(null);
+  const [agreed, setAgreed] = useState(false);
+  const [pending, setPending] = useState<Action | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [lookup, setLookup] = useState<string | null>(null);
+  const [status, setStatus] = useState<CampaignStatus | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const busy = useRef(false);
+  const mounted = useRef(false);
+  const revision = useRef(0);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    revision.current++;
+    setOffer(null);
+    setAgreed(false);
+    setMessage(null);
+  }, [snapshot, blocked, senderSource, plannedInstant]);
+  const deadline = offer ? Math.min(offer.expiresAtMs, plannedInstant ?? Infinity) : plannedInstant;
+  useEffect(() => {
+    let timer: number | undefined;
+    const tick = () => {
+      window.clearTimeout(timer);
+      const instant = Date.now();
+      setNow(instant);
+      if (deadline !== null && deadline > instant) {
+        timer = window.setTimeout(tick, Math.min(2_147_483_647, deadline - instant + 10));
+      }
+    };
+    tick();
+    window.addEventListener("focus", tick);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", tick);
+    };
+  }, [deadline]);
+  const missed = plannedInstant !== null && plannedInstant <= now;
+  const expired = offer !== null && offer.expiresAtMs <= now;
+
+  async function run(action: Action) {
+    if (busy.current || draftVersion === null) return;
+    if (
+      action !== "status" &&
+      (lookup || blocked || refreshing || (plannedInstant !== null && plannedInstant <= Date.now()))
+    )
+      return;
+    if (action === "confirm" && (!offer || !agreed || offer.expiresAtMs <= Date.now())) return;
+    if (action === "status" && !lookup) return;
+    const requesting = revision.current;
+    busy.current = true;
+    setPending(action);
+    setMessage(null);
+    if (action === "quote") {
+      setOffer(null);
+      setAgreed(false);
+    }
+    if (action === "confirm" && offer) {
+      setLookup(offer.quoteId);
+      setAgreed(false);
+    }
+    try {
+      const scope = { eventId, draftVersion, action };
+      const body =
+        action === "quote"
+          ? { ...scope, previewDigest: await previewDigest(snapshot) }
+          : action === "confirm" && offer
+            ? { ...scope, approval: consentForOffer(offer) }
+            : { ...scope, quoteId: lookup };
+      if (!mounted.current || (action === "quote" && revision.current !== requesting)) return;
+      const { data, error } = await supabase.functions.invoke("rsvp-campaign-review", { body });
+      if (!mounted.current) return;
+      if (error) throw error;
+      if (action === "quote") {
+        if (revision.current !== requesting) return;
+        const quote: unknown = data?.offer;
+        if (
+          !validCampaignOffer(quote) ||
+          quote.senderSource !== senderSource ||
+          quote.draftVersion !== draftVersion ||
+          quote.recipientCount !== recipients.length ||
+          quote.expiresAtMs <= Date.now() ||
+          (plannedInstant !== null && quote.scheduledAtMs !== plannedInstant)
+        )
+          throw Error("Invalid offer");
+        setOffer(quote);
+      } else {
+        const current: unknown = data?.status;
+        if (!validCampaignStatus(current)) throw Error("No verified approval");
+        setStatus(current);
+      }
+    } catch {
+      if (mounted.current && (action !== "quote" || revision.current === requesting)) {
+        setMessage(
+          action === "quote"
+            ? "לא התקבלה הצעת מחיר תקפה. רעננו את הנמענים ובדקו את הטיוטה השמורה."
+            : "עדיין לא ניתן לאמת שהאישור נקלט. בדקו את מצב האישור לפני כל פעולה נוספת.",
+        );
+      }
+    } finally {
+      busy.current = false;
+      if (mounted.current) setPending(null);
+    }
+  }
+
+  return (
+    <div className="space-y-3 border-t border-border pt-3" aria-busy={pending !== null}>
+      <p className="text-xs text-muted-foreground">
+        הסכומים והאישורים מיועדים לבדיקה בלבד. אין חיוב או מסירה ל־WhatsApp.
+      </p>
+      {lookup ? (
+        <>
+          {status && (
+            <div role="status" className="space-y-2 rounded-lg bg-secondary p-3">
+              <p className="flex items-center gap-2 font-semibold">
+                <CheckCircle2 aria-hidden size={16} />
+                {status.cancelled
+                  ? "הקמפיין בוטל"
+                  : status.claimed
+                    ? "האישור נקלט וההודעות הוקצו לטיפול"
+                    : "האישור נקלט והקמפיין מתוזמן"}
+              </p>
+              <p>
+                קבוצות שאושרו {status.recipients} · בתור {status.counts.queued} · נשלחו{" "}
+                {status.counts.sent} · נמסרו {status.counts.delivered} · נקראו {status.counts.read}{" "}
+                · נכשלו {status.counts.failed} · בוטלו {status.counts.cancelled}
+              </p>
+            </div>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!!pending}
+            onClick={() => void run("status")}
+          >
+            {pending === "confirm"
+              ? "האישור בבדיקה…"
+              : pending === "status"
+                ? "בודקים מצב…"
+                : "בדיקת מצב האישור"}
+          </Button>
+        </>
+      ) : missed ? (
+        <p role="alert">המועד המתוכנן עבר. בחרו מועד חדש ושמרו את הטיוטה.</p>
+      ) : !offer || expired ? (
+        <>
+          {expired && <p role="alert">תוקף הצעת המחיר פג. יש לקבל הצעה חדשה.</p>}
+          <Button
+            type="button"
+            disabled={!!pending || !!blocked || refreshing || !draftVersion}
+            onClick={() => void run("quote")}
+          >
+            {pending === "quote" ? "בודקים עלות…" : "בדיקת עלות לכל הנמענים"}
+          </Button>
+        </>
+      ) : (
+        <>
+          <div role="status" className="space-y-1 rounded-lg bg-secondary p-3">
+            <p>עלות כוללת ל־{offer.recipientCount} קבוצות</p>
+            <p className="break-words text-2xl font-semibold tabular-nums">
+              <bdi>{campaignPrice(offer)}</bdi>
+            </p>
+            <p className="flex flex-wrap items-center gap-1.5 text-xs">
+              <Clock3 aria-hidden size={14} />
+              בתוקף עד <bdi>{campaignTime(offer.expiresAtMs)}</bdi> בשעון ישראל
+            </p>
+            <p>
+              {plannedInstant === null ? "ההכנה תתחיל עם האישור." : "ההכנה תתחיל במועד המתוכנן."}
+            </p>
+          </div>
+          <label className="flex cursor-pointer items-start gap-2 py-1">
+            <input
+              type="checkbox"
+              className="mt-0.5 size-4 shrink-0 accent-primary"
+              checked={agreed}
+              disabled={!!pending || refreshing}
+              onChange={(e) => setAgreed(e.target.checked)}
+            />
+            בדקתי את הנמענים, הנוסח ומקור השליחה. אני מאשר/ת את העלות והמועד שמוצגים כאן.
+          </label>
+          <Button
+            type="button"
+            disabled={!agreed || !!pending || !!blocked || refreshing}
+            onClick={() => void run("confirm")}
+          >
+            אישור הקמפיין
+          </Button>
+        </>
+      )}
+      {message && (
+        <p role="alert" className="text-destructive">
+          {message}
+        </p>
+      )}
+    </div>
+  );
+}

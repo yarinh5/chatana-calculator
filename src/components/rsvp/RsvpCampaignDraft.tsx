@@ -30,6 +30,7 @@ import {
 import type { RsvpRow } from "@/lib/rsvp";
 import { RsvpCampaignRecipientList } from "./RsvpCampaignRecipientList";
 import { CampaignRecipientNames } from "./CampaignRecipientNames";
+import { CampaignReview } from "./CampaignReview";
 
 type GuestMetadata = { category: string | null; side: string | null };
 type RecipientName = CampaignNameEdit & { guest_id: string };
@@ -665,6 +666,19 @@ export function RsvpCampaignDraft({
 
   const issuedPreviews = result.preview.filter((recipient) => currentLinks[recipient.guestId]);
   const draftSummary = summarizeCampaignDraftRecipients(result.preflight);
+  const reviewBlock =
+    !reviewAvailable || savingDraft || savingNames || issuingGuestId
+      ? "המתינו להשלמת העדכון של נתוני הקמפיין."
+      : planningError || result.error
+        ? "בדקו את פרטי הטיוטה לפני קבלת הצעה."
+        : draftSummary.state !== "all_valid"
+          ? "בחרו לפחות קבוצה אחת ותקנו את הפרטים החסרים."
+          : needsFirstName &&
+              (nameReview.changes.length || nameReview.conflicts.size || nameReview.invalid.size)
+            ? "שמרו את שמות הפנייה שבחרתם לפני קבלת הצעה."
+            : savedDraftJson !== currentDraftJson || draftVersion === null
+              ? "שמרו את הטיוטה כדי לשמור את בחירת הנמענים ואת הנוסח."
+              : null;
   const examples = result.preflight.filter((recipient) => recipient.problems.length === 0);
   const draftExample =
     examples.find((recipient) => recipient.guestId === exampleGuestId) ?? examples[0];
@@ -1181,6 +1195,18 @@ export function RsvpCampaignDraft({
           בדיקת הטיוטה לפי קטגוריה או צד ממתינה לנתוני מוזמנים מעודכנים.
         </p>
       ) : null}
+      <CampaignReview
+        key={JSON.stringify([user?.id, eventId, draftVersion])}
+        eventId={eventId}
+        draftVersion={draftVersion}
+        senderSource={senderSource}
+        plannedInstant={plannedInstant}
+        recipients={result.preflight}
+        countAvailable={reviewAvailable && !result.error}
+        refreshing={reviewAvailable && !selectionSourceReady}
+        rows={rowByGuest}
+        blocked={reviewBlock}
+      />
       {rowsSourceReady && (
         <button type="button" onClick={refreshSources} className="text-xs underline">
           {canViewGuests

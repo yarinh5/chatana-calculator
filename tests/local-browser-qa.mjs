@@ -27,6 +27,9 @@ const server = await createServer({
   envFile: false,
   define: {
     "import.meta.env.VITE_SUPABASE_URL": JSON.stringify(API_URL),
+    "import.meta.env.VITE_CAMPAIGN_REVIEW_QA": JSON.stringify(
+      process.argv.includes("--campaign-review") ? "true" : "false",
+    ),
     "import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY": JSON.stringify(PUBLISHABLE_KEY),
   },
   mode: "qa",
