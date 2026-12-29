@@ -27,6 +27,8 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useRsvp } from "@/hooks/useRsvp";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
+import { useAuth } from "@/hooks/use-auth";
+import { useSeatingBackground, type BackgroundPreview } from "@/hooks/useSeatingBackground";
 import {
   assessSeating,
   alignSeatingItems,
@@ -102,15 +104,6 @@ const OCCUPANCY_PRESENTATION: Record<
   full: { label: "מלא", fill: "#dbeafe", stroke: "#1d4ed8" },
   over: { label: "חריגה מקיבולת", fill: "#fee2e2", stroke: "#b91c1c" },
 };
-type BackgroundPreview = {
-  url: string;
-  name: string;
-  imageWidth: number;
-  imageHeight: number;
-  fit: BackgroundFit;
-  scale: number;
-  opacity: number;
-};
 type Drag =
   | {
       kind: "table" | "object";
@@ -150,6 +143,8 @@ async function fetchSavedLayouts(eventId: string): Promise<SavedSeatingLayout[]>
 }
 
 function seatingWriteMessage(cause: unknown, defaultMessage: string): string {
+  if (seatingErrorMessage(cause).includes("SEATING_BACKGROUND_UNAVAILABLE"))
+    return "לא ניתן לצרף את התמונה. בחרו אותה מחדש או הסירו את הרקע ונסו לשמור שוב.";
   if (isSeatingVersionConflict(cause))
     return "הסקיצה השתנתה בחלון אחר. העריכה שלכם נשמרה כאן בלבד; שכפלו אותה כחלופה חדשה או רעננו אחרי בדיקה.";
   if (
@@ -184,8 +179,6 @@ function isSeatingVersionConflict(cause: unknown): boolean {
 function isSeatingKnownRejection(cause: unknown): boolean {
   return ["PT409", "40001", "42501", "22023"].includes(seatingErrorCode(cause) ?? "");
 }
-const ALLOWED_BACKGROUND_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
-const MAX_BACKGROUND_BYTES = 15 * 1024 * 1024;
 
 function formatPrintWeddingDate(value: string | null | undefined): string | null {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -227,6 +220,7 @@ const OBJECT_KINDS: { value: HallObject["kind"]; label: string }[] = [
 
 export default function SeatingStudio() {
   const workspace = useWorkspace();
+  const { user } = useAuth();
   const subscription = useSubscription(workspace.activeEventId, { includeExpenseCount: false });
   const canView = !!workspace.activeWorkspace && workspace.can("seating_view");
   const canEdit = canView && workspace.can("seating_edit") && subscription.canEdit;
@@ -242,7 +236,7 @@ export default function SeatingStudio() {
     <div dir="rtl" className="min-h-screen bg-background text-foreground">
       <AppTopBar subscription={subscription} />
       <Studio
-        key={workspace.activeEventId}
+        key={user?.id + ":" + workspace.activeEventId}
         eventName={workspace.activeWorkspace.event_name}
         weddingDate={workspace.activeWorkspace.wedding_date}
         eventId={workspace.activeWorkspace.event_id}
@@ -529,12 +523,6 @@ function Studio({
     capacity: number;
     number: string;
   } | null>(null);
-  const [background, setBackground] = useState<BackgroundPreview | null>(null);
-  const [backgroundError, setBackgroundError] = useState<string | null>(null);
-  const [backgroundLoading, setBackgroundLoading] = useState(false);
-  const backgroundUrlRef = useRef<string | null>(null);
-  const pendingBackgroundUrlRef = useRef<string | null>(null);
-  const backgroundRequestRef = useRef(0);
   const canvasClipId = useId().replace(/:/g, "");
   const guestSource = useGuests(canViewGuests ? eventId : null, true);
   const memberSource = useGuestMembers(canViewGuests ? eventId : null);
@@ -583,6 +571,15 @@ function Studio({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const canvasDropRef = useRef<HTMLDivElement | null>(null);
   const plan = history.present;
+  const backdrop = useSeatingBackground(eventId, currentDraft, layoutState.drafts, (next) => {
+    if (!canEdit) return;
+    const updated = { ...plan };
+    if (next) updated.background = next;
+    else delete updated.background;
+    commit(updated);
+    setLayoutNotice(null);
+  });
+  const { background, loading: backgroundLoading, error: backgroundError } = backdrop;
   const hall = hallForPlan(plan);
   const hallSize = hallCanvasSize(hall);
   const backgroundRect = background
@@ -594,14 +591,6 @@ function Studio({
         background.scale,
       )
     : null;
-  useEffect(
-    () => () => {
-      backgroundRequestRef.current += 1;
-      if (pendingBackgroundUrlRef.current) URL.revokeObjectURL(pendingBackgroundUrlRef.current);
-      if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
-    },
-    [],
-  );
   useEffect(() => {
     setViewport({ x: 0, y: 0, width: hallSize.width, height: hallSize.height });
   }, [hallSize.width, hallSize.height]);
@@ -1415,13 +1404,27 @@ function Studio({
     setLayoutSaving(true);
     setLayoutNotice(null);
     try {
+      const active = () => layoutMountedRef.current && layoutLoadVersionRef.current === loadVersion;
+      try {
+        await backdrop.prepareUpload(active);
+      } catch {
+        if (active())
+          setLayoutNotice("העלאת תמונת הרקע נכשלה. הסקיצה לא נשמרה. הטיוטה כאן ואפשר לנסות שוב.");
+        return;
+      }
+      if (!active()) return;
       const { data, error: saveError } = await supabase.rpc("save_seating_layout", {
         _event_id: eventId,
         _layout_id: draft.id,
         // SQL accepts NULL for a new client-generated layout; generated RPC types omit that nullability.
         _expected_version: draft.version as number,
         _name: name,
-        _plan: JSON.parse(JSON.stringify(draft.history.present)) as Json,
+        _plan: JSON.parse(
+          JSON.stringify({
+            ...draft.history.present,
+            background: draft.history.present.background ?? null,
+          }),
+        ) as Json,
         _activate: shouldActivate,
       });
       if (saveError) throw saveError;
@@ -1457,7 +1460,12 @@ function Studio({
       if (!refreshed) {
         setLayoutError("הסקיצה נשמרה, אך מצב החלופות לא אומת מחדש. רעננו לפני עריכה נוספת.");
         setLayoutNotice("השמירה הצליחה; אימות רשימת החלופות נכשל.");
-      } else setLayoutNotice("הסקיצה נשמרה בסביבת העבודה.");
+      } else
+        setLayoutNotice(
+          backdrop.localFile
+            ? "הסקיצה נשמרה. התמונה שבתצוגה המקדימה נשארה במכשיר בלבד."
+            : "הסקיצה נשמרה בסביבת העבודה.",
+        );
     } catch (cause) {
       if (!layoutMountedRef.current || layoutLoadVersionRef.current !== loadVersion) return;
       if (draft.version === null) {
@@ -1886,68 +1894,6 @@ function Studio({
     commit({ ...plan, assignments: plan.assignments.filter((item) => item.id !== assignmentId) });
   }
 
-  function loadBackground(file: File | undefined) {
-    if (!canEdit || !file) return;
-    const request = ++backgroundRequestRef.current;
-    if (pendingBackgroundUrlRef.current) URL.revokeObjectURL(pendingBackgroundUrlRef.current);
-    pendingBackgroundUrlRef.current = null;
-    if (!ALLOWED_BACKGROUND_TYPES.has(file.type) || file.size > MAX_BACKGROUND_BYTES) {
-      setBackgroundLoading(false);
-      setBackgroundError("בחרו תמונת PNG, JPG או WebP בגודל עד 15MB.");
-      return;
-    }
-    const url = URL.createObjectURL(file);
-    pendingBackgroundUrlRef.current = url;
-    setBackgroundLoading(true);
-    setBackgroundError(null);
-    const image = new Image();
-    image.onload = () => {
-      if (request !== backgroundRequestRef.current) return;
-      pendingBackgroundUrlRef.current = null;
-      setBackgroundLoading(false);
-      if (
-        !image.naturalWidth ||
-        !image.naturalHeight ||
-        image.naturalWidth * image.naturalHeight > 40_000_000
-      ) {
-        URL.revokeObjectURL(url);
-        setBackgroundError("התמונה אינה תקינה או גדולה מדי לפענוח (עד 40 מיליון פיקסלים).");
-        return;
-      }
-      if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
-      backgroundUrlRef.current = url;
-      setBackground({
-        url,
-        name: file.name,
-        imageWidth: image.naturalWidth,
-        imageHeight: image.naturalHeight,
-        fit: "contain",
-        scale: 1,
-        opacity: 0.45,
-      });
-    };
-    image.onerror = () => {
-      if (request !== backgroundRequestRef.current) return;
-      pendingBackgroundUrlRef.current = null;
-      setBackgroundLoading(false);
-      URL.revokeObjectURL(url);
-      setBackgroundError("לא הצלחנו לפתוח את התמונה. נסו קובץ אחר.");
-    };
-    image.src = url;
-  }
-
-  function removeBackground() {
-    if (!canEdit) return;
-    backgroundRequestRef.current += 1;
-    if (pendingBackgroundUrlRef.current) URL.revokeObjectURL(pendingBackgroundUrlRef.current);
-    if (backgroundUrlRef.current) URL.revokeObjectURL(backgroundUrlRef.current);
-    pendingBackgroundUrlRef.current = null;
-    backgroundUrlRef.current = null;
-    setBackground(null);
-    setBackgroundLoading(false);
-    setBackgroundError(null);
-  }
-
   return (
     <main className="mx-auto max-w-7xl px-4 py-6 md:px-6 print:max-w-none print:p-0">
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3 print:hidden">
@@ -1981,8 +1927,8 @@ function Studio({
         {layoutLoading
           ? "טוענים חלופות הושבה שמורות מהאירוע. העריכה תיפתח כשהטעינה תסתיים."
           : hasUnsavedLayouts || currentDraft.version === null
-            ? "יש שינויים שטרם נשמרו בסביבת העבודה. לחצו ״שמור סקיצה״ לפני עזיבת העמוד. תמונת הרקע נשארת מקומית בלבד."
-            : "הסקיצה נטענה מהאירוע. שינויים חדשים יישמרו רק לאחר לחיצה על ״שמור סקיצה״; תמונת הרקע נשארת מקומית בלבד."}
+            ? "יש שינויים שטרם נשמרו בסביבת העבודה. לחצו ״שמור סקיצה״ לפני עזיבת העמוד."
+            : "הסקיצה נטענה מהאירוע. שינויים חדשים יישמרו רק לאחר לחיצה על ״שמור סקיצה״."}
       </div>
       {layoutError && (
         <div
@@ -2127,28 +2073,31 @@ function Studio({
         }}
       />
       <section
-        aria-label="תמונת רקע זמנית"
+        aria-label="תמונת רקע לסקיצה"
         className="mb-4 rounded-2xl border border-border bg-card p-3 print:hidden"
       >
         <h2 className="font-semibold">תמונת רקע לסקיצה</h2>
         <p className="mt-1 text-xs text-muted-foreground">
-          התמונה נשארת בדפדפן רק עד עזיבת העמוד. היא אינה עולה לשרת, אינה נשמרת בסקיצה ואינה משנה
-          שולחנות או שיבוצים.
+          {canEditPermission
+            ? "בחרו תמונה לתצוגה מקדימה במכשיר הזה. כדי לשתף אותה עם מי שיכול לצפות בסקיצה, צרפו אותה ולחצו על ״שמור סקיצה״. אפשר לשמור תמונות עד 10MB."
+            : "התמונה זמינה למי שיכול לצפות בסקיצה."}
         </p>
         <div className="mt-3 flex flex-wrap items-end gap-3">
-          <label className="text-sm">
-            בחרו תמונת אולם
-            <input
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              disabled={!canEdit}
-              onChange={(event) => {
-                loadBackground(event.currentTarget.files?.[0]);
-                event.currentTarget.value = "";
-              }}
-              className="mt-1 block max-w-full text-sm disabled:opacity-40"
-            />
-          </label>
+          {canEditPermission && (
+            <label className="block min-w-0 max-w-full text-sm">
+              בחרו תמונת אולם
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                disabled={!canEdit}
+                onChange={(event) => {
+                  backdrop.select(event.currentTarget.files?.[0]);
+                  event.currentTarget.value = "";
+                }}
+                className="mt-1 block max-w-full text-sm disabled:opacity-40"
+              />
+            </label>
+          )}
           {background && (
             <>
               <label className="text-sm">
@@ -2157,9 +2106,7 @@ function Studio({
                   value={background.fit}
                   disabled={!canEdit}
                   onChange={(event) =>
-                    setBackground((current) =>
-                      current ? { ...current, fit: event.target.value as BackgroundFit } : null,
-                    )
+                    backdrop.change({ fit: event.target.value as BackgroundFit })
                   }
                   className="mt-1 block rounded-lg border border-border bg-background px-2 py-2"
                 >
@@ -2176,11 +2123,7 @@ function Studio({
                   step="0.05"
                   value={background.scale}
                   disabled={!canEdit}
-                  onChange={(event) =>
-                    setBackground((current) =>
-                      current ? { ...current, scale: Number(event.target.value) } : null,
-                    )
-                  }
+                  onChange={(event) => backdrop.change({ scale: Number(event.target.value) })}
                   className="mt-2 block w-36"
                 />
               </label>
@@ -2193,39 +2136,70 @@ function Studio({
                   step="0.05"
                   value={background.opacity}
                   disabled={!canEdit}
-                  onChange={(event) =>
-                    setBackground((current) =>
-                      current ? { ...current, opacity: Number(event.target.value) } : null,
-                    )
-                  }
+                  onChange={(event) => backdrop.change({ opacity: Number(event.target.value) })}
                   className="mt-2 block w-36"
                 />
               </label>
-              <button
-                type="button"
-                disabled={!canEdit}
-                onClick={removeBackground}
-                className="rounded-lg border border-destructive/40 px-3 py-2 text-sm text-destructive disabled:opacity-40"
-              >
-                הסר רקע
-              </button>
             </>
+          )}
+          {backdrop.localFile && background && !backdrop.tooLarge && (
+            <button
+              type="button"
+              disabled={!canEdit}
+              onClick={backdrop.attach}
+              className="min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-40"
+            >
+              צרפו לשמירת הסקיצה
+            </button>
+          )}
+          {backdrop.hasImage && canEditPermission && (
+            <button
+              type="button"
+              disabled={!canEdit}
+              onClick={backdrop.remove}
+              className="min-h-11 rounded-xl border border-destructive/40 px-3 py-2 text-sm text-destructive disabled:opacity-40"
+            >
+              {backdrop.localFile ? "בטלו תצוגה מקדימה" : "הסר רקע"}
+            </button>
           )}
         </div>
         {background && (
-          <p className="mt-2 truncate text-xs text-muted-foreground">
-            קובץ מקומי: {background.name} · {background.imageWidth}×{background.imageHeight} פיקסלים
+          <p className="mt-2 break-words text-xs text-muted-foreground">
+            {backdrop.localFile ? (
+              <>
+                תצוגה מקומית בלבד · <bdi>{backdrop.localFile.name}</bdi>
+              </>
+            ) : layoutIsDirty(currentDraft) ? (
+              "רקע מצורף לטיוטה · לחצו ״שמור סקיצה״ לשמירת השינויים"
+            ) : (
+              "רקע שמור בסקיצה"
+            )}{" "}
+            ·{" "}
+            <bdi>
+              {background.imageWidth}×{background.imageHeight}
+            </bdi>{" "}
+            פיקסלים
+          </p>
+        )}
+        {backdrop.tooLarge && (
+          <p role="status" className="mt-2 text-sm">
+            אפשר להציג את הקובץ במכשיר בלבד. לשמירת הרקע בחרו תמונה עד 10MB.
           </p>
         )}
         {backgroundLoading && (
           <p role="status" className="mt-2 text-sm text-muted-foreground">
-            טוענים את תמונת הרקע...
+            טוענים את תמונת הרקע…
           </p>
         )}
         {backgroundError && (
-          <p role="alert" className="mt-2 text-sm text-destructive">
+          <div role="alert" className="mt-2 text-sm text-destructive">
             {backgroundError}
-          </p>
+            {backdrop.retry && (
+              <button type="button" className="ms-2 min-h-11 underline" onClick={backdrop.retry}>
+                נסו שוב
+              </button>
+            )}
+          </div>
         )}
       </section>
       {error && (
@@ -2286,7 +2260,10 @@ function Studio({
         <button
           type="button"
           onClick={() => window.print()}
-          disabled={printContent !== "map" && printUnavailable}
+          disabled={
+            (printContent !== "map" && printUnavailable) ||
+            (printContent !== "list" && backdrop.hasImage && !background)
+          }
           title={
             printContent !== "map" && printUnavailable
               ? "לא ניתן להדפיס רשימות לפני שנתוני השיבוצים והשמות נטענו"

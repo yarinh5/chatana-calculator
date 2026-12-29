@@ -52,6 +52,35 @@ function layout() {
   };
 }
 
+test("layout background stores just the scoped image id and placement, never URLs or files", () => {
+  const raw = layout();
+  const placement = { id: tableId, fit: "cover", scale: 1.5, opacity: 0.55 };
+  const read = (bg) =>
+    parseSeatingLayouts([{ ...raw, plan: { ...raw.plan, background: bg } }], eventId)[0].plan;
+  const saved = read({
+    ...placement,
+    url: "https://example.invalid/image",
+    path: "another-event/file",
+    name: "photo.jpg",
+  });
+  assert.deepEqual(saved.background, placement);
+  assert.deepEqual(read(null), read(undefined));
+  const snapshot = (bg) => snapshotSeatingLayout("אולם", read(bg));
+  assert.notEqual(snapshot(placement), snapshot(null));
+  assert.notEqual(snapshot(placement), snapshot({ ...placement, opacity: 1 }));
+  for (const invalid of [
+    { id: "not-an-id" },
+    { scale: 0 },
+    { scale: 2.51 },
+    { fit: "stretch" },
+    { opacity: 0 },
+    { opacity: 1.1 },
+    { opacity: "0.9" },
+  ]) {
+    assert.throws(() => read({ ...placement, ...invalid }));
+  }
+});
+
 test("loads a saved layout with compatible SeatingPlan shape and nullable metadata", () => {
   const [saved] = parseSeatingLayouts([layout()], eventId);
   assert.equal(saved.version, 2);

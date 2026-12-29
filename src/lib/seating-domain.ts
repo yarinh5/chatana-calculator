@@ -89,7 +89,15 @@ export type SeatingAssignment = {
   seatNumber: number | null;
 };
 
+export type SeatingBackground = {
+  id: string;
+  fit: BackgroundFit;
+  scale: number;
+  opacity: number;
+};
+
 export type SeatingPlan = {
+  background?: SeatingBackground;
   tables: readonly SeatingTable[];
   objects: readonly HallObject[];
   assignments: readonly SeatingAssignment[];

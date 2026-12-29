@@ -99,6 +99,21 @@ function hall(value: unknown): SeatingHall {
   };
 }
 
+function parseBackground(value: unknown): NonNullable<SeatingPlan["background"]> {
+  const item = object(value);
+  const scale = number(item.scale);
+  const opacity = number(item.opacity);
+  if (scale < 0.5 || scale > 2.5 || opacity < 0.1 || opacity > 1) {
+    throw new Error("מידות תמונת הרקע אינן תקינות.");
+  }
+  return {
+    id: uuid(item.id),
+    fit: choice(item.fit, ["contain", "cover"] as const),
+    scale,
+    opacity,
+  };
+}
+
 function table(value: unknown): SeatingTable {
   const item = object(value);
   const widthMeters = optionalNumber(item.widthMeters);
@@ -163,7 +178,13 @@ export function parseSeatingPlan(value: unknown): SeatingPlan {
   const tableIds = new Set(tables.map((row) => row.id));
   if (assignments.some((row) => !tableIds.has(row.tableId)))
     throw new Error("נתוני סקיצת האולם אינם תקינים.");
-  return { hall: hall(item.hall), tables, objects, assignments };
+  return {
+    hall: hall(item.hall),
+    tables,
+    objects,
+    assignments,
+    ...(item.background == null ? {} : { background: parseBackground(item.background) }),
+  };
 }
 
 export function parseSeatingLayouts(value: unknown, eventId: string): SavedSeatingLayout[] {
