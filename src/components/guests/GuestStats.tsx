@@ -98,7 +98,7 @@ export function GuestStats({
               icon={<Mail size={18} />}
               label="ממוצע למעטפה"
               value={formatILS(completeGifts.averagePerGiftedGroup)}
-              sub="לפי מתנות שהתקבלו"
+              sub="לפי מתנות שנרשמו"
             />
           </>
         )}
@@ -116,7 +116,7 @@ export function GuestStats({
 
             <dl className="space-y-2 text-sm">
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-muted-foreground">סה״כ מתנות שהתקבלו</dt>
+                <dt className="text-muted-foreground">סה״כ מתנות שנרשמו</dt>
                 <dd className="font-semibold text-foreground">{formatILS(completeGifts.total)}</dd>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -138,7 +138,7 @@ export function GuestStats({
               </div>
             </dl>
             <p className="mt-3 text-xs text-muted-foreground">
-              הפער מבוסס על הוצאות שמורות ותחזית מנות; הוא אינו רווח בפועל.
+              הפער כולל את כל המתנות שנרשמו מול ההוצאות השמורות ותחזית המנות.
             </p>
           </div>
         )}

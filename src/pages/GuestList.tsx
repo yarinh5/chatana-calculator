@@ -12,6 +12,7 @@ import { useActiveSeatingLayout } from "@/hooks/useActiveSeatingLayout";
 import { useSubscription } from "@/hooks/useSubscription";
 import { GuestStats } from "@/components/guests/GuestStats";
 import { GuestTable } from "@/components/guests/GuestTable";
+import { GiftCashBalance } from "@/components/guests/GiftCashBalance";
 import { GiftLedger } from "@/components/guests/GiftLedger";
 import { GuestGiftDetails } from "@/components/guests/GuestGiftDetails";
 import { useGuestGifts } from "@/hooks/useGuestGifts";
@@ -670,6 +671,24 @@ export default function GuestList({
               canViewAttendance={canViewAttendance}
               canViewBudget={canViewBudget}
             />
+
+            {guestEventId &&
+              userId &&
+              canViewGifts &&
+              !guestGifts.loading &&
+              !guestGifts.refreshing && (
+                <GiftCashBalance
+                  eventId={guestEventId}
+                  userId={userId}
+                  canViewPayments={
+                    canViewBudget &&
+                    canViewExpenses &&
+                    (adminView || workspace.can("payments_view")) &&
+                    !subscription.error &&
+                    subscription.plan === "premium"
+                  }
+                />
+              )}
 
             {financialSummaryError && (
               <div

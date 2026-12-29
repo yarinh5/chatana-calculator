@@ -1,0 +1,329 @@
+// Start tests/local-browser-qa.mjs first, then run:
+// node tests/local-gift-balance.mjs <wedding-os-qa directory> [Playwright package root]
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { createClient } from "@supabase/supabase-js";
+
+const [, , directory, packageRoot] = process.argv;
+if (
+  !directory ||
+  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
+    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
+  )
+)
+  throw Error("Select the isolated wedding-os-qa workspace");
+
+function localKeys() {
+  try {
+    return JSON.parse(
+      execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }),
+    );
+  } catch {
+    throw Error("Unable to read local Supabase status");
+  }
+}
+const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
+if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
+  throw Error("Local keys required");
+const app = "http://127.0.0.1:8097";
+const options = {
+  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
+};
+const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
+const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
+const { chromium } = require("playwright");
+function checked({ error, data }, action) {
+  if (error)
+    throw Error(
+      "Local gift balance fixture failed at " + action + " (" + (error.code ?? "unknown") + ")",
+    );
+  return data;
+}
+
+async function seed(userId, credentials, premium) {
+  const owner = createClient(API_URL, ANON_KEY, options);
+  checked(await owner.auth.signInWithPassword(credentials), "sign in");
+  const { id: eventId } = checked(
+    await owner.from("events").select("id").eq("owner_id", userId).single(),
+    "owner event",
+  );
+  if (premium) {
+    checked(
+      await service
+        .from("subscriptions")
+        .update({
+          plan: "premium",
+          premium_started_at: new Date().toISOString(),
+          premium_expires_at: new Date(Date.now() + 86400000).toISOString(),
+        })
+        .eq("event_id", eventId)
+        .select("event_id")
+        .single(),
+      "Premium fixture",
+    );
+  }
+  const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Jerusalem" });
+  const today = day.format(Date.now());
+  const future = day.format(Date.now() + 10 * 86400000);
+  const [group] = checked(
+    await owner.rpc("create_workspace_guest", {
+      _event_id: eventId,
+      _full_name: "קבוצת בדיקת סיכום",
+      _group_size: 2,
+    }),
+    "create group",
+  );
+  // Several gifts for one group. The compatibility total on guests must not be
+  // added again or treated as the sum of gifts already received.
+  async function gift(amount, method, received, due = null, deposited = null) {
+    checked(
+      await owner.rpc("save_guest_gift", {
+        _event_id: eventId,
+        _guest_id: group.id,
+        _gift_id: randomUUID(),
+        _expected_version: null,
+        _member_id: null,
+        _amount: amount,
+        _payment_method: method,
+        _received_on: received,
+        _check_due_on: due,
+        _deposit_status:
+          method === "צ'ק" ? (deposited ? "deposited" : "pending") : "not_applicable",
+        _deposited_on: deposited,
+        _notes: null,
+      }),
+      "save gift",
+    );
+  }
+  await gift(1200.15, "מזומן", null);
+  await gift(34.11, "Bit", today);
+  await gift(265.89, "צ'ק", today, today, today);
+  // A future due date must not count a pending check in two buckets.
+  await gift(300.01, "צ'ק", today, today);
+  await gift(3.02, "צ'ק", today, future);
+  await gift(222.22, "העברה", future);
+  await gift(444.44, "צ'ק", today, today, future);
+  await gift(111.11, "צ'ק", today, future, today);
+  if (!premium) return null;
+
+  const { id: expenseId } = checked(
+    await owner
+      .from("expenses")
+      .insert({
+        event_id: eventId,
+        name: "ספק לבדיקה",
+        category: "photo",
+        price: 5000,
+      })
+      .select("id")
+      .single(),
+    "create expense",
+  );
+  const { id: paidId } = checked(
+    await owner
+      .from("expense_payments")
+      .insert({
+        expense_id: expenseId,
+        amount: 1000.14,
+        payment_date: today,
+      })
+      .select("id")
+      .single(),
+    "record current payment",
+  );
+  checked(
+    await owner.from("expense_payments").insert({
+      expense_id: expenseId,
+      amount: 600.17,
+      payment_date: future,
+    }),
+    "record future payment",
+  );
+  return async (amount) => {
+    checked(
+      await owner
+        .from("expense_payments")
+        .update({ amount })
+        .eq("id", paidId)
+        .eq("expense_id", expenseId)
+        .select("id")
+        .single(),
+      "change current payment",
+    );
+  };
+}
+
+const button = (root, name) => root.getByRole("button", { name, exact: true });
+const endpoint = API_URL + "/rest/v1/rpc/get_event_gift_balance";
+const netLabels = ["רווח על בסיס מזומן", "איזון על בסיס מזומן", "הפסד על בסיס מזומן"];
+const paidLabel = "שולם לספקים עד היום";
+const futureLabel = "תשלומים למועד עתידי";
+
+async function verifySummary(region, balance = null) {
+  const present = [
+    ["מתנות שנכללו עד היום", 1500.15],
+    ["צ׳קים שטרם הופקדו", 303.03],
+    ["מתנות למועד עתידי", 777.77],
+  ];
+  if (balance) {
+    present.push([paidLabel, balance.paid], [futureLabel, 600.17], [balance.label, balance.amount]);
+  }
+  await region.getByText(present.at(-1)[0], { exact: true }).waitFor();
+  // Match each amount to its own term, never the gift ledger or another summary row.
+  const rows = await region.locator("dt").evaluateAll((terms) =>
+    terms.map((term) => [
+      term.innerText.trim(),
+      term.parentElement
+        .querySelector(":scope > dd")
+        ?.innerText.replace(/[\u200e\u200f]/g, "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    ]),
+  );
+  for (const [label, amount] of present) {
+    const matches = rows.filter(([term]) => term === label);
+    const expected = amount.toLocaleString("he-IL", { maximumFractionDigits: 2 }) + " ₪";
+    assert.ok(
+      matches.length === 1 && matches[0][1] === expected,
+      "Missing or incorrect amount for " + label,
+    );
+  }
+  const hidden = [paidLabel, futureLabel, ...netLabels].filter(
+    (label) => !present.some(([term]) => term === label),
+  );
+  for (const label of hidden)
+    assert.equal(
+      await region.getByText(label, { exact: true }).count(),
+      0,
+      "Unexpected metric " + label,
+    );
+  assert.ok(
+    await region.evaluate(
+      (el) =>
+        getComputedStyle(el).direction === "rtl" &&
+        el.scrollWidth <= el.clientWidth &&
+        document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    ),
+    "RTL or horizontal overflow in gift balance",
+  );
+}
+
+async function exercise(page, updatePaid) {
+  const region = page.getByRole("region", { name: "תוצאה כספית בפועל", exact: true });
+  const initial = updatePaid ? { paid: 1000.14, label: netLabels[0], amount: 500.01 } : null;
+  const refresh = async (name) => {
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().split("?")[0] === endpoint && r.request().method() === "POST",
+      ),
+      button(region, name).click(),
+    ]);
+    assert.ok(response.ok(), "Balance reload failed");
+    const data = await response.json();
+    const summary = Array.isArray(data) ? data[0] : data;
+    if (!updatePaid) {
+      assert.ok(
+        summary?.paid_agorot === null && summary?.future_payments_agorot === null,
+        "Trial response exposed payment amounts",
+      );
+    }
+  };
+
+  await page.goto(app + "/guests");
+  await verifySummary(region, initial);
+  // Reload with an actual failed balance RPC and no old React Query cache.
+  const pattern = endpoint + "*";
+  let denied = 0;
+  await page.route(pattern, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    denied++;
+    return route.fulfill({
+      status: 403,
+      headers: { "Access-Control-Allow-Origin": app },
+      json: { message: "Synthetic QA denial", code: "42501" },
+    });
+  });
+  await page.reload();
+  await button(region, "נסו שוב").waitFor();
+  assert.ok(denied > 0);
+  for (const label of netLabels)
+    assert.equal(await region.getByText(label, { exact: true }).count(), 0);
+  await page.unroute(pattern);
+  await refresh("נסו שוב");
+  await verifySummary(region, initial);
+
+  if (updatePaid) {
+    await updatePaid(1500.15);
+    await refresh("רענון הסיכום");
+    await verifySummary(region, { paid: 1500.15, label: netLabels[1], amount: 0 });
+    await updatePaid(1555.2);
+    await refresh("רענון הסיכום");
+    await verifySummary(region, { paid: 1555.2, label: netLabels[2], amount: 55.05 });
+  } else {
+    await refresh("רענון הסיכום");
+    await verifySummary(region);
+  }
+}
+
+async function run(browser, mobile, premium) {
+  const credentials = {
+    email: "qa-gift-balance-" + randomUUID() + "@example.test",
+    password: randomUUID() + randomUUID(),
+  };
+  const { user } = checked(
+    await service.auth.admin.createUser({ ...credentials, email_confirm: true }),
+    "create owner",
+  );
+  let context;
+  try {
+    const updatePaid = await seed(user.id, credentials, premium);
+    context = await browser.newContext({
+      viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
+      isMobile: mobile,
+      hasTouch: mobile,
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+    });
+    await context.route("**/*", (route) => {
+      const origin = new URL(route.request().url()).origin;
+      return origin === app || origin === API_URL ? route.continue() : route.abort();
+    });
+    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+    const page = await context.newPage();
+    try {
+      await page.goto(app + "/login");
+      await page.locator('input[type="email"]').fill(credentials.email);
+      await page.locator('input[type="password"]').fill(credentials.password);
+      await button(page, "התחבר").click();
+      await page.waitForURL(app + "/dashboard");
+    } catch {
+      throw Error("Local browser login failed");
+    }
+    await exercise(page, updatePaid);
+  } finally {
+    try {
+      await context?.close();
+    } finally {
+      checked(await service.auth.admin.deleteUser(user.id), "remove local owner");
+    }
+  }
+}
+const browser = await chromium.launch();
+try {
+  for (const premium of [false, true]) {
+    for (const mobile of [true, false]) await run(browser, mobile, premium);
+  }
+} finally {
+  await browser.close();
+}
+console.log(
+  "PASS Trial and Premium gift balance on mobile and desktop, check dates, future payments, RPC recovery, profit, break-even and loss",
+);
