@@ -1,3 +1,5 @@
+import { wholeAgorot } from "./agorot.ts";
+
 export type GiftSummaryInput = {
   gift_amount: number | string | null;
   group_size: number | null;
@@ -52,11 +54,8 @@ function recordedGiftCents(value: number | string | null): number | "empty" | "i
   if (value === null) return "empty";
   const amount = Number(value);
   if (amount === 0) return "empty";
-  if (!Number.isFinite(amount) || amount < 0) return "invalid";
-  const cents = Math.round(amount * 100);
-  if (!Number.isSafeInteger(cents) || cents <= 0 || Math.abs(amount * 100 - cents) > 1e-7)
-    return "invalid";
-  return cents;
+  const cents = wholeAgorot(amount);
+  return cents !== null && cents > 0 ? cents : "invalid";
 }
 
 /** The ledger shows only valid positive gifts already recorded for invitation groups. */

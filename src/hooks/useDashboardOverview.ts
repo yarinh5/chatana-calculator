@@ -5,8 +5,7 @@ import {
   summarizeVendorReadiness,
   type VendorOverviewRow,
 } from "@/lib/dashboard-overview";
-import { loadCompleteGuestRows } from "@/lib/guest-pagination";
-import { summarizeGifts } from "@/lib/gifts";
+import { summarizeGiftMethods, type MethodGift } from "@/lib/gift-methods";
 
 type OverviewPermissions = {
   vendors: boolean;
@@ -39,20 +38,22 @@ export function useDashboardOverview(
   });
 
   const gifts = useQuery({
-    queryKey: ["dashboard-overview", userId, eventId, "gifts"],
+    queryKey: ["dashboard-overview", userId, eventId, "gift-methods"],
+    retry: false,
     enabled: !!eventId && !!userId && permissions.gifts,
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!eventId) throw new Error("Missing event");
-      const rows = await loadCompleteGuestRows((from, to) =>
+      const rows = await allOverviewRows<MethodGift>((from, to) =>
         supabase
-          .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
-          .select("id,gift_amount,group_size,side,payment_method")
+          .rpc("list_guest_gifts", { _event_id: eventId }, { count: "exact" })
+          .select("id,event_id,guest_id,amount,payment_method")
           .order("id")
-          .range(from, to),
+          .range(from, to)
+          .abortSignal(signal),
       );
-      return summarizeGifts(rows);
+      return summarizeGiftMethods(eventId, rows);
     },
   });
 

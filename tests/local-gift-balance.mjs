@@ -112,6 +112,7 @@ async function seed(userId, credentials, premium) {
   await gift(222.22, "העברה", future);
   await gift(444.44, "צ'ק", today, today, future);
   await gift(111.11, "צ'ק", today, future, today);
+  await gift(10.1, "PayBox", future);
   if (!premium) return null;
 
   const { id: expenseId } = checked(
@@ -166,12 +167,121 @@ const endpoint = API_URL + "/rest/v1/rpc/get_event_gift_balance";
 const netLabels = ["רווח על בסיס מזומן", "איזון על בסיס מזומן", "הפסד על בסיס מזומן"];
 const paidLabel = "שולם לספקים עד היום";
 const futureLabel = "תשלומים למועד עתידי";
+const money = (amount) => amount.toLocaleString("he-IL", { maximumFractionDigits: 2 }) + " ₪";
+// Recorded gifts include pending and future amounts. The five checks belong
+// to the same group and must contribute once each to the amount, once together to its count.
+const methodAgorot = new Map([
+  ["מזומן", 120015],
+  ["צ'ק", 112447],
+  ["העברה", 22222],
+  ["Bit", 3411],
+  ["PayBox", 1010],
+]);
+const totalAgorot = 259105;
+
+async function watchDashboardLedger(page, deny) {
+  const pattern = API_URL + "/rest/v1/rpc/list_guest_gifts*";
+  const selections = [];
+  await page.route(pattern, (route) => {
+    const request = route.request();
+    if (request.method() === "OPTIONS") return route.continue();
+    const fields = new URL(request.url()).searchParams.get("select") ?? "";
+    selections.push(fields.split(",").sort().join(","));
+    if (!deny) return route.continue();
+    return route.fulfill({
+      status: 403,
+      headers: { "Access-Control-Allow-Origin": app },
+      json: { message: "Synthetic QA denial", code: "42501" },
+    });
+  });
+  return async () => {
+    const chart = page.getByRole("region", { name: "מתנות שנשמרו", exact: true });
+    const bars = chart.getByRole("progressbar");
+    if (deny) {
+      await chart
+        .getByText(/לא ניתן לטעון את נתוני המתנות\./)
+        .first()
+        .waitFor();
+      assert.equal(await bars.count(), 0);
+      deny = false;
+      await button(chart, "נסו שוב").click();
+    }
+    await chart
+      .getByText(money(totalAgorot / 100) + " · 1 קבוצה עם מתנה", { exact: true })
+      .waitFor();
+    assert.ok(
+      selections.length &&
+        selections.every((fields) => fields === "amount,event_id,guest_id,id,payment_method"),
+      "Dashboard should request only gift identity, amount and payment method",
+    );
+    await page.unroute(pattern);
+    assert.equal(await bars.count(), methodAgorot.size);
+    let total = 0;
+    for (const [method, cents] of methodAgorot) {
+      const bar = chart.getByRole("progressbar", {
+        name: "מתנות לפי אמצעי תשלום: " + method,
+        exact: true,
+      });
+      const value = Number(await bar.getAttribute("aria-valuenow"));
+      assert.equal(value, cents / 100);
+      assert.equal(Number(await bar.getAttribute("aria-valuemax")), totalAgorot / 100);
+      assert.ok(/·\s*(?:1 קבוצה|קבוצה אחת)\s*$/.test(await bar.locator("..").innerText()));
+      total += Math.round(value * 100);
+    }
+    assert.equal(total, totalAgorot);
+  };
+}
+
+async function verifyGuestMethods(page) {
+  const summary = page.getByRole("region", { name: "סיכום מתנות", exact: true });
+  const methods = summary
+    .getByRole("heading", { name: "לפי אמצעי תשלום", exact: true })
+    .locator("..");
+  for (const [method, cents] of methodAgorot) {
+    const row = methods.getByText(method + " · קבוצה אחת", { exact: true }).locator("..");
+    await row.getByText(money(cents / 100), { exact: true }).waitFor();
+  }
+  assert.equal(await methods.getByText(/ · קבוצה אחת$/).count(), methodAgorot.size);
+  const ledger = page.getByRole("region", { name: "פירוט מתנות שנרשמו", exact: true });
+  const filter = ledger.getByRole("combobox", { name: /אמצעי תשלום/ });
+  const entries = ledger.getByRole("listitem");
+  assert.equal(await entries.count(), 9);
+  await filter.selectOption("Bit");
+  await entries.getByText(money(34.11), { exact: true }).waitFor();
+  assert.equal(await entries.count(), 1);
+  await filter.selectOption("צ'ק");
+  assert.equal(await entries.count(), 5);
+  await filter.selectOption("");
+  assert.equal(await entries.count(), 9);
+  const details = page.getByRole("region", { name: "מתנות מפורטות", exact: true });
+  for (const [label, amount] of [
+    ["צ׳קים שטרם הופקדו", 303.03],
+    ["צ׳קים עתידיים שטרם הופקדו", 3.02],
+  ]) {
+    await details
+      .getByText(label, { exact: true })
+      .locator("..")
+      .getByText(money(amount), { exact: true })
+      .waitFor();
+  }
+  for (const [label, expected] of [
+    ["סה״כ מתנות", money(totalAgorot / 100)],
+    ["קבוצות עם מתנה", "1"],
+    ["ממוצע לקבוצה", money(totalAgorot / 100)],
+  ]) {
+    await summary
+      .getByText(label, { exact: true })
+      .locator("..")
+      .getByText(expected, { exact: true })
+      .waitFor();
+  }
+}
 
 async function verifySummary(region, balance = null) {
   const present = [
     ["מתנות שנכללו עד היום", 1500.15],
     ["צ׳קים שטרם הופקדו", 303.03],
-    ["מתנות למועד עתידי", 777.77],
+    ["מתנות למועד עתידי", 787.87],
   ];
   if (balance) {
     present.push([paidLabel, balance.paid], [futureLabel, 600.17], [balance.label, balance.amount]);
@@ -190,7 +300,7 @@ async function verifySummary(region, balance = null) {
   );
   for (const [label, amount] of present) {
     const matches = rows.filter(([term]) => term === label);
-    const expected = amount.toLocaleString("he-IL", { maximumFractionDigits: 2 }) + " ₪";
+    const expected = money(amount);
     assert.ok(
       matches.length === 1 && matches[0][1] === expected,
       "Missing or incorrect amount for " + label,
@@ -237,8 +347,30 @@ async function exercise(page, updatePaid) {
     }
   };
 
-  await page.goto(app + "/guests");
+  if (!updatePaid) {
+    // A newer group projection must not be paired with stale gifts, even if the RPC succeeded.
+    const pattern = API_URL + "/rest/v1/rpc/list_guest_gifts*";
+    await page.route(pattern, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      const response = await route.fetch();
+      const gifts = await response.json();
+      assert.equal(gifts.length, 9);
+      gifts[0].amount += 1;
+      return route.fulfill({ response, json: gifts });
+    });
+    await page.goto(app + "/guests");
+    const summary = page.getByRole("region", { name: "סיכום מתנות", exact: true });
+    const reconcile = button(summary, "רעננו את המתנות");
+    await reconcile.waitFor();
+    assert.equal(await summary.getByText("Bit · קבוצה אחת", { exact: true }).count(), 0);
+    assert.equal(await page.getByRole("region", { name: "פירוט מתנות שנרשמו" }).count(), 0);
+    await page.unroute(pattern);
+    await reconcile.click();
+  } else {
+    await page.goto(app + "/guests");
+  }
   await verifySummary(region, initial);
+  await verifyGuestMethods(page);
   // Reload with an actual failed balance RPC and no old React Query cache.
   const pattern = endpoint + "*";
   let denied = 0;
@@ -298,6 +430,7 @@ async function run(browser, mobile, premium) {
     });
     await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
     const page = await context.newPage();
+    const verifyDashboard = await watchDashboardLedger(page, mobile && !premium);
     try {
       await page.goto(app + "/login");
       await page.locator('input[type="email"]').fill(credentials.email);
@@ -307,6 +440,7 @@ async function run(browser, mobile, premium) {
     } catch {
       throw Error("Local browser login failed");
     }
+    await verifyDashboard();
     await exercise(page, updatePaid);
   } finally {
     try {
@@ -325,5 +459,5 @@ try {
   await browser.close();
 }
 console.log(
-  "PASS Trial and Premium gift balance on mobile and desktop, check dates, future payments, RPC recovery, profit, break-even and loss",
+  "PASS Trial and Premium gift methods and balance on mobile and desktop, dashboard projection, check dates, future payments, RPC recovery, profit, break-even and loss",
 );

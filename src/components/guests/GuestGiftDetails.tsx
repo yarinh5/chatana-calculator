@@ -3,7 +3,9 @@ import type { Guest } from "@/hooks/useGuests";
 import type { GuestMember } from "@/hooks/useGuestMembers";
 import { type GiftDraft, type GuestGift, type useGuestGifts } from "@/hooks/useGuestGifts";
 import { formatGiftAmount } from "@/lib/gifts";
-import { israelToday } from "@/lib/dashboard-overview";
+import { useIsraelToday } from "@/hooks/useIsraelToday";
+import { wholeAgorot } from "@/lib/agorot";
+import type { GiftMethodSummary } from "@/lib/gift-methods";
 
 const METHODS = ["מזומן", "העברה", "צ'ק", "אפליקציה", "Bit", "PayBox", "לא ידוע"];
 const MAX_AMOUNT = 90071992547409.91;
@@ -101,6 +103,7 @@ export function GuestGiftDetails({
   readOnly,
   onChanged,
   gifts,
+  methodSummary,
 }: {
   eventId: string;
   guests: readonly Guest[];
@@ -108,6 +111,7 @@ export function GuestGiftDetails({
   readOnly: boolean;
   onChanged: () => Promise<unknown>;
   gifts: ReturnType<typeof useGuestGifts>;
+  methodSummary?: GiftMethodSummary;
 }) {
   const [form, setForm] = useState<FormState | null>(null);
   const [saving, setSaving] = useState(false);
@@ -134,45 +138,29 @@ export function GuestGiftDetails({
     [membersByGuest],
   );
   const ready = gifts.loadedEventId === eventId && !gifts.error;
+  const today = useIsraelToday();
   const report = useMemo(() => {
-    if (!ready) return null;
-    const today = israelToday();
-    let totalCents = 0;
+    if (!ready || !methodSummary) return null;
+    const guestSides = new Map(guests.map((g) => [g.id, g.side]));
+    const sides = new Map<string, { cents: number; count: number }>();
     let pendingCheckCents = 0;
     let futureCheckCents = 0;
-    const methods = new Map<string, { cents: number; count: number }>();
-    const sides = new Map<string, { cents: number; count: number }>();
     for (const gift of gifts.entries) {
-      const cents = Math.round(Number(gift.amount) * 100);
-      if (!Number.isSafeInteger(cents) || cents < 0 || !Number.isSafeInteger(totalCents + cents)) {
-        return { error: true as const };
-      }
+      const cents = wholeAgorot(gift.amount);
+      if (cents === null) return null;
       if (cents === 0) continue;
-      totalCents += cents;
-      const method = gift.payment_method ?? "לא צוין";
-      const side = guests.find((guest) => guest.id === gift.guest_id)?.side ?? "לא שויך";
-      const byMethod = methods.get(method) ?? { cents: 0, count: 0 };
+      const side = guestSides.get(gift.guest_id) ?? "לא שויך";
       const bySide = sides.get(side) ?? { cents: 0, count: 0 };
-      byMethod.cents += cents;
-      byMethod.count += 1;
       bySide.cents += cents;
-      bySide.count += 1;
-      methods.set(method, byMethod);
+      bySide.count++;
       sides.set(side, bySide);
       if (gift.payment_method === "צ'ק" && gift.deposit_status === "pending") {
         pendingCheckCents += cents;
-        if (gift.check_due_on && gift.check_due_on >= today) futureCheckCents += cents;
+        if (gift.check_due_on && gift.check_due_on > today) futureCheckCents += cents;
       }
     }
-    return {
-      error: false as const,
-      totalCents,
-      pendingCheckCents,
-      futureCheckCents,
-      methods,
-      sides,
-    };
-  }, [gifts.entries, guests, ready]);
+    return { sides, pendingCheckCents, futureCheckCents, ...methodSummary };
+  }, [gifts.entries, guests, ready, methodSummary, today]);
 
   const update = (patch: Partial<FormState>) => {
     setForm((current) => (current ? { ...current, ...patch } : null));
@@ -296,16 +284,11 @@ export function GuestGiftDetails({
         <p className="mt-3 text-sm text-muted-foreground">עדיין אין מתנות מפורטות.</p>
       )}
 
-      {report?.error && (
-        <p role="alert" className="mt-3 text-sm text-destructive">
-          לא ניתן לחשב את סיכום המתנות בגלל סכום מחוץ לטווח התקין.
-        </p>
-      )}
-      {report && !report.error && (
+      {report && (
         <div className="mt-4 grid gap-3 text-sm sm:grid-cols-3">
           <div className="rounded-lg bg-secondary/60 p-3">
             <span className="block text-xs text-muted-foreground">סך מתנות לפי הרישומים</span>
-            <strong>{formatGiftAmount(report.totalCents / 100)}</strong>
+            <strong>{formatGiftAmount(report.total)}</strong>
           </div>
           <div className="rounded-lg bg-secondary/60 p-3">
             <span className="block text-xs text-muted-foreground">צ׳קים שטרם הופקדו</span>
@@ -317,12 +300,12 @@ export function GuestGiftDetails({
           </div>
           <div className="rounded-lg border border-border p-3 sm:col-span-2">
             <h3 className="font-medium">לפי אמצעי קבלה</h3>
-            {[...report.methods.entries()].map(([method, value]) => (
-              <p key={method} className="mt-1 flex justify-between gap-2">
+            {report.byPaymentMethod.map(({ label, entries, total }) => (
+              <p key={label} className="mt-1 flex justify-between gap-2">
                 <span>
-                  {method} · {value.count} רישומים
+                  {label} · {entries === 1 ? "רישום אחד" : `${entries} רישומים`}
                 </span>
-                <strong>{formatGiftAmount(value.cents / 100)}</strong>
+                <strong>{formatGiftAmount(total)}</strong>
               </p>
             ))}
           </div>

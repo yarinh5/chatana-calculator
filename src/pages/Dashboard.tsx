@@ -537,6 +537,7 @@ export default function Dashboard() {
                 {can("guests_view") && can("gifts_view") && (
                   <GiftChart
                     summary={overview.gifts.data}
+                    onRetry={() => void overview.gifts.refetch()}
                     loading={overview.gifts.isPending}
                     error={!!overview.gifts.error}
                     refreshing={overview.gifts.isFetching}

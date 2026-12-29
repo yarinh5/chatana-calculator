@@ -1,26 +1,13 @@
 import { useMemo, useState } from "react";
-import type { Guest } from "@/hooks/useGuests";
-import { formatGiftAmount, listRecordedGifts } from "@/lib/gifts";
+import { formatGiftAmount, type GiftLedgerEntry } from "@/lib/gifts";
 
 const PAGE_SIZE = 50;
 
-export function GiftLedger({
-  guests,
-  canViewGifts,
-  invalidGiftRows,
-}: {
-  guests: readonly Guest[];
-  canViewGifts: boolean;
-  invalidGiftRows: number;
-}) {
+export function GiftLedger({ entries }: { entries: readonly GiftLedgerEntry[] }) {
   const [search, setSearch] = useState("");
   const [side, setSide] = useState("");
   const [method, setMethod] = useState("");
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
-  const entries = useMemo(
-    () => (canViewGifts ? listRecordedGifts(guests) : []),
-    [canViewGifts, guests],
-  );
   const sides = useMemo(
     () => [...new Set(entries.map((entry) => entry.side))].sort((a, b) => a.localeCompare(b, "he")),
     [entries],
@@ -42,8 +29,6 @@ export function GiftLedger({
     );
   }, [entries, method, search, side]);
 
-  if (!canViewGifts) return null;
-
   return (
     <section
       className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5"
@@ -51,13 +36,8 @@ export function GiftLedger({
     >
       <h2 className="font-display text-lg text-foreground">פירוט מתנות שנרשמו</h2>
       <p className="mt-1 text-xs text-muted-foreground">
-        הסכום שייך לקבוצת הזמנה. מוצגות רק מתנות חיוביות עם סכום תקין, מתוך נתוני המוזמנים השמורים.
+        כל רישום חיובי מופיע בנפרד עם שם קבוצת ההזמנה ואמצעי התשלום שלו.
       </p>
-      {invalidGiftRows > 0 && (
-        <p role="status" className="mt-2 text-xs text-amber-700">
-          {invalidGiftRows} רשומות עם סכום לא תקין אינן מוצגות בפירוט.
-        </p>
-      )}
       {entries.length === 0 ? (
         <p className="mt-3 text-sm text-muted-foreground">אין עדיין מתנות חיוביות להצגה.</p>
       ) : (

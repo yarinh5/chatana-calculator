@@ -27,6 +27,7 @@ import { UpgradeDialog } from "@/components/subscription/UpgradeDialog";
 import type { Guest } from "@/hooks/useGuests";
 import type { UpgradeReason } from "@/lib/subscription";
 import { formatGiftAmount, summarizeGifts } from "@/lib/gifts";
+import { groupGiftLedger } from "@/lib/gift-methods";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 import { estimateCommittedExpenses } from "@/lib/expense-pricing";
 import { receptionTables } from "@/lib/seating-wedding-day";
@@ -388,6 +389,30 @@ export default function GuestList({
     }
   }, [allGuests, canViewGifts, guestsError, loading]);
   const giftSummary = giftReport.summary;
+  const giftDetailsLoading = guestGifts.loading || guestGifts.refreshing;
+  const giftLedger = useMemo(() => {
+    if (
+      !guestEventId ||
+      !giftSummary ||
+      giftDetailsLoading ||
+      guestGifts.error ||
+      guestGifts.loadedEventId !== guestEventId
+    )
+      return null;
+    try {
+      return groupGiftLedger(guestEventId, guestGifts.entries, allGuests);
+    } catch {
+      return null;
+    }
+  }, [
+    guestEventId,
+    giftSummary,
+    giftDetailsLoading,
+    guestGifts.error,
+    guestGifts.loadedEventId,
+    guestGifts.entries,
+    allGuests,
+  ]);
   const completeGiftSummary = giftSummary?.invalidGiftRows === 0 ? giftSummary : null;
 
   const dayStats = useMemo(
@@ -717,8 +742,8 @@ export default function GuestList({
               >
                 <h2 className="font-display text-lg text-foreground">סיכום מתנות</h2>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  ממוצעים מחושבים רק מקבוצות שנרשמה להן מתנה חיובית; ממוצע לאדם מבוסס על גודל קבוצת
-                  ההזמנה.
+                  הממוצעים כוללים קבוצות עם מתנה חיובית. הממוצע לאדם מבוסס על גודל הקבוצה. כל קבוצה
+                  נספרת פעם אחת בכל אמצעי שבו השתמשה.
                 </p>
                 <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
                   <div>
@@ -750,6 +775,21 @@ export default function GuestList({
                       "ממוצע לאדם אינו זמין כי חסר גודל קבוצה תקין."}
                   </p>
                 )}
+                {!giftLedger && !giftDetailsLoading && (
+                  <div
+                    role="alert"
+                    className="mt-3 flex flex-wrap items-center gap-2 text-sm text-destructive"
+                  >
+                    אי אפשר לאמת את הפילוח מול פירוט המתנות.
+                    <button
+                      type="button"
+                      className="min-h-11 underline"
+                      onClick={() => void Promise.all([reloadGuests(), guestGifts.refresh()])}
+                    >
+                      רעננו את המתנות
+                    </button>
+                  </div>
+                )}
                 {giftSummary.giftedGroups === 0 && (
                   <p className="mt-3 text-sm text-muted-foreground">
                     טרם נרשמו מתנות חיוביות לקבוצות ההזמנה.
@@ -770,10 +810,12 @@ export default function GuestList({
                     </div>
                     <div>
                       <h3 className="mb-1 font-semibold">לפי אמצעי תשלום</h3>
-                      {giftSummary.byPaymentMethod.map((item) => (
+                      {giftDetailsLoading && <p role="status">טוענים את הפילוח…</p>}
+                      {giftLedger?.summary.byPaymentMethod.map((item) => (
                         <div key={item.label} className="flex justify-between gap-2 py-0.5">
                           <span>
-                            {item.label} · {item.groups} קבוצות
+                            {item.label} ·{" "}
+                            {item.groups === 1 ? "קבוצה אחת" : `${item.groups} קבוצות`}
                           </span>
                           <span className="tabular-nums">{formatGiftAmount(item.total)}</span>
                         </div>
@@ -783,14 +825,7 @@ export default function GuestList({
                 )}
               </section>
             )}
-            {giftSummary && (
-              <GiftLedger
-                key={`ledger:${eventId}`}
-                guests={allGuests}
-                canViewGifts={canViewGifts}
-                invalidGiftRows={giftSummary.invalidGiftRows}
-              />
-            )}
+            {giftLedger && <GiftLedger key={`ledger:${eventId}`} entries={giftLedger.entries} />}
             {canViewGifts && (
               <GuestGiftDetails
                 key={`gift-details:${eventId}`}
@@ -799,6 +834,7 @@ export default function GuestList({
                 membersByGuest={guestMembers.membersByGuest}
                 readOnly={giftsReadOnly || !!guestsError}
                 gifts={guestGifts}
+                methodSummary={giftLedger?.summary}
                 onChanged={reloadGuests}
               />
             )}

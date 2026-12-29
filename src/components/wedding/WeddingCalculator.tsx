@@ -1570,7 +1570,7 @@ function GuestSettingsPanel({
           מתעדכן אוטומטית: {listStats.totalInvited} מוזמנים ברשימה · {listStats.arrivedCount} הגיעו
           בפועל
           {listStats.totalGifts !== null && listStats.totalGifts > 0
-            ? ` · ${formatILS(listStats.totalGifts)} מתנות שהתקבלו`
+            ? ` · ${formatILS(listStats.totalGifts)} מתנות שנרשמו`
             : ""}
           <span className="block">
             תחזית ההגעה והמעטפה נשארת לפי ההגדרות שלכם; נתונים שנרשמו בפועל מוצגים בנפרד.

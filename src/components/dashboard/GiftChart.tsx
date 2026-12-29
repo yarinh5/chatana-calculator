@@ -1,13 +1,16 @@
 import { Link } from "react-router-dom";
-import { formatGiftAmount, type GiftSummary } from "@/lib/gifts";
+import { formatGiftAmount } from "@/lib/gifts";
+import type { GiftMethodSummary } from "@/lib/gift-methods";
 
 export function GiftChart({
   summary,
   loading,
   error,
   refreshing,
+  onRetry,
 }: {
-  summary: GiftSummary | undefined;
+  summary: GiftMethodSummary | undefined;
+  onRetry: () => void;
   loading: boolean;
   error: boolean;
   refreshing: boolean;
@@ -25,12 +28,20 @@ export function GiftChart({
         </Link>
       </div>
       {!summary && loading && <p className="mt-3 text-muted-foreground">טוענים מתנות שמורות…</p>}
-      {!summary && error && (
-        <p role="alert" className="mt-3 text-destructive">
-          לא ניתן לטעון את נתוני המתנות.
-        </p>
+      {error && (
+        <div role="alert" className="mt-3 text-destructive">
+          <p>לא ניתן לטעון את נתוני המתנות.</p>
+          <button
+            type="button"
+            className="min-h-11 underline"
+            disabled={refreshing}
+            onClick={onRetry}
+          >
+            נסו שוב
+          </button>
+        </div>
       )}
-      {summary && (
+      {summary && !error && (
         <>
           <p className="mt-2 text-sm font-semibold tabular-nums text-foreground">
             {formatGiftAmount(summary.total)} · {summary.giftedGroups}{" "}
@@ -64,20 +75,12 @@ export function GiftChart({
               ))}
             </div>
           ) : (
+            <p className="mt-2 text-muted-foreground">עדיין לא נרשמו מתנות בקבוצות ההזמנה.</p>
+          )}
+          {summary.byPaymentMethod.reduce((count, item) => count + item.groups, 0) >
+            summary.giftedGroups && (
             <p className="mt-2 text-muted-foreground">
-              {summary.invalidGiftRows > 0
-                ? "אין מתנות תקינות שניתן לסכם כרגע."
-                : "עדיין לא נרשמו מתנות בקבוצות ההזמנה."}
-            </p>
-          )}
-          {summary.invalidGiftRows > 0 && (
-            <p role="status" className="mt-3 text-amber-700">
-              {summary.invalidGiftRows} רשומות עם סכום לא תקין לא נכללו בסיכום.
-            </p>
-          )}
-          {error && (
-            <p role="status" className="mt-2 text-amber-700">
-              הרענון נכשל; מוצגים הנתונים האחרונים שנטענו.
+              קבוצה שנתנה בכמה אמצעים נספרת פעם אחת בכל אמצעי ופעם אחת בסך הקבוצות.
             </p>
           )}
           {!error && refreshing && <p className="mt-2 text-muted-foreground">מעדכן נתונים…</p>}
