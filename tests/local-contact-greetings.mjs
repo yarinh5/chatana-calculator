@@ -303,7 +303,41 @@ async function checkImportedDraft(page, dialog, eventId, guests, hasSavedDraft =
   } else {
     assert.ok((await message.inputValue()).includes("$שם_פרטי"));
     await checkPersonalGreetings(dialog, guests);
-    await message.fill(customTemplate);
+    // A natural greeting must work on the phone without typing underscores.
+    await message.fill("היי $שם פרטי, מחכים לך! $קישור");
+    await checkPersonalGreetings(dialog, guests);
+    await message.fill("שלום $, נתראה!");
+    await message.evaluate((el) => el.setSelectionRange(6, 6));
+    await button(dialog, "הוספת שם פרטי").tap();
+    assert.equal(await message.inputValue(), "שלום $שם_פרטי, נתראה!");
+    await page.waitForFunction(
+      () => {
+        const el = document.activeElement;
+        return (
+          el instanceof HTMLTextAreaElement &&
+          el.selectionStart === "שלום $שם_פרטי".length &&
+          el.selectionStart === el.selectionEnd
+        );
+      },
+      null,
+      { timeout: 3000 },
+    );
+    await message.evaluate((el) => el.setSelectionRange(el.value.length, el.value.length));
+    await button(dialog, "הוספת קישור").tap();
+    assert.equal(await message.inputValue(), "שלום $שם_פרטי, נתראה! $קישור");
+    const fieldInputs = [
+      ["שמות הזוג", "$שמות_הזוג"],
+      ["תאריך החתונה", "$תאריך_החתונה"],
+      ["שם האולם", "$שם_האולם"],
+    ];
+    for (const [label, token] of fieldInputs) {
+      await message.fill("לפני מיקום אחרי $קישור");
+      await message.evaluate((el) => el.setSelectionRange(5, 10));
+      await button(dialog, "הוספת " + label).tap();
+      assert.equal(await message.inputValue(), "לפני " + token + " אחרי $קישור");
+    }
+    await message.fill(customTemplate.replace("$שם_פרטי", "$שם פרטי"));
+    await dialog.locator("pre").filter({ hasText: "נשמח להיפגש!" }).waitFor();
     await couple.check();
   }
   await checkWidth(dialog);

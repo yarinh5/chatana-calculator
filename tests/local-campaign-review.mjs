@@ -581,7 +581,10 @@ async function exercise(page, credentials, mobile, fixture) {
       (await checkbox.isVisible()) && (await checkbox.isChecked()),
       "Unchanged refresh must preserve the offer and acknowledgement",
     );
-    await page.getByRole("textbox", { name: "נוסח ההודעה", exact: true }).fill(changed);
+    // The editor accepts spaces, while the stored template and offer must use the canonical token.
+    await page
+      .getByRole("textbox", { name: "נוסח ההודעה", exact: true })
+      .fill(changed.replace("$שם_פרטי", "$שם פרטי"));
     await page.getByText("יש שינויי תכנון שלא נשמרו.").waitFor();
     assert.ok(
       !(await price.isVisible()) || (await price.isDisabled()),

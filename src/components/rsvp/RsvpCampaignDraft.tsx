@@ -13,6 +13,9 @@ import {
   matchesCampaignSelection,
   campaignEmptySelectionMessage,
   campaignTemplateTokens,
+  campaignEditorTemplate,
+  campaignVariableInsertion,
+  campaignVariableOptions,
   containsPersonalRsvpLink,
   PERSONAL_LINK_ERROR,
   plannedCampaignInstant,
@@ -134,7 +137,25 @@ export function RsvpCampaignDraft({
   const [category, setCategory] = useState("");
   const [side, setSide] = useState<"חתן" | "כלה" | "משותף">("משותף");
   const [manualIds, setManualIds] = useState<ReadonlySet<string>>(new Set());
-  const [template, setTemplate] = useState(DEFAULT_TEMPLATE);
+  const [templateText, setTemplate] = useState(DEFAULT_TEMPLATE);
+  const template = canEdit ? campaignEditorTemplate(templateText) : templateText;
+  const templateField = useRef<HTMLTextAreaElement>(null);
+  const insertVariable = (token: (typeof campaignVariableOptions)[number]["token"]) => {
+    const field = templateField.current;
+    if (!field || !canEdit) return;
+    const next = campaignVariableInsertion(
+      field.value,
+      field.selectionStart,
+      field.selectionEnd,
+      token,
+    );
+    setTemplate(next.value);
+    field.focus();
+    requestAnimationFrame(() => {
+      if (templateField.current === field && field.value === next.value)
+        field.setSelectionRange(next.cursor, next.cursor);
+    });
+  };
   const [firstNames, setFirstNames] = useState<Record<string, PendingCampaignName>>({});
   const [nameNotice, setNameNotice] = useState<string | null>(null);
   const [coupleNames, setCoupleNames] = useState("");
@@ -1093,15 +1114,33 @@ export function RsvpCampaignDraft({
       <label className="block text-sm font-medium">
         נוסח ההודעה
         <textarea
-          value={template}
+          ref={templateField}
+          value={templateText}
           onChange={(event) => setTemplate(event.target.value)}
           rows={4}
           className="mt-1 w-full rounded-xl border border-input bg-background p-3 text-sm"
         />
       </label>
-      <p className="text-xs text-muted-foreground">
-        משתנים זמינים: $שם_פרטי, $שמות_הזוג, $תאריך_החתונה, $שם_האולם, $קישור.
-      </p>
+      <fieldset className="min-w-0">
+        <legend className="mb-2 text-sm font-medium">הוספת פרטים במקום הסמן</legend>
+        <div className="flex flex-wrap gap-2">
+          {campaignVariableOptions.map(({ token, label }) => (
+            <button
+              type="button"
+              key={token}
+              aria-label={`הוספת ${label}`}
+              onClick={() => insertVariable(token)}
+              className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary/30 bg-primary/5 px-3 text-sm font-medium text-accent-foreground hover:bg-primary/10"
+            >
+              <span aria-hidden="true">+</span>
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          אפשר גם להקליד ״$שם פרטי״ או ״$שם_פרטי״. הוסיפו ״$קישור״ כדי שכל קבוצה תקבל קישור משלה.
+        </p>
+      </fieldset>
       <div className="flex flex-wrap gap-2 text-xs">
         <button
           type="button"
@@ -1118,6 +1157,38 @@ export function RsvpCampaignDraft({
           נוסח עם שם פרטי
         </button>
       </div>
+      {reviewAvailable &&
+        !result.error &&
+        (draftExample ? (
+          <div className="min-w-0 rounded-xl border border-border bg-secondary/30 p-3 text-sm">
+            <label className="font-medium">
+              תצוגה מקדימה לפי קבוצת הזמנה
+              <select
+                className="mt-1 min-h-11 w-full min-w-0 max-w-full rounded-xl border border-input bg-background px-3"
+                value={draftExample.guestId}
+                onChange={(event) => setExampleGuestId(event.target.value)}
+              >
+                {examples.map((recipient) => (
+                  <option key={recipient.guestId} value={recipient.guestId}>
+                    {recipient.fullName || "ללא שם"} · {"\u2066"}
+                    {recipient.normalizedPhone}
+                    {"\u2069"}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <pre className="mt-2 whitespace-pre-wrap break-words font-sans" dir="rtl">
+              {draftExample.message}
+            </pre>
+            <p className="mt-2 text-xs text-muted-foreground">
+              הקישור בדוגמה הוא להמחשה בלבד. לא נשלחה הודעה.
+            </p>
+          </div>
+        ) : draftSummary.state !== "empty" && draftSummary.state !== "all_blocked" ? (
+          <p className="text-sm text-muted-foreground">
+            אין כרגע נמען עם פרטים תקינים להצגת נוסח לדוגמה.
+          </p>
+        ) : null)}
       {needsFirstName && (
         <CampaignRecipientNames
           recipients={selectedCandidates}
@@ -1207,31 +1278,6 @@ export function RsvpCampaignDraft({
                   }}
                 />
               )}
-              {draftExample ? (
-                <div className="rounded-xl border border-border bg-card p-3 text-sm">
-                  <label className="font-medium">
-                    תצוגה מקדימה לפי קבוצת הזמנה
-                    <select
-                      className="mt-1 min-h-11 w-full rounded-xl border border-input bg-background px-3"
-                      value={draftExample.guestId}
-                      onChange={(event) => setExampleGuestId(event.target.value)}
-                    >
-                      {examples.map((recipient) => (
-                        <option key={recipient.guestId} value={recipient.guestId}>
-                          {recipient.fullName || "ללא שם"} · {recipient.normalizedPhone}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <pre className="mt-2 whitespace-pre-wrap break-words font-sans" dir="rtl">
-                    {draftExample.message}
-                  </pre>
-                </div>
-              ) : draftSummary.state !== "empty" && draftSummary.state !== "all_blocked" ? (
-                <p className="text-sm text-muted-foreground">
-                  אין כרגע נמען עם פרטים תקינים להצגת נוסח לדוגמה.
-                </p>
-              ) : null}
             </>
           )}
         </section>

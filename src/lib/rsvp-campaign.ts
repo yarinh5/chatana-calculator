@@ -258,6 +258,36 @@ const TOKENS = {
 const CAMPAIGN_TOKEN_PATTERN = /\$[\p{L}\p{N}_]+/gu;
 const SAMPLE_RSVP_LINK = "[קישור אישי ייווצר בעת שליחה]";
 
+type CampaignToken = keyof typeof TOKENS;
+export const campaignVariableOptions = (Object.keys(TOKENS) as CampaignToken[]).map((token) => ({
+  token,
+  label: token.slice(1).replaceAll("_", " "),
+}));
+
+// The editor accepts spaces. Keep one canonical syntax in the RPC, review and queue.
+export function campaignEditorTemplate(input: string): string {
+  return input.replace(
+    /\$(\p{L}+)[\p{Zs}\t]+(\p{L}+)(?![\p{L}\p{N}_])/gu,
+    (raw, first: string, second: string) => {
+      const token = "$" + first + "_" + second;
+      return Object.hasOwn(TOKENS, token) ? token : raw;
+    },
+  );
+}
+
+export function campaignVariableInsertion(
+  input: string,
+  start: number,
+  end: number,
+  token: CampaignToken,
+) {
+  const before = input.slice(0, start).replace(/\$$/u, "");
+  const after = input.slice(end);
+  const prefix = before + (/[\p{L}\p{N}_,.!?:;]$/u.test(before) ? " " : "") + token;
+  const space = /^[\p{L}\p{N}_]/u.test(after) ? " " : "";
+  return { value: prefix + space + after, cursor: prefix.length };
+}
+
 export const normalizeCampaignFirstName = normalizeRecipientFirstName;
 
 export function campaignTemplateTokens(template: string): string[] {

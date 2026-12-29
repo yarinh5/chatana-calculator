@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   campaignNameChanges,
+  campaignEditorTemplate,
+  campaignVariableInsertion,
+  campaignVariableOptions,
   campaignNameForPhone,
   campaignRecipientReview,
   campaignEmptySelectionMessage,
@@ -27,7 +30,76 @@ const candidate = (overrides = {}) => ({
   rsvpLink: { issuedForGuestId: "g1", url: "https://example.test/rsvp/one" },
   ...overrides,
 });
+
 const variables = { coupleNames: "דנה ואורי", weddingDate: "12/06/2027", venueName: "גן האירועים" };
+
+test("natural Hebrew placeholders use the existing canonical grammar for preview and storage", () => {
+  const raw = "היי $שם פרטי! $שמות הזוג מזמינים אותך ב־$תאריך החתונה ל$שם האולם. $קישור";
+  const template = campaignEditorTemplate(raw);
+  assert.equal(
+    template,
+    "היי $שם_פרטי! $שמות_הזוג מזמינים אותך ב־$תאריך_החתונה ל$שם_האולם. $קישור",
+  );
+  assert.equal(campaignEditorTemplate(template), template);
+  assert.equal(campaignEditorTemplate("$שם   פרטי, $שם\u00a0פרטי"), "$שם_פרטי, $שם_פרטי");
+  assert.equal(
+    campaignEditorTemplate("$שם פרטיים $שם פרטי2 $שם פרטי_מלא $שם\nפרטי"),
+    "$שם פרטיים $שם פרטי2 $שם פרטי_מלא $שם\nפרטי",
+  );
+  const [a, b] = prepareCampaignPreview(
+    [
+      candidate(),
+      candidate({
+        guestId: "g2",
+        firstName: "רן",
+        phone: "0501234568",
+        rsvpLink: { issuedForGuestId: "g2", url: "https://example.test/rsvp/two" },
+      }),
+    ],
+    { kind: "all" },
+    template,
+    variables,
+  );
+  assert.equal(
+    a.message,
+    "היי דנה! דנה ואורי מזמינים אותך ב־12/06/2027 לגן האירועים. https://example.test/rsvp/one",
+  );
+  assert.equal(
+    b.message,
+    "היי רן! דנה ואורי מזמינים אותך ב־12/06/2027 לגן האירועים. https://example.test/rsvp/two",
+  );
+  assert.throws(
+    () =>
+      prepareCampaignPreview(
+        [],
+        { kind: "all" },
+        campaignEditorTemplate("היי $שם אחר $קישור"),
+        variables,
+      ),
+    /לא מוכר/,
+  );
+});
+
+test("template field buttons preserve custom text, punctuation and a typed dollar sign", () => {
+  assert.deepEqual(
+    campaignVariableOptions.map(({ token }) => token),
+    ["$שם_פרטי", "$שמות_הזוג", "$תאריך_החתונה", "$שם_האולם", "$קישור"],
+  );
+  const input = "היי $, מה נשמע?";
+  assert.deepEqual(campaignVariableInsertion(input, 5, 5, "$שם_פרטי"), {
+    value: "היי $שם_פרטי, מה נשמע?",
+    cursor: "היי $שם_פרטי".length,
+  });
+  assert.deepEqual(campaignVariableInsertion("🤍 כאן!", 3, 6, "$קישור"), {
+    value: "🤍 $קישור!",
+    cursor: "🤍 $קישור".length,
+  });
+  assert.equal(
+    campaignVariableInsertion("היי!מחכים", 4, 4, "$שם_פרטי").value,
+    "היי! $שם_פרטי מחכים",
+  );
+  assert.equal(campaignVariableInsertion("אישור", 5, 5, "$קישור").value, "אישור $קישור");
+});
 
 test("personal edits follow the verified phone even before save, including intentional clears", () => {
   const edit = { first_name: "תמר", phone_snapshot: "+972501234567" };
