@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  ADVISOR_QUESTIONS,
+  advisorQuestionForIntent,
+  isAdvisorIntent,
   buildAdvisorRequest,
   parseAdvisorQuestionIntent,
   requestAdvisorAdvice,
@@ -46,6 +49,20 @@ const health = calculateHealthScore({
   documents: { requiredCount: 1, completeCount: 1 },
 });
 const budgetQuestion = "איך כדאי לבחון את התקציב?";
+
+test("server intents round-trip through the calculator without free text or extra fields", () => {
+  const intents = Object.values(ADVISOR_QUESTIONS).map(parseAdvisorQuestionIntent);
+  for (const targetAmount of [1, 1000000]) intents.push({ kind: "saving_target", targetAmount });
+  for (const intent of intents) {
+    assert.ok(isAdvisorIntent(intent));
+    assert.deepEqual(parseAdvisorQuestionIntent(advisorQuestionForIntent(intent)), intent);
+    assert.equal(isAdvisorIntent({ ...intent, name: "private" }), false);
+  }
+  for (const targetAmount of [0, -1, 1000001, "1", 1.1, undefined, NaN])
+    assert.equal(isAdvisorIntent({ kind: "saving_target", targetAmount }), false);
+  for (const kind of ["constructor", "__proto__", "unknown", null, []])
+    assert.equal(isAdvisorIntent({ kind }), false);
+});
 
 test("sends only the aggregate evidence needed for the recognized question", () => {
   const request = buildAdvisorRequest({ question: budgetQuestion, financial, scenario, health });

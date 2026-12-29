@@ -43,7 +43,7 @@ function money(value: number) {
 // Use the calculator's active guest source, including a manual override. Reserve
 // seats incur the same variable costs but never contribute gift income.
 function projection(
-  sources: AdvisorSources,
+  sources: Pick<AdvisorSources, "expenses">,
   committed: number,
   assumptions: NonNullable<AdvisorContext["assumptions"]>,
 ) {
@@ -71,10 +71,11 @@ function unavailable(reason: string) {
   return { kind: "unavailable" as const, reason };
 }
 
-/** Results stay on the device. Only buildAdvisorRequest can project facts for a future provider. */
+/** Only a planning question requires a health score. Other topics need no health data. */
 export function analyzeAdvisorQuestion(
   question: string,
-  sources: AdvisorSources,
+  sources: Omit<AdvisorSources, "health" | "healthPending"> &
+    Partial<Pick<AdvisorSources, "health" | "healthPending">>,
   fewerInvitations?: number,
 ) {
   const intent = parseAdvisorQuestionIntent(question);
@@ -83,7 +84,7 @@ export function analyzeAdvisorQuestion(
   const kind = intent.kind;
   try {
     if (kind === "planning_gaps") {
-      if (sources.healthPending) return unavailable("מדד מצב החתונה מתעדכן כעת.");
+      if (!health || sources.healthPending) return unavailable("מדד מצב החתונה מתעדכן כעת.");
       const request = buildAdvisorRequest({ question, health });
       return { kind, request, health } as const;
     }

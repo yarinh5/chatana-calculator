@@ -66,6 +66,7 @@ export type AdvisorResult =
 
 export type AdvisorProvider = (request: AdvisorRequest) => Promise<unknown>;
 export const ADVISOR_QUESTION_MAX_LENGTH = 300;
+const MAX_SAVING_TARGET = 1_000_000;
 
 export const ADVISOR_QUESTIONS = {
   budget_review: "איך כדאי לבחון את התקציב?",
@@ -76,6 +77,14 @@ export const ADVISOR_QUESTIONS = {
   vendor_review: "מה מצב ההוצאות לספקים?",
   planning_gaps: "אילו פערים בתכנון כדאי לבדוק?",
 } as const satisfies Record<AdvisorQuestionIntent["kind"], string>;
+
+/** Reconstruct the canonical calculator question from a validated intent only. */
+export function advisorQuestionForIntent(intent: AdvisorQuestionIntent): string {
+  const question = ADVISOR_QUESTIONS[intent.kind];
+  return intent.kind === "saving_target"
+    ? question.replace(/[0-9][0-9,]*/, String(intent.targetAmount))
+    : question;
+}
 
 /** Recognize only fixed aggregate questions; unknown text may contain private details. */
 export function parseAdvisorQuestionIntent(value: string): AdvisorQuestionIntent | null {
@@ -99,7 +108,7 @@ export function parseAdvisorQuestionIntent(value: string): AdvisorQuestionIntent
   const rawAmount = savings[1];
   if (!/^(?:[1-9]\d{0,6}|[1-9]\d{0,2}(?:,\d{3}){1,2})$/u.test(rawAmount)) return null;
   const targetAmount = Number(rawAmount.replaceAll(",", ""));
-  return targetAmount <= 1_000_000 ? { kind: "saving_target", targetAmount } : null;
+  return targetAmount <= MAX_SAVING_TARGET ? { kind: "saving_target", targetAmount } : null;
 }
 
 export function validateLocalAdvisorQuestion(
@@ -309,24 +318,31 @@ function validHealth(value: unknown) {
   return value.coveragePercent === expected.weightedPercent && value.score === expected.score;
 }
 
+export function isAdvisorIntent(intent: unknown): intent is AdvisorQuestionIntent {
+  if (
+    !record(intent) ||
+    typeof intent.kind !== "string" ||
+    !Object.hasOwn(ADVISOR_QUESTIONS, intent.kind)
+  )
+    return false;
+  if (intent.kind !== "saving_target") return exactKeys(intent, ["kind"]);
+  return (
+    exactKeys(intent, ["kind", "targetAmount"]) &&
+    typeof intent.targetAmount === "number" &&
+    Number.isSafeInteger(intent.targetAmount) &&
+    intent.targetAmount >= 1 &&
+    intent.targetAmount <= MAX_SAVING_TARGET
+  );
+}
+
 export function validateAdvisorRequest(value: unknown): value is AdvisorRequest {
   if (!record(value) || !exactKeys(value, ["version", "intent", "finance", "scenario", "health"]))
     return false;
   const { version, intent, finance, scenario, health } = value;
-  if (version !== 3 || !record(intent)) return false;
+  if (version !== 3 || !isAdvisorIntent(intent)) return false;
   if (intent.kind === "saving_target") {
-    return (
-      exactKeys(intent, ["kind", "targetAmount"]) &&
-      typeof intent.targetAmount === "number" &&
-      Number.isSafeInteger(intent.targetAmount) &&
-      intent.targetAmount >= 1 &&
-      intent.targetAmount <= 1_000_000 &&
-      health === null &&
-      validBudget(finance) &&
-      validSavingsScenario(scenario)
-    );
+    return health === null && validBudget(finance) && validSavingsScenario(scenario);
   }
-  if (!exactKeys(intent, ["kind"])) return false;
   switch (intent.kind) {
     case "budget_review":
       return scenario === null && health === null && validBudget(finance);
@@ -389,7 +405,7 @@ function snapshot(value: unknown): unknown {
   }
 }
 
-/** No provider is configured in the app; a future backend can implement this boundary. */
+/** The application does not configure a provider. The server supplies one after authorization. */
 export async function requestAdvisorAdvice(
   provider: AdvisorProvider | null,
   request: unknown,

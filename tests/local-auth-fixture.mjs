@@ -30,7 +30,7 @@ export function localAuthFixture(confirmationTest) {
       throw Error("Unable to read local Supabase status");
     }
   }
-  const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, MAILPIT_URL } = localKeys();
+  const { API_URL, ANON_KEY, PUBLISHABLE_KEY, SERVICE_ROLE_KEY, MAILPIT_URL } = localKeys();
   if (
     API_URL !== (confirmationTest ? "http://127.0.0.1:45321" : "http://127.0.0.1:54321") ||
     !ANON_KEY ||
@@ -132,6 +132,7 @@ export function localAuthFixture(confirmationTest) {
   return {
     API_URL,
     ANON_KEY,
+    PUBLISHABLE_KEY,
     app,
     service,
     chromium,
