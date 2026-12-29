@@ -22,6 +22,60 @@ export type ReceptionGuest = {
   group_size: number;
 };
 
+export function arrivalCount(guest: ReceptionGuest) {
+  return guest.arrived
+    ? Math.max(0, Math.min(guest.group_size, guest.arrived_count ?? guest.group_size))
+    : 0;
+}
+
+type ReceptionAnswer = {
+  guest_id: string;
+  group_size: number;
+  status: RsvpStatus;
+  confirmed_count: number | null;
+};
+
+/** Count gaps within each invitation. Extra arrivals cannot offset another family's places. */
+export function receptionResponses(
+  guests: readonly ReceptionGuest[],
+  rows: readonly ReceptionAnswer[],
+) {
+  const byGuest = new Map(rows.map((row) => [row.guest_id, row]));
+  const labels = new Map<string, string>();
+  const pending = new Map<string, number>();
+  let confirmed = 0;
+  let remaining = 0;
+  let complete = guests.length === rows.length && byGuest.size === rows.length;
+  for (const guest of guests) {
+    const answer = byGuest.get(guest.id);
+    const label = receptionRsvpLabel(guest.group_size, answer);
+    if (!guest.id || !label || !answer || labels.has(guest.id)) {
+      complete = false;
+      continue;
+    }
+    labels.set(guest.id, label);
+    const arrived = guest.arrived_count;
+    if (
+      arrived !== null &&
+      (!Number.isSafeInteger(arrived) ||
+        arrived < 0 ||
+        arrived > guest.group_size ||
+        (!guest.arrived && arrived > 0))
+    ) {
+      complete = false;
+      continue;
+    }
+    const expected = answer.confirmed_count ?? 0;
+    confirmed += expected;
+    const gap = expected - arrivalCount(guest);
+    if (gap > 0) {
+      remaining += gap;
+      pending.set(guest.id, gap);
+    }
+  }
+  return { labels, summary: complete ? { confirmed, remaining, pending } : null };
+}
+
 function israeliSearchPrefix(digits: string): string | null {
   if (/^0[2-9]\d*$/.test(digits)) return `972${digits.slice(1)}`;
   if (/^972(?:[2-9]\d*)?$/.test(digits)) return digits;
@@ -44,6 +98,7 @@ export function receptionSearchResult<T extends ReceptionGuest>(
   membersByGuestId?: Readonly<Record<string, readonly string[]>>,
   tableNamesByGuestId?: Readonly<Record<string, readonly string[]>>,
   openGuestId?: string | null,
+  expectedOnly?: ReadonlyMap<string, number>,
 ): { rows: T[]; total: number } {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("Invalid reception page size");
   const text = term.trim().toLocaleLowerCase("he-IL");
@@ -54,6 +109,7 @@ export function receptionSearchResult<T extends ReceptionGuest>(
   const rows: T[] = [];
   let total = 0;
   for (const guest of guests) {
+    if (expectedOnly && !expectedOnly.has(guest.id) && (text || guest.id !== openGuestId)) continue;
     const matches =
       tableNumber !== null
         ? (tablesByGuestId?.[guest.id] ?? []).includes(tableNumber)
@@ -105,14 +161,7 @@ export function arrivalPatch(
 
 export function receptionSummary(guests: readonly ReceptionGuest[]) {
   const invited = guests.reduce((sum, guest) => sum + Math.max(0, guest.group_size), 0);
-  const arrived = guests.reduce(
-    (sum, guest) =>
-      sum +
-      (guest.arrived
-        ? Math.max(0, Math.min(guest.group_size, guest.arrived_count ?? guest.group_size))
-        : 0),
-    0,
-  );
+  const arrived = guests.reduce((sum, guest) => sum + arrivalCount(guest), 0);
   const partialGroups = guests.filter(
     (guest) =>
       guest.arrived &&

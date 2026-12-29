@@ -5,6 +5,7 @@ import {
   receptionSearch,
   receptionSearchResult,
   receptionRsvpLabel,
+  receptionResponses,
   receptionSummary,
 } from "../src/lib/wedding-day.ts";
 
@@ -72,6 +73,81 @@ test("partial arrival is bounded by group size and zero means not arrived", () =
   assert.deepEqual(arrivalPatch(0, 3), { arrived: false, arrived_count: 0 });
   assert.throws(() => arrivalPatch(4, 3), /בין 0/);
   assert.throws(() => arrivalPatch(1.5, 3), /בין 0/);
+});
+
+test("outstanding confirmations are counted within each group independently of extra arrivals", () => {
+  const responses = [
+    { guest_id: "a", group_size: 3, status: "partially_confirmed", confirmed_count: 2 },
+    { guest_id: "b", group_size: 2, status: "declined", confirmed_count: 0 },
+  ];
+  const entries = [guests[0], { ...guests[1], arrived: true, arrived_count: 2 }];
+  const report = receptionResponses(entries, responses.toReversed());
+  assert.deepEqual(report.summary, { confirmed: 2, remaining: 1, pending: new Map([["a", 1]]) });
+  assert.equal(report.labels.get("b"), "לא מגיעים");
+  const complete = [{ ...guests[0], arrived_count: null }, guests[1]];
+  const unanswered = [
+    responses[0],
+    { ...responses[1], status: "awaiting_response", confirmed_count: null },
+  ];
+  assert.deepEqual(receptionResponses(complete, unanswered).summary, {
+    confirmed: 2,
+    remaining: 0,
+    pending: new Map(),
+  });
+});
+
+test("a partial, mismatched or ambiguous snapshot cannot claim nobody is expected", () => {
+  const a = { guest_id: "a", group_size: 3, status: "confirmed", confirmed_count: 3 };
+  const b = { guest_id: "b", group_size: 2, status: "not_sent", confirmed_count: null };
+  for (const rows of [
+    [a],
+    [a, a],
+    [a, { ...b, guest_id: "x" }],
+    [a, b, b],
+    [{ ...a, group_size: 2 }, b],
+    [{ ...a, confirmed_count: null }, b],
+    [a, { ...b, confirmed_count: 0 }],
+  ]) {
+    assert.equal(receptionResponses(guests, rows).summary, null);
+  }
+  assert.equal(receptionResponses([guests[0], guests[0]], [a, b]).summary, null);
+  assert.equal(
+    receptionResponses([{ ...guests[0], arrived_count: 4 }, guests[1]], [a, b]).summary,
+    null,
+  );
+  assert.equal(
+    receptionResponses(guests, [a, { ...b, group_size: 1 }]).labels.get("a"),
+    "אישרו · 3 מתוך 3",
+  );
+});
+
+test("confirmed gaps filter before pagination, combine with table search and preserve an open card", () => {
+  const rows = Array.from({ length: 90 }, (_, i) => ({ ...guests[1], id: String(i) }));
+  const expected = new Map([
+    ["60", 2],
+    ["80", 1],
+  ]);
+  const search = (term, open) =>
+    receptionSearchResult(
+      rows,
+      term,
+      2,
+      { 60: [2], 80: [3], 82: [3] },
+      undefined,
+      undefined,
+      open,
+      expected,
+    );
+  assert.deepEqual(
+    search("", null).rows.map((g) => g.id),
+    ["60", "80"],
+  );
+  assert.deepEqual(
+    search("שולחן 3", "82").rows.map((g) => g.id),
+    ["80"],
+  );
+  assert.equal(search("", "82").rows.at(-1).id, "82");
+  assert.equal(search("", "82").total, 3);
 });
 
 test("reception search matches name or digits despite phone punctuation", () => {
