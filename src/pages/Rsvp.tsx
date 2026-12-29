@@ -556,7 +556,7 @@ function RsvpEditDialog({
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
       <DialogContent dir="rtl" className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>עריכת RSVP · {row.guest_name}</DialogTitle>
@@ -570,11 +570,15 @@ function RsvpEditDialog({
                   prev ? { ...prev, status: event.target.value as RsvpStatus } : prev,
                 )
               }
-              disabled={readOnly}
+              disabled={readOnly || saving}
               className="min-h-11 w-full rounded-xl border border-input bg-background px-3"
             >
               {RSVP_STATUSES.map((status) => (
-                <option key={status} value={status}>
+                <option
+                  key={status}
+                  value={status}
+                  disabled={status === "partially_confirmed" && row.group_size <= 1}
+                >
                   {RSVP_STATUS_LABELS[status]}
                 </option>
               ))}
@@ -585,6 +589,8 @@ function RsvpEditDialog({
               <input
                 type="number"
                 min={1}
+                aria-invalid={!!validation}
+                aria-describedby={validation ? "manual-count-error" : undefined}
                 max={Math.max(row.group_size - 1, 1)}
                 value={draft.confirmedCount ?? ""}
                 onChange={(event) =>
@@ -592,19 +598,23 @@ function RsvpEditDialog({
                     prev ? { ...prev, confirmedCount: Number(event.target.value) || null } : prev,
                   )
                 }
-                disabled={readOnly}
+                disabled={readOnly || saving}
                 className="min-h-11 w-full rounded-xl border border-input bg-background px-3"
               />
             </Field>
           )}
-          {validation && <p className="text-sm text-destructive">{validation}</p>}
+          {validation && (
+            <p id="manual-count-error" role="alert" className="text-sm text-destructive">
+              {validation}
+            </p>
+          )}
           <Field label="הערה">
             <textarea
               value={draft.note}
               onChange={(event) =>
                 setDraft((prev) => (prev ? { ...prev, note: event.target.value } : prev))
               }
-              disabled={readOnly}
+              disabled={readOnly || saving}
               maxLength={1000}
               className="min-h-24 w-full rounded-xl border border-input bg-background p-3"
             />
@@ -616,7 +626,7 @@ function RsvpEditDialog({
                 onChange={(event) =>
                   setDraft((prev) => (prev ? { ...prev, dietaryNotes: event.target.value } : prev))
                 }
-                disabled={readOnly}
+                disabled={readOnly || saving}
                 maxLength={1000}
                 className="min-h-24 w-full rounded-xl border border-input bg-background p-3"
               />
@@ -631,7 +641,7 @@ function RsvpEditDialog({
               {saving ? <Loader2 className="animate-spin" /> : <Check />}
               שמירה
             </Button>
-            <Button variant="outline" onClick={onClose}>
+            <Button variant="outline" onClick={onClose} disabled={saving}>
               סגירה
             </Button>
           </div>

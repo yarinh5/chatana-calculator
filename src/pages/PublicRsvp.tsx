@@ -225,6 +225,7 @@ export default function PublicRsvp() {
     );
   }
 
+  const formDisabled = !rsvp.can_submit || saving;
   return (
     <div className="min-h-screen bg-background px-4 py-6" dir="rtl">
       <main className="mx-auto max-w-xl">
@@ -256,7 +257,7 @@ export default function PublicRsvp() {
               <Choice
                 label="מגיעים"
                 active={draft.status === "confirmed"}
-                disabled={!rsvp.can_submit}
+                disabled={formDisabled}
                 onClick={() =>
                   setDraft((prev) =>
                     prev ? { ...prev, status: "confirmed", confirmedCount: rsvp.group_size } : prev,
@@ -266,7 +267,7 @@ export default function PublicRsvp() {
               <Choice
                 label="לא מגיעים"
                 active={draft.status === "declined"}
-                disabled={!rsvp.can_submit}
+                disabled={formDisabled}
                 onClick={() =>
                   setDraft((prev) =>
                     prev ? { ...prev, status: "declined", confirmedCount: 0 } : prev,
@@ -276,7 +277,7 @@ export default function PublicRsvp() {
               <Choice
                 label="חלקית"
                 active={draft.status === "partially_confirmed"}
-                disabled={!rsvp.can_submit || rsvp.group_size <= 1}
+                disabled={formDisabled || rsvp.group_size <= 1}
                 onClick={() =>
                   setDraft((prev) =>
                     prev ? { ...prev, status: "partially_confirmed", confirmedCount: 1 } : prev,
@@ -291,9 +292,11 @@ export default function PublicRsvp() {
                 <input
                   type="number"
                   min={1}
+                  aria-invalid={!!validation}
+                  aria-describedby={validation ? "partial-count-error" : undefined}
                   max={Math.max(rsvp.group_size - 1, 1)}
                   value={draft.confirmedCount ?? ""}
-                  disabled={!rsvp.can_submit}
+                  disabled={formDisabled}
                   onChange={(event) =>
                     setDraft((prev) =>
                       prev ? { ...prev, confirmedCount: Number(event.target.value) || null } : prev,
@@ -303,13 +306,17 @@ export default function PublicRsvp() {
                 />
               </label>
             )}
-            {validation && <p className="text-sm text-destructive">{validation}</p>}
+            {validation && (
+              <p id="partial-count-error" role="alert" className="text-sm text-destructive">
+                {validation}
+              </p>
+            )}
 
             <label className="block text-sm font-medium">
               הערה למארחים
               <textarea
                 value={draft.note}
-                disabled={!rsvp.can_submit}
+                disabled={formDisabled}
                 onChange={(event) =>
                   setDraft((prev) => (prev ? { ...prev, note: event.target.value } : prev))
                 }
@@ -323,7 +330,7 @@ export default function PublicRsvp() {
                 הערות תזונתיות
                 <textarea
                   value={draft.dietaryNotes}
-                  disabled={!rsvp.can_submit}
+                  disabled={formDisabled}
                   onChange={(event) =>
                     setDraft((prev) =>
                       prev ? { ...prev, dietaryNotes: event.target.value } : prev,
@@ -338,7 +345,7 @@ export default function PublicRsvp() {
             <Button
               className="min-h-12 w-full"
               onClick={() => void submit()}
-              disabled={!rsvp.can_submit || saving || !!validation || !isResponseStatus}
+              disabled={formDisabled || !!validation || !isResponseStatus}
             >
               {saving ? <Loader2 className="animate-spin" /> : <Check />}
               שמירת אישור הגעה
@@ -365,6 +372,7 @@ function Choice({
     <button
       type="button"
       disabled={disabled}
+      aria-pressed={active}
       onClick={onClick}
       className={`min-h-12 rounded-xl border px-3 text-sm font-semibold transition ${
         active

@@ -76,8 +76,9 @@ export function validateConfirmedCount(
 ) {
   if (status === "confirmed" || status === "declined") return null;
   if (isUnansweredRsvp(status)) return null;
-  if (!count || count <= 0 || count >= groupSize) {
-    return `באישור חלקי יש לבחור מספר בין 1 ל-${Math.max(groupSize - 1, 1)}`;
+  if (groupSize <= 1) return "אישור חלקי אפשרי רק לקבוצה של שני מוזמנים ומעלה";
+  if (count === null || !Number.isInteger(count) || count <= 0 || count >= groupSize) {
+    return `באישור חלקי יש לבחור מספר שלם בין 1 ל-${groupSize - 1}`;
   }
   return null;
 }
