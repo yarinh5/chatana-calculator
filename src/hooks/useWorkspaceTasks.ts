@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import {
   appendTaskPage,
@@ -64,6 +64,17 @@ export function useWorkspaceTasks(
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // A workspace refetch may revoke link visibility while the task form is open.
+  const visibleTasks = useMemo(
+    () =>
+      tasks.map((row) => ({
+        ...row,
+        vendorId: canViewVendor ? row.vendorId : null,
+        paymentId: canViewPayment ? row.paymentId : null,
+      })),
+    [tasks, canViewVendor, canViewPayment],
+  );
+  const linkVisibility = useRef({ canViewVendor, canViewPayment });
   const tasksRef = useRef<StoredWeddingTask[]>([]);
   const mounted = useRef(true);
   const generation = useRef(0);
@@ -118,6 +129,15 @@ export function useWorkspaceTasks(
     };
   }, [eventId, publish]);
 
+  useEffect(() => {
+    if (loading || saving || refreshing) return;
+    const previous = linkVisibility.current;
+    if (previous.canViewVendor === canViewVendor && previous.canViewPayment === canViewPayment)
+      return;
+    linkVisibility.current = { canViewVendor, canViewPayment };
+    void refresh();
+  }, [loading, saving, refreshing, canViewVendor, canViewPayment, refresh]);
+
   async function reloadAfterWrite(version: number, writeConfirmed = true): Promise<void> {
     try {
       const rows = await fetchTasks(eventId);
@@ -139,7 +159,11 @@ export function useWorkspaceTasks(
     return mounted.current && generation.current === version;
   }
 
-  async function save(task: WeddingTask, expectedVersion: number | null): Promise<WriteResult> {
+  async function save(
+    task: WeddingTask,
+    expectedVersion: number | null,
+    changes = { vendor: false, payment: false },
+  ): Promise<WriteResult> {
     if (pendingGeneration.current === generation.current || loading || loadError) {
       return { ok: false, ambiguous: false, message: "המשימות עדיין נטענות או נשמרות." };
     }
@@ -147,7 +171,10 @@ export function useWorkspaceTasks(
     pendingGeneration.current = version;
     setSaving(true);
     try {
-      const { data, error } = await supabase.rpc("save_workspace_task", {
+      // A masked ID is indistinguishable from an empty one. Only send IDs explicitly
+      // selected in the editor. On creation there is no previous link to preserve.
+      const creating = expectedVersion === null;
+      const fields = {
         _event_id: eventId,
         _task_id: task.id,
         // Postgres accepts NULL for these inputs; generated RPC argument types omit nullability.
@@ -157,11 +184,20 @@ export function useWorkspaceTasks(
         _priority: task.priority,
         _status: task.status,
         _category: task.category,
-        _template_key: task.templateKey as string,
         _assignee_user_id: task.assigneeUserId as string,
-        _vendor_id: task.vendorId as string,
-        _payment_id: task.paymentId as string,
-      });
+        _vendor_id: (creating || changes.vendor ? task.vendorId : null) as string,
+        _payment_id: (creating || changes.payment ? task.paymentId : null) as string,
+      };
+      const { data, error } = creating
+        ? await supabase.rpc("save_workspace_task", {
+            ...fields,
+            _template_key: task.templateKey as string,
+          })
+        : await supabase.rpc("edit_workspace_task", {
+            ...fields,
+            _change_vendor: changes.vendor,
+            _change_payment: changes.payment,
+          });
       if (error && isServerRejection(error)) {
         await reloadAfterWrite(version, false);
         return {
@@ -188,10 +224,28 @@ export function useWorkspaceTasks(
           return { ok: false, ambiguous: false, message: "סביבת העבודה השתנתה." };
         publish(rows);
         const found = rows.find((row) => row.id === task.id);
+        // A null link on readback can also mean that visibility was revoked.
+        // Even a newer version might be another editor's payment replacement.
+        if (
+          expectedVersion !== null &&
+          ((changes.payment && task.paymentId === null) ||
+            (changes.vendor && task.vendorId === null))
+        ) {
+          return {
+            ok: false,
+            ambiguous: true,
+            message: "לא התקבל אישור להסרת השיוך. הרשימה רועננה. בדקו את המשימה לפני ניסיון נוסף.",
+          };
+        }
         if (
           found &&
           (expectedVersion === null || found.version > expectedVersion) &&
-          taskMatchesReadback(task, found, canViewVendor, canViewPayment)
+          taskMatchesReadback(
+            task,
+            found,
+            expectedVersion === null ? canViewVendor : changes.vendor,
+            expectedVersion === null ? canViewPayment : changes.payment,
+          )
         ) {
           return { ok: true, ambiguous: false, message: "המשימה נמצאה שמורה לאחר בדיקה חוזרת." };
         }
@@ -331,5 +385,15 @@ export function useWorkspaceTasks(
     }
   }
 
-  return { tasks, loading, refreshing, loadError, saving, refresh, save, setStatus, remove };
+  return {
+    tasks: visibleTasks,
+    loading,
+    refreshing,
+    loadError,
+    saving,
+    refresh,
+    save,
+    setStatus,
+    remove,
+  };
 }

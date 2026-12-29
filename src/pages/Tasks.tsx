@@ -47,8 +47,9 @@ const EMPTY_FORM = {
   status: "todo" as WeddingTask["status"],
   category: "כללי",
   assigneeUserId: "",
-  vendorId: "",
-  paymentId: "",
+  // Undefined leaves the stored link untouched. An empty selection explicitly clears it.
+  vendorId: undefined as string | undefined,
+  paymentId: undefined as string | undefined,
 };
 
 export default function Tasks() {
@@ -190,6 +191,12 @@ function TaskPlanner({
   }, [ready, target.taskId, location.key]);
   const [form, setForm] = useState(EMPTY_FORM);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const original = editingId ? tasks.find((task) => task.id === editingId) : undefined;
+  const vendorId = canViewVendor ? (form.vendorId ?? original?.vendorId ?? "") : "";
+  const paymentId = canViewPayment ? (form.paymentId ?? original?.paymentId ?? "") : "";
+  const hiddenLinkEdit =
+    (!canViewVendor && form.vendorId !== undefined) ||
+    (!canViewPayment && form.paymentId !== undefined);
   const editingVersionRef = useRef<number | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -223,8 +230,8 @@ function TaskPlanner({
   const timeline = useMemo(() => groupTasksForTimeline(tasks), [tasks]);
 
   async function saveTask() {
-    if (!canEdit) return;
-    const current = editingId ? tasks.find((task) => task.id === editingId) : undefined;
+    if (!canEdit || hiddenLinkEdit) return;
+    const current = original;
     const next: WeddingTask = pendingCreateRef.current ?? {
       id: editingId ?? (createIdRef.current ??= newSecureUuid()),
       templateKey: editingId ? (current?.templateKey ?? null) : null,
@@ -234,8 +241,8 @@ function TaskPlanner({
       status: form.status,
       category: form.category.trim() || "כללי",
       assigneeUserId: form.assigneeUserId || null,
-      vendorId: form.vendorId.trim() || null,
-      paymentId: form.paymentId.trim() || null,
+      vendorId: vendorId || null,
+      paymentId: paymentId || null,
     };
     try {
       if (!pendingCreateRef.current) {
@@ -263,7 +270,10 @@ function TaskPlanner({
       if (editingId && editingVersionRef.current === null) {
         throw new Error("גרסת המשימה אינה זמינה. פתחו אותה מחדש לפני שמירה.");
       }
-      const result = await taskStore.save(next, editingId ? editingVersionRef.current : null);
+      const result = await taskStore.save(next, editingId ? editingVersionRef.current : null, {
+        vendor: form.vendorId !== undefined,
+        payment: form.paymentId !== undefined,
+      });
       if (!mountedRef.current) return;
       if (!result.ok) {
         if (!editingId && result.ambiguous) pendingCreateRef.current = next;
@@ -328,8 +338,8 @@ function TaskPlanner({
       status: task.status,
       category: task.category,
       assigneeUserId: task.assigneeUserId ?? "",
-      vendorId: task.vendorId ?? "",
-      paymentId: task.paymentId ?? "",
+      vendorId: undefined,
+      paymentId: undefined,
     });
     setFormOpen(true);
     setError(null);
@@ -571,7 +581,7 @@ function TaskPlanner({
         <section className="mb-6 rounded-2xl border border-border bg-card p-4">
           <h2 className="mb-3 font-semibold">{editingId ? "עריכת משימה" : "משימה חדשה"}</h2>
           <fieldset
-            disabled={taskStore.saving || !!pendingCreateRef.current}
+            disabled={!canEdit || !!pendingCreateRef.current}
             className="grid gap-3 sm:grid-cols-2 disabled:opacity-60"
           >
             <label className="text-sm sm:col-span-2">
@@ -671,16 +681,16 @@ function TaskPlanner({
             <label className="text-sm">
               ספק קשור {vendorOptions ? "(אופציונלי)" : "(זמין בהרשאת צפייה בספקים)"}
               <select
-                value={form.vendorId}
+                value={vendorId}
                 onChange={(event) =>
                   setForm((current) => ({ ...current, vendorId: event.target.value }))
                 }
                 disabled={!vendorOptions || !!pendingCreateRef.current}
                 className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 disabled:opacity-60"
               >
-                <option value="">ללא ספק</option>
-                {form.vendorId && !vendorOptions?.some((vendor) => vendor.id === form.vendorId) && (
-                  <option value={form.vendorId} disabled>
+                <option value="">{canViewVendor ? "ללא ספק" : "השיוך מוסתר"}</option>
+                {vendorId && !vendorOptions?.some((vendor) => vendor.id === vendorId) && (
+                  <option value={vendorId} disabled>
                     ספק מקושר אינו זמין
                   </option>
                 )}
@@ -690,7 +700,7 @@ function TaskPlanner({
                   </option>
                 ))}
               </select>
-              {!vendorOptions && form.vendorId && (
+              {!vendorOptions && vendorId && (
                 <span className="mt-1 block text-xs text-muted-foreground">
                   רשימת הספקים אינה זמינה. השיוך הקיים יישמר בשרת.
                 </span>
@@ -699,20 +709,19 @@ function TaskPlanner({
             <label className="text-sm">
               תשלום קשור {paymentOptions ? "(אופציונלי)" : "(זמין ב־Premium ובהרשאת צפייה)"}
               <select
-                value={form.paymentId}
+                value={paymentId}
                 onChange={(event) =>
                   setForm((current) => ({ ...current, paymentId: event.target.value }))
                 }
                 disabled={!paymentOptions || !!pendingCreateRef.current}
                 className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 disabled:opacity-60"
               >
-                <option value="">ללא תשלום</option>
-                {form.paymentId &&
-                  !paymentOptions?.some((payment) => payment.id === form.paymentId) && (
-                    <option value={form.paymentId} disabled>
-                      תשלום מקושר אינו זמין
-                    </option>
-                  )}
+                <option value="">{canViewPayment ? "ללא תשלום" : "השיוך מוסתר"}</option>
+                {paymentId && !paymentOptions?.some((payment) => payment.id === paymentId) && (
+                  <option value={paymentId} disabled>
+                    תשלום מקושר אינו זמין
+                  </option>
+                )}
                 {paymentOptions?.map((payment) => (
                   <option key={payment.id} value={payment.id}>
                     {expenseOptions?.find((expense) => expense.id === payment.expenseId)?.name ??
@@ -721,17 +730,35 @@ function TaskPlanner({
                   </option>
                 ))}
               </select>
-              {!paymentOptions && form.paymentId && (
+              {!paymentOptions && paymentId && (
                 <span className="mt-1 block text-xs text-muted-foreground">
                   רשימת התשלומים אינה זמינה. השיוך הקיים יישמר בשרת.
                 </span>
               )}
             </label>
           </fieldset>
+          {hiddenLinkEdit && canEdit && (
+            <p role="alert" className="mt-3 text-sm text-destructive">
+              הרשאת הצפייה השתנתה. אפשר לבטל את שינוי השיוך המוסתר ולהמשיך עם שאר העריכה.
+              <button
+                type="button"
+                className="ms-2 min-h-11 underline"
+                onClick={() =>
+                  setForm((draft) => ({
+                    ...draft,
+                    vendorId: canViewVendor ? draft.vendorId : undefined,
+                    paymentId: canViewPayment ? draft.paymentId : undefined,
+                  }))
+                }
+              >
+                ביטול שינוי השיוך המוסתר
+              </button>
+            </p>
+          )}
           <div className="mt-4 flex gap-2">
             <button
               type="button"
-              disabled={!canEdit || !!pendingCreateRef.current}
+              disabled={!canEdit || hiddenLinkEdit || !!pendingCreateRef.current}
               onClick={saveTask}
               className="rounded-full bg-gold/20 px-4 py-2 text-sm font-semibold ring-1 ring-gold/40 disabled:opacity-40"
             >
