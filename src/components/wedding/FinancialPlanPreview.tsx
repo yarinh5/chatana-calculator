@@ -11,6 +11,8 @@ import {
 import type { Payment } from "@/lib/payments";
 import type { VendorRow } from "@/lib/vendors";
 import { FinancialBreakdown } from "./FinancialBreakdown";
+import { AdvisorComposer } from "@/components/advisor/AdvisorComposer";
+import type { AdvisorContext } from "@/lib/advisor-analysis";
 
 type Props = {
   eventId: string;
@@ -20,6 +22,7 @@ type Props = {
   paymentsByExpense: ReadonlyMap<string, Payment[]> | null;
   canViewVendors: boolean;
   vendors: VendorRow[] | null;
+  advisor?: AdvisorContext;
 };
 
 function currentText(target: SavedPlanTarget | null) {
@@ -34,6 +37,7 @@ export function FinancialPlanPreview({
   paymentsByExpense,
   canViewVendors,
   vendors,
+  advisor,
 }: Props) {
   const { plan, loading, refreshing, error, refresh, saveEvent, saveExpense } = useFinancialPlans(
     eventId,
@@ -315,6 +319,17 @@ export function FinancialPlanPreview({
         <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
           לא ניתן להציג את הפירוט הכספי בגלל נתון סכום לא תקין. בדקו את ההוצאות והתשלומים.
         </p>
+      )}
+      {advisor && (
+        <AdvisorComposer
+          sources={{
+            ...advisor,
+            expenses,
+            canViewVendors,
+            financial: snapshot,
+            planPending: loading || refreshing || savingKey !== null,
+          }}
+        />
       )}
       {snapshot && (
         <FinancialBreakdown

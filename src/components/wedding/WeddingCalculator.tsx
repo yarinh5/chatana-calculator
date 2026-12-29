@@ -42,6 +42,8 @@ import { useVendors } from "@/hooks/useVendors";
 import { FinancialPlanPreview } from "@/components/wedding/FinancialPlanPreview";
 import { PaymentTimeline } from "@/components/wedding/PaymentTimeline";
 import type { SubscriptionState } from "@/hooks/useSubscription";
+import type { AdvisorDashboard } from "@/lib/advisor-analysis";
+import { breakEvenGiftFromAgorot } from "@/lib/scenario-domain";
 import {
   ExpensePaymentDialog,
   ProgressBar,
@@ -185,6 +187,7 @@ type Props = {
   title?: string;
   subtitle?: string;
   subscription?: SubscriptionState;
+  advisor?: AdvisorDashboard;
 };
 
 export function WeddingCalculator({
@@ -199,6 +202,7 @@ export function WeddingCalculator({
   title,
   subtitle,
   subscription,
+  advisor,
 }: Props) {
   const queryClient = useQueryClient();
   const [expenses, setExpenses] = useState<Expense[]>([]);
@@ -209,6 +213,7 @@ export function WeddingCalculator({
   const [expensesDataEventId, setExpensesDataEventId] = useState<string | null>(null);
   const [expensesLoadError, setExpensesLoadError] = useState(false);
   const [guestSettingsLoadError, setGuestSettingsLoadError] = useState(false);
+  const [hasGuestSettings, setHasGuestSettings] = useState(false);
   const [expensesRetryKey, setExpensesRetryKey] = useState(0);
   const [guestSyncRetrying, setGuestSyncRetrying] = useState(false);
   const resetInFlightRef = useRef<LifecycleContext | null>(null);
@@ -311,6 +316,7 @@ export function WeddingCalculator({
       if (!expErr) setExpensesDataEventId(eventId);
       if (gsErr) toast.error("שגיאה בטעינת הגדרות אורחים");
       setGuestSettingsLoadError(!!gsErr);
+      setHasGuestSettings(!!gs);
 
       setExpenses((exp ?? []).map(rowToExpense));
 
@@ -402,7 +408,10 @@ export function WeddingCalculator({
     [expenses, totalGuestsForCost],
   );
   const costPerGuest = expectedGuests > 0 ? totalExpenses / expectedGuests : 0;
-  const envelopeCoverPerGuest = costPerGuest;
+  const envelopeCoverPerGuest = breakEvenGiftFromAgorot(
+    Math.round(totalExpenses * 100),
+    expectedGuests,
+  );
   const expectedIncome = effAvgEnvelope * expectedGuests;
   const profit = expectedIncome - totalExpenses;
 
@@ -1067,6 +1076,28 @@ export function WeddingCalculator({
               key={eventId}
               eventId={eventId}
               canEditPlan={canEditBudget && !effectiveReadOnly}
+              advisor={
+                advisor && {
+                  ...advisor,
+                  assumptions: hasGuestSettings
+                    ? {
+                        invitedGuests: effInvited,
+                        attendanceRate: effAttendance,
+                        reserveGuests: guests.reserve,
+                        averageGift: effAvgEnvelope,
+                      }
+                    : null,
+                  overdueCount:
+                    advisor.canViewPayments &&
+                    canOpenPayments &&
+                    paymentsLoaded &&
+                    !paymentsLoading &&
+                    !paymentsError &&
+                    !paymentTimeline.error
+                      ? paymentKpis.overdueCount
+                      : null,
+                }
+              }
               expenses={expenses}
               guestCount={totalGuestsForCost}
               paymentsByExpense={
@@ -1397,7 +1428,7 @@ function SummaryCards({
 }: {
   totalExpenses: number;
   costPerGuest: number;
-  envelopeCover: number;
+  envelopeCover: number | null;
   profit: number;
 }) {
   return (
@@ -1414,9 +1445,13 @@ function SummaryCards({
       />
       <SummaryCard
         label="עלות למעטפה (כיסוי)"
-        value={formatILS(envelopeCover)}
+        value={envelopeCover === null ? "לא ניתן לחשב" : formatILS(envelopeCover)}
         icon={<Mail size={18} />}
-        hint="הסכום שצריך להתקבל ממעטפה כדי לכסות עלות אורח"
+        hint={
+          envelopeCover === null
+            ? "נדרשים מגיעים צפויים ועלות תקינה לחישוב הכיסוי"
+            : "הממוצע הנדרש מכל אורח לכיסוי ההוצאות, בעיגול כלפי מעלה לאגורה"
+        }
       />
       <SummaryCard
         label={profit >= 0 ? "רווח צפוי" : "הפסד צפוי"}

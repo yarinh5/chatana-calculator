@@ -1,102 +1,135 @@
 import { useState } from "react";
+import { Calculator } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import {
   ADVISOR_QUESTION_MAX_LENGTH,
+  ADVISOR_QUESTIONS,
   parseAdvisorQuestionIntent,
   validateLocalAdvisorQuestion,
 } from "@/lib/ai-advisor";
+import { analyzeAdvisorQuestion, type AdvisorSources } from "@/lib/advisor-analysis";
+import { AdvisorResults } from "./AdvisorResults";
 
-const SUGGESTIONS = [
-  "איך כדאי לבחון את התקציב?",
-  "על מה כדאי לשים לב לפני סגירת תשלומים?",
-  "אילו פערים בתכנון כדאי לבדוק?",
-] as const;
-
-export function AdvisorComposer() {
+export function AdvisorComposer({ sources }: { sources: AdvisorSources }) {
   const [question, setQuestion] = useState("");
-  const [touched, setTouched] = useState(false);
+  const [reduction, setReduction] = useState("");
+  const [showResult, setShowResult] = useState(false);
   const validation = validateLocalAdvisorQuestion(question);
   const intent = parseAdvisorQuestionIntent(question);
+  const permitted = (kind: string) =>
+    (kind !== "payment_risks" || sources.canViewPayments) &&
+    (kind !== "vendor_review" || sources.canViewVendors);
+  const reductionValid =
+    /^\d+$/.test(reduction) &&
+    Number(reduction) > 0 &&
+    Number(reduction) <= (sources.assumptions?.invitedGuests ?? 0);
   const message =
-    touched && validation === "empty"
-      ? "יש לנסח שאלה לפני שליחה עתידית."
-      : validation === "too_long"
-        ? `השאלה ארוכה מדי. אפשר לכתוב עד ${ADVISOR_QUESTION_MAX_LENGTH} תווים.`
-        : validation === "unsupported"
-          ? "השאלה הזו עדיין אינה נתמכת בחוזה המאובטח. בחרו שאלה לדוגמה ללא פרטים אישיים."
-          : null;
-
+    validation === "too_long"
+      ? `אפשר לכתוב עד ${ADVISOR_QUESTION_MAX_LENGTH} תווים.`
+      : validation === "unsupported"
+        ? "בחרו שאלה מהרשימה. בשאלת החיסכון אפשר לערוך את הסכום."
+        : intent && !permitted(intent.kind)
+          ? "השאלה אינה זמינה בהרשאות ובמסלול הנוכחיים."
+          : intent?.kind === "guest_count_impact" && !reductionValid
+            ? sources.assumptions?.invitedGuests
+              ? `הזינו מספר שלם בין 1 ל־${sources.assumptions.invitedGuests}.`
+              : "נדרשת כמות מוזמנים במחשבון כדי להשוות בין רשימות."
+            : null;
+  const ready = !!intent && !message && !validation;
+  function changeQuestion(value: string) {
+    setQuestion(value);
+    setShowResult(false);
+    setReduction("");
+  }
   return (
-    <section className="border-b border-border bg-background" dir="rtl" aria-label="יועץ AI">
-      <div className="mx-auto max-w-6xl space-y-3 px-4 py-4 md:px-6">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-display text-lg text-foreground">יועץ AI לחתונה</h2>
-          <span className="rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
-            לא זמין כרגע
-          </span>
-        </div>
-        <p className="max-w-2xl text-xs text-muted-foreground">
-          אפשר לנסח כאן טיוטת שאלה. רק שאלות תכנון ותקציב מצטברות מזוהות יוכלו לעבור בעתיד לספק
-          מאושר; טקסט חופשי אינו נשלח. הטיוטה נשמרת רק כל עוד המסך פתוח ואינה נשמרת בחשבון. אין
-          להזין שמות, טלפונים, כתובות דוא״ל או מסמכים.
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {SUGGESTIONS.map((suggestion) => (
+    <section
+      className="space-y-4 rounded-2xl bg-card p-4 ring-1 ring-border sm:p-5"
+      dir="rtl"
+      aria-label="יועץ AI"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="font-display text-lg font-semibold">שאלות על תקציב החתונה</h2>
+        <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-3 py-1 text-xs font-medium">
+          <Calculator aria-hidden size={14} />
+          חישוב מקומי
+        </span>
+      </div>
+      <p className="max-w-2xl text-sm text-muted-foreground">
+        בחרו שאלה לחישוב לפי הנתונים במחשבון. שירות ה־AI עדיין לא מחובר. השאלה נשארת במכשיר והחישוב
+        אינו משנה את האירוע.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {Object.entries(ADVISOR_QUESTIONS)
+          .filter(([kind]) => permitted(kind))
+          .map(([kind, suggestion]) => (
             <button
-              key={suggestion}
               type="button"
-              onClick={() => {
-                setQuestion(suggestion);
-                setTouched(false);
-              }}
-              className="rounded-full border border-border px-3 py-1.5 text-xs hover:bg-secondary"
+              key={kind}
+              aria-pressed={intent?.kind === kind}
+              onClick={() => changeQuestion(suggestion)}
+              className="min-h-10 rounded-xl border border-border px-3 py-2 text-right text-sm transition-colors hover:bg-secondary focus-visible:ring-2 focus-visible:ring-rose aria-pressed:border-rose aria-pressed:bg-rose/10"
             >
               {suggestion}
             </button>
           ))}
-        </div>
-        <label className="block max-w-2xl text-sm text-foreground">
+      </div>
+      <form
+        className="space-y-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (ready) setShowResult(true);
+        }}
+      >
+        <label className="block max-w-2xl text-sm font-medium">
           השאלה שלי
           <textarea
             value={question}
-            onChange={(event) => setQuestion(event.target.value)}
-            onBlur={() => setTouched(true)}
-            rows={3}
+            onChange={(event) => changeQuestion(event.target.value)}
+            rows={2}
             maxLength={ADVISOR_QUESTION_MAX_LENGTH}
-            placeholder="למשל: אילו פערים בתכנון כדאי לבדוק?"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="בחרו שאלה מהרשימה למעלה"
             aria-describedby="advisor-question-status"
-            className="mt-1 w-full resize-y rounded-xl border border-border bg-card p-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-rose"
+            className="mt-1 w-full resize-y rounded-xl border border-border bg-background p-3 text-sm font-normal outline-none focus-visible:ring-2 focus-visible:ring-rose"
           />
         </label>
-        <div
+        {intent?.kind === "guest_count_impact" && (
+          <label className="block text-sm font-medium">
+            בכמה מוזמנים לצמצם?
+            <input
+              className="mt-1 block min-h-10 w-36 rounded-xl border border-border bg-background px-3 tabular-nums"
+              type="number"
+              min={1}
+              max={sources.assumptions?.invitedGuests}
+              inputMode="numeric"
+              aria-describedby="advisor-question-status"
+              value={reduction}
+              onChange={(event) => {
+                setReduction(event.target.value);
+                setShowResult(false);
+              }}
+            />
+          </label>
+        )}
+        <p
           id="advisor-question-status"
-          className="flex max-w-2xl flex-wrap items-center justify-between gap-2 text-xs"
+          aria-live="polite"
+          className="text-xs text-muted-foreground"
         >
-          <span
-            className={message ? "text-destructive" : "text-muted-foreground"}
-            role={message ? "alert" : undefined}
-          >
-            {message ??
-              (intent
-                ? "השאלה מתאימה לחוזה מצטבר. אין כרגע ספק ייעוץ מאושר או פעולת שליחה."
-                : "הטיוטה מקומית בלבד. אין כרגע ספק ייעוץ מאושר או פעולת שליחה.")}
-          </span>
-          <span className="tabular-nums text-muted-foreground">
-            {question.trim().length}/{ADVISOR_QUESTION_MAX_LENGTH}
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            disabled
-            className="min-h-10 rounded-xl bg-secondary px-4 text-sm text-muted-foreground"
-            aria-label="שליחת שאלה ליועץ AI אינה זמינה כרגע"
-          >
-            שליחת שאלה אינה זמינה
-          </button>
-          <p className="text-xs text-muted-foreground">
-            לאחר חיבור שירות מאושר, נתוני העזר יוגבלו לסכומים ולמדדי תכנון מצטברים.
-          </p>
-        </div>
+          {message ??
+            (intent?.kind === "saving_target"
+              ? "אפשר להחליף את הסכום בשאלה בסכום חיסכון אחר בשקלים שלמים."
+              : "אין להזין שמות, מספרי טלפון או פרטים מזהים.")}
+        </p>
+        <Button type="submit" disabled={!ready}>
+          הצגת חישוב
+        </Button>
+      </form>
+      <div aria-live="polite">
+        {showResult && ready && (
+          <AdvisorResults result={analyzeAdvisorQuestion(question, sources, Number(reduction))} />
+        )}
       </div>
     </section>
   );

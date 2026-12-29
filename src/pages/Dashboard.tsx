@@ -13,7 +13,6 @@ import { WeddingCalculator } from "@/components/wedding/WeddingCalculator";
 import { HealthScorePanel } from "@/components/dashboard/HealthScorePanel";
 import { GiftChart } from "@/components/dashboard/GiftChart";
 import { AppTopBar } from "@/components/AppTopBar";
-import { AdvisorComposer } from "@/components/advisor/AdvisorComposer";
 import { daysUntilWedding } from "@/lib/dashboard-overview";
 import { summarizeTasks } from "@/lib/task-domain";
 import { buildHealthScoreEvidence, type Evidence } from "@/lib/health-score-evidence";
@@ -57,6 +56,22 @@ export default function Dashboard() {
         )
       : null;
   const daysLeft = daysUntilWedding(activeWorkspace?.wedding_date ?? null, today);
+  const healthLoading =
+    (can("rsvp_view") && overview.rsvp.isPending) ||
+    (can("vendors_view") && overview.vendors.isPending) ||
+    (can("tasks_view") && overview.tasks.isPending) ||
+    seating.loading ||
+    (canViewContracts && documents.loading) ||
+    (budgetHealthEnabled && budgetSource.isPending) ||
+    (paymentHealthEnabled && paymentSource.isPending);
+  const healthRefreshing =
+    overview.rsvp.isFetching ||
+    overview.vendors.isFetching ||
+    overview.tasks.isFetching ||
+    seating.refreshing ||
+    (canViewContracts && documents.refreshing) ||
+    budgetSource.isFetching ||
+    paymentSource.isFetching;
   const healthEvidence = useMemo(() => {
     const source = <T,>(
       permitted: boolean,
@@ -263,6 +278,11 @@ export default function Dashboard() {
         ) : null
       }
       subscription={subscription}
+      advisor={{
+        health: healthEvidence.result,
+        healthPending: healthLoading || healthRefreshing,
+        canViewPayments: paymentHealthEnabled,
+      }}
       permissions={{
         canViewBudget: can("budget_view"),
         canEditBudget: can("budget_edit"),
@@ -525,28 +545,11 @@ export default function Dashboard() {
               </div>
               <HealthScorePanel
                 evidence={healthEvidence}
-                loading={
-                  (can("rsvp_view") && overview.rsvp.isPending) ||
-                  (can("vendors_view") && overview.vendors.isPending) ||
-                  (can("tasks_view") && overview.tasks.isPending) ||
-                  seating.loading ||
-                  (canViewContracts && documents.loading) ||
-                  (budgetHealthEnabled && budgetSource.isPending) ||
-                  (paymentHealthEnabled && paymentSource.isPending)
-                }
-                refreshing={
-                  overview.rsvp.isFetching ||
-                  overview.vendors.isFetching ||
-                  overview.tasks.isFetching ||
-                  seating.refreshing ||
-                  (canViewContracts && documents.refreshing) ||
-                  budgetSource.isFetching ||
-                  paymentSource.isFetching
-                }
+                loading={healthLoading}
+                refreshing={healthRefreshing}
               />
             </div>
           </section>
-          <AdvisorComposer />
         </>
       }
       subtitle={profile?.full_name ? `שלום ${profile.full_name} — בואו נתכנן 💕` : undefined}
