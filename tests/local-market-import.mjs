@@ -406,9 +406,42 @@ try {
   assert.equal(await dialog.getByRole("checkbox").count(), 0);
   await button("הציגו הוצאות לדוגמה", dialog).click();
   await dialog.getByText(/המחירים להמחשה בלבד/).waitFor();
-  await close();
   assert.equal((await expenses()).length, 11);
   console.log("PASS catalog error hides cached edition, examples require explicit selection");
+
+  // The previous deployed client multiplied the decimal price directly.
+  // A valid unit price can then produce a payload outside the DB's agorot constraint.
+  const invitation = "הזמנות מודפסות (לכרטיס)";
+  const beforeInvitations = posted.length;
+  await dialog.getByRole("checkbox", { name: invitation, exact: true }).check();
+  await dialog.getByLabel("כמות " + invitation, { exact: true }).fill("30");
+  await dialog.getByLabel("מחיר " + invitation + " למוזמן", { exact: true }).fill("8.05");
+  await dialog.getByText("241.5 ₪", { exact: true }).first().waitFor();
+  assert.equal(posted.length, beforeInvitations, "No write before explicit approval");
+  await add.click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(posted.length, beforeInvitations + 1);
+  const [invoice] = posted.at(-1);
+  assert.equal(invoice.price, 241.5);
+  assert.equal(invoice.meal_price, null);
+  assert.equal(invoice.name, invitation + " × 30");
+  const persisted = (await expenses()).find((row) => row.id === invoice.id);
+  assert.equal(persisted.price, 241.5);
+  const legacy = await user.client.from("expenses").insert([
+    {
+      event_id: id,
+      name: invoice.name,
+      price: 8.05 * 30,
+      category: invoice.category,
+      position: 12,
+    },
+  ]);
+  assert.equal(legacy.error?.code, "23514", "Legacy multiplication must fail at the DB boundary");
+  assert.ok(legacy.error.message.includes("expenses_fixed_price_valid"));
+  const unchanged = await expenses();
+  assert.equal(unchanged.length, 12);
+  assert.equal(unchanged.find((row) => row.id === invoice.id).price, 241.5);
+  console.log("PASS 30 printed invitations at 8.05 saved as 241.50, legacy payload rejected");
 } finally {
   try {
     await browser.close();
