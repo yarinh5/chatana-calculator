@@ -64,6 +64,7 @@ import { summarizeGifts } from "@/lib/gifts";
 import { buildPaymentTimeline, sumOpenDueWithinDays } from "@/lib/payment-timeline";
 import { loadCompleteFinanceRows, orderExpenseRows } from "@/lib/finance-pagination";
 import { resolveGuestCountSource } from "@/lib/guest-count-source";
+import { attendanceRatio, forecastAttendees } from "@/lib/attendance-forecast";
 import type { VendorRow } from "@/lib/vendors";
 
 type Expense = {
@@ -407,7 +408,7 @@ export function WeddingCalculator({
   const effAttendance = guests.attendanceRate;
   const effAvgEnvelope = guests.avgEnvelopePrice;
 
-  const expectedGuests = Math.round(effInvited * (effAttendance / 100));
+  const expectedGuests = forecastAttendees(effInvited, attendanceRatio(effAttendance));
   const totalGuestsForCost = expectedGuests + guests.reserve;
   const totalExpenses = useMemo(
     () => expenses.reduce((s, e) => s + getEffectivePrice(e, totalGuestsForCost), 0),

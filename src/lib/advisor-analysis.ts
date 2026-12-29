@@ -1,4 +1,5 @@
 import { canStoreAgorot, wholeAgorot } from "./agorot.ts";
+import { attendanceRatio } from "./attendance-forecast.ts";
 import { buildAdvisorRequest, parseAdvisorQuestionIntent } from "./ai-advisor.ts";
 import type { PricedExpense } from "./expense-pricing.ts";
 import type { FinancialSnapshot } from "./financial-domain.ts";
@@ -54,7 +55,7 @@ function projection(
   }
   const input: ScenarioInput = {
     ...assumptions,
-    attendanceRate: assumptions.attendanceRate / 100,
+    attendanceRate: attendanceRatio(assumptions.attendanceRate),
     mealPrice: money(variable),
     fixedCosts: money(fixed),
     extraCostPerAttendee: 0,

@@ -1,4 +1,5 @@
 import { wholeAgorot } from "./agorot.ts";
+import { attendanceRatio, forecastAttendees } from "./attendance-forecast.ts";
 
 export type PricedExpense = { price: number; mealPrice?: number | null };
 
@@ -48,7 +49,8 @@ export function estimateCommittedAgorot(
   )
     throw new Error("נתוני תחזית האורחים חסרים או אינם תקינים");
   const expected =
-    Math.round((settings.total_invited * settings.attendance_rate) / 100) + settings.reserve;
+    forecastAttendees(settings.total_invited, attendanceRatio(settings.attendance_rate)) +
+    settings.reserve;
   if (!Number.isSafeInteger(expected)) throw new Error("תחזית האורחים גדולה מדי");
   const seen = new Set<string>();
   let totalCents = 0;

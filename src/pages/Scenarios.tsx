@@ -14,6 +14,7 @@ import {
   type ScenarioResult,
 } from "@/lib/scenario-domain";
 import { newSecureUuid } from "@/lib/secure-uuid";
+import { attendanceRatio } from "@/lib/attendance-forecast";
 
 const formatAmount = (value: number) =>
   `${value.toLocaleString("he-IL", { maximumFractionDigits: 2 })} ₪`;
@@ -111,7 +112,7 @@ function calculate(draft: Draft): Calculation {
   try {
     const input: ScenarioInput = {
       invitedGuests: values.invitedGuests,
-      attendanceRate: values.attendanceRate / 100,
+      attendanceRate: attendanceRatio(values.attendanceRate),
       actualGuests: draft.actualGuests.trim() === "" ? null : values.actualGuests,
       mealPrice: values.mealPrice,
       reserveGuests: values.reserveGuests,
@@ -166,7 +167,7 @@ function ScenarioForm({
                 inputMode="decimal"
                 value={draft[field.key]}
                 onChange={(event) => onChange(field.key, event.target.value)}
-                className="w-full bg-transparent outline-none"
+                className="w-full rounded-sm bg-transparent focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground"
               />
               <span className="shrink-0 text-xs text-muted-foreground">{field.suffix}</span>
             </span>
@@ -309,10 +310,10 @@ function ScenarioEditor({
   return (
     <div className="space-y-5">
       <p role="note" className="rounded-2xl bg-gold/10 p-4 text-sm text-foreground">
-        בסיס התרחיש נבנה מנתונים שמורים בהרשאות שלך. שדה חסר נשאר לא ידוע עד להזנה ידנית; מסגרת
-        תקציב כוללת אינה שמורה במודל הזה. מספר המגיעים בפועל נטען מרישום ההגעה רק ב־Premium, עם
-        הרשאת צפייה, ולאחר שכל הקבוצות סומנו. עד אז אפשר להזין אותו ידנית; RSVP אינו רישום הגעה.
-        השינויים כאן היפותטיים בלבד ואינם נשמרים או משנים את האירוע. מעבר לאירוע אחר יתחיל טיוטה
+        תרחיש הבסיס משתמש בנתוני האירוע הזמינים לכם, כולל יעד התקציב אם נשמר. אפשר להשלים שדות חסרים
+        ידנית. הצפי מעוגל למספר שלם, מחצי אורח כלפי מעלה. הרזרבה מוסיפה עלות בלבד. מספר המגיעים
+        בפועל מחליף את הצפי אם הזנתם אותו, גם אם הוא אפס. ב־Premium הנתון נטען מרישום ההגעה כשיש
+        הרשאה וכל הקבוצות סומנו. השינויים בסימולטור אינם נשמרים באירוע. מעבר לאירוע אחר יתחיל טיוטה
         חדשה.
       </p>
       {loading && (

@@ -1,3 +1,5 @@
+import { forecastAttendees } from "./attendance-forecast.ts";
+
 /** Scenario inputs are hypothetical; this module never reads or writes event records. */
 export type ScenarioInput = {
   invitedGuests: number;
@@ -137,7 +139,7 @@ export function simulateScenario(input: ScenarioInput): ScenarioResult {
   }
   const reserveGuests = nonnegativeCount(input.reserveGuests ?? 0, "reserveGuests");
   const expectedAttendees =
-    input.actualGuests ?? Math.round(input.invitedGuests * input.attendanceRate);
+    input.actualGuests ?? forecastAttendees(input.invitedGuests, input.attendanceRate);
   if (!Number.isSafeInteger(expectedAttendees))
     throw new RangeError("expectedAttendees is too large");
   const perAttendee = checkedSum(

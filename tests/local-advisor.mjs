@@ -257,6 +257,86 @@ async function checkForecast(page, income, net, planned, committed) {
   }
 }
 
+async function checkAttendanceRounding(page, region, fixture) {
+  const change = async (total_invited, attendance_rate) =>
+    checked(
+      await fixture.owner
+        .from("guest_settings")
+        .update({ total_invited, attendance_rate })
+        .eq("event_id", fixture.eventId)
+        .select("event_id")
+        .single(),
+      "rounding fixture",
+    );
+  await change(150, 57);
+  try {
+    await page.reload({ waitUntil: "networkidle" });
+    await region.scrollIntoViewIfNeeded();
+    // 85.5 rounds to 86. Only expenses include the five reserve seats.
+    const hint = await page.getByText(/~\d+ אורחים צפויים/).innerText();
+    assert.match(hint, /~86 אורחים צפויים/);
+    await checkForecast(page, 34400, 2643, 35000, 31757);
+    await button(region, questions.envelope).click();
+    await button(region, "הצגת חישוב").click();
+    const advice = region.getByRole("region", { name: "תוצאות החישוב" });
+    await advice.getByText("86", { exact: true }).waitFor();
+    await advice.getByText(/369\.27/).waitFor();
+
+    await page.goto(app + "/scenarios", { waitUntil: "networkidle" });
+    const form = page.getByRole("group", { name: "תרחיש בסיס · נתוני האירוע" });
+    const result = page.getByRole("heading", { name: "תוצאת התרחיש הקיים" }).locator("..");
+    const checkValue = async (label, expected) => {
+      const dd = result.getByText(label, { exact: true }).locator("../dd");
+      await dd.waitFor();
+      const raw = await dd.innerText();
+      assert.equal(Number(raw.replace(/[,\s₪\u200e\u200f]/g, "")), expected, label);
+    };
+    await checkValue("מגיעים לפי שיעור ההגעה", 86);
+    await checkValue("הוצאות צפויות", 31757);
+    await checkValue("הכנסות ממתנות", 34400);
+    await checkValue("פער מול המסגרת", 3243);
+    const invitees = form.getByRole("spinbutton", { name: /מספר מוזמנים/ });
+    const rate = form.getByRole("spinbutton", { name: /שיעור הגעה צפוי/ });
+    await invitees.fill("500");
+    await invitees.press("Tab");
+    assert.ok(
+      await rate.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return (
+          el === document.activeElement &&
+          el.matches(":focus-visible") &&
+          style.outlineStyle !== "none" &&
+          Number.parseFloat(style.outlineWidth) >= 2
+        );
+      }),
+      "No visible keyboard focus on attendance rate",
+    );
+    await rate.fill("53.3");
+    await checkValue("מגיעים לפי שיעור ההגעה", 267);
+    await checkValue("הוצאות צפויות", 77007);
+    await checkValue("הכנסות ממתנות", 106800);
+    const actual = form.getByRole("spinbutton", { name: /אורחים בפועל/ });
+    await actual.fill("0");
+    await checkValue("אורחים בפועל", 0);
+    await checkValue("הוצאות צפויות", 10257);
+    await checkValue("הכנסות ממתנות", 0);
+    await actual.fill("");
+    await checkValue("מגיעים לפי שיעור ההגעה", 267);
+    assert.ok(await page.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth));
+    const saved = checked(
+      await fixture.owner
+        .from("guest_settings")
+        .select("total_invited,attendance_rate,reserve")
+        .eq("event_id", fixture.eventId)
+        .single(),
+      "scenario isolation",
+    );
+    assert.deepEqual(saved, { total_invited: 150, attendance_rate: 57, reserve: 5 });
+  } finally {
+    await change(100, 80);
+  }
+}
+
 async function exercise(browser, credentials, mobile, premium, fixture) {
   const context = await browser.newContext({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
@@ -322,8 +402,10 @@ async function exercise(browser, credentials, mobile, premium, fixture) {
     assert.equal(outbound, 0, "Unexpected network activity while calculating");
     assert.equal(context.pages().length, 1);
     assert.ok(page.url() === app + "/dashboard");
+    watching = false;
+    await checkAttendanceRounding(page, region, fixture);
     if (!mobile && !premium) {
-      watching = false;
+      await page.goto(app + "/dashboard", { waitUntil: "networkidle" });
       checked(
         await fixture.owner
           .from("guest_settings")
@@ -385,5 +467,5 @@ try {
   await browser.close();
 }
 console.log(
-  "PASS Trial and Premium local advisor, desktop and mobile, reserve, savings, guest impact, vendor totals and payment permissions",
+  "PASS Trial and Premium local advisor, desktop and mobile, reserve, savings, guest impact, vendor totals, payment permissions, forecast rounding, keyboard focus and simulator isolation",
 );
