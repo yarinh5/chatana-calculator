@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { Link } from "react-router-dom";
 import { ReceptionAssignmentDialog } from "./ReceptionAssignmentDialog";
 import type { AssignReceptionPlaces } from "@/hooks/useActiveSeatingLayout";
@@ -17,12 +17,19 @@ import {
 
 type GiftDraft = { amount: string; method: string };
 
+function arrivalCount(guest: Guest) {
+  return guest.arrived
+    ? Math.max(0, Math.min(guest.group_size, guest.arrived_count ?? guest.group_size))
+    : 0;
+}
+
 export function WeddingDayMode({
   guests,
   stats,
   onUpdate,
   onRefresh,
   receptionConflicts,
+  leaveGuard,
   readOnly,
   attendanceLocked,
   onAttendanceBlocked,
@@ -42,6 +49,7 @@ export function WeddingDayMode({
   onUpdate: (id: string, updates: Partial<Guest>) => Promise<boolean>;
   onRefresh: () => Promise<{ guestsUpdated: boolean; detailsUpdated: boolean }>;
   receptionConflicts: ReadonlySet<string>;
+  leaveGuard: Ref<() => boolean>;
   readOnly?: boolean;
   attendanceLocked?: boolean;
   onAttendanceBlocked?: () => void;
@@ -64,8 +72,9 @@ export function WeddingDayMode({
   const seatTrigger = useRef<HTMLButtonElement | null>(null);
   const targetGuest = target ? guests.find((guest) => guest.id === target.guestId) : null;
   const searchInput = useRef<HTMLInputElement | null>(null);
+  const openCard = useRef<HTMLElement | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
-  const [arrivalDrafts, setArrivalDrafts] = useState<Record<string, string>>({});
+  const [arrivalDraft, setArrivalDraft] = useState<string | null>(null);
   const [giftDraft, setGiftDraft] = useState<GiftDraft | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -119,13 +128,44 @@ export function WeddingDayMode({
   const arrivedCount = calculated.arrived;
   const invitedCount = calculated.invited;
 
+  const openGuest = openId ? guests.find((guest) => guest.id === openId) : undefined;
+  const arrivalChanged =
+    !!openGuest && arrivalDraft !== null && arrivalDraft !== String(arrivalCount(openGuest));
+  const giftChanged =
+    !!openGuest &&
+    canViewGifts &&
+    !!giftDraft &&
+    (giftDraft.amount !== storedGiftDraftAmount(openGuest.gift_amount) ||
+      giftDraft.method !== (openGuest.payment_method ?? ""));
+  const hasChanges = arrivalChanged || giftChanged;
+
+  function confirmLeave() {
+    if (pendingRef.current) return window.confirm("השמירה עדיין מתבצעת. לצאת לפני קבלת אישור?");
+    return (
+      !hasChanges ||
+      window.confirm(
+        `יש שינויים שעדיין לא נשמרו בקבוצה ״${openGuest?.full_name}״. להמשיך ולוותר עליהם?`,
+      )
+    );
+  }
+
+  // The parent can ask before navigation without holding any gift details.
+  useImperativeHandle(leaveGuard, () => confirmLeave);
+
+  useEffect(() => {
+    if (!hasChanges && !pendingId) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasChanges, pendingId]);
+
   function showDetails(guest: Guest) {
-    if (pendingRef.current || refreshRef.current) return;
+    if (pendingRef.current || refreshRef.current || !confirmLeave()) return;
     setOpenId((current) => (current === guest.id ? null : guest.id));
-    setArrivalDrafts((current) => ({
-      ...current,
-      [guest.id]: String(guest.arrived ? (guest.arrived_count ?? guest.group_size) : 0),
-    }));
+    setArrivalDraft(null);
     setGiftDraft(null);
     setErrors((current) => ({ ...current, [guest.id]: "" }));
   }
@@ -138,6 +178,18 @@ export function WeddingDayMode({
       return;
     }
     if (kind === "gift" && (!canViewGifts || giftsReadOnly)) return;
+    if (kind === "attendance") {
+      if (openId !== guest.id && !confirmLeave()) return;
+      if (
+        openId === guest.id &&
+        arrivalChanged &&
+        (!arrivalDraft?.trim() || Number(arrivalDraft) !== updates.arrived_count) &&
+        !window.confirm(
+          `כמות ההגעה בקבוצה ״${guest.full_name}״ לא נשמרה. להחליף אותה ב־${updates.arrived_count}?`,
+        )
+      )
+        return;
+    }
     pendingRef.current = true;
     setRefreshStatus("idle");
     setPendingId(guest.id);
@@ -153,12 +205,7 @@ export function WeddingDayMode({
         return;
       }
       if (kind === "attendance") {
-        if (updates.arrived_count !== undefined && updates.arrived_count !== null) {
-          setArrivalDrafts((current) => ({
-            ...current,
-            [guest.id]: String(updates.arrived_count),
-          }));
-        }
+        setArrivalDraft(null);
         if (openId !== guest.id) setGiftDraft(null);
         setOpenId(guest.id);
       } else {
@@ -181,7 +228,7 @@ export function WeddingDayMode({
       onAttendanceBlocked?.();
       return;
     }
-    const raw = arrivalDrafts[guest.id]?.trim() ?? "";
+    const raw = arrivalDraft?.trim() ?? String(arrivalCount(guest));
     if (!raw) {
       setErrors((current) => ({ ...current, [guest.id]: "יש להזין מספר אנשים שהגיעו." }));
       return;
@@ -225,7 +272,7 @@ export function WeddingDayMode({
   }
 
   async function refreshReception() {
-    if (refreshRef.current || pendingRef.current) return;
+    if (refreshRef.current || pendingRef.current || !confirmLeave()) return;
     refreshRef.current = true;
     setRefreshing(true);
     setRefreshStatus("idle");
@@ -238,7 +285,7 @@ export function WeddingDayMode({
       }
       // An open draft may contain counts from before another operator's update.
       setOpenId(null);
-      setArrivalDrafts({});
+      setArrivalDraft(null);
       setGiftDraft(null);
       setErrors({});
       setRefreshStatus(detailsUpdated ? "success" : "failed");
@@ -312,6 +359,16 @@ export function WeddingDayMode({
         <div className="flex flex-wrap items-center gap-2">
           <Link
             to="/seating"
+            onClick={(event) => {
+              if (
+                !event.ctrlKey &&
+                !event.metaKey &&
+                !event.shiftKey &&
+                !event.altKey &&
+                !confirmLeave()
+              )
+                event.preventDefault();
+            }}
             className="rounded-full border border-border bg-card px-3 py-2 text-sm"
           >
             סקיצת אולם
@@ -349,6 +406,27 @@ export function WeddingDayMode({
           />
         </label>
       </div>
+      {hasChanges && openGuest && !results.includes(openGuest) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 text-sm">
+          <span role="status" className="min-w-0 break-words">
+            יש שינויים שלא נשמרו בקבוצה ״{openGuest.full_name}״
+          </span>
+          <button
+            type="button"
+            className="min-h-11 font-medium text-primary-deep underline"
+            onClick={() => {
+              setTerm("");
+              setVisibleLimit(40);
+              requestAnimationFrame(() => {
+                openCard.current?.focus({ preventScroll: true });
+                openCard.current?.scrollIntoView({ block: "center" });
+              });
+            }}
+          >
+            חזרה לעריכה
+          </button>
+        </div>
+      )}
       {search.total > results.length && (
         <p role="status" className="text-xs text-muted-foreground">
           מוצגות {results.length} מתוך {search.total} קבוצות מתאימות. חדדו את החיפוש או הציגו עוד.
@@ -376,13 +454,13 @@ export function WeddingDayMode({
                 name.toLocaleLowerCase("he-IL").includes(normalizedTerm),
               )
             : undefined;
-          const currentCount = guest.arrived
-            ? Math.max(0, Math.min(guest.group_size, guest.arrived_count ?? guest.group_size))
-            : 0;
+          const currentCount = arrivalCount(guest);
           const complete = guest.arrived === true && currentCount === guest.group_size;
           return (
             <article
               key={guest.id}
+              ref={open ? openCard : null}
+              tabIndex={open ? -1 : undefined}
               className="rounded-2xl bg-card p-4 shadow-sm ring-1 ring-border"
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -510,14 +588,9 @@ export function WeddingDayMode({
                         min="0"
                         max={guest.group_size}
                         inputMode="numeric"
-                        disabled={readOnly || conflicted || refreshing || busy}
-                        value={arrivalDrafts[guest.id] ?? String(currentCount)}
-                        onChange={(event) =>
-                          setArrivalDrafts((current) => ({
-                            ...current,
-                            [guest.id]: event.target.value,
-                          }))
-                        }
+                        disabled={readOnly || conflicted || refreshing || !!pendingId}
+                        value={arrivalDraft ?? String(currentCount)}
+                        onChange={(event) => setArrivalDraft(event.target.value)}
                         className="mt-1 block min-h-10 w-24 rounded-lg border border-border bg-background px-2"
                       />
                     </label>
@@ -545,7 +618,7 @@ export function WeddingDayMode({
                             !giftsLedgerReady ||
                             detailedGiftGuestIds.has(guest.id) ||
                             refreshing ||
-                            busy
+                            !!pendingId
                           }
                           value={gift.amount}
                           onChange={(event) =>
@@ -564,7 +637,7 @@ export function WeddingDayMode({
                             !giftsLedgerReady ||
                             detailedGiftGuestIds.has(guest.id) ||
                             refreshing ||
-                            busy
+                            !!pendingId
                           }
                           value={gift.method}
                           onChange={(event) =>
@@ -588,7 +661,7 @@ export function WeddingDayMode({
                           giftsReadOnly ||
                           !giftsLedgerReady ||
                           detailedGiftGuestIds.has(guest.id) ||
-                          !giftDraft ||
+                          !giftChanged ||
                           refreshing ||
                           !!pendingId
                         }

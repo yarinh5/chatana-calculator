@@ -73,6 +73,8 @@ export default function GuestList({
   const [totalExpenses, setTotalExpenses] = useState<number | null>(null);
   const [financialSummaryError, setFinancialSummaryError] = useState<string | null>(null);
   const [dayMode, setDayMode] = useState(() => localStorage.getItem("wb-day-mode") === "1");
+  const receptionLeaveGuard = useRef<(() => boolean) | null>(null);
+  const canLeaveReception = () => receptionLeaveGuard.current?.() ?? true;
   const [showAdd, setShowAdd] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [showContacts, setShowContacts] = useState(false);
@@ -578,7 +580,13 @@ export default function GuestList({
 
   return (
     <div className="min-h-screen bg-background" dir="rtl">
-      {topBar ?? <AppTopBar subscription={subscription} sticky={!inReception} />}
+      {topBar ?? (
+        <AppTopBar
+          subscription={subscription}
+          sticky={!inReception}
+          beforeLeave={inReception ? canLeaveReception : undefined}
+        />
+      )}
       {banner}
       {subscription.error && (
         <div className="border-b border-destructive/20 bg-destructive/10 text-destructive">
@@ -626,6 +634,7 @@ export default function GuestList({
                   openBlocked("attendance");
                   return;
                 }
+                if (inReception && !canLeaveReception()) return;
                 setDayMode((v) => !v);
               }}
               className={`inline-flex min-h-10 items-center gap-1.5 rounded-full px-4 text-sm font-medium ring-1 ${
@@ -663,6 +672,7 @@ export default function GuestList({
         {!canViewGuests || (guestsError && allGuests.length === 0) ? null : inReception ? (
           <WeddingDayMode
             key={`${userId}:${eventId}`}
+            leaveGuard={receptionLeaveGuard}
             guests={allGuests}
             stats={dayStats}
             onUpdate={handleUpdateGuest}

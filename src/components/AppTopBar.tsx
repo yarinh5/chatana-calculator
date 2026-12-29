@@ -41,9 +41,11 @@ const workspaceRoleLabels: Record<string, string> = {
 export function AppTopBar({
   subscription,
   sticky = true,
+  beforeLeave,
 }: {
   subscription?: SubscriptionState;
   sticky?: boolean;
+  beforeLeave?: () => boolean;
 }) {
   const { profile, isAdmin, signOut } = useAuth();
   const { workspaces, activeEventId, activeWorkspace, can, selectWorkspace, clearSelection } =
@@ -97,7 +99,13 @@ export function AppTopBar({
           can(permission) && location.pathname !== to && !location.pathname.startsWith(to + "/"),
       );
   if (isAdmin && !onAdmin) links.push({ to: "/admin", label: "ניהול", icon: Shield });
+  const guardLink = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+      return;
+    if (beforeLeave && !beforeLeave()) event.preventDefault();
+  };
   const logOut = async () => {
+    if (beforeLeave && !beforeLeave()) return;
     clearSelection();
     await signOut();
     navigate("/login");
@@ -112,6 +120,7 @@ export function AppTopBar({
       <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-4 md:px-6 lg:flex-nowrap lg:py-3">
         <Link
           to="/"
+          onClick={guardLink}
           aria-label="Wedding Budget IL"
           className="shrink-0 whitespace-nowrap rounded font-display text-base text-foreground focus-visible:ring-2 focus-visible:ring-ring sm:text-lg"
         >
@@ -123,6 +132,7 @@ export function AppTopBar({
             <Link
               key={to}
               to={to}
+              onClick={guardLink}
               className={`hidden min-h-9 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-foreground ring-1 focus-visible:ring-2 focus-visible:ring-ring lg:inline-flex ${to === "/admin" ? "bg-gold/15 ring-gold/40 hover:bg-gold/25" : "bg-secondary ring-border hover:bg-secondary/80"}`}
             >
               <Icon size={14} aria-hidden="true" /> {label}
@@ -132,7 +142,10 @@ export function AppTopBar({
             <select
               aria-label="בחירת Workspace"
               value={activeEventId ?? ""}
-              onChange={(event) => selectWorkspace(event.target.value)}
+              onChange={(event) => {
+                if (event.target.value !== activeEventId && (!beforeLeave || beforeLeave()))
+                  selectWorkspace(event.target.value);
+              }}
               className="order-last min-h-10 w-full min-w-0 rounded-full border border-border bg-card px-3 text-xs text-foreground sm:order-none sm:w-auto sm:max-w-[190px] lg:min-h-9"
             >
               {workspaces.map((workspace) => (
@@ -156,6 +169,7 @@ export function AppTopBar({
           {planLabel && (
             <Link
               to="/pricing"
+              onClick={guardLink}
               className={`inline-flex min-h-10 min-w-0 max-w-[calc(100%-10rem)] items-center truncate rounded-full px-2 py-1.5 text-xs font-semibold ring-1 focus-visible:ring-2 focus-visible:ring-ring sm:max-w-none sm:px-3 lg:min-h-9 ${
                 subscription?.isExpired
                   ? "bg-destructive/10 text-destructive ring-destructive/30"
@@ -190,7 +204,7 @@ export function AppTopBar({
             >
               {links.map(({ to, label, icon: Icon }) => (
                 <DropdownMenuItem key={to} asChild className="min-h-11 cursor-pointer rounded-lg">
-                  <Link to={to}>
+                  <Link to={to} onClick={guardLink}>
                     <Icon aria-hidden="true" /> {label}
                   </Link>
                 </DropdownMenuItem>
@@ -211,6 +225,7 @@ export function AppTopBar({
           <span>הגדרות האורחים לא נשמרו. החישובים כאן מבוססים על הנתונים השמורים.</span>
           <Link
             to="/dashboard"
+            onClick={guardLink}
             className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4"
           >
             חזרה לתקציב

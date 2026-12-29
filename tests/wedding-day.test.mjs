@@ -185,6 +185,23 @@ test("default reception list retains only the open complete family and keeps its
   assert.deepEqual(search("a").rows[1], complete);
 });
 
+test("returning to an open group past the first page uses its id and preserves the row limit", () => {
+  const many = Array.from({ length: 105 }, (_, i) => ({
+    ...guests[1],
+    id: "g" + i,
+    full_name: "שולחן 7",
+  }));
+  const search = (term, limit) => receptionSearchResult(many, term, limit, {}, {}, {}, "g104");
+  const first = search("", 40);
+  assert.equal(first.total, 105);
+  assert.equal(first.rows.length, 40);
+  assert.equal(first.rows.at(-1).id, "g104");
+  assert.equal(search("", 80).rows.at(-1).id, "g104");
+  assert.deepEqual(search("", 120).rows, many);
+  assert.deepEqual(search("", 0).rows, []);
+  assert.deepEqual(search("שולחן 7", 40).rows, []);
+});
+
 test("an open family never gets added to unrelated phone, member or table results", () => {
   const people = [{ ...guests[0], arrived_count: 3 }, guests[1]];
   const search = (term) =>

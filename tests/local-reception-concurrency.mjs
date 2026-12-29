@@ -185,6 +185,25 @@ async function seed(owner, editor) {
   return { eventId, verify, checkManagerAccess };
 }
 
+async function expectDiscardPrompt(page, action, accept = false) {
+  const prompts = [];
+  const handler = async (dialog) => {
+    prompts.push(dialog.message());
+    if (accept) await dialog.accept();
+    else await dialog.dismiss();
+  };
+  page.on("dialog", handler);
+  try {
+    await action();
+  } finally {
+    page.off("dialog", handler);
+  }
+  assert.equal(prompts.length, 1, "Leaving an unsaved reception edit requires confirmation");
+  assert.match(prompts[0], /לא נשמר/);
+  assert.ok(prompts[0].includes(group), "The prompt should identify the group");
+  assert.doesNotMatch(prompts[0], /75|מזומן|580|העברה/);
+}
+
 async function quickArrival(page, card, verify, mobile) {
   const all = button(card, "סמן את כל קבוצת " + group + " כהגיעה");
   const none = button(card, "סמן את קבוצת " + group + " כלא הגיעה");
@@ -236,6 +255,27 @@ async function quickArrival(page, card, verify, mobile) {
   assert.equal(await amount.inputValue(), "75");
   assert.equal(await method.inputValue(), "מזומן");
   await verify(4);
+  for (const target of [
+    close,
+    button(page, "רענון רשימת המוזמנים"),
+    button(page, "חזרה לניהול"),
+    page.getByRole("link", { name: "Wedding Budget IL" }),
+  ]) {
+    await expectDiscardPrompt(page, () => act(target));
+    assert.equal(await amount.inputValue(), "75");
+    assert.equal(await method.inputValue(), "מזומן");
+  }
+  if (mobile) {
+    const switcher = page.getByLabel("בחירת Workspace");
+    const current = await switcher.inputValue();
+    const other = await switcher
+      .locator("option")
+      .evaluateAll((options) => options.find((o) => !o.selected).value);
+    await expectDiscardPrompt(page, () => switcher.selectOption(other));
+    assert.equal(await switcher.inputValue(), current);
+    assert.equal(await amount.inputValue(), "75");
+  }
+  assert.equal(writes.length, 2, "Cancel cannot retry a failed gift save");
   await submit(gift);
   await page.getByText("75 ₪", { exact: true }).waitFor({ timeout: 5000 });
   assert.ok(await gift.isDisabled());
@@ -249,6 +289,11 @@ async function quickArrival(page, card, verify, mobile) {
   await card.getByText("0 מתוך 4 הגיעו").waitFor();
   assert.equal(await amount.inputValue(), "75");
   assert.equal(await method.inputValue(), "מזומן");
+  await count.fill("2");
+  await expectDiscardPrompt(page, () => act(all));
+  assert.equal(await count.inputValue(), "2");
+  await verify(0, 75, "מזומן");
+  await count.fill("0");
   await amount.fill("0");
   await method.selectOption("");
   await submit(gift);
@@ -322,7 +367,13 @@ async function station(browser, account, sharedEventId, verify) {
       await refresh.waitFor();
     },
     async refresh() {
-      await refresh.click();
+      if (await conflict.isVisible()) {
+        await expectDiscardPrompt(page, () => refresh.click());
+        assert.ok(await conflict.isVisible());
+        await expectDiscardPrompt(page, () => refresh.click(), true);
+      } else {
+        await refresh.click();
+      }
       await page.getByText(/הרשימה עודכנה/).waitFor();
       await conflict.waitFor({ state: "hidden" });
       await open.click();

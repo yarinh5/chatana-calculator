@@ -495,8 +495,57 @@ async function checkReception(page, { eventId, imports, alternate }, mobile) {
   );
   assert.equal(savedGuest.arrived_count, 4);
   assert.equal(savedGuest.gift_amount, 0, "Check-in never writes an unfinished gift");
+  await search.fill("אורח יחיד");
+  await card.waitFor({ state: "hidden" });
+  const back = button(page, "חזרה לעריכה");
+  await back.waitFor({ timeout: 4000 });
+  const other = page
+    .getByRole("article")
+    .filter({ has: page.getByRole("heading", { name: "אורח יחיד" }) });
+  const attempts = [];
+  const monitor = (r) => {
+    if (r.url().includes("/rpc/set_workspace_guest_reception") && r.method() === "POST")
+      attempts.push(r);
+  };
+  const reject = async (dialog) => {
+    prompts.push(dialog.message());
+    await dialog.dismiss();
+  };
+  const prompts = [];
+  page.on("request", monitor);
+  page.on("dialog", reject);
+  try {
+    for (const target of [
+      button(other, "הגעה חלקית / מתנה"),
+      button(other, "סמן את כל קבוצת אורח יחיד כהגיעה"),
+      page.getByRole("link", { name: "סקיצת אולם", exact: true }),
+    ]) {
+      if (mobile) await target.tap();
+      else await target.click();
+      await back.waitFor({ timeout: 4000 });
+    }
+  } finally {
+    page.off("dialog", reject);
+    page.off("request", monitor);
+  }
+  assert.equal(attempts.length, 0);
+  assert.equal(prompts.length, 3);
+  assert.ok(prompts.every((message) => message.includes(group) && !message.includes("127")));
+  await back.click();
+  await page.waitForFunction(() => document.activeElement?.tagName === "ARTICLE", null, {
+    timeout: 4000,
+  });
+  assert.equal(await search.inputValue(), "");
+  assert.ok(await card.evaluate((el) => document.activeElement === el));
+  assert.equal(await giftAmount.inputValue(), "127");
+  const discarded = [];
+  page.once("dialog", async (d) => {
+    discarded.push(d.message());
+    await d.accept();
+  });
   await button(card, "סגור פרטים").click();
   await card.waitFor({ state: "hidden", timeout: 4000 });
+  assert.equal(discarded.length, 1);
   await search.fill("שולחן 2");
   await button(card, "סמן את קבוצת " + group + " כלא הגיעה").click();
   await checkSplit();

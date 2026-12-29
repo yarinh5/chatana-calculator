@@ -88,6 +88,8 @@ export function receptionSearchResult<T extends ReceptionGuest>(
     if (!matches) continue;
     total += 1;
     if (rows.length < limit) rows.push(guest);
+    // Clearing a search must recover the open card even if it is past the first page.
+    else if (!text && limit > 0 && guest.id === openGuestId) rows[limit - 1] = guest;
   }
   return { rows, total };
 }
