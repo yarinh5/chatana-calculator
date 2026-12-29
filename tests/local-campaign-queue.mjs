@@ -3,12 +3,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { createClient } from "@supabase/supabase-js";
 import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
+import { createWhatsAppStatusHandler } from "../supabase/functions/_shared/rsvp-campaign-webhook.ts";
 import { checkSavedAudience } from "./campaign-draft-scenarios.mjs";
 import { plannedCampaignInstant } from "../src/lib/rsvp-campaign.ts";
 import { summarizeCampaignQueue } from "../supabase/functions/_shared/rsvp-campaign-queue.ts";
@@ -78,6 +79,107 @@ async function account() {
   );
   return { c, actor: user.id, eid: id };
 }
+// Use only synthetic sender bindings. No network, credentials or provider registration.
+function signedStatusCallback(senderId) {
+  const appSecret = randomUUID();
+  const handle = createWhatsAppStatusHandler({
+    appSecret,
+    verifyToken: randomUUID(),
+    maxAgeSeconds: 7 * 24 * 3600,
+    maxFutureSkewSeconds: 30,
+    store,
+    resolveSender: async (account, phone) =>
+      account === "100" && phone === "200" ? senderId : null,
+  });
+  return async (updates, validSignature = true) => {
+    const body = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "100",
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                metadata: { phone_number_id: "200" },
+                statuses: updates.map(([id, status]) => ({
+                  id,
+                  status,
+                  timestamp: String(Math.floor(Date.now() / 1000)),
+                  recipient_id: "972500000000",
+                })),
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const signature = createHmac("sha256", validSignature ? appSecret : randomUUID())
+      .update(body)
+      .digest("hex");
+    const response = await handle(
+      new Request(origin + "/webhook", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Hub-Signature-256": "sha256=" + signature,
+        },
+        body,
+      }),
+    );
+    return response.status;
+  };
+}
+
+async function checkBulkReceipts(owner, quote, messages, otherSenderId) {
+  const { eid } = owner;
+  const ids = messages.map(() => "wamid." + randomUUID());
+  const callback = signedStatusCallback(quote.senderId);
+  const count = async () => summarizeCampaignQueue(await store.load(eid, quote.campaignId)).counts;
+  const updates = ids.map((id, i) => [id, ["sent", "delivered", "read", "failed"][i % 4]]);
+  // Exercise provider-ID binding the same way as the outbound adapter.
+  for (let offset = 0; offset < messages.length; offset += 10) {
+    const submissions = await Promise.all(
+      messages.slice(offset, offset + 10).map((message, i) =>
+        store.submission(eid, quote.campaignId, message.key, {
+          kind: "accepted",
+          providerMessageId: ids[offset + i],
+        }),
+      ),
+    );
+    assert.ok(submissions.every(Boolean));
+  }
+  assert.equal(await callback(updates, false), 401);
+  assert.equal(await signedStatusCallback(otherSenderId)(updates), 200);
+  assert.equal((await count()).queued, 100);
+  const codes = await Promise.all([
+    callback(updates),
+    callback([...updates].reverse()),
+    callback(updates),
+  ]);
+  assert.deepEqual(codes, [200, 200, 200]);
+  const expected = { queued: 0, sent: 25, delivered: 25, read: 25, failed: 25, cancelled: 0 };
+  assert.deepEqual(await count(), expected);
+  // Duplicate and late receipts must leave both status and timestamp unchanged.
+  const versions = () =>
+    sql(`select string_agg(updated_at::text,',' order by guest_id)
+    from private.rsvp_campaign_attempts where campaign_id='${quote.campaignId}'`);
+  const prior = versions();
+  assert.equal(await callback([...updates, ...ids.map((id) => [id, "sent"])]), 200);
+  assert.equal(versions(), prior);
+  const history = await store.history({ eventId: eid, actorId: owner.actor });
+  assert.deepEqual(history.find((row) => row.quoteId === quote.quoteId)?.status.counts, expected);
+  assert.equal(
+    sql(`select count(*) from public.guest_rsvps rv
+    join public.guests g on g.id=rv.guest_id where g.event_id='${eid}'`),
+    "0",
+  );
+  console.log(
+    "PASS signed callbacks for 100 jobs, concurrent duplicates, sender isolation and history without RSVP changes",
+  );
+}
+
 function capacity(eid, n) {
   const id = randomUUID();
   sql(
@@ -831,6 +933,7 @@ try {
   for (const external of [anon, c, other.c]) {
     for (const [name, params] of [
       ["read_campaign_queue", scoped],
+      ["apply_campaign_delivery_receipts", { _receipts: [] }],
       ["list_campaign_approvals", { _actor_id: owner.actor, _event_id: eid }],
       [
         "cancel_campaign_approval",
@@ -1000,6 +1103,13 @@ try {
   assert.equal(await store.submission(eid, cid, second.key, { kind: "timeout" }), false);
   const providerMessageId = "test." + randomUUID();
   const accepted = { kind: "accepted", providerMessageId };
+  const callback = signedStatusCallback(q.senderId);
+  assert.equal(await callback([[providerMessageId, "sent"]]), 503);
+  assert.ok(
+    (await store.load(eid, cid)).jobs.every(
+      (job) => !job.providerMessageId && job.status === "queued",
+    ),
+  );
   assert.equal(
     (await race(3, () => store.submission(eid, cid, first.key, accepted))).filter(Boolean).length,
     1,
@@ -1014,8 +1124,29 @@ try {
     });
   assert.equal(await receipt("sent", { verified: false }), false);
   assert.equal(await receipt("sent", { senderId: randomUUID() }), false);
-  assert.equal(await receipt("sent"), true);
-  assert.equal(await receipt("failed"), true);
+  assert.equal(await callback([[providerMessageId, "sent"]]), 200);
+  assert.equal(
+    (await store.load(eid, cid)).jobs.find((job) => job.key === first.key)?.status,
+    "sent",
+  );
+  assert.equal(await receipt("sent"), false);
+  console.log("PASS early callback requests redelivery until binding without sending again");
+  // The timeout on the other claimed job stays unresolved. It must not cause
+  // retries for unrelated message IDs on this sender indefinitely.
+  sql(`update private.rsvp_campaign_batches set claimed_at = now() - interval '1 hour'
+        where campaign_id='${cid}'`);
+  assert.equal(
+    await callback([
+      ["wamid." + randomUUID(), "sent"],
+      [providerMessageId, "failed"],
+    ]),
+    200,
+    "An old timeout must not force a retry of the entire webhook",
+  );
+  assert.equal(
+    (await store.load(eid, cid)).jobs.find((job) => job.key === first.key)?.status,
+    "failed",
+  );
   const retryCap = capacity(eid, 1);
   const retry = {
     quote: { ...q, quoteId: randomUUID(), targets: [{ ...q.targets[0], attempt: 2 }] },
@@ -1030,6 +1161,11 @@ try {
   assert.equal(
     await store.submission(eid, cid, retried[0].key, { ...accepted, providerMessageId: freshId }),
     true,
+  );
+  assert.equal(await callback([[providerMessageId, "read"]]), 200);
+  assert.equal(
+    (await store.load(eid, cid)).jobs.find((job) => job.providerMessageId === freshId)?.status,
+    "queued",
   );
   await Promise.all(
     ["delivered", "read", "sent", "delivered"].map((s) =>
@@ -1252,6 +1388,7 @@ try {
   console.log(
     "PASS 100 personal messages with distinct destinations and active links, no provider calls",
   );
+  await checkBulkReceipts(other, bulk.quote, messages, q.senderId);
   await checkDeferredLinks(other);
   await checkWorkerGuards(other);
   await checkRestartedWorker(await account());

@@ -19,6 +19,11 @@ import {
   type CampaignQuote,
 } from "./rsvp-campaign-queue.ts";
 
+export type VerifiedCampaignStatus = Pick<
+  Parameters<typeof applyCampaignReceipt>[1],
+  "senderId" | "providerMessageId" | "status"
+>;
+
 type ServiceClient = {
   rpc(name: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: unknown }>;
 };
@@ -831,6 +836,17 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
       return transition(eventId, campaignId, (queue) =>
         recordCampaignSubmission(queue, key, result),
       );
+    },
+    // The webhook has no event or guest identifier. Resolve those from the
+    // accepted provider ID and server-mapped sender inside the same transaction.
+    receiveStatuses(rows: readonly VerifiedCampaignStatus[]) {
+      return write("apply_campaign_delivery_receipts", {
+        _receipts: rows.map(({ senderId, providerMessageId, status }) => ({
+          senderId: internalId(senderId),
+          providerMessageId,
+          status,
+        })),
+      });
     },
     receipt(
       eventId: string,

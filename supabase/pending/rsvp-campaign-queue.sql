@@ -820,6 +820,61 @@ begin
 end;
 $$;
 
+-- Service-only, after signature, freshness and sender mapping checks. Look up
+-- the original attempt by its unique provider ID, never by a recipient phone.
+-- Lock in stable order for overlapping callbacks, preserving the provider's
+-- order for multiple events on a single message within the same request.
+create function public.apply_campaign_delivery_receipts(_receipts jsonb)
+returns boolean language plpgsql security invoker set search_path = pg_catalog
+as $$
+declare
+  receipt record;
+  acknowledged boolean := true;
+begin
+  if _receipts is null or jsonb_typeof(_receipts) <> 'array' then
+    raise exception 'Invalid delivery receipts' using errcode='22023';
+  end if;
+  for receipt in
+    with incoming as (
+      select (v->>'senderId')::uuid as sender_id, v->>'providerMessageId' as provider_id,
+        v->>'status' as next_status, position
+      from jsonb_array_elements(_receipts) with ordinality as items(v,position)
+    )
+    select i.*, a.campaign_id, a.guest_id, a.attempt, r.event_id,
+      case when a.provider_id is null then exists (
+        select 1 from private.rsvp_campaign_runs pending_run
+        join private.rsvp_campaign_batches b on b.campaign_id=pending_run.id
+        join private.rsvp_campaign_attempts pending on pending.quote_id=b.quote_id
+        -- A provider timeout can leave a claimed job unbound indefinitely.
+        -- Only a recent handoff should defer unrelated callbacks on a shared number.
+        where pending_run.sender_id=i.sender_id
+          and b.claimed_at >= statement_timestamp() - interval '5 minutes'
+          and pending.status='queued' and pending.provider_id is null
+      ) else false end as may_be_early
+    from incoming i
+    left join private.rsvp_campaign_attempts a on a.provider_id=i.provider_id
+    left join private.rsvp_campaign_runs r on r.id=a.campaign_id and r.sender_id=i.sender_id
+    order by i.provider_id, i.position
+  loop
+    if receipt.sender_id is null or receipt.provider_id is null
+       or char_length(receipt.provider_id) not between 1 and 512
+       or receipt.provider_id ~ '[[:space:][:cntrl:]]'
+       or receipt.next_status is null or receipt.next_status not in ('sent','delivered','read','failed') then
+      raise exception 'Invalid delivery receipt' using errcode='22023';
+    end if;
+    if receipt.may_be_early then
+      -- A claimed job may still be recording the send response. Request a
+      -- provider callback retry, never a second outbound message.
+      acknowledged := false;
+    elsif receipt.event_id is not null then
+      perform public.transition_campaign_attempt(receipt.event_id,receipt.campaign_id,
+        receipt.guest_id,receipt.attempt,receipt.next_status,receipt.provider_id);
+    end if;
+  end loop;
+  return acknowledged;
+end;
+$$;
+
 revoke all on function
   public.list_campaign_approvals(uuid,uuid),
   public.cancel_campaign_approval(uuid,uuid,bigint,uuid),
@@ -832,7 +887,8 @@ revoke all on function
   public.read_campaign_queue(uuid,uuid),public.commit_campaign_batch(uuid,uuid,jsonb,boolean),
   private.release_campaign_batch(uuid,uuid),public.cancel_campaign_queue(uuid,uuid),
   public.expire_campaign_batches(integer),public.list_pending_campaign_batches(integer,bigint,uuid),
-  public.transition_campaign_attempt(uuid,uuid,uuid,integer,text,text)
+  public.transition_campaign_attempt(uuid,uuid,uuid,integer,text,text),
+  public.apply_campaign_delivery_receipts(jsonb)
   from public,anon,authenticated;
 grant execute on function
   public.list_campaign_approvals(uuid,uuid),
@@ -846,7 +902,8 @@ grant execute on function
   public.read_campaign_queue(uuid,uuid),public.commit_campaign_batch(uuid,uuid,jsonb,boolean),
   private.release_campaign_batch(uuid,uuid),public.cancel_campaign_queue(uuid,uuid),
   public.expire_campaign_batches(integer),public.list_pending_campaign_batches(integer,bigint,uuid),
-  public.transition_campaign_attempt(uuid,uuid,uuid,integer,text,text)
+  public.transition_campaign_attempt(uuid,uuid,uuid,integer,text,text),
+  public.apply_campaign_delivery_receipts(jsonb)
   to service_role;
 notify pgrst,'reload schema';
 commit;
