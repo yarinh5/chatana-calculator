@@ -9,7 +9,10 @@ function options(controller, store) {
     signal: controller.signal,
     batchSize: 1,
     pollIntervalMs: 1,
-    eligibility: { verify: async () => assert.fail("unexpected policy lookup") },
+    eligibility: {
+      verify: async () => assert.fail("unexpected policy lookup"),
+      authorizedPhone: async () => "private",
+    },
     transport: {
       concurrency: 1,
       timeoutMs: 1000,
@@ -22,6 +25,7 @@ function options(controller, store) {
       expire: async () => 0,
       resumePending: async () => null,
       recordClaim: async () => false,
+      canSubmit: async () => true,
       ...store,
     },
   };
@@ -122,7 +126,14 @@ test("stopping mid-batch finishes binding the claim but never starts the next re
           },
         ],
         messages: [
-          { key, guestId: "group", senderId: "sender", body: "private", phone: "private" },
+          {
+            key,
+            guestId: "group",
+            senderId: "sender",
+            body: "private",
+            phone: "private",
+            linkExpiresAtMs: Date.now() + 60000,
+          },
         ],
       };
     },

@@ -91,6 +91,7 @@ function fixture({ store = {}, ...overrides } = {}) {
             senderId,
             body: "server-only-link",
             phone: "+972500000000",
+            linkExpiresAtMs: offer.expiresAtMs,
           })),
         };
       },
@@ -98,6 +99,7 @@ function fixture({ store = {}, ...overrides } = {}) {
         calls.push(["status", scope, id]);
         return status;
       },
+      canSubmit: async () => true,
       async recordClaim(_event, _campaign, claim, result) {
         calls.push(["record", claim.key, result.kind]);
         return true;
@@ -105,7 +107,7 @@ function fixture({ store = {}, ...overrides } = {}) {
       ...store,
     },
     pricing: { quote: async () => {} },
-    eligibility: { verify: async () => {} },
+    eligibility: { verify: async () => {}, authorizedPhone: async () => "+972500000000" },
     transport: {
       concurrency: 1,
       timeoutMs: 1000,

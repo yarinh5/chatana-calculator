@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { createHmac, randomUUID } from "node:crypto";
 import { localCampaignStack } from "./campaign-local-stack.mjs";
 import { runCampaignScheduler } from "../supabase/functions/_shared/rsvp-campaign-scheduler.ts";
+import { createCampaignDispatcher } from "../supabase/functions/_shared/rsvp-campaign-dispatch.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import { createClient } from "@supabase/supabase-js";
 import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
@@ -366,6 +367,9 @@ function consentEvidence(people) {
 }
 function policyFor(consents, patch = {}) {
   return {
+    async authorizedPhone({ guestId }) {
+      return consents.find((row) => row.guestId === guestId)?.consentedPhone ?? null;
+    },
     async verify({ quoteId, senderId }) {
       return {
         quoteId,
@@ -1003,7 +1007,72 @@ async function checkPartialReplyAfterApproval() {
     "PASS partial reply before restart and during approval checks blocks strict batches without links, legacy includes partial",
   );
 }
+async function checkLastMinuteChanges() {
+  const owner = await account();
+  const people = [
+    ...(await audience(owner, 3)),
+    ...(await audience(owner, 4, { deferLinks: true, offset: 3 })),
+  ];
+  const pending = await reserve(owner, await scenario(owner, people, "central", "not_sent"));
+  const consents = new Map(people.map((row) => [row.guestId, row.consentedPhone]));
+  const policy = {
+    ...policyFor(consentEvidence(people)),
+    resolveLink: async ({ guestId }) =>
+      people.find((row) => row.guestId === guestId)?.rsvpLink?.url ?? null,
+    authorizedPhone: async ({ guestId }) => consents.get(guestId) ?? null,
+  };
+  const submitted = [];
+  let allowed;
+  const dispatcher = createCampaignDispatcher(store, {
+    concurrency: 1,
+    timeoutMs: 4000,
+    async submit({ phone }) {
+      const person = people.find((row) => row.phone === phone);
+      submitted.push(person.guestId);
+      if (submitted.length === 1) {
+        const [withdrawn, revoked, contacted, renamed, changed, last] = people.filter(
+          (row) => row !== person,
+        );
+        allowed = [person.guestId, last.guestId];
+        consents.delete(withdrawn.guestId);
+        ok(await owner.c.rpc("revoke_guest_rsvp_link", { _guest_id: revoked.guestId }));
+        ok(await owner.c.rpc("mark_guest_rsvp_contact", { _guest_id: contacted.guestId }));
+        ok(
+          await owner.c.rpc("set_workspace_guest_recipient_name", {
+            _event_id: owner.eid,
+            _guest_id: renamed.guestId,
+            _expected_phone: renamed.phone,
+            _first_name: "חדש",
+          }),
+        );
+        ok(
+          await owner.c.rpc("update_workspace_guest_details", {
+            _guest_id: changed.guestId,
+            _phone: "+12025550188",
+            _side: "משותף",
+          }),
+        );
+      }
+      return { kind: "accepted", providerMessageId: "wamid." + randomUUID() };
+    },
+  });
+  assert.deepEqual(await dispatcher.resumePending(pending, policy, Date.now()), {
+    accepted: 2,
+    rejected: 5,
+    unresolved: 0,
+  });
+  assert.deepEqual(submitted, allowed);
+  const jobs = (await store.load(owner.eid, pending.campaignId)).jobs;
+  assert.equal(jobs.filter((j) => j.status === "failed").length, 5);
+  assert.deepEqual(await dispatcher.resumePending(pending, policy, Date.now()), {
+    accepted: 0,
+    rejected: 0,
+    unresolved: 0,
+  });
+  assert.deepEqual(submitted, allowed);
+}
 try {
+  await checkLastMinuteChanges();
   await checkConcurrentApprovals();
   await checkPartialReplyAfterApproval();
   await checkSavedAudience({
@@ -1068,6 +1137,17 @@ try {
         { _event_id: eid, _actor_id: owner.actor, _draft_version: q.draftVersion, _offer: {} },
       ],
       ["read_pending_campaign_inputs", { ...scoped, _quote_id: q.quoteId }],
+      [
+        "can_submit_campaign_attempt",
+        {
+          ...scoped,
+          _actor_id: owner.actor,
+          _quote_id: q.quoteId,
+          _guest_id: one.guestId,
+          _attempt: 1,
+          _revision: one.revision,
+        },
+      ],
       [
         "commit_campaign_batch",
         { _actor_id: owner.actor, _capacity_id: cap, _quote: q, _claim: true },

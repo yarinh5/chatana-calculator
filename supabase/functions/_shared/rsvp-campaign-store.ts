@@ -104,6 +104,20 @@ function messageVariables(variables: CampaignChecks["variables"]) {
 
 /** Server-side dependencies only. No default sender, consent or stored bearer tokens. */
 export type CampaignWorkerPolicy = {
+  // Independently recheck sender, template and consent for this recipient.
+  // Return the currently authorized normalized phone, or null to deny.
+  authorizedPhone(
+    request: Pick<
+      PendingInputs,
+      | "actorId"
+      | "eventId"
+      | "campaignId"
+      | "draftVersion"
+      | "senderSource"
+      | "senderId"
+      | "quoteId"
+    > & { guestId: string },
+  ): Promise<string | null>;
   verify(
     request: Pick<
       PendingInputs,
@@ -215,6 +229,9 @@ function outboundMessages(
 ) {
   const missing = new Set(claims.filter((job) => job.issueOnClaim).map((job) => job.guestId));
   const issued = new Map<string, string>();
+  const linkExpiry = new Map(
+    current.recipients.map((row) => [row.guestId, row.rsvpLink?.expiresAtMs]),
+  );
   const urls = new Set(current.recipients.flatMap((r) => (r.rsvpLink ? [r.rsvpLink.url] : [])));
   for (const raw of links) {
     const link = raw as { guestId: string; token: string; expiresAtMs: number };
@@ -231,6 +248,7 @@ function outboundMessages(
     if (urls.has(url)) throw new Error("Repeated campaign link issue");
     urls.add(url);
     issued.set(link.guestId, url);
+    linkExpiry.set(link.guestId, link.expiresAtMs);
   }
   if (missing.size) throw new Error("Incomplete campaign link issue");
   if (!claims.length) return [];
@@ -246,9 +264,13 @@ function outboundMessages(
   );
   return claims.map((job) => {
     const row = previews.get(job.guestId);
+    const linkExpiresAtMs = linkExpiry.get(job.guestId);
+    if (!linkExpiresAtMs || !Number.isSafeInteger(linkExpiresAtMs))
+      throw new Error("Invalid link expiry");
     if (!row?.message || !row.normalizedPhone) throw new Error("Invalid outbound message");
     return {
       key: job.key,
+      linkExpiresAtMs,
       guestId: job.guestId,
       senderId: current.senderId,
       phone: row.normalizedPhone,
@@ -836,6 +858,23 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     },
     cancel(eventId: string, campaignId: string) {
       return write("cancel_campaign_queue", scope(eventId, campaignId));
+    },
+    async canSubmit(
+      actorId: string,
+      eventId: string,
+      campaignId: string,
+      job: Pick<CampaignJob, "guestId" | "attempt" | "quoteId" | "revision">,
+    ) {
+      return (
+        (await call("can_submit_campaign_attempt", {
+          ...scope(eventId, campaignId),
+          _actor_id: internalId(actorId),
+          _quote_id: internalId(job.quoteId),
+          _guest_id: internalId(job.guestId),
+          _attempt: job.attempt,
+          _revision: internalId(job.revision),
+        })) === true
+      );
     },
     // The winning worker already holds the exact claim. The RPC locks this
     // attempt and checks the transition without reloading the entire campaign.

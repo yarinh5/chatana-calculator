@@ -26,6 +26,7 @@ type ReviewServices = {
     | "quoteDraft"
     | "confirmDraft"
     | "recordClaim"
+    | "canSubmit"
     | "resumePending"
     | "draftStatus"
     | "history"
@@ -41,7 +42,10 @@ type ReviewServices = {
 // with Supabase Auth before dispatch, keeping service-role queries server-side.
 export function createCampaignReviewHandler(services: ReviewServices) {
   const { allowedOrigin, auth, store, pricing, eligibility, transport } = services;
-  const dispatcher = transport ? createCampaignDispatcher(store, transport) : null;
+  const dispatcher =
+    transport && typeof eligibility?.authorizedPhone === "function"
+      ? createCampaignDispatcher(store, transport)
+      : null;
   const origin = new URL(allowedOrigin);
   if (
     origin.origin !== allowedOrigin ||

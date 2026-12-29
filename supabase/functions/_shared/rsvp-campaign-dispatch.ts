@@ -1,9 +1,9 @@
 import { validProviderMessageId, type CampaignJob } from "./rsvp-campaign-queue.ts";
-import type { createCampaignStore } from "./rsvp-campaign-store.ts";
+import type { createCampaignStore, CampaignWorkerPolicy } from "./rsvp-campaign-store.ts";
 
 type Store = Pick<
   ReturnType<typeof createCampaignStore>,
-  "confirmDraft" | "resumePending" | "recordClaim"
+  "confirmDraft" | "resumePending" | "recordClaim" | "canSubmit"
 >;
 type Prepared = Awaited<ReturnType<Store["confirmDraft"]>>;
 type Report = { accepted: number; rejected: number; unresolved: number };
@@ -36,11 +36,16 @@ export function createCampaignDispatcher(store: Store, transport: CampaignTransp
     timeoutMs < 1 ||
     timeoutMs > 2147483647 ||
     typeof transport.submit !== "function" ||
+    typeof store.canSubmit !== "function" ||
     typeof store.recordClaim !== "function"
   )
     throw Error("Invalid campaign transport");
 
-  async function deliver(prepared: Prepared | null): Promise<Report> {
+  async function deliver(
+    prepared: Prepared | null,
+    actorId: string,
+    policy: CampaignWorkerPolicy,
+  ): Promise<Report> {
     const report = { accepted: 0, rejected: 0, unresolved: 0 };
     if (!prepared || (!prepared.claims.length && !prepared.messages.length)) return report;
     const { queue, claims, messages } = prepared;
@@ -64,13 +69,43 @@ export function createCampaignDispatcher(store: Store, transport: CampaignTransp
       return { job, message };
     });
 
+    async function authorized(job: CampaignJob, phone: string) {
+      const current = await policy.authorizedPhone({
+        actorId,
+        eventId: queue.eventId,
+        campaignId: queue.campaignId,
+        guestId: job.guestId,
+        draftVersion: queue.draftVersion,
+        quoteId: job.quoteId,
+        senderId: queue.senderId,
+        senderSource: queue.senderSource,
+      });
+      if (!current || current !== phone) return false;
+      return (await store.canSubmit(actorId, queue.eventId, queue.campaignId, job)) === true;
+    }
+
     async function submit(
       job: CampaignJob,
       message: Prepared["messages"][number],
     ): Promise<keyof Report> {
       try {
-        // A long batch can outlive its approval. This attempt never reached the provider.
-        if (Date.now() >= job.expiresAtMs) {
+        const live = () => Date.now() < job.expiresAtMs && Date.now() < message.linkExpiresAtMs;
+        // Only race the checks. A late verification must never start a send.
+        let allowed = false;
+        if (live()) {
+          let limit: ReturnType<typeof setTimeout> | undefined;
+          try {
+            allowed = await Promise.race([
+              authorized(job, message.phone).catch(() => false),
+              new Promise<false>((resolve) => {
+                limit = setTimeout(() => resolve(false), timeoutMs);
+              }),
+            ]);
+          } finally {
+            clearTimeout(limit);
+          }
+        }
+        if (!allowed || !live()) {
           return (await store.recordClaim(queue.eventId, queue.campaignId, job, {
             kind: "rejected",
           }))
@@ -138,10 +173,12 @@ export function createCampaignDispatcher(store: Store, transport: CampaignTransp
 
   return {
     async confirmDraft(...args: Parameters<Store["confirmDraft"]>) {
-      return deliver(await store.confirmDraft(...args));
+      if (typeof args[2]?.authorizedPhone !== "function") throw Error("Missing campaign policy");
+      return deliver(await store.confirmDraft(...args), args[0].actorId, args[2]);
     },
     async resumePending(...args: Parameters<Store["resumePending"]>) {
-      return deliver(await store.resumePending(...args));
+      if (typeof args[1]?.authorizedPhone !== "function") throw Error("Missing campaign policy");
+      return deliver(await store.resumePending(...args), args[0].actorId, args[1]);
     },
   };
 }

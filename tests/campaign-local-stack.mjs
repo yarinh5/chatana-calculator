@@ -11,6 +11,7 @@ export function localCampaignStack(directory) {
   const port = new Map([
     ["wedding-os-qa", 54321],
     ["wedding-os-qa-campaign", 46321],
+    ["wedding-os-qa-batch", 46321],
   ]).get(project);
   if (!port) throw Error("Select an isolated Wedding campaign QA workspace");
   let status;

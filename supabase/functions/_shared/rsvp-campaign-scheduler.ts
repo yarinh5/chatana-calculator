@@ -3,7 +3,7 @@ import type { createCampaignStore, CampaignWorkerPolicy } from "./rsvp-campaign-
 
 type ScheduleStore = Pick<
   ReturnType<typeof createCampaignStore>,
-  "pending" | "expire" | "resumePending" | "confirmDraft" | "recordClaim"
+  "pending" | "expire" | "resumePending" | "confirmDraft" | "recordClaim" | "canSubmit"
 >;
 
 type ScheduleOptions = {
@@ -47,6 +47,7 @@ export async function* runCampaignScheduler({
     pollIntervalMs < 1 ||
     pollIntervalMs > 2147483647 ||
     typeof eligibility?.verify !== "function" ||
+    typeof eligibility?.authorizedPhone !== "function" ||
     !transport
   )
     throw Error("Invalid campaign scheduler configuration");

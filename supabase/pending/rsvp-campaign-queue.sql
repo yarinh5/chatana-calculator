@@ -138,7 +138,7 @@ $$;
 create index campaign_attempts_guest_idx on private.rsvp_campaign_attempts(guest_id,campaign_id)
   where status in ('queued','sent','delivered','read');
 
-create function private.campaign_has_handoff(_event_id uuid, _guest_id uuid)
+create function private.campaign_has_handoff(_event_id uuid, _guest_id uuid, _except_quote uuid default null)
 returns boolean language sql stable security invoker set search_path = pg_catalog
 as $$
   select exists (
@@ -146,6 +146,7 @@ as $$
     join private.rsvp_campaign_runs r on r.id = a.campaign_id
     join private.rsvp_campaign_batches b on b.campaign_id = a.campaign_id and b.quote_id = a.quote_id
     where r.event_id = _event_id and a.guest_id = _guest_id
+      and a.quote_id is distinct from _except_quote
       and b.claimed_at is not null and a.status in ('queued','sent','delivered','read')
   )
 $$;
@@ -173,7 +174,7 @@ $$;
 
 -- The worker and the final locked claim must apply the same audience rule.
 create function private.campaign_selected(
-  _draft jsonb, _guest public.guests, _response public.guest_rsvps
+  _draft jsonb, _guest public.guests, _response public.guest_rsvps, _except_quote uuid default null
 ) returns boolean language sql stable security invoker set search_path = pg_catalog
 as $$
   select case _draft->>'selectionKind'
@@ -181,7 +182,7 @@ as $$
     when 'manual' then (_draft->'manualGuestIds') ? (_guest.id::text)
     when 'category' then _guest.group_category = _draft->>'category'
     when 'side' then _guest.side = _draft->>'side'
-    when 'not_sent' then _response.sent_at is null and not private.campaign_has_handoff(_guest.event_id,_guest.id)
+    when 'not_sent' then _response.sent_at is null and not private.campaign_has_handoff(_guest.event_id,_guest.id,_except_quote)
     -- The left join also includes groups with no RSVP yet. Older drafts include partial replies.
     when 'awaiting_only' then _response.status is null or _response.status in ('not_sent','sent','awaiting_response')
     when 'unanswered' then _response.status is null or _response.status in ('not_sent','sent','awaiting_response','partially_confirmed')
@@ -824,6 +825,46 @@ as $$
   ) due
 $$;
 
+-- A claimed batch can wait behind slower calls. Recheck this one attempt
+-- immediately before submission, excluding only its own claim from not_sent.
+create function public.can_submit_campaign_attempt(
+  _actor_id uuid, _event_id uuid, _campaign_id uuid, _quote_id uuid,
+  _guest_id uuid, _attempt integer, _revision uuid
+) returns boolean language plpgsql security invoker set search_path = pg_catalog
+as $$
+declare
+  previous_subject text := current_setting('request.jwt.claim.sub',true);
+  permitted boolean;
+begin
+  if _actor_id is null then return false; end if;
+  perform set_config('request.jwt.claim.sub',_actor_id::text,true);
+  select exists (
+    select 1
+    from private.rsvp_campaign_attempts a
+    join private.rsvp_campaign_batches b on b.campaign_id = a.campaign_id and b.quote_id = a.quote_id
+    join private.rsvp_campaign_runs r on r.id = a.campaign_id and r.event_id = _event_id
+    join public.rsvp_campaign_drafts d on d.event_id = r.event_id and d.version = r.draft_version
+    join public.guests g on g.event_id = r.event_id and g.id = a.guest_id
+    join public.guest_rsvp_links l on l.id = a.link_id and l.guest_id = g.id
+    left join public.guest_rsvps rv on rv.guest_id = g.id
+    left join public.guest_recipient_names n on n.guest_id = g.id and n.event_id = g.event_id
+      and n.phone_snapshot = g.phone and position('$שם_פרטי' in d.draft->>'template') > 0
+    where a.campaign_id = _campaign_id and a.quote_id = _quote_id and b.actor_id = _actor_id
+      and a.guest_id = _guest_id and a.attempt = _attempt and a.revision = _revision
+      and a.status = 'queued' and a.provider_id is null
+      and b.claimed_at is not null and b.released_at is null and r.cancelled_at is null
+      and b.expires_ms > extract(epoch from clock_timestamp()) * 1000
+      and l.revoked_at is null and l.expires_at > clock_timestamp()
+      and a.guest_updated_at = g.updated_at and a.name_updated_at is not distinct from n.updated_at
+      and d.draft->>'senderSource' = r.sender_source
+      and private.campaign_can_edit(_event_id, d.draft)
+      and private.campaign_selected(d.draft, g, rv, _quote_id)
+  ) into permitted;
+  perform set_config('request.jwt.claim.sub',coalesce(previous_subject,''),true);
+  return permitted;
+end;
+$$;
+
 -- A provider acceptance binds its ID, not a delivery status. Receipts may
 -- arrive out of order. Recheck after the row lock even if the caller used the
 -- state machine, since a parallel callback can have observed the same state.
@@ -919,14 +960,15 @@ end;
 $$;
 
 revoke all on function
-  private.campaign_has_handoff(uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
+  private.campaign_has_handoff(uuid,uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
+  public.can_submit_campaign_attempt(uuid,uuid,uuid,uuid,uuid,integer,uuid),
   public.list_campaign_approvals(uuid,uuid),
   public.cancel_campaign_approval(uuid,uuid,bigint,uuid),
   public.find_campaign_approval(uuid,uuid,bigint,uuid),
   private.campaign_draft_audience(uuid,jsonb),
   public.read_campaign_draft_inputs(uuid,uuid,bigint,uuid),
   public.save_campaign_offer(uuid,uuid,bigint,jsonb),
-  private.campaign_selected(jsonb,public.guests,public.guest_rsvps),
+  private.campaign_selected(jsonb,public.guests,public.guest_rsvps,uuid),
   private.campaign_can_edit(uuid,jsonb),public.read_pending_campaign_inputs(uuid,uuid,uuid),
   public.read_campaign_queue(uuid,uuid),public.commit_campaign_batch(uuid,uuid,jsonb,boolean),
   private.release_campaign_batch(uuid,uuid),public.cancel_campaign_queue(uuid,uuid),
@@ -935,14 +977,15 @@ revoke all on function
   public.apply_campaign_delivery_receipts(jsonb)
   from public,anon,authenticated;
 grant execute on function
-  private.campaign_has_handoff(uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
+  private.campaign_has_handoff(uuid,uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
+  public.can_submit_campaign_attempt(uuid,uuid,uuid,uuid,uuid,integer,uuid),
   public.list_campaign_approvals(uuid,uuid),
   public.cancel_campaign_approval(uuid,uuid,bigint,uuid),
   public.find_campaign_approval(uuid,uuid,bigint,uuid),
   private.campaign_draft_audience(uuid,jsonb),
   public.read_campaign_draft_inputs(uuid,uuid,bigint,uuid),
   public.save_campaign_offer(uuid,uuid,bigint,jsonb),
-  private.campaign_selected(jsonb,public.guests,public.guest_rsvps),
+  private.campaign_selected(jsonb,public.guests,public.guest_rsvps,uuid),
   private.campaign_can_edit(uuid,jsonb),public.read_pending_campaign_inputs(uuid,uuid,uuid),
   public.read_campaign_queue(uuid,uuid),public.commit_campaign_batch(uuid,uuid,jsonb,boolean),
   private.release_campaign_batch(uuid,uuid),public.cancel_campaign_queue(uuid,uuid),

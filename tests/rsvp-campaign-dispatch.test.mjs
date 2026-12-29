@@ -28,6 +28,7 @@ function claimBatch(size) {
     guestId,
     senderId,
     phone: "+97250000000" + index,
+    linkExpiresAtMs: Date.now() + 60000,
     body: "Private synthetic " + index,
   }));
   return {
@@ -44,13 +45,21 @@ function claimBatch(size) {
   };
 }
 
-function fixture(batch, submit, record = () => true, settings = {}) {
+function fixture(batch, submit, record = () => true, settings = {}, checks = {}) {
   const submissions = [],
     writes = [];
-  const dispatcher = createCampaignDispatcher(
+  const session = { actorId: randomUUID() };
+  const policy = {
+    async authorizedPhone({ guestId }) {
+      return batch?.messages.find((m) => m.guestId === guestId)?.phone ?? null;
+    },
+    ...checks,
+  };
+  const worker = createCampaignDispatcher(
     {
       confirmDraft: async () => batch,
       resumePending: async () => batch,
+      canSubmit: async () => true,
       async recordClaim(event, campaign, job, value) {
         writes.push({ event, campaign, job, value });
         return record(job, value);
@@ -66,8 +75,71 @@ function fixture(batch, submit, record = () => true, settings = {}) {
       },
     },
   );
+  const dispatcher = {
+    confirmDraft: () => worker.confirmDraft(session, {}, policy),
+    resumePending: () => worker.resumePending(session, policy, Date.now()),
+  };
   return { dispatcher, submissions, writes };
 }
+
+test("a waiting invitation must still have consent and a live personal link at submission", async () => {
+  for (const path of ["confirmDraft", "resumePending"]) {
+    const batch = claimBatch(5);
+    const [first, revoked, expired, unavailable, last] = batch.messages;
+    let advanced = false;
+    const { dispatcher, submissions, writes } = fixture(
+      batch,
+      async () => {
+        advanced = true;
+        expired.linkExpiresAtMs = Date.now() - 1;
+        return { kind: "accepted", providerMessageId: randomUUID() };
+      },
+      undefined,
+      { concurrency: 1 },
+      {
+        async authorizedPhone({ guestId }) {
+          if (advanced && guestId === revoked.guestId) return null;
+          if (advanced && guestId === unavailable.guestId) throw Error("unavailable");
+          return batch.messages.find((item) => item.guestId === guestId).phone;
+        },
+      },
+    );
+    const report = await dispatcher[path]();
+    assert.deepEqual(report, { accepted: 2, rejected: 3, unresolved: 0 });
+    assert.deepEqual(submissions, [first.key, last.key]);
+    assert.deepEqual(
+      writes.map((row) => row.value.kind),
+      ["accepted", "rejected", "rejected", "rejected", "accepted"],
+    );
+  }
+});
+
+test("late or changed authorization cannot reach transport or use a different destination", async () => {
+  const batch = claimBatch(2);
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { dispatcher, submissions, writes } = fixture(
+    batch,
+    () => assert.fail("unauthorized"),
+    undefined,
+    { timeoutMs: 20 },
+    {
+      async authorizedPhone(request) {
+        return request.guestId === batch.claims[0].guestId ? pending : batch.messages[0].phone;
+      },
+    },
+  );
+  assert.deepEqual(await dispatcher.resumePending(), { accepted: 0, rejected: 2, unresolved: 0 });
+  release(batch.messages[0].phone);
+  await wait(1);
+  assert.deepEqual(submissions, []);
+  assert.deepEqual(
+    writes.map((row) => row.value.kind),
+    ["rejected", "rejected"],
+  );
+});
 
 test("immediate handoff binds out-of-order replies to the correct attempt and sender", async () => {
   const batch = claimBatch(5);
