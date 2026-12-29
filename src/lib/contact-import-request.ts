@@ -60,20 +60,32 @@ export function matchImportedRecipients(
   imported: readonly ImportedContact[],
   rows: readonly { guest_id: string; guest_phone: string | null }[],
 ): string[] | null {
+  const review = reviewImportedRecipients(imported, rows);
+  return review && review.ids.length === imported.length ? review.ids : null;
+}
+
+// A partial review is only an offer to the host. The original selection
+// remains blocked until the host explicitly opts in to a smaller audience.
+export function reviewImportedRecipients(
+  imported: readonly ImportedContact[],
+  rows: readonly { guest_id: string; guest_phone: string | null }[],
+) {
   if (!imported.length) return null;
   const phones = new Map(rows.map((row) => [row.guest_id, row.guest_phone]));
-  const ids = new Set<string>();
+  if (phones.size !== rows.length) return null;
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  let missing = 0;
+  let changed = 0;
   for (const { guestId, phone } of imported) {
     const destination = normalizePhone(phone);
-    if (
-      !destination ||
-      ids.has(guestId) ||
-      normalizePhone(phones.get(guestId) ?? "") !== destination
-    )
-      return null;
-    ids.add(guestId);
+    if (!guestId || !destination || seen.has(guestId)) return null;
+    seen.add(guestId);
+    if (!phones.has(guestId)) missing++;
+    else if (normalizePhone(phones.get(guestId) ?? "") !== destination) changed++;
+    else ids.push(guestId);
   }
-  return [...ids];
+  return { ids, missing, changed };
 }
 
 export function newContactImportRequestId(

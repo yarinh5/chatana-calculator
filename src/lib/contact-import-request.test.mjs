@@ -5,6 +5,7 @@ import {
   contactImportPayload,
   verifiedContactOutcomes,
   matchImportedRecipients,
+  reviewImportedRecipients,
 } from "./contact-import-request.ts";
 
 test("only the selected phone, approved greeting and guest/request fields leave the device", () => {
@@ -82,6 +83,32 @@ test("only verified groups from the import appear in the campaign, independent o
       [{ guestId: "created", phone: "" }],
       [{ ...rows[2], guest_phone: null }],
     ),
+    null,
+  );
+});
+
+test("a partial import review never replaces missing groups by phone or accepts ambiguous records", () => {
+  const imported = [
+    { guestId: "kept", phone: "050-1234567" },
+    { guestId: "gone", phone: "050-1234568" },
+    { guestId: "changed", phone: "050-1234569" },
+  ];
+  const current = [
+    { guest_id: "replacement", guest_phone: "050-1234568" },
+    { guest_id: "kept", guest_phone: "+972501234567" },
+    { guest_id: "changed", guest_phone: null },
+  ];
+  assert.equal(matchImportedRecipients(imported, current), null);
+  assert.deepEqual(reviewImportedRecipients(imported, current), {
+    ids: ["kept"],
+    missing: 1,
+    changed: 1,
+  });
+  assert.deepEqual(reviewImportedRecipients(imported, []), { ids: [], missing: 3, changed: 0 });
+  assert.equal(reviewImportedRecipients([...imported, imported[1]], current), null);
+  assert.equal(reviewImportedRecipients(imported, [...current, current[1]]), null);
+  assert.equal(
+    reviewImportedRecipients([...imported, { guestId: "invalid", phone: "" }], current),
     null,
   );
 });

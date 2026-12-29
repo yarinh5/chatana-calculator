@@ -1023,6 +1023,7 @@ async function checkLargeImport(page, eventId) {
       .getByRole("textbox", { name: "נוסח ההודעה", exact: true })
       .fill("שינוי זמני $קישור");
     assert.ok(await save.isDisabled(), "A cached list must not allow a new draft");
+    assert.equal(await button(dialog, "המשך עם 100 קבוצות מאומתות").count(), 0);
   } finally {
     held.resolve();
   }
@@ -1051,6 +1052,53 @@ async function checkLargeImport(page, eventId) {
   console.log(
     "PASS filtered bulk selection and undo, 102 marked at once, duplicate skipped, 99 resumed after reload, only 2 retried, draft cleared",
   );
+  const keep = button(dialog, "המשך עם 100 קבוצות מאומתות");
+  assert.equal(await keep.count(), 1, "Allow explicit recovery of the unaffected recipients");
+  const read = async () =>
+    checked(await owner.rpc("get_workspace_rsvp_campaign_draft", { _event_id: eventId }));
+  const beforeRecovery = await read();
+  const offset = writes.length;
+  const answer = async (accept) => {
+    const prompt = page.waitForEvent("dialog", { timeout: 3000 });
+    const clicking = keep.click();
+    const confirm = await prompt;
+    const text = confirm.message();
+    if (accept) await confirm.accept();
+    else await confirm.dismiss();
+    await clicking;
+    assert.ok(text.includes("100") && text.includes("לא תישלח"));
+  };
+  await answer(false);
+  assert.ok(await button(dialog, "שמור טיוטה").isDisabled());
+  assert.equal(await dialog.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה").count(), 0);
+  await answer(true);
+  const picker = dialog.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
+  await picker.waitFor();
+  const verified = imported
+    .filter((item) => item.id !== priorGroup.id)
+    .map((item) => item.id)
+    .sort();
+  assert.deepEqual(
+    (await picker.locator("option").evaluateAll((opts) => opts.map((o) => o.value))).sort(),
+    verified,
+  );
+  assert.ok(
+    await dialog.getByRole("radio", { name: /מספר WhatsApp Business של הזוג/ }).isChecked(),
+  );
+  assert.equal(
+    await dialog.getByRole("textbox", { name: "נוסח ההודעה", exact: true }).inputValue(),
+    "שינוי זמני $קישור",
+  );
+  assert.deepEqual(await read(), beforeRecovery);
+  assert.deepEqual(writes.slice(offset), []);
+  await button(dialog, "שמור טיוטה").click();
+  await dialog.getByText("כל שינויי התכנון נשמרו.", { exact: true }).waitFor();
+  const [after] = await read();
+  assert.equal(after.draft.selectionKind, "manual");
+  assert.equal(after.draft.template, "שינוי זמני $קישור");
+  assert.deepEqual(after.draft.manualGuestIds.sort(), verified);
+  assert.deepEqual(writes.slice(offset), [draftRpc]);
+  console.log("PASS explicit opt-in keeps exactly 100 matching destinations and all unsaved text");
 }
 
 async function checkPickerPrivacy(browser, email, password) {
@@ -1143,6 +1191,112 @@ async function checkPickerPrivacy(browser, email, password) {
   }
 }
 
+async function checkMobileAudienceRecovery(browser, email, password, eventId) {
+  const offset = writes.length;
+  const people = ["מיה", "ניצן", "דניאלה", "ניר"].map((name, i) => ({
+    name: [name + " בדיקת בחירה"],
+    tel: ["050300070" + i],
+  }));
+  const page = await qaPage(browser, true, people);
+  try {
+    page.setDefaultTimeout(10000);
+    await signIn(page, email, password);
+    await page.goto(app + "/guests");
+    await button(page, "ייבוא אנשי קשר מהטלפון").tap();
+    const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
+    await button(dialog, "בחרו אנשי קשר מהמכשיר").tap();
+    await dialog.getByRole("tab", { name: "סקירה ושמירה" }).tap();
+    await button(dialog, "סימון להזמנה (4)").tap();
+    await button(dialog, "שמור 4 מוזמנים שנבחרו").tap();
+    await button(dialog, prepareMessage).tap();
+    const rows = checked(await owner.rpc("list_workspace_guests", { _event_id: eventId }));
+    const [gone, unchecked, kept, changed] = people.map((person) =>
+      rows.find((row) => row.full_name === person.name[0]),
+    );
+    const selection = dialog.getByLabel("בחרו נמענים");
+    const search = dialog.getByLabel("חיפוש קבוצות לבחירה ידנית");
+    const details = dialog.locator("details").filter({ hasText: "בדיקת קישור אמיתי" });
+    const preview = dialog.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
+    const change = async (person, phone) =>
+      checked(
+        await owner.rpc("update_workspace_guest_details", {
+          _guest_id: person.id,
+          _phone: phone,
+          _side: person.side ?? "משותף",
+        }),
+      );
+    const refresh = async () => button(dialog, "רענן נמענים וקטגוריות לפני בדיקת הקמפיין").tap();
+    const accept = async (name) => {
+      page.once("dialog", (prompt) => prompt.accept());
+      await button(dialog, name).tap();
+    };
+    await preview.waitFor();
+    await search.fill(unchecked.full_name);
+    await dialog.getByRole("checkbox", { name: /ניצן בדיקת בחירה/ }).uncheck();
+    await search.fill("");
+    await details.locator("summary").tap();
+    await details.getByRole("button").first().waitFor();
+    assert.equal(await details.getByRole("button").count(), 3);
+    const message = dialog.getByRole("textbox", { name: "נוסח ההודעה", exact: true });
+    await message.fill("ממתינים לכם $קישור");
+    const when = dialog.locator('input[type="datetime-local"]');
+    await when.fill("2032-02-03T11:35");
+    const central = dialog.getByRole("radio", { name: /מספר WhatsApp Business מרכזי/ });
+    await central.check();
+    checked(await owner.rpc("delete_workspace_guest", { _guest_id: gone.id }));
+    await refresh();
+    const keepTwo = "המשך עם 2 קבוצות מאומתות";
+    await button(dialog, keepTwo).waitFor();
+    assert.equal(await details.getByRole("button").count(), 0);
+    assert.ok(await button(dialog, "שמור טיוטה").isDisabled());
+    await checkWidth(dialog);
+    await accept(keepTwo);
+    await preview.waitFor();
+    assert.equal(await details.getByRole("button").count(), 2);
+    assert.deepEqual(
+      (await preview.locator("option").evaluateAll((opts) => opts.map((o) => o.value))).sort(),
+      [kept.id, changed.id].sort(),
+    );
+    assert.ok(await selection.isDisabled());
+    assert.equal(await selection.inputValue(), "manual");
+    page.once("dialog", (prompt) => prompt.dismiss());
+    await button(dialog, "טען גרסה שמורה").tap();
+    assert.equal(await message.inputValue(), "ממתינים לכם $קישור");
+    assert.ok(await selection.isDisabled());
+    await change(changed, "+12025550166");
+    await refresh();
+    await accept("המשך עם קבוצה מאומתת אחת");
+    await preview.waitFor();
+    assert.equal(await preview.inputValue(), kept.id);
+    await change(changed, changed.phone);
+    const complete = page.waitForResponse(
+      (res) =>
+        res.url().includes("/rpc/list_workspace_rsvps") && res.request().method() !== "OPTIONS",
+    );
+    await refresh();
+    await complete;
+    await preview.waitFor();
+    assert.equal(await preview.locator("option").count(), 1);
+    assert.equal(await preview.inputValue(), kept.id);
+    assert.equal(await when.inputValue(), "2032-02-03T11:35");
+    assert.ok(await central.isChecked());
+    await checkWidth(dialog);
+    // When no matching destination remains, the campaign must stay locked.
+    await change(kept, "+12025550167");
+    await refresh();
+    await dialog.getByText(/אחת הקבוצות שנשמרו חסרה/).waitFor();
+    assert.equal(await dialog.getByRole("button", { name: /המשך עם/ }).count(), 0);
+    assert.ok(await button(dialog, "שמור טיוטה").isDisabled());
+    assert.equal(await preview.count(), 0);
+    assert.deepEqual(writes.slice(offset), [importRpc]);
+    console.log(
+      "PASS mobile import recovery: removal, deselection, revalidation, phone reversal and no valid recipients",
+    );
+  } finally {
+    await page.context().close();
+  }
+}
+
 async function checkIncompletePicker(browser, email, password, eventId) {
   const before = writes.length;
   const page = await qaPage(browser, true, [
@@ -1214,6 +1368,7 @@ try {
   await checkLargeImport(bulk, event.id);
   await bulk.context().close();
   await checkIncompletePicker(browser, email, password, event.id);
+  await checkMobileAudienceRecovery(browser, email, password, event.id);
   console.log("PASS desktop CSV, keyboard selection, number change and local draft restore");
 } finally {
   try {

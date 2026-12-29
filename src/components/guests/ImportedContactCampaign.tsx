@@ -1,8 +1,12 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { DraftLeaveGuard } from "@/components/DraftExitGuard";
 import { RsvpCampaignDraft } from "@/components/rsvp/RsvpCampaignDraft";
 import { useRsvp } from "@/hooks/useRsvp";
-import { matchImportedRecipients, type ImportedContact } from "@/lib/contact-import-request";
+import {
+  matchImportedRecipients,
+  reviewImportedRecipients,
+  type ImportedContact,
+} from "@/lib/contact-import-request";
 
 export default function ImportedContactCampaign({
   eventId,
@@ -22,12 +26,24 @@ export default function ImportedContactCampaign({
   onClose: () => void;
 }) {
   const rsvp = useRsvp(eventId);
-  const ids = useMemo(() => imported.map((row) => row.guestId), [imported]);
-  const matched = useMemo(
-    () => matchImportedRecipients(imported, rsvp.rows),
-    [imported, rsvp.rows],
+  const [retained, setRetained] = useState<ReadonlySet<string> | null>(null);
+  const scope = useMemo(
+    () => (retained ? imported.filter((row) => retained.has(row.guestId)) : imported),
+    [imported, retained],
   );
-  const verified = rsvp.rowsVerified && !!matched;
+  const ids = useMemo(() => scope.map((row) => row.guestId), [scope]);
+  const matched = useMemo(
+    () => rsvp.rowsVerified && matchImportedRecipients(scope, rsvp.rows),
+    [scope, rsvp.rows, rsvp.rowsVerified],
+  );
+  const conflict = useMemo(
+    () => (rsvp.rowsVerified && !matched ? reviewImportedRecipients(scope, rsvp.rows) : null),
+    [matched, scope, rsvp.rows, rsvp.rowsVerified],
+  );
+  const rows = useMemo(() => {
+    if (!matched) return [];
+    return retained ? rsvp.rows.filter((row) => retained.has(row.guest_id)) : rsvp.rows;
+  }, [matched, retained, rsvp.rows]);
   // Keep edits through background failures, but never expand or silently shrink
   // the initial selection to work around a missing group or changed number.
   return (
@@ -37,11 +53,18 @@ export default function ImportedContactCampaign({
       eventId={eventId}
       initialAudience="all"
       importedGuestIds={ids}
-      rows={verified ? rsvp.rows : []}
-      rowsSourceReady={verified}
+      importReview={{
+        conflict,
+        restricted: retained !== null,
+        keep: setRetained,
+      }}
+      rows={rows}
+      rowsSourceReady={!!matched}
       rowsWarning={
         rsvp.rowsVerified && !matched
-          ? "אחת הקבוצות שנשמרו חסרה או שמספר הטלפון שלה השתנה. בדקו את המוזמנים לפני המשך הכנת ההודעה."
+          ? conflict
+            ? `לפחות אחת הקבוצות שנשמרו חסרה או שמספר הטלפון שלה השתנה. קבוצות חסרות: ${conflict.missing}. מספרים שהשתנו: ${conflict.changed}.`
+            : "לא ניתן לאמת את קבוצות הייבוא. בדקו את רשימת המוזמנים ונסו שוב."
           : rsvp.loading || rsvp.refreshing
             ? "בודקים את הקבוצות שנשמרו מול רשימת אישורי ההגעה…"
             : undefined

@@ -108,6 +108,7 @@ export function RsvpCampaignDraft({
   eventId,
   initialAudience,
   importedGuestIds,
+  importReview,
   rowsWarning,
   rows,
   rowsSourceReady,
@@ -125,6 +126,11 @@ export function RsvpCampaignDraft({
   importWarning?: string | null;
   onRetrySubscription?: () => Promise<void>;
   importedGuestIds?: readonly string[];
+  importReview?: {
+    restricted: boolean;
+    conflict: { ids: readonly string[] } | null;
+    keep: (ids: ReadonlySet<string> | null) => void;
+  };
   rowsWarning?: string;
   rows: RsvpRow[];
   rowsSourceReady: boolean;
@@ -429,15 +435,65 @@ export function RsvpCampaignDraft({
   };
 
   const reloadSavedDraft = () => {
-    if (savingDraft) return;
+    if (savingDraft || savingNames || issuingRef.current) return;
     if (
+      importReview?.restricted &&
+      !window.confirm(
+        "טעינת הגרסה השמורה תבטל את הצמצום לקבוצות המאומתות ותחליף את השינויים בחלון הזה. הרשימה תיבדק מחדש. להמשיך?",
+      )
+    )
+      return;
+    if (
+      !importReview?.restricted &&
       savedDraftJson !== currentDraftJson &&
       !window.confirm("טעינת הגרסה השמורה תמחק שינויי תכנון שעדיין לא נשמרו. להמשיך?")
     ) {
       return;
     }
     importSelection.current = undefined;
+    importReview?.keep(null);
     setDraftRetry((current) => current + 1);
+  };
+
+  // Do not reselect groups that the host already unchecked, even after
+  // restoring a previously saved draft or a second change of destination.
+  const recoverableIds =
+    selectionKind === "manual"
+      ? importReview?.conflict?.ids.filter((id) => manualIds.has(id))
+      : undefined;
+  const recoverLabel =
+    recoverableIds?.length === 1
+      ? "המשך עם קבוצה מאומתת אחת"
+      : `המשך עם ${recoverableIds?.length ?? 0} קבוצות מאומתות`;
+  const keepVerified = () => {
+    if (
+      !importReview ||
+      !recoverableIds?.length ||
+      !canEdit ||
+      rowsSourceReady ||
+      draftSaveInFlight.current ||
+      nameSaveInFlight.current ||
+      issuingRef.current
+    )
+      return;
+    const next = new Set(recoverableIds);
+    const losingNames = Object.keys(firstNames).some((id) => !next.has(id));
+    if (
+      !window.confirm(
+        [
+          `להמשיך רק עם הקבוצות שנבחרו מהייבוא ואומתו כעת (${next.size})?`,
+          "שאר הקבוצות לא ייכללו בטיוטה. רשימת המוזמנים לא תשתנה.",
+          losingNames ? "עריכות שם שלא נשמרו לקבוצות שיוסרו יאבדו." : "",
+          "הנוסח יישמר בחלון הזה. הטיוטה המשותפת תתעדכן רק בלחיצה על שמירה. לא תישלח הודעה.",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      )
+    )
+      return;
+    setManualIds(next);
+    setLinks({});
+    importReview.keep(next);
   };
   const saveDraft = async () => {
     if (!canEdit || draftSaveInFlight.current || draftLoading || draftLoadError) return;
@@ -983,7 +1039,12 @@ export function RsvpCampaignDraft({
           </button>
           <button
             type="button"
-            disabled={savingDraft || (!!importedGuestIds && draftVersion === null)}
+            disabled={
+              savingDraft ||
+              savingNames ||
+              !!issuingGuestId ||
+              (!!importedGuestIds && draftVersion === null)
+            }
             onClick={reloadSavedDraft}
             className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50"
           >
@@ -1034,11 +1095,26 @@ export function RsvpCampaignDraft({
           <button
             type="button"
             onClick={refreshSources}
-            className="rounded-full bg-card px-3 py-1 text-xs font-semibold text-foreground ring-1 ring-border hover:bg-secondary"
+            className="min-h-11 rounded-full bg-card px-3 py-1 text-xs font-semibold text-foreground ring-1 ring-border hover:bg-secondary"
           >
             נסו שוב
           </button>
+          {!!recoverableIds?.length && (
+            <button
+              type="button"
+              onClick={keepVerified}
+              disabled={savingDraft || savingNames || !!issuingGuestId}
+              className="min-h-11 rounded-xl bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+            >
+              {recoverLabel}
+            </button>
+          )}
         </div>
+      )}
+      {importReview?.restricted && (
+        <p role="status" className="rounded-xl bg-secondary/60 p-3 text-sm">
+          הבחירה מוגבלת לקבוצות שאימתם. לבחירה מחדש מכל האירוע, פתחו את הטיוטה במסך אישורי ההגעה.
+        </p>
       )}
 
       <fieldset className="rounded-xl border border-border p-3">
@@ -1089,6 +1165,7 @@ export function RsvpCampaignDraft({
           בחרו נמענים
           <select
             value={selectionKind}
+            disabled={importReview?.restricted}
             onChange={(event) => setSelectionKind(event.target.value as SelectionKind)}
             className="mt-1 min-h-11 w-full rounded-xl border border-input bg-background px-3"
           >
