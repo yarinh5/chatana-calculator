@@ -2017,6 +2017,27 @@ export type Database = {
         Args: { _event_id: string; _expected_version: number; _task_id: string };
         Returns: boolean;
       };
+      edit_workspace_task: {
+        Args: {
+          _assignee_user_id: string;
+          _category: string;
+          _change_payment: boolean;
+          _change_vendor: boolean;
+          _due_date: string;
+          _event_id: string;
+          _expected_version: number;
+          _payment_id: string;
+          _priority: string;
+          _status: string;
+          _task_id: string;
+          _title: string;
+          _vendor_id: string;
+        };
+        Returns: {
+          id: string;
+          version: number;
+        }[];
+      };
       finalize_event_document_delete: {
         Args: { _document_id: string; _event_id: string };
         Returns: boolean;

@@ -165,10 +165,42 @@ begin
     exception when sqlstate 'PT409' then
       if sqlerrm <> 'TASK_VERSION_CONFLICT' then raise; end if;
     end;
+    -- A title-only edit started while the payment was hidden must survive role changes.
+    if public.update_event_member_role(manager, 'editor') is distinct from true then
+      raise exception 'Promotion failed';
+    end if;
+    perform set_config('request.jwt.claim.sub', actors[2]::text, true);
+    select * into strict item from public.edit_workspace_task(eid, task, 2, label || ' edit',
+      today, 'high', 'in_progress', 'QA', actors[2], false, null, false, null);
+    if item.version is distinct from 3 then raise exception 'Role change edit failed'; end if;
+    select * into strict item from public.list_workspace_tasks(eid) where id=task;
+    if item.payment_id is distinct from payment or item.vendor_id is distinct from supplier then
+      raise exception 'Untouched links changed on promotion';
+    end if;
+    begin
+      perform public.edit_workspace_task(eid, task, 2, label, today, 'high',
+        'done', 'QA', actors[2], true, null, true, null);
+      raise exception 'Stale explicit link removal accepted';
+    exception when sqlstate 'PT409' then
+      if sqlerrm <> 'TASK_VERSION_CONFLICT' then raise; end if;
+    end;
+    perform set_config('request.jwt.claim.sub', actors[1]::text, true);
+    if public.update_event_member_role(manager, 'event_manager') is distinct from true then
+      raise exception 'Demotion failed';
+    end if;
+    perform set_config('request.jwt.claim.sub', actors[2]::text, true);
+    begin
+      perform public.edit_workspace_task(eid, task, 3, label, today, 'high',
+        'done', 'QA', actors[2], false, null, true, null);
+      raise exception 'Manager cleared hidden payment';
+    exception when insufficient_privilege then
+      if sqlerrm <> 'TASK_PAYMENT_LINK_FORBIDDEN' then raise; end if;
+    end;
+    perform set_config('request.jwt.claim.sub', actors[1]::text, true);
     if public.remove_event_member(manager) is distinct from true then raise exception 'Removal failed'; end if;
     select * into strict item from public.list_workspace_tasks(eid) where id=task;
     if item.assignee_user_id is not null or item.payment_id is distinct from payment
-       or item.version is distinct from 3 or item.status is distinct from 'in_progress' then
+       or item.version is distinct from 4 or item.status is distinct from 'in_progress' then
       raise exception 'Removal affected task incorrectly';
     end if;
     perform set_config('request.jwt.claim.sub', actors[2]::text, true);
@@ -201,8 +233,15 @@ begin
     delete from public.notification_read_state where event_id=eid;
     if found then raise exception 'Expired owner removed read state'; end if;
     begin
-      perform public.delete_workspace_task(eid, task, 3);
+      perform public.delete_workspace_task(eid, task, 4);
       raise exception 'Expired owner deleted task';
+    exception when insufficient_privilege then
+      if sqlerrm <> 'TASK_EDIT_FORBIDDEN' then raise; end if;
+    end;
+    begin
+      perform public.edit_workspace_task(eid, task, 4, label, today, 'high',
+        'done', 'QA', null, false, null, false, null);
+      raise exception 'Expired owner edited task';
     exception when insufficient_privilege then
       if sqlerrm <> 'TASK_EDIT_FORBIDDEN' then raise; end if;
     end;
