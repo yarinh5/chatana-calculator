@@ -61,7 +61,7 @@ export async function listEventDocuments(eventId: string): Promise<EventDocument
 
 export async function uploadEventDocument(
   eventId: string,
-  id: string,
+  attempt: { id: string; retry: boolean },
   file: File,
   mimeType: string,
   metadata: {
@@ -74,6 +74,7 @@ export async function uploadEventDocument(
   },
   shouldContinue: () => boolean,
 ): Promise<void> {
+  const { id, retry } = attempt;
   const reserved = await documentRpc<{ object_path: string; state: string }[]>(
     "begin_event_document_upload",
     {
@@ -91,7 +92,16 @@ export async function uploadEventDocument(
     },
   );
   const path = reserved[0]?.object_path;
-  if (!path || reserved[0].state !== "pending") throw new Error("לא ניתן להתחיל העלאת מסמך.");
+  // The reservation RPC verifies the creator, event and every metadata field on replay.
+  if (!path || path !== eventId + "/" + id) throw new Error("לא ניתן להתחיל העלאת מסמך.");
+  if (retry && reserved[0].state === "ready") return;
+  if (reserved[0].state !== "pending") throw new Error("לא ניתן להתחיל העלאת מסמך.");
+  if (retry) {
+    // An earlier upload may have reached Storage even if the browser lost its response.
+    if (!shouldContinue()) return;
+    const alreadyUploaded = await finalizeEventDocument(eventId, id);
+    if (alreadyUploaded || !shouldContinue()) return;
+  }
   if (!shouldContinue()) {
     // Navigation happened before the Storage request began. Best effort
     // cleanup of the reservation; the private outbox covers a later event delete.

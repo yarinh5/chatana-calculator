@@ -124,7 +124,7 @@ export default function Documents() {
               </div>
             )}
             <DocumentLibrary
-              key={eventId}
+              key={JSON.stringify([user?.id, eventId, workspace.can("documents_edit")])}
               eventId={eventId!}
               eventName={workspace.activeWorkspace!.event_name}
               canEdit={canEdit}

@@ -74,17 +74,65 @@ export function DocumentLibrary({
   const fileInput = useRef<HTMLInputElement>(null);
   const previewUrl = useRef<string | null>(null);
 
+  const latestRead = useRef(0);
+  const previewRequest = useRef<{ id: string } | null>(null);
+  const pendingUpload = useRef<{
+    id: string;
+    file: File;
+    draft: string;
+    deleteRequested?: boolean;
+  } | null>(null);
+  const draft = JSON.stringify([
+    title.trim(),
+    category,
+    vendorId,
+    expenseId,
+    paymentId,
+    note.trim(),
+  ]);
+  const sameDraft = (pending: typeof pendingUpload.current) =>
+    !!pending && pending.file === file && pending.draft === draft;
+
+  const clearDraft = () => {
+    pendingUpload.current = null;
+    setFile(null);
+    setTitle("");
+    setCategory("contract");
+    setVendorId("");
+    setExpenseId("");
+    setPaymentId("");
+    setNote("");
+    if (fileInput.current) fileInput.current.value = "";
+  };
+  const closePreview = () => {
+    previewRequest.current = null;
+    if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
+    previewUrl.current = null;
+    setPreview(null);
+  };
+
   const refresh = async () => {
+    const request = ++latestRead.current;
+    const current = () => mounted.current && request === latestRead.current;
     try {
       const rows = await listEventDocuments(eventId);
-      if (mounted.current) {
+      if (current()) {
         setDocuments(rows);
         setError(null);
+        // Storage paths are single-use. Release a draft's reservation after an explicit
+        // removal is confirmed, including a later refresh following a lost delete reply.
+        const pending = pendingUpload.current;
+        if (pending?.deleteRequested && !rows.some((row) => row.id === pending.id))
+          pendingUpload.current = null;
+        const open = previewRequest.current;
+        if (open && !rows.some((row) => row.id === open.id && row.state === "ready"))
+          closePreview();
+        return rows;
       }
-    } catch (cause) {
-      if (mounted.current) setError(errorMessage(cause, "לא הצלחנו לטעון מסמכים."));
+    } catch {
+      if (current()) setError("לא הצלחנו לטעון מסמכים. נסו לרענן את הרשימה.");
     } finally {
-      if (mounted.current) setLoading(false);
+      if (current()) setLoading(false);
     }
   };
 
@@ -95,7 +143,7 @@ export function DocumentLibrary({
       mounted.current = false;
       if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
     };
-    // Component is keyed by eventId in the page, so each lifecycle belongs to one event.
+    // The page remounts on user, event or document permission changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventId]);
 
@@ -122,29 +170,32 @@ export function DocumentLibrary({
       );
       const format = await validateDocumentFile(file);
       if (!mounted.current) return;
+      const pending = pendingUpload.current;
+      const retry = sameDraft(pending);
+      const id = retry && pending ? pending.id : newSecureUuid();
+      pendingUpload.current = { id, file, draft };
       await uploadEventDocument(
         eventId,
-        newSecureUuid(),
+        { id, retry },
         file,
         MIME[format],
         metadata,
         () => mounted.current,
       );
       if (!mounted.current) return;
-      setFile(null);
-      setTitle("");
-      setCategory("contract");
-      setVendorId("");
-      setExpenseId("");
-      setPaymentId("");
-      setNote("");
-      if (fileInput.current) fileInput.current.value = "";
+      clearDraft();
       await refresh();
     } catch (cause) {
-      if (mounted.current) {
-        await refresh();
-        if (mounted.current) setError(errorMessage(cause, "לא הצלחנו להעלות את המסמך."));
+      if (!mounted.current) return;
+      const pending = pendingUpload.current;
+      if (!pending || !sameDraft(pending)) {
+        setError(errorMessage(cause, "לא הצלחנו להעלות את המסמך."));
+        return;
       }
+      const rows = await refresh();
+      if (!mounted.current) return;
+      if (rows?.some((row) => row.id === pending.id && row.state === "ready")) clearDraft();
+      else setError("לא קיבלנו אישור שהמסמך נשמר. אפשר לנסות שוב עם אותו קובץ ואותם פרטים.");
     } finally {
       operationPending.current = false;
       if (mounted.current) setBusyId(null);
@@ -157,13 +208,16 @@ export function DocumentLibrary({
     operationPending.current = true;
     setBusyId(document.id);
     setError(null);
+    if (pendingUpload.current?.id === document.id) pendingUpload.current.deleteRequested = true;
     try {
       await deleteEventDocument(eventId, document.id);
+      if (pendingUpload.current?.id === document.id) pendingUpload.current = null;
       if (mounted.current) await refresh();
-    } catch (cause) {
+    } catch {
       if (mounted.current) {
-        await refresh();
-        if (mounted.current) setError(errorMessage(cause, "לא הצלחנו למחוק את המסמך."));
+        const rows = await refresh();
+        if (mounted.current && (!rows || rows.some((row) => row.id === document.id)))
+          setError("לא הצלחנו לאמת את מחיקת המסמך. נסו לרענן את הרשימה.");
       }
     } finally {
       operationPending.current = false;
@@ -178,8 +232,14 @@ export function DocumentLibrary({
     setError(null);
     try {
       const done = await finalizeEventDocument(eventId, document.id);
-      if (!done) throw new Error("לא נמצא קובץ להשלמת ההעלאה. מחקו את הרשומה והעלו שוב.");
-      if (mounted.current) await refresh();
+      if (!done)
+        throw new Error(
+          "לא נמצא קובץ להשלמת ההעלאה. אפשר לנסות לשמור שוב את הטופס או למחוק את הרשומה.",
+        );
+      if (!mounted.current) return;
+      if (pendingUpload.current?.id === document.id && sameDraft(pendingUpload.current))
+        clearDraft();
+      await refresh();
     } catch (cause) {
       if (mounted.current) setError(errorMessage(cause, "לא הצלחנו להשלים את ההעלאה."));
     } finally {
@@ -190,9 +250,12 @@ export function DocumentLibrary({
 
   const openFile = async (document: EventDocument, asDownload: boolean) => {
     setError(null);
+    const request = { id: document.id };
+    if (!asDownload) previewRequest.current = request;
+    const current = () => mounted.current && (asDownload || previewRequest.current === request);
     try {
       const blob = await downloadEventDocument(document);
-      if (!mounted.current) return;
+      if (!current()) return;
       const url = URL.createObjectURL(blob);
       if (asDownload) {
         const anchor = window.document.createElement("a");
@@ -210,11 +273,17 @@ export function DocumentLibrary({
           fileName: document.file_name,
         });
       }
-    } catch (cause) {
-      if (mounted.current) setError(errorMessage(cause, "לא ניתן לפתוח את הקובץ."));
+    } catch {
+      if (current()) setError("לא ניתן לפתוח את הקובץ. נסו לרענן את הרשימה.");
     }
   };
 
+  const missingVendor = !!vendorId && !vendorOptions?.some((row) => row.id === vendorId);
+  const missingExpense = !!expenseId && !expenseOptions?.some((row) => row.id === expenseId);
+  const missingPayment =
+    !!paymentId &&
+    !paymentOptions?.some((row) => row.id === paymentId && row.expenseId === expenseId);
+  const missingLink = missingVendor || missingExpense || missingPayment;
   const visible = documents.filter((row) => {
     if (filter !== "all" && row.category !== filter) return false;
     const needle = query.trim().toLocaleLowerCase("he-IL");
@@ -263,116 +332,136 @@ export function DocumentLibrary({
           </Button>
         </div>
       )}
-      {canEdit && (
-        <form
-          onSubmit={(event) => void upload(event)}
-          className="space-y-4 rounded-2xl border bg-card p-4 sm:p-5"
-        >
-          <h2 className="text-lg font-semibold">העלאת מסמך</h2>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="space-y-1 text-sm">
-              <span>PDF או תמונה · עד 10MB</span>
-              <input
-                ref={fileInput}
-                type="file"
-                required
-                disabled={busyId !== null}
-                accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
-                onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-                className="block w-full rounded-lg border bg-background p-2"
-              />
-            </label>
-            <label className="space-y-1 text-sm">
-              <span>שם המסמך</span>
-              <input
-                required
-                maxLength={160}
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                className="block w-full rounded-lg border bg-background p-2"
-              />
-            </label>
-            <label className="space-y-1 text-sm">
-              <span>קטגוריה</span>
-              <select
-                value={category}
-                onChange={(event) => setCategory(event.target.value as DocumentCategory)}
-                className="block w-full rounded-lg border bg-background p-2"
-              >
-                {DOCUMENT_CATEGORIES.map((item) => (
-                  <option key={item} value={item}>
-                    {DOCUMENT_CATEGORY_LABELS[item]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1 text-sm">
-              <span>ספק קשור (אופציונלי)</span>
-              <select
-                value={vendorId}
-                onChange={(event) => setVendorId(event.target.value)}
-                disabled={!vendorOptions}
-                className="block w-full rounded-lg border bg-background p-2"
-              >
-                <option value="">ללא ספק</option>
-                {vendorOptions?.map((row) => (
-                  <option key={row.id} value={row.id}>
-                    {row.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1 text-sm">
-              <span>הוצאה קשורה (אופציונלי)</span>
-              <select
-                value={expenseId}
-                onChange={(event) => {
-                  setExpenseId(event.target.value);
-                  setPaymentId("");
-                }}
-                disabled={!expenseOptions}
-                className="block w-full rounded-lg border bg-background p-2"
-              >
-                <option value="">ללא הוצאה</option>
-                {expenseOptions?.map((row) => (
-                  <option key={row.id} value={row.id}>
-                    {row.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1 text-sm">
-              <span>תשלום קשור (Premium)</span>
-              <select
-                value={paymentId}
-                onChange={(event) => setPaymentId(event.target.value)}
-                disabled={!expenseId || !paymentOptions}
-                className="block w-full rounded-lg border bg-background p-2"
-              >
-                <option value="">ללא תשלום</option>
-                {paymentOptions
-                  ?.filter((row) => row.expenseId === expenseId)
-                  .map((row) => (
-                    <option key={row.id} value={row.id}>
-                      {row.label}
+      {canFinalize && (
+        <form hidden={!canEdit} onSubmit={(event) => void upload(event)}>
+          <fieldset
+            disabled={!canEdit || busyId !== null}
+            className="min-w-0 space-y-4 rounded-2xl border bg-card p-4 sm:p-5"
+          >
+            <h2 className="text-lg font-semibold">העלאת מסמך</h2>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="space-y-1 text-sm">
+                <span>PDF או תמונה · עד 10MB</span>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  required
+                  disabled={busyId !== null}
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+                  onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+                  className="block w-full rounded-lg border bg-background p-2"
+                />
+              </label>
+              <label className="space-y-1 text-sm">
+                <span>שם המסמך</span>
+                <input
+                  required
+                  maxLength={160}
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  className="block w-full rounded-lg border bg-background p-2"
+                />
+              </label>
+              <label className="space-y-1 text-sm">
+                <span>קטגוריה</span>
+                <select
+                  value={category}
+                  onChange={(event) => setCategory(event.target.value as DocumentCategory)}
+                  className="block w-full rounded-lg border bg-background p-2"
+                >
+                  {DOCUMENT_CATEGORIES.map((item) => (
+                    <option key={item} value={item}>
+                      {DOCUMENT_CATEGORY_LABELS[item]}
                     </option>
                   ))}
-              </select>
+                </select>
+              </label>
+              <label className="space-y-1 text-sm">
+                <span>ספק קשור (אופציונלי)</span>
+                <select
+                  value={vendorId}
+                  onChange={(event) => setVendorId(event.target.value)}
+                  disabled={!vendorOptions}
+                  className="block w-full rounded-lg border bg-background p-2"
+                >
+                  <option value="">ללא ספק</option>
+                  {vendorOptions?.map((row) => (
+                    <option key={row.id} value={row.id}>
+                      {row.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1 text-sm">
+                <span>הוצאה קשורה (אופציונלי)</span>
+                <select
+                  value={expenseId}
+                  onChange={(event) => {
+                    setExpenseId(event.target.value);
+                    setPaymentId("");
+                  }}
+                  disabled={!expenseOptions}
+                  className="block w-full rounded-lg border bg-background p-2"
+                >
+                  <option value="">ללא הוצאה</option>
+                  {expenseOptions?.map((row) => (
+                    <option key={row.id} value={row.id}>
+                      {row.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1 text-sm">
+                <span>תשלום קשור (Premium)</span>
+                <select
+                  value={paymentId}
+                  onChange={(event) => setPaymentId(event.target.value)}
+                  disabled={!expenseId || !paymentOptions}
+                  className="block w-full rounded-lg border bg-background p-2"
+                >
+                  <option value="">ללא תשלום</option>
+                  {paymentOptions
+                    ?.filter((row) => row.expenseId === expenseId)
+                    .map((row) => (
+                      <option key={row.id} value={row.id}>
+                        {row.label}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            </div>
+            <label className="block space-y-1 text-sm">
+              <span>הערה (אופציונלית)</span>
+              <textarea
+                value={note}
+                onChange={(event) => setNote(event.target.value)}
+                maxLength={2000}
+                rows={2}
+                className="block w-full rounded-lg border bg-background p-2"
+              />
             </label>
-          </div>
-          <label className="block space-y-1 text-sm">
-            <span>הערה (אופציונלית)</span>
-            <textarea
-              value={note}
-              onChange={(event) => setNote(event.target.value)}
-              maxLength={2000}
-              rows={2}
-              className="block w-full rounded-lg border bg-background p-2"
-            />
-          </label>
-          <Button type="submit" disabled={busyId !== null}>
-            <Plus size={16} /> {busyId === "upload" ? "מעלה..." : "שמור מסמך"}
-          </Button>
+            {missingLink && (
+              <div role="alert" className="space-y-2 rounded-xl border p-3 text-sm">
+                <p>
+                  חלק מהשיוכים שבחרתם אינם זמינים כעת. אפשר להמתין לטעינה או להסיר אותם לפני השמירה.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    if (missingVendor) setVendorId("");
+                    if (missingExpense) setExpenseId("");
+                    if (missingExpense || missingPayment) setPaymentId("");
+                  }}
+                >
+                  הסרת שיוכים לא זמינים
+                </Button>
+              </div>
+            )}
+            <Button type="submit" disabled={busyId !== null || missingLink}>
+              <Plus size={16} /> {busyId === "upload" ? "מעלה..." : "שמור מסמך"}
+            </Button>
+          </fieldset>
         </form>
       )}
       <section aria-label="מסמכי האירוע" className="space-y-3">
@@ -475,14 +564,7 @@ export function DocumentLibrary({
         >
           <div className="mb-3 flex items-center justify-between gap-3">
             <h2 className="truncate font-semibold">{preview.title}</h2>
-            <Button
-              variant="outline"
-              onClick={() => {
-                if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
-                previewUrl.current = null;
-                setPreview(null);
-              }}
-            >
+            <Button variant="outline" onClick={closePreview}>
               סגור
             </Button>
           </div>
