@@ -1,7 +1,8 @@
 import { normalizePhone, normalizeRecipientFirstName } from "./contact-import.ts";
 
 export type CampaignSelection =
-  | { kind: "all" | "not_sent" | "awaiting_only" | "unanswered" }
+  | { kind: "all" | "awaiting_only" | "unanswered" }
+  | { kind: "not_sent"; previousInvitations?: ReadonlySet<string> }
   | { kind: "category"; value: string }
   | { kind: "side"; value: "חתן" | "כלה" | "משותף" }
   | { kind: "manual"; guestIds: ReadonlySet<string> };
@@ -32,7 +33,9 @@ export function campaignEmptySelectionMessage(
     case "side":
       return "אין קבוצות הזמנה בצד שנבחר. בחרו צד אחר.";
     case "not_sent":
-      return "אין קבוצות הזמנה שטרם סומנו כנשלחו.";
+      return selection.previousInvitations?.size
+        ? "אין קבוצות נוספות להזמנה ראשונה."
+        : "אין קבוצות הזמנה שטרם סומנו כנשלחו.";
     case "awaiting_only":
       return "כל קבוצות ההזמנה כבר השיבו, כולל מי שאישרו חלקית.";
     case "unanswered":
@@ -340,7 +343,10 @@ export function matchesCampaignSelection(
     case "side":
       return candidate.side === selection.value;
     case "not_sent":
-      return candidate.lastInvitationSentAt === null;
+      return (
+        candidate.lastInvitationSentAt === null &&
+        !selection.previousInvitations?.has(candidate.guestId)
+      );
     case "awaiting_only":
     case "unanswered":
       return (

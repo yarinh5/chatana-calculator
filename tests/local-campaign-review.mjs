@@ -185,10 +185,11 @@ function reviewFixture(
     people.every((person) => request.guestIds.includes(person.guestId)) &&
     ((request.template === original && request.draftVersion === version) ||
       (mobile && request.template === changed && request.draftVersion === version + 1));
+  const store = createCampaignStore(service, publicOrigin);
   const handler = createCampaignReviewHandler({
     allowedOrigin: app,
     auth: service.auth,
-    store: createCampaignStore(service, publicOrigin),
+    store,
     pricing: {
       async quote(request) {
         if (!allowed(request)) throw Error("Unknown synthetic audience");
@@ -306,7 +307,7 @@ function reviewFixture(
     metadataOnly(payload);
     const { action } = payload;
     assert.ok(payload.eventId === eventId);
-    if (action === "history") {
+    if (action === "history" || action === "previousInvitations") {
       assert.equal(Object.keys(payload).length, 2);
     } else {
       const extra = {
@@ -368,6 +369,22 @@ function reviewFixture(
       }),
     );
     const data = await response.json();
+    if (action === "previousInvitations") {
+      assert.equal(response.status, 200);
+      assert.deepEqual(Object.keys(data), ["excludedGuestIds"]);
+      assert.deepEqual(
+        data.excludedGuestIds,
+        (scheduled ? [] : mobile ? people : people.slice(1)).map((p) => p.guestId).sort(),
+      );
+      // Lose the first response on mobile. Do not silently fall back to manual contact data.
+      if (mobile && calls.filter((call) => call === action).length === 1)
+        return route.abort("failed");
+      return route.fulfill({
+        status: 200,
+        headers: Object.fromEntries(response.headers),
+        json: data,
+      });
+    }
     if (action === "history") {
       // Only the top-level history array is allowed. No recipient arrays in its records.
       assert.ok(
@@ -449,7 +466,18 @@ function reviewFixture(
       "edit approved draft",
     );
   }
-  return { calls, routeReview, verifyQueue, scheduled, editDraft };
+  async function rejectFirst() {
+    const campaignId = sql(
+      `select campaign_id from private.rsvp_campaign_batches where quote_id='${approvedQuoteId}'`,
+    );
+    const queue = await store.load(eventId, campaignId);
+    const first = queue.jobs.find((job) => job.guestId === people[0].guestId);
+    assert.equal(
+      await store.submission(eventId, campaignId, first.key, { kind: "rejected" }),
+      true,
+    );
+  }
+  return { calls, routeReview, verifyQueue, scheduled, editDraft, rejectFirst };
 }
 
 async function checkHistory(page, fixture, mobile) {
@@ -541,6 +569,8 @@ async function exercise(page, credentials, mobile, fixture) {
     assert.equal(await checkbox.count(), 0);
     assert.equal(await confirm.count(), 0);
     assert.ok(await region.evaluate((el) => el.clientWidth >= el.scrollWidth));
+    await page.getByRole("combobox", { name: "בחרו נמענים" }).selectOption("not_sent");
+    await region.getByText("2", { exact: true }).waitFor();
     fixture.verifyQueue(false);
     assert.deepEqual(fixture.calls, []);
     return;
@@ -627,6 +657,38 @@ async function exercise(page, credentials, mobile, fixture) {
     "Horizontal overflow",
   );
   await checkHistory(page, fixture, mobile);
+  if (!fixture.scheduled && !mobile) await fixture.rejectFirst();
+  await openDraft.click();
+  await page.getByText("כל שינויי התכנון נשמרו.").waitFor();
+  const filter = page.getByRole("combobox", { name: "בחרו נמענים" });
+  const countIs = (n) => region.getByText(String(n), { exact: true }).waitFor();
+  await filter.selectOption("not_sent");
+  if (mobile) {
+    const retry = button(page, "בדקו שוב הזמנות קודמות");
+    await retry.waitFor();
+    await countIs("טרם אומת");
+    assert.equal(await button(page, "שמור טיוטה").isDisabled(), true);
+    assert.equal(
+      await page.getByRole("combobox", { name: /תצוגה מקדימה לפי קבוצת הזמנה/ }).count(),
+      0,
+    );
+    await retry.click();
+  }
+  const eligible = fixture.scheduled ? 2 : mobile ? 0 : 1;
+  await countIs(eligible);
+  await page.getByText(new RegExp("קבוצות שהוצאו מהבחירה · " + (2 - eligible))).waitFor();
+  if (!eligible) await page.getByText("אין קבוצות נוספות להזמנה ראשונה.").waitFor();
+  if (eligible === 1) {
+    const example = page.getByRole("combobox", { name: /תצוגה מקדימה לפי קבוצת הזמנה/ });
+    assert.equal(await example.locator("option").count(), 1);
+    assert.match(await example.locator("option").innerText(), /משפחת שקד/);
+  }
+  assert.ok(await page.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await filter.selectOption("all");
+  await countIs(2);
+  assert.equal(fixture.calls.filter((action) => action === "confirm").length, 1);
+  fixture.verifyQueue(true);
+  console.log("PASS first invitations", mobile ? "mobile retry" : "desktop", eligible, "eligible");
 }
 
 async function run(browser, mobile, scheduled = false) {

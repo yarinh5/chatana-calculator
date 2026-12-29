@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { normalizePhone } from "@/lib/contact-import";
+import { validPreviousInvitations } from "@/lib/campaign-review";
+import { campaignReviewQA } from "@/lib/campaign-review-qa";
 import { allOverviewRows } from "@/lib/dashboard-overview";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
@@ -40,7 +42,7 @@ type RecipientName = CampaignNameEdit & { guest_id: string };
 type SelectionKind = CampaignSelection["kind"];
 const audienceLabels = {
   all: "כל קבוצות ההזמנה",
-  not_sent: "טרם סומן שנשלח",
+  not_sent: campaignReviewQA ? "הזמנה ראשונה בלבד" : "טרם סומן שנשלח",
   awaiting_only: "טרם השיבו בלבד",
   unanswered: "טרם השיבו או אישרו חלקית",
   manual: "בחירה ידנית",
@@ -193,6 +195,25 @@ export function RsvpCampaignDraft({
     () => reconcileManualCampaignGuestIds(manualIds, currentGuestIds, rowsSourceReady),
     [manualIds, currentGuestIds, rowsSourceReady],
   );
+  const checkPrevious = campaignReviewQA && selectionKind === "not_sent";
+  const previousQuery = useQuery({
+    queryKey: ["rsvp-campaign-previous", user?.id, eventId],
+    enabled: checkPrevious && !!user?.id,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.functions.invoke("rsvp-campaign-review", {
+        body: { action: "previousInvitations", eventId },
+      });
+      if (error || !validPreviousInvitations(data?.excludedGuestIds))
+        throw Error("Campaign invitation history unavailable");
+      return new Set<string>(data.excludedGuestIds);
+    },
+  });
+  const previousAvailable = !checkPrevious || (!!previousQuery.data && !previousQuery.error);
+  const previousReady = previousAvailable && (!checkPrevious || !previousQuery.isFetching);
   const metadataQuery = useQuery<Record<string, GuestMetadata>, Error>({
     queryKey: ["rsvp-campaign-guest-metadata", user?.id, eventId],
     enabled: canViewGuests,
@@ -385,6 +406,10 @@ export function RsvpCampaignDraft({
       toast.error("רעננו את קבוצות ההזמנה לפני שמירת בחירת הנמענים.");
       return;
     }
+    if (!previousReady) {
+      toast.error("המתינו לבדיקת הזמנות קודמות לפני השמירה.");
+      return;
+    }
     if (planningError) {
       toast.error(planningError);
       return;
@@ -471,6 +496,7 @@ export function RsvpCampaignDraft({
   const refreshSources = () => {
     onRetryRows();
     if (canViewGuests) void metadataQuery.refetch();
+    if (checkPrevious) void previousQuery.refetch();
     void recipientNamesQuery.refetch();
   };
   const categories = useMemo(
@@ -496,11 +522,15 @@ export function RsvpCampaignDraft({
   // Keep the search and page through background refresh, but require fresh data for actions.
   const reviewAvailable =
     rowsSourceReady &&
+    previousAvailable &&
     !filterError &&
     (!metadataSelection || metadataAvailable) &&
     (!needsFirstName || namesAvailable);
   const selectionSourceReady =
-    reviewAvailable && (!metadataSelection || metadataReady) && (!needsFirstName || namesReady);
+    reviewAvailable &&
+    previousReady &&
+    (!metadataSelection || metadataReady) &&
+    (!needsFirstName || namesReady);
   const planningError = containsPersonalRsvpLink(
     template,
     coupleNames,
@@ -569,17 +599,34 @@ export function RsvpCampaignDraft({
     );
   }, [currentGuestIds, rowsSourceReady]);
 
-  const selection = useMemo<CampaignSelection>(
-    () =>
-      selectionKind === "manual"
-        ? { kind: "manual", guestIds: effectiveManualIds }
-        : selectionKind === "category"
-          ? { kind: "category", value: category }
-          : selectionKind === "side"
-            ? { kind: "side", value: side }
-            : { kind: selectionKind },
-    [category, effectiveManualIds, selectionKind, side],
-  );
+  const selection = useMemo<CampaignSelection>(() => {
+    switch (selectionKind) {
+      case "manual":
+        return { kind: selectionKind, guestIds: effectiveManualIds };
+      case "category":
+        return { kind: selectionKind, value: category };
+      case "side":
+        return { kind: selectionKind, value: side };
+      case "not_sent":
+        if (!checkPrevious) return { kind: selectionKind };
+        // Never render an unverified list as eligible, even in the name editor.
+        return {
+          kind: selectionKind,
+          previousInvitations: previousAvailable ? previousQuery.data : currentGuestIds,
+        };
+      default:
+        return { kind: selectionKind };
+    }
+  }, [
+    category,
+    effectiveManualIds,
+    selectionKind,
+    side,
+    checkPrevious,
+    previousAvailable,
+    previousQuery.data,
+    currentGuestIds,
+  ]);
 
   const selectedCandidates = candidates.filter((candidate) =>
     matchesCampaignSelection(candidate, selection),
@@ -752,6 +799,34 @@ export function RsvpCampaignDraft({
     );
   }
 
+  const previousNotice =
+    checkPrevious &&
+    (previousQuery.error ? (
+      <div
+        role="alert"
+        className="flex flex-wrap items-center justify-between gap-2 text-sm text-destructive"
+      >
+        <span>לא הצלחנו לבדוק הזמנות קודמות. בחירת הנמענים ממתינה לבדיקה.</span>
+        <button
+          type="button"
+          className="min-h-11 underline"
+          disabled={previousQuery.isFetching}
+          onClick={() => void previousQuery.refetch()}
+        >
+          בדקו שוב הזמנות קודמות
+        </button>
+      </div>
+    ) : !previousReady ? (
+      <p role="status" className="text-sm text-muted-foreground">
+        בודקים הזמנות קודמות…
+      </p>
+    ) : rowsSourceReady ? (
+      <p role="status" className="rounded-xl bg-secondary/60 p-3 text-sm">
+        קבוצות שהוצאו מהבחירה · {candidates.length - selectedCandidates.length}. המסנן מדלג על
+        הזמנות שסומנו ידנית כנשלחו, נשלחו בקמפיין או ששליחתן עדיין בבירור.
+      </p>
+    ) : null);
+
   if (!canEdit) {
     const selectionLabel = {
       ...audienceLabels,
@@ -820,6 +895,7 @@ export function RsvpCampaignDraft({
                 {template}
               </pre>
             </div>
+            {previousNotice}
             <p className="text-xs text-muted-foreground">המסך אינו שולח הודעות WhatsApp.</p>
           </>
         )}
@@ -842,6 +918,7 @@ export function RsvpCampaignDraft({
             disabled={
               savingDraft ||
               !!planningError ||
+              !previousReady ||
               !rowsSourceReady ||
               (savedDraftJson !== null && savedDraftJson === currentDraftJson)
             }
@@ -1022,6 +1099,7 @@ export function RsvpCampaignDraft({
           </label>
         )}
       </div>
+      {previousNotice}
       {selectionKind === "awaiting_only" ? (
         <p className="text-sm text-muted-foreground">
           נבחרות כל הקבוצות באירוע שטרם השיבו, גם אם כבר קיבלו הזמנה. אישור חלקי נחשב לתשובה. החיפוש

@@ -303,6 +303,24 @@ test("strictly unanswered audiences exclude partial replies without changing sav
   assert.match(campaignEmptySelectionMessage({ kind: "awaiting_only" }, 0), /אין קבוצות הזמנה/);
 });
 
+test("first invitations exclude both manual contact and earlier campaign handoffs", () => {
+  const people = [
+    candidate({ guestId: "pending" }),
+    candidate({ guestId: "manual", phone: "0521234567", lastInvitationSentAt: "2026-12-29" }),
+    candidate({ guestId: "eligible", phone: "0531234567" }),
+  ];
+  const ids = (selection) =>
+    prepareCampaignPreview(people, selection, "שלום $קישור", variables, {
+      linkMode: "placeholder",
+    }).map((person) => person.guestId);
+  const first = { kind: "not_sent", previousInvitations: new Set(["pending"]) };
+  assert.deepEqual(ids(first), ["eligible"]);
+  assert.deepEqual(ids({ kind: "not_sent" }), ["pending", "eligible"]);
+  assert.deepEqual(ids({ kind: "all" }), ["pending", "manual", "eligible"]);
+  assert.deepEqual(ids({ kind: "manual", guestIds: new Set(["pending"]) }), ["pending"]);
+  assert.match(campaignEmptySelectionMessage(first, 1), /להזמנה ראשונה/);
+});
+
 test("filters unanswered and manually selected invitation groups", () => {
   const rows = [
     candidate(),
