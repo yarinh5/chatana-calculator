@@ -14,6 +14,7 @@ const project =
 const port = new Map([
   ["wedding-os-qa", 54321],
   ["wedding-os-qa-sync", 45321],
+  ["wedding-os-qa-auth", 45321],
 ]).get(project);
 if (!port) throw new Error("Select an isolated Wedding QA workspace");
 const { API_URL, PUBLISHABLE_KEY } = JSON.parse(

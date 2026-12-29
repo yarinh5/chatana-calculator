@@ -106,8 +106,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!userId || !activeWorkspace) return;
-    localStorage.setItem(storageKey(userId), activeWorkspace.event_id);
-  }, [activeWorkspace, userId]);
+    // Another tab may have selected a workspace while this tab was still
+    // loading. Only persist the fallback if the stored selection is unchanged.
+    const key = storageKey(userId);
+    const stored = localStorage.getItem(key);
+    if (!stored || stored === selectedEventId) localStorage.setItem(key, activeWorkspace.event_id);
+  }, [activeWorkspace, selectedEventId, userId]);
 
   const selectWorkspace = useCallback(
     (eventId: string) => {
