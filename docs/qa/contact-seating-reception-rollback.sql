@@ -92,11 +92,13 @@ begin
       'objects','[]'::jsonb,
       'assignments',jsonb_build_array(jsonb_build_object('id',gen_random_uuid(),'guestId',gid,
          'tableId',first_table,'memberId',guest_member,'count',1,'seatNumber',1)));
-    perform public.save_seating_layout(eid,floor_id,null,fixture,original,true);
+    -- The first ordinary save establishes the active plan. Later ordinary creates do not replace it.
+    perform public.save_seating_layout(eid,floor_id,null,fixture,original,false);
     perform public.save_seating_layout(eid,alternate,null,'QA alternative',original,false);
     perform set_config('request.jwt.claim.sub',actors[2]::text,true);
     select l.plan,l.version into strict original,saved_version from public.list_seating_layouts(eid) l
       where l.is_active and l.id=floor_id;
+    if saved_version <> 1 then raise exception 'Ordinary alternative changed initial revision'; end if;
     remaining := jsonb_build_object('id',gen_random_uuid(),'guestId',gid,
       'tableId',second_table,'memberId',null,'count',3,'seatNumber',null);
     begin
@@ -147,6 +149,41 @@ begin
          where l.id=floor_id and l.plan @> revised and revised @> l.plan)
       then raise exception 'Attendance changed RSVP or placements'; end if;
 
+    -- Switching A to B and back must invalidate the first station's old version even
+    -- though A is active again. Neither switch may alter seats or check-in counts.
+    perform set_config('request.jwt.claim.sub',actors[1]::text,true);
+    if public.activate_seating_layout(alternate,1) is distinct from true
+      then raise exception 'Could not activate second plan'; end if;
+    perform set_config('request.jwt.claim.sub',actors[2]::text,true);
+    if not exists(select from public.list_seating_layouts(eid) l
+      where l.id=alternate and l.version=2 and l.is_active and l.plan=original)
+      or not exists(select from public.list_seating_layouts(eid) l
+        where l.id=floor_id and l.version=saved_version+2 and not l.is_active
+          and l.plan @> revised and revised @> l.plan)
+      then raise exception 'Wrong reception map or changed placements after activation'; end if;
+    begin
+      perform public.activate_seating_layout(floor_id,saved_version+1);
+      raise exception 'Stale activation succeeded';
+    exception when sqlstate 'PT409' then
+      if sqlerrm <> 'SEATING_VERSION_CONFLICT' then raise; end if;
+    end;
+    if public.activate_seating_layout(floor_id,saved_version+2) is distinct from true
+      then raise exception 'Could not restore first plan'; end if;
+    begin
+      perform public.save_seating_layout(eid,floor_id,saved_version+1,fixture,original,false);
+      raise exception 'Pre-switch assignment replaced current seats';
+    exception when sqlstate 'PT409' then
+      if sqlerrm <> 'SEATING_VERSION_CONFLICT' then raise; end if;
+    end;
+    if (select count(*) from public.list_seating_layouts(eid) l where l.is_active) <> 1
+      or not exists(select from public.list_seating_layouts(eid) l
+        where l.id=floor_id and l.is_active and l.version=saved_version+3
+          and l.plan @> revised and revised @> l.plan)
+      or not exists(select from public.list_seating_layouts(eid) l
+        where l.id=alternate and not l.is_active and l.version=3 and l.plan=original)
+      or (select arrived_count from public.list_workspace_guests(eid) where id=gid) is distinct from 1
+      or (select confirmed_count from public.list_workspace_rsvps(eid) where guest_id=gid) is distinct from 2
+      then raise exception 'Switching layouts changed active plan, RSVP or arrival'; end if;
     perform set_config('request.jwt.claim.sub',actors[1]::text,true);
     if public.update_event_member_role(collaborator,'viewer') is distinct from true then
       raise exception 'Unable to switch to viewer'; end if;
@@ -154,7 +191,12 @@ begin
     if (select count(*) from public.list_seating_layouts(eid)) <> 2 then
       raise exception 'Viewer could not read plans'; end if;
     begin
-      perform public.save_seating_layout(eid,floor_id,saved_version+1,fixture,original,false);
+      perform public.activate_seating_layout(alternate,3);
+      raise exception 'Viewer switched reception layout';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      perform public.save_seating_layout(eid,floor_id,saved_version+3,fixture,original,false);
       raise exception 'Viewer edited reception plan';
     exception when insufficient_privilege then null;
     end;
@@ -173,7 +215,12 @@ begin
     if (select count(*) from public.list_seating_layouts(eid)) <> 2 then
       raise exception 'Expired owner cannot view history'; end if;
     begin
-      perform public.save_seating_layout(eid,floor_id,saved_version+1,fixture,original,false);
+      perform public.activate_seating_layout(alternate,3);
+      raise exception 'Expired owner switched reception layout';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      perform public.save_seating_layout(eid,floor_id,saved_version+3,fixture,original,false);
       raise exception 'Expired owner changed seats';
     exception when insufficient_privilege then null;
     end;
