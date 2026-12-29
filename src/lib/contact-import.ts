@@ -528,6 +528,23 @@ function unescapeVCard(value: string): string {
   );
 }
 
+function vCardNameFields(value: string) {
+  const fields: string[] = [];
+  let start = 0;
+  for (let i = 0; i < value.length; i++) {
+    // Consume escape pairs first. A literal backslash can end a name before a delimiter.
+    if (value[i] === "\\") {
+      i++;
+    } else if (value[i] === ";") {
+      fields.push(value.slice(start, i));
+      if (fields.length === 2) return fields;
+      start = i + 1;
+    }
+  }
+  fields.push(value.slice(start));
+  return fields;
+}
+
 const VCARD_BOUNDARY_ERROR = "קובץ ה־VCF לא שלם או שהמבנה שלו שגוי. ייצאו אותו מחדש ונסו שוב.";
 const VCARD_ENCODING_ERROR =
   "קידוד שם או טלפון בקובץ VCF אינו תקין. יש לייצא את הקובץ מחדש ב־UTF-8.";
@@ -604,7 +621,7 @@ export function parseVCardContacts(text: string): RawContact[] {
     if (value.includes("\uFFFD") || value.includes("\0")) throw new Error(VCARD_ENCODING_ERROR);
     if (key === "FN") card.fullName ||= unescapeVCard(value).trim();
     if (key === "N" && !card.givenName && !familyName) {
-      const [family, given = ""] = value.split(/(?<!\\);/, 2);
+      const [family, given = ""] = vCardNameFields(value);
       familyName = unescapeVCard(family).trim();
       const name = unescapeVCard(given).trim();
       if (name) card.givenName = name;

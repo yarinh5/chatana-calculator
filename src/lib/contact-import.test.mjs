@@ -353,6 +353,22 @@ test("keeps vCard folding, escaping and empty FN fallback local to each contact"
   ]);
 });
 
+test("vCard name delimiters distinguish escaped backslashes from literal semicolons", () => {
+  const cases = [
+    ["לוי;דנה;;;", "דנה לוי"],
+    ["לוי\\;כהן;דנה;;;", "דנה לוי;כהן"],
+    ["לוי\\\\;דנה;;;", "דנה לוי\\"],
+    ["לוי\\\\\\;כהן;דנה;;;", "דנה לוי\\;כהן"],
+  ];
+  for (const [name, fullName] of cases) {
+    const contacts = parseVCardContacts(
+      ["BEGIN:VCARD", "N:" + name, "item1.TEL;TYPE=CELL:0501234567", "END:VCARD"].join("\r\n"),
+    );
+    assert.deepEqual(contacts, [{ fullName, givenName: "דנה", phones: ["0501234567"] }]);
+    assert.equal(contactGreetingSuggestion(prepareContactPreview(contacts, [])[0]), "דנה");
+  }
+});
+
 test("preserves percent signs in encoded names and accepts folded property parameters", () => {
   const vCard = [
     "BEGIN:VCARD",
