@@ -6,21 +6,23 @@ import { resolve } from "node:path";
 import { createServer } from "vite";
 
 const directory = process.argv[2];
-if (
-  !directory ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
+const project =
+  directory &&
+  /^project_id\s*=\s*"([^"]+)"\s*$/m.exec(
     readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )
-) {
-  throw new Error("Select the isolated wedding-os-qa workspace");
-}
+  )?.[1];
+const port = new Map([
+  ["wedding-os-qa", 54321],
+  ["wedding-os-qa-sync", 45321],
+]).get(project);
+if (!port) throw new Error("Select an isolated Wedding QA workspace");
 const { API_URL, PUBLISHABLE_KEY } = JSON.parse(
   execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],
   }),
 );
-if (API_URL !== "http://127.0.0.1:54321" || !PUBLISHABLE_KEY?.startsWith("sb_publishable_")) {
+if (API_URL !== `http://127.0.0.1:${port}` || !PUBLISHABLE_KEY?.startsWith("sb_publishable_")) {
   throw new Error("Expected the loopback QA API and a local publishable key");
 }
 const server = await createServer({

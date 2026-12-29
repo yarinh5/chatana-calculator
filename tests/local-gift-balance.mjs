@@ -9,13 +9,17 @@ import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 
 const [, , directory, packageRoot] = process.argv;
+// Use --realtime with the isolated wedding-os-qa-sync stack on 45321.
+const realtime = process.argv.includes("--realtime");
+const project = realtime ? "wedding-os-qa-sync" : "wedding-os-qa";
+const port = realtime ? 45321 : 54321;
 if (
   !directory ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
+  /^project_id\s*=\s*"([^"]+)"\s*$/m.exec(
     readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )
+  )?.[1] !== project
 )
-  throw Error("Select the isolated wedding-os-qa workspace");
+  throw Error("Select the isolated " + project + " workspace");
 
 function localKeys() {
   try {
@@ -30,7 +34,7 @@ function localKeys() {
   }
 }
 const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
-if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
+if (API_URL !== `http://127.0.0.1:${port}` || !ANON_KEY || !SERVICE_ROLE_KEY)
   throw Error("Local keys required");
 const app = "http://127.0.0.1:8097";
 const options = {
@@ -329,7 +333,7 @@ async function verifySummary(region, balance = null) {
   );
 }
 
-async function checkDashboardPayments(page, mobile, fixture) {
+async function checkDashboardPayments(page, mobile, fixture, stream) {
   const timeline = page.getByRole("region", { name: "ציר זמן תשלומים", exact: true });
   const snapshot = page
     .getByRole("heading", { name: "תמונת מצב כספית", exact: true })
@@ -361,6 +365,7 @@ async function checkDashboardPayments(page, mobile, fixture) {
   const open = mobile
     ? button(page, "ניהול תשלומים")
     : page.getByTitle("ניהול תשלומים", { exact: true });
+  if (stream) return checkPaymentStream(page, fixture, stream, totals, open, history);
   await open.click();
   await history.waitFor();
   const dialog = history.locator("xpath=ancestor::div[.//button[@aria-label='סגור']][1]");
@@ -510,29 +515,7 @@ async function checkPaymentWrites(page, dialog, fixture, totals) {
   await totals(1320.32, 3679.68, 600.17);
   const [target] = await records();
 
-  const credentials = {
-    email: "qa-payments-editor-" + randomUUID() + "@example.test",
-    password: randomUUID() + randomUUID(),
-  };
-  const { user } = checked(
-    await service.auth.admin.createUser({ ...credentials, email_confirm: true }),
-    "create editor",
-  );
-  try {
-    const editor = createClient(API_URL, ANON_KEY, options);
-    checked(await editor.auth.signInWithPassword(credentials), "editor login");
-    const [invitation] = checked(
-      await owner.rpc("create_event_invitation", {
-        _event_id: fixture.eventId,
-        _email: credentials.email,
-        _role: "editor",
-      }),
-      "invite editor",
-    );
-    checked(
-      await editor.rpc("accept_event_invitation", { _token: invitation.token }),
-      "accept editor",
-    );
+  await withEditor(fixture, async (editor) => {
     // Change the payment from another session after the owner submits, before SQL runs.
     const intercept = (method, value) => async (route) => {
       if (route.request().method() !== method) return route.continue();
@@ -571,12 +554,150 @@ async function checkPaymentWrites(page, dialog, fixture, totals) {
     await remove();
     await totals(1000.14, 3999.86, 600.17);
     assert.deepEqual(await records(), []);
-  } finally {
-    checked(await service.auth.admin.deleteUser(user.id), "remove editor");
-  }
+  });
   console.log(
     "PASS deposit dates, lost replies, changed retry, separate identical payments, stale edit/delete, totals and cleanup",
   );
+}
+
+async function withEditor(fixture, exercise) {
+  const { owner } = fixture;
+  const credentials = {
+    email: "qa-payments-editor-" + randomUUID() + "@example.test",
+    password: randomUUID() + randomUUID(),
+  };
+  const { user } = checked(
+    await service.auth.admin.createUser({ ...credentials, email_confirm: true }),
+    "create editor",
+  );
+  try {
+    const editor = createClient(API_URL, ANON_KEY, options);
+    checked(await editor.auth.signInWithPassword(credentials), "editor login");
+    const [invitation] = checked(
+      await owner.rpc("create_event_invitation", {
+        _event_id: fixture.eventId,
+        _email: credentials.email,
+        _role: "editor",
+      }),
+      "invite editor",
+    );
+    checked(
+      await editor.rpc("accept_event_invitation", { _token: invitation.token }),
+      "accept editor",
+    );
+    await exercise(editor);
+  } finally {
+    checked(await service.auth.admin.deleteUser(user.id), "remove editor");
+  }
+}
+
+// Forward real Realtime traffic. Disconnect only this browser and hold the next
+// connection so the second account can commit while no stream is available.
+async function watchPaymentStream(context, eventId) {
+  let disconnect;
+  let joins = 0;
+  let changes = 0;
+  let paused;
+  await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:45321\/realtime\//, async (ws) => {
+    if (paused) await paused.promise;
+    const server = ws.connectToServer();
+    disconnect = async () => {
+      paused = Promise.withResolvers();
+      await ws.close({ code: 4000 });
+      await server.close();
+    };
+    server.onMessage((message) => {
+      ws.send(message);
+      if (typeof message !== "string") return;
+      const frame = JSON.parse(message);
+      const [, , topic, event, payload] = Array.isArray(frame)
+        ? frame
+        : [null, null, frame.topic, frame.event, frame.payload];
+      if (topic !== "realtime:expense_payments_" + eventId) return;
+      if (event === "system" && payload.extension === "postgres_changes" && payload.status === "ok")
+        joins++;
+      if (event === "postgres_changes") changes++;
+    });
+  });
+  return {
+    async waitForJoin(expected) {
+      const until = Date.now() + 12000;
+      while (joins < expected && Date.now() < until)
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.ok(joins >= expected, "Expected payment channel to be ready");
+    },
+    async duringOutage(write) {
+      await disconnect();
+      try {
+        await write();
+      } finally {
+        paused.resolve();
+        paused = null;
+      }
+    },
+    changes: () => changes,
+  };
+}
+
+async function checkPaymentStream(page, fixture, stream, totals, open, history) {
+  page.setDefaultTimeout(7000);
+  await stream.waitForJoin(1);
+  await withEditor(fixture, async (editor) => {
+    const table = () => editor.from("expense_payments");
+    const { id } = checked(
+      await table()
+        .insert({ expense_id: fixture.expenseId, amount: 300.05, payment_date: fixture.today })
+        .select("id")
+        .single(),
+      "editor insert",
+    );
+    await totals(1300.19, 3699.81, 600.17);
+    assert.ok(stream.changes() > 0);
+    const update = async (amount) =>
+      checked(await table().update({ amount }).eq("id", id).select("id").single(), "editor update");
+    await update(220.07);
+    await totals(1220.21, 3779.79, 600.17);
+    const before = stream.changes();
+    await stream.duringOutage(async () => {
+      await update(100.01);
+      await totals(1220.21, 3779.79, 600.17);
+    });
+    await stream.waitForJoin(2);
+    assert.equal(stream.changes(), before);
+    console.log("Realtime insert, update and rejoin confirmed. Checking the missed write.");
+    await totals(1100.15, 3899.85, 600.17);
+    checked(await table().delete().eq("id", id).select("id").single(), "editor delete");
+    await totals(1000.14, 3999.86, 600.17);
+  });
+
+  await open.click();
+  await history.waitFor();
+  const dialog = history.locator("xpath=ancestor::div[.//button[@aria-label='סגור']][1]");
+  await button(dialog, "תשלום חדש").click();
+  const amount = dialog.getByLabel("סכום", { exact: true });
+  await amount.fill("20.05");
+  const release = Promise.withResolvers();
+  const before = stream.changes();
+  const pattern = API_URL + "/rest/v1/expense_payments*";
+  await page.route(pattern, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const response = await route.fetch({ maxRedirects: 0 });
+    await release.promise;
+    return route.fulfill({ response });
+  });
+  try {
+    await button(dialog, "שמור תשלום").click();
+    await totals(1020.19, 3979.81, 600.17);
+    assert.ok(stream.changes() > before);
+  } finally {
+    release.resolve();
+  }
+  await amount.waitFor({ state: "hidden" });
+  await page.unroute(pattern);
+  await totals(1020.19, 3979.81, 600.17);
+  await button(dialog, "סגור").click();
+  await history.waitFor({ state: "hidden" });
+  await totals(1020.19, 3979.81, 600.17);
 }
 
 async function exercise(page, updatePaid) {
@@ -732,7 +853,11 @@ async function run(browser, mobile, premium) {
       const origin = new URL(route.request().url()).origin;
       return origin === app || origin === API_URL ? route.continue() : route.abort();
     });
-    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+    await context.routeWebSocket(
+      new RegExp("^wss?://(?!127\\.0\\.0\\.1:(8097|" + port + ")/)"),
+      (ws) => ws.close(),
+    );
+    const stream = realtime ? await watchPaymentStream(context, fixture.eventId) : null;
     const page = await context.newPage();
     let paymentRequests = 0;
     const countPaymentRequests = (request) => {
@@ -750,7 +875,8 @@ async function run(browser, mobile, premium) {
       throw Error("Local browser login failed");
     }
     await verifyDashboard();
-    await checkDashboardPayments(page, mobile, fixture);
+    await checkDashboardPayments(page, mobile, fixture, stream);
+    if (stream) return;
     page.off("request", countPaymentRequests);
     if (!premium) assert.equal(paymentRequests, 0, "Trial requested private payment records");
     await exercise(page, fixture?.updatePaid);
@@ -765,12 +891,19 @@ async function run(browser, mobile, premium) {
 }
 const browser = await chromium.launch();
 try {
-  for (const premium of [false, true]) {
-    for (const mobile of [true, false]) await run(browser, mobile, premium);
+  if (realtime) {
+    for (const mobile of [false, true]) await run(browser, mobile, true);
+  } else {
+    for (const premium of [false, true]) {
+      for (const mobile of [true, false]) await run(browser, mobile, premium);
+    }
   }
 } finally {
   await browser.close();
 }
-console.log(
-  "PASS Trial and Premium gift methods and balance on mobile and desktop, dashboard projection, check dates, future payment edits, expired read-only history, Trial reset, RPC recovery, profit, break-even and loss",
-);
+if (realtime)
+  console.log("PASS real payment streaming, missed write, delayed POST, desktop and mobile");
+else
+  console.log(
+    "PASS Trial and Premium gift methods and balance on mobile and desktop, dashboard projection, check dates, future payment edits, expired read-only history, Trial reset, RPC recovery, profit, break-even and loss",
+  );

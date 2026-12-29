@@ -151,16 +151,22 @@ export function useExpensePayments(eventId: string | null | undefined) {
 
   useEffect(() => {
     if (!currentEventId) return;
+    const version = lifecycleRef.current.version;
+    const sync = () => {
+      if (isActive(version, currentEventId)) void reload();
+    };
     const channel = supabase
       .channel(`expense_payments_${currentEventId}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "expense_payments" }, () => {
-        void reload();
+      .on("postgres_changes", { event: "*", schema: "public", table: "expense_payments" }, sync)
+      .on("system", {}, ({ extension, status }) => {
+        // Catch writes missed before the first subscription or during a disconnect.
+        if (extension === "postgres_changes" && status === "ok") sync();
       })
       .subscribe();
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [currentEventId, reload]);
+  }, [currentEventId, isActive, reload]);
 
   const current =
     snapshot.version === lifecycleRef.current.version
