@@ -1,10 +1,12 @@
 import type { FinancialAmounts, FinancialSnapshot } from "./financial-domain.ts";
+import { canStoreAgorot, wholeAgorot } from "./agorot.ts";
 import type { ScenarioResult } from "./scenario-domain.ts";
 import { HEALTH_AREAS, type HealthArea, type HealthScoreResult } from "./health-score.ts";
 
 /** A bounded request topic. Free-text questions never cross the provider boundary. */
 export type AdvisorQuestionIntent =
   | { kind: "budget_review" }
+  | { kind: "vendor_review" }
   | { kind: "payment_risks" }
   | { kind: "planning_gaps" }
   | { kind: "saving_target"; targetAmount: number }
@@ -13,6 +15,7 @@ export type AdvisorQuestionIntent =
 
 type BudgetEvidence = Pick<FinancialAmounts, "planned" | "committed" | "variance">;
 type PaymentEvidence = Pick<FinancialAmounts, "committed" | "paid" | "remaining" | "overpaid">;
+type VendorEvidence = { linkedVendors: number; linkedCommitted: number; largestCommitment: number };
 type GuestImpactEvidence = Pick<
   ScenarioResult,
   "expectedAttendees" | "expectedExpenses" | "expectedGiftIncome" | "expectedProfit"
@@ -23,7 +26,7 @@ type BreakEvenEvidence = Pick<ScenarioResult, "breakEvenGift">;
 export type AdvisorRequest = {
   version: 3;
   intent: AdvisorQuestionIntent;
-  finance: BudgetEvidence | PaymentEvidence | null;
+  finance: BudgetEvidence | PaymentEvidence | VendorEvidence | null;
   scenario: GuestImpactEvidence | SavingScenarioEvidence | BreakEvenEvidence | null;
   health: {
     score: number | null;
@@ -59,19 +62,31 @@ export type AdvisorResult =
 export type AdvisorProvider = (request: AdvisorRequest) => Promise<unknown>;
 export const ADVISOR_QUESTION_MAX_LENGTH = 300;
 
+export const ADVISOR_QUESTIONS = {
+  budget_review: "איך כדאי לבחון את התקציב?",
+  saving_target: "איך אפשר להוריד את עלות החתונה ב־15,000 ₪?",
+  guest_count_impact: "האם כדאי להקטין את רשימת המוזמנים?",
+  break_even_gift: "כמה צריכה להיות המעטפה הממוצעת כדי שלא נפסיד?",
+  payment_risks: "על מה כדאי לשים לב לפני סגירת תשלומים?",
+  vendor_review: "מה מצב ההוצאות לספקים?",
+  planning_gaps: "אילו פערים בתכנון כדאי לבדוק?",
+} as const satisfies Record<AdvisorQuestionIntent["kind"], string>;
+
 /** Recognize only fixed aggregate questions; unknown text may contain private details. */
 export function parseAdvisorQuestionIntent(value: string): AdvisorQuestionIntent | null {
   const question = value.trim();
   switch (question) {
-    case "איך כדאי לבחון את התקציב?":
+    case ADVISOR_QUESTIONS.budget_review:
       return { kind: "budget_review" };
-    case "על מה כדאי לשים לב לפני סגירת תשלומים?":
+    case ADVISOR_QUESTIONS.vendor_review:
+      return { kind: "vendor_review" };
+    case ADVISOR_QUESTIONS.payment_risks:
       return { kind: "payment_risks" };
-    case "אילו פערים בתכנון כדאי לבדוק?":
+    case ADVISOR_QUESTIONS.planning_gaps:
       return { kind: "planning_gaps" };
-    case "האם כדאי להקטין את רשימת המוזמנים?":
+    case ADVISOR_QUESTIONS.guest_count_impact:
       return { kind: "guest_count_impact" };
-    case "כמה צריכה להיות המעטפה הממוצעת כדי שלא נפסיד?":
+    case ADVISOR_QUESTIONS.break_even_gift:
       return { kind: "break_even_gift" };
   }
   const savings = /^איך אפשר להוריד את עלות החתונה ב[־-]?\s*([0-9][0-9,]*)\s*₪\?$/u.exec(question);
@@ -91,12 +106,32 @@ export function validateLocalAdvisorQuestion(
   return parseAdvisorQuestionIntent(value) ? null : "unsupported";
 }
 
+function vendorEvidence(financial: FinancialSnapshot): VendorEvidence {
+  let total = 0,
+    largest = 0;
+  for (const vendor of financial.vendors.values()) {
+    const amount = wholeAgorot(vendor.committed);
+    if (amount === null || !canStoreAgorot(total + amount))
+      throw new RangeError("Invalid vendor commitment");
+    total += amount;
+    largest = Math.max(largest, amount);
+  }
+  if (total / 100 > financial.event.committed)
+    throw new RangeError("Inconsistent vendor commitments");
+  return {
+    linkedVendors: financial.vendors.size,
+    linkedCommitted: total / 100,
+    largestCommitment: largest / 100,
+  };
+}
+
 /** Select aggregate fields only; never serialize expense/vendor IDs or personal records. */
 export function buildAdvisorRequest(input: {
   question: string;
   financial?: FinancialSnapshot | null;
   scenario?: ScenarioResult | null;
   health?: HealthScoreResult | null;
+  canViewVendors?: boolean;
 }): AdvisorRequest {
   const intent = parseAdvisorQuestionIntent(input.question);
   if (!intent || validateLocalAdvisorQuestion(input.question) !== null) {
@@ -116,14 +151,16 @@ export function buildAdvisorRequest(input: {
             committed: event.committed,
             variance: event.variance,
           }
-        : intent.kind === "payment_risks" && event
-          ? {
-              committed: event.committed,
-              paid: event.paid,
-              remaining: event.remaining,
-              overpaid: event.overpaid,
-            }
-          : null,
+        : intent.kind === "vendor_review" && input.financial && input.canViewVendors === true
+          ? vendorEvidence(input.financial)
+          : intent.kind === "payment_risks" && event
+            ? {
+                committed: event.committed,
+                paid: event.paid,
+                remaining: event.remaining,
+                overpaid: event.overpaid,
+              }
+            : null,
     scenario:
       intent.kind === "guest_count_impact" && scenario
         ? {
@@ -164,7 +201,7 @@ const exactKeys = (value: Record<string, unknown>, keys: readonly string[]) =>
 const amount = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 const nullableAmount = (value: unknown) => value === null || amount(value);
-const nonnegativeAmount = (value: unknown) => amount(value) && value >= 0;
+const nonnegativeAmount = (value: unknown): value is number => amount(value) && value >= 0;
 const nullableNonnegativeAmount = (value: unknown) => value === null || nonnegativeAmount(value);
 const boundedScore = (value: unknown) =>
   value === null || (amount(value) && value >= 0 && value <= 100);
@@ -176,6 +213,7 @@ export function validateAdvisorRequest(value: unknown): value is AdvisorRequest 
   if (!record(value.intent) || typeof value.intent.kind !== "string") return false;
   switch (value.intent.kind) {
     case "budget_review":
+    case "vendor_review":
     case "payment_risks":
     case "planning_gaps":
     case "guest_count_impact":
@@ -196,6 +234,7 @@ export function validateAdvisorRequest(value: unknown): value is AdvisorRequest 
   }
   const needsFinance =
     value.intent.kind === "budget_review" ||
+    value.intent.kind === "vendor_review" ||
     value.intent.kind === "payment_risks" ||
     value.intent.kind === "saving_target";
   const needsScenario =
@@ -210,6 +249,26 @@ export function validateAdvisorRequest(value: unknown): value is AdvisorRequest 
   )
     return false;
 
+  if (value.intent.kind === "vendor_review") {
+    const v = value.finance;
+    return (
+      value.health === null &&
+      value.scenario === null &&
+      record(v) &&
+      exactKeys(v, ["linkedVendors", "linkedCommitted", "largestCommitment"]) &&
+      nonnegativeAmount(v.linkedVendors) &&
+      Number.isSafeInteger(v.linkedVendors) &&
+      v.linkedVendors > 0 &&
+      nonnegativeAmount(v.linkedCommitted) &&
+      wholeAgorot(v.linkedCommitted) !== null &&
+      nonnegativeAmount(v.largestCommitment) &&
+      wholeAgorot(v.largestCommitment) !== null &&
+      v.largestCommitment <= v.linkedCommitted &&
+      (v.linkedVendors === 1
+        ? v.largestCommitment === v.linkedCommitted
+        : v.linkedCommitted === 0 || v.largestCommitment > 0)
+    );
+  }
   if (value.finance !== null) {
     if (!record(value.finance) || !nonnegativeAmount(value.finance.committed)) return false;
     if (value.intent.kind === "payment_risks") {

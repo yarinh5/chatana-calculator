@@ -106,6 +106,18 @@ function checkedProduct(left: number, right: number, field: string): number {
   return left * right;
 }
 
+/** Smallest per-attendee gift in ILS that covers every agora, including reserve costs. */
+export function breakEvenGiftFromAgorot(totalAgorot: number, attendees: number): number | null {
+  if (
+    !Number.isSafeInteger(totalAgorot) ||
+    totalAgorot < 0 ||
+    !Number.isSafeInteger(attendees) ||
+    attendees <= 0
+  )
+    return null;
+  return Math.ceil(totalAgorot / attendees) / 100;
+}
+
 export function simulateScenario(input: ScenarioInput): ScenarioResult {
   if (!Number.isSafeInteger(input.invitedGuests) || input.invitedGuests < 0) {
     throw new RangeError("invitedGuests must be a nonnegative integer");
@@ -165,8 +177,7 @@ export function simulateScenario(input: ScenarioInput): ScenarioResult {
     expectedGiftIncome: expectedGiftIncomeCents / 100,
     expectedProfit: profitCents / 100,
     budgetVariance: varianceCents / 100,
-    breakEvenGift:
-      expectedAttendees === 0 ? null : Math.ceil(expectedExpensesCents / expectedAttendees) / 100,
+    breakEvenGift: breakEvenGiftFromAgorot(expectedExpensesCents, expectedAttendees),
   };
 }
 

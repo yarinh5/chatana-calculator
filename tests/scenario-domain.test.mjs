@@ -2,9 +2,26 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   calculateBreakEvenAttendees,
+  breakEvenGiftFromAgorot,
   compareScenarios,
   simulateScenario,
 } from "../src/lib/scenario-domain.ts";
+
+test("coverage rounds up the final agora and requires at least one contributor", () => {
+  assert.equal(breakEvenGiftFromAgorot(3_025_700, 80), 378.22);
+  assert.equal(breakEvenGiftFromAgorot(100_000, 3), 333.34);
+  assert.equal(breakEvenGiftFromAgorot(3, 3), 0.01);
+  assert.equal(breakEvenGiftFromAgorot(0, 3), 0);
+  for (const [cost, n] of [
+    [1, 0],
+    [0, 0],
+    [100, 0.5],
+    [100, -1],
+    [NaN, 2],
+    [100.1, 2],
+  ])
+    assert.equal(breakEvenGiftFromAgorot(cost, n), null);
+});
 
 const current = {
   invitedGuests: 100,
