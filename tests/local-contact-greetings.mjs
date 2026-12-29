@@ -489,6 +489,43 @@ async function reviewPhoneFiles(page, email, password) {
   assert.equal(await dialog.getByLabel("החלטה עבור שקד פרץ").inputValue(), "");
   await dialog.getByText("+972500014313", { exact: true }).waitFor();
   await checkWidth(dialog);
+
+  // An ambiguous legacy file must not silently change the existing draft.
+  const legacy = {
+    name: "legacy.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.concat([
+      Buffer.from("Name,Phone\n"),
+      Buffer.from([0xe3, 0xf0, 0xe4]),
+      Buffer.from(",0500014314"),
+    ]),
+  };
+  const addLegacy = async (accept) => {
+    await tab("ייבוא").tap();
+    const answer = page.waitForEvent("dialog", { timeout: 5000 }).then(async (question) => {
+      const text = question.message();
+      if (accept) await question.accept();
+      else await question.dismiss();
+      assert.match(text, /2 מתוך 2.*Windows-1255/);
+      assert.doesNotMatch(text, /דנה|0500014314|legacy/);
+    });
+    await input.setInputFiles([card("first.vcf", "FN:רבקה", "TEL:0500014315"), legacy]);
+    await answer;
+  };
+  await addLegacy(false);
+  await dialog.getByRole("alert").filter({ hasText: "UTF-8" }).waitFor();
+  await tab("סקירה ושמירה").tap();
+  assert.equal(await firstChoice.inputValue(), "maybe");
+  assert.equal(await dialog.getByLabel("החלטה עבור רבקה").count(), 0);
+  await addLegacy(true);
+  await dialog.getByText("5 אנשי קשר · 0 להזמנה").waitFor();
+  await tab("סקירה ושמירה").tap();
+  assert.equal(await firstChoice.inputValue(), "maybe");
+  assert.equal(await dialog.getByLabel("החלטה עבור רבקה").inputValue(), "");
+  assert.equal(await dialog.getByLabel("החלטה עבור דנה").inputValue(), "");
+  assert.ok(!(await dialog.innerText()).includes("\uFFFD"));
+  await checkWidth(dialog);
+  console.log("PASS Hebrew CSV approval, cancel and retry preserve choices and avoid writes");
   assert.equal(writes.length, before);
   await button(dialog, "סגור וזרוק בחירות שלא נשמרו").tap();
   await button(page, "ייבוא אנשי קשר מהטלפון").tap();
@@ -636,7 +673,8 @@ async function reviewDesktopFile(page) {
     name: "contacts.csv",
     mimeType: "text/csv",
     buffer: Buffer.from(
-      "Name,Given Name,Phone,Phone 2\nשירה בר,שירה,0501000700,0501000701\nגל אור,,0501000702,",
+      "\uFEFFName,Given Name,Family Name,Phone 1 - Value\n,שירה,בר,0501000700 ::: 0501000701\nגל אור,,,0501000702",
+      "utf16le",
     ),
   };
   await dialog.locator("input[type=file]").setInputFiles(file);

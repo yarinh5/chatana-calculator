@@ -473,9 +473,14 @@ function isPhoneHeader(header: string): boolean {
   );
 }
 
+export const CONTACT_CSV_ENCODING_ERROR =
+  "לא הצלחנו לקרוא את קידוד קובץ ה־CSV. שמרו אותו כ־CSV בקידוד UTF-8 או כקובץ XLSX ונסו שוב.";
+
 /** Parse a local CSV export without sending its contents to a server. */
 export function parseContactCsv(text: string): RawContact[] {
   const source = text.replace(/^\uFEFF/, "");
+  if (source.includes("\uFFFD") || source.includes("\0"))
+    throw new Error(CONTACT_CSV_ENCODING_ERROR);
   const headerLine = firstRecord(source);
   const delimiters = [",", ";", "\t"];
   const delimiter = delimiters.reduce((best, candidate) =>
@@ -500,15 +505,14 @@ export function parseContactCsv(text: string): RawContact[] {
     .filter((row) => row.some((cell) => cell.trim()))
     .map((row) => {
       const givenName = firstNameColumn >= 0 ? (row[firstNameColumn] ?? "").trim() : "";
+      const displayName = row[nameColumn]?.trim();
+      const structuredName = [givenName, row[lastNameColumn]?.trim()].filter(Boolean).join(" ");
       return {
-        fullName:
-          nameColumn >= 0
-            ? (row[nameColumn] ?? "").trim()
-            : [givenName, row[lastNameColumn] ?? ""]
-                .map((part) => part.trim())
-                .filter(Boolean)
-                .join(" "),
-        phones: phoneColumns.map((index) => (row[index] ?? "").trim()).filter(Boolean),
+        fullName: displayName || structuredName,
+        phones: phoneColumns
+          .flatMap((index) => (row[index] ?? "").split(":::"))
+          .map((phone) => phone.trim())
+          .filter(Boolean),
         ...(givenName ? { givenName } : {}),
       };
     });

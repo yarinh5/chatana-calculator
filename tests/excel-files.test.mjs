@@ -37,6 +37,30 @@ test("writes and reads a two-sheet guest workbook with Hebrew and literal formul
   assert.match(guestText, /דנה,מבוגר/u);
 });
 
+test("contact spreadsheets use structured names when display names are blank and split phone lists", async () => {
+  const file = await workbook("contact-list.xlsx", [
+    {
+      sheet: "אנשי קשר",
+      data: toExcelSheetData(
+        ["שם מלא", "שם פרטי", "שם משפחה", "נייד"],
+        [
+          {
+            "שם מלא": " ",
+            "שם פרטי": "נועה",
+            "שם משפחה": "כהן",
+            נייד: "0501000701 ::: 0521000702",
+          },
+          { "שם מלא": "אביב בר", "שם פרטי": "אביב", "שם משפחה": "אחר", נייד: "0501000703" },
+        ],
+      ),
+    },
+  ]);
+  assert.deepEqual(await readContactSpreadsheet(file), [
+    { fullName: "נועה כהן", givenName: "נועה", phones: ["0501000701", "0521000702"] },
+    { fullName: "אביב בר", givenName: "אביב", phones: ["0501000703"] },
+  ]);
+});
+
 test("reads Excel contacts from first sheet without saving or guessing a missing leading zero", async () => {
   const file = await workbook("contacts.xlsx", [
     {

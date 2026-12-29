@@ -903,7 +903,14 @@ export function ContactImportDialog({
     setError("");
     setReading(true);
     try {
-      const contacts = await readContactFiles(files);
+      const contacts = await readContactFiles(files, (number) => {
+        if (!mounted.current || version !== fileVersion.current || readOnlyRef.current)
+          return false;
+        const source = files.length > 1 ? `קובץ ${number} מתוך ${files.length}` : "הקובץ";
+        return window.confirm(
+          `${source} עשוי להיות בקידוד עברי ישן (Windows-1255). לפתוח אותו לבדיקה? ודאו שהשמות מוצגים נכון לפני שמירת המוזמנים.`,
+        );
+      });
       if (!mounted.current || version !== fileVersion.current || readOnlyRef.current) return;
       const source = files.length === 1 ? files[0].name : `${files.length} קבצים`;
       if (rows?.length && !replace) {
