@@ -3,57 +3,21 @@ import type { Database } from "../../../src/integrations/supabase/types.ts";
 import {
   ADVISOR_QUESTIONS,
   buildAdvisorRequest,
-  isAdvisorIntent,
   requestAdvisorAdvice,
   validateAdvisorRequest,
-  type AdvisorProvider,
-  type AdvisorQuestionIntent,
 } from "../../../src/lib/ai-advisor.ts";
-import {
-  exactRecord,
-  positiveCount,
-  validReviewId as uuid,
-} from "../../../src/lib/campaign-review.ts";
+import { parseAdvisorReview, validAdvisorOffer } from "../../../src/lib/advisor-review.ts";
+import type { createAdvisorApprovals } from "./advisor-approvals.ts";
 import { loadAdvisorFinance } from "./advisor-finance.ts";
 import { loadAdvisorHealth } from "./advisor-health.ts";
 import { readAdvisorScope } from "./advisor-scope.ts";
-
-type AdvisorInput = {
-  eventId: string;
-  approvalId: string;
-  intent: AdvisorQuestionIntent;
-  basis?: "manual" | "list";
-  fewerInvitations?: number;
-};
 
 type AdvisorConfig = {
   allowedOrigin: string;
   projectUrl: string;
   publishableKey: string;
-  integration: {
-    // The adapter must atomically consume a prior approval bound to every field
-    // and verify its cost ceiling and expiry. Never retry a consumed approval.
-    reserve(input: AdvisorInput & { actorId: string }): Promise<boolean>;
-    provider: AdvisorProvider;
-  } | null;
+  integration: ReturnType<typeof createAdvisorApprovals> | null;
 };
-
-function validInput(value: unknown): value is AdvisorInput {
-  const intent = value && typeof value === "object" && "intent" in value ? value.intent : null;
-  if (!isAdvisorIntent(intent)) return false;
-  const financial = intent.kind !== "planning_gaps";
-  const impact = intent.kind === "guest_count_impact";
-  const keys = ["eventId", "approvalId", "intent"];
-  if (financial) keys.push("basis");
-  if (impact) keys.push("fewerInvitations");
-  return (
-    exactRecord(value, keys) &&
-    uuid(value.eventId) &&
-    uuid(value.approvalId) &&
-    (!financial || value.basis === "manual" || value.basis === "list") &&
-    (!impact || positiveCount(value.fewerInvitations))
-  );
-}
 
 // Shared handler only. There is no deployed endpoint, billing adapter or default model.
 export function createAdvisorHandler({
@@ -95,8 +59,8 @@ export function createAdvisorHandler({
     if (!integration) return fail(503);
     const jwt = /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
     if (!jwt) return fail(401);
-    const input: unknown = await request.json().catch(() => null);
-    if (!validInput(input)) return fail(400);
+    const review = parseAdvisorReview(await request.json().catch(() => null));
+    if (!review) return fail(400);
 
     // Per-request client. Every data read uses the verified caller's JWT under RLS.
     const client = createClient<Database>(projectUrl, publishableKey, {
@@ -108,11 +72,20 @@ export function createAdvisorHandler({
     });
     const auth = await client.auth.getUser(jwt).catch(() => null);
     if (!auth || auth.error || !auth.data.user) return fail(401);
-    const { eventId, intent, basis, fewerInvitations } = input;
+    const { eventId, intent, basis, fewerInvitations } = review.question;
+    const actorQuestion = { ...review.question, actorId: auth.data.user.id };
     const readScope = () => readAdvisorScope(client, eventId, intent, basis);
     try {
       const scope = await readScope();
       if (!scope) return fail(403);
+      const unchanged = async () => (await readScope())?.snapshot === scope.snapshot;
+      if (review.action === "quote") {
+        const offer = await integration.quote(actorQuestion);
+        if (!(await unchanged())) return fail(403);
+        if (!validAdvisorOffer(offer) || offer.expiresAtMs <= Date.now()) return fail(409);
+        return Response.json(offer, { headers });
+      }
+      if (review.offer.expiresAtMs <= Date.now()) return fail(409);
       const facts =
         basis === undefined && intent.kind === "planning_gaps"
           ? buildAdvisorRequest({
@@ -123,15 +96,12 @@ export function createAdvisorHandler({
             ? await loadAdvisorFinance(scope, intent, basis, fewerInvitations)
             : null;
       if (!validateAdvisorRequest(facts)) return fail(409);
-      const unchanged = async () => (await readScope())?.snapshot === scope.snapshot;
       if (!(await unchanged())) return fail(403);
-      if (
-        (await integration.reserve({ ...structuredClone(input), actorId: auth.data.user.id })) !==
-        true
-      )
-        return fail(409);
+      const provider = await integration.reserve(actorQuestion, review.offer);
+      if (typeof provider !== "function") return fail(409);
       if (!(await unchanged())) return fail(403);
-      const result = await requestAdvisorAdvice(integration.provider, facts);
+      if (review.offer.expiresAtMs <= Date.now()) return fail(409);
+      const result = await requestAdvisorAdvice(provider, facts);
       if (!result.ok) return fail(502);
       if (!(await unchanged())) return fail(403);
       return Response.json(result.response, { headers });

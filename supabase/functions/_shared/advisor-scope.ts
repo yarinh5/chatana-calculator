@@ -34,13 +34,13 @@ export async function readAdvisorScope(
     (intent.kind === "vendor_review" && !can("vendors_view"))
   )
     return null;
-  const { data: subscription, error: planError } = await client
-    .from("subscriptions")
-    .select("plan")
-    .eq("event_id", eventId)
-    .maybeSingle();
-  if (planError || !subscription) return null;
-  const canViewPayments = can("payments_view") && subscription.plan === "premium";
+  // Expiry leaves the plan name and existing read permissions intact. Quotes
+  // and their consumption are writes, unlike viewing the local calculator.
+  const { data: status, error: planError } = await client.rpc("subscription_status", {
+    _event_id: eventId,
+  });
+  if (planError || (status !== "trial_active" && status !== "premium_active")) return null;
+  const canViewPayments = can("payments_view") && status === "premium_active";
   if (intent.kind === "payment_risks" && !canViewPayments) return null;
   const today = israelToday();
   const weddingDate = access.wedding_date ?? null;
@@ -54,7 +54,7 @@ export async function readAdvisorScope(
     snapshot: JSON.stringify([
       today,
       weddingDate,
-      subscription.plan,
+      status,
       [...access.effective_capabilities].sort(),
     ]),
   };

@@ -19,16 +19,18 @@ let respond;
 const handler = createAdvisorHandler({
   ...config,
   integration: {
-    async reserve(input) {
-      attempts++;
-      if (!isDeepStrictEqual(approvals.get(input.approvalId), input)) return false;
-      approvals.delete(input.approvalId);
-      await afterReserve?.();
-      return true;
+    async quote() {
+      throw Error("Unexpected pricing request");
     },
-    async provider(facts) {
-      sent.push(facts);
-      return respond ? respond() : answer;
+    async reserve(scope, offer) {
+      attempts++;
+      if (!isDeepStrictEqual(approvals.get(offer.approvalId), { scope, offer })) return null;
+      approvals.delete(offer.approvalId);
+      await afterReserve?.();
+      return async (facts) => {
+        sent.push(facts);
+        return respond ? respond() : answer;
+      };
     },
   },
 });
@@ -43,9 +45,17 @@ for (const change of [
   assert.throws(() => createAdvisorHandler({ ...config, ...change, integration: null }));
 
 function approve(actor, body) {
-  const input = { ...body, approvalId: randomUUID() };
-  approvals.set(input.approvalId, { ...structuredClone(input), actorId: actor.id });
-  return input;
+  const offer = {
+    approvalId: randomUUID(),
+    maxMinor: 0,
+    currency: "ILS",
+    expiresAtMs: Date.now() + 60000,
+  };
+  approvals.set(
+    offer.approvalId,
+    structuredClone({ scope: { ...body, actorId: actor.id }, offer }),
+  );
+  return { ...body, action: "confirm", confirmed: true, offer };
 }
 async function send(
   actor,
@@ -219,7 +229,10 @@ try {
   assert.equal(await send(other, sample), 403);
   assert.equal(await send(owner, approve(owner, payment)), 403);
   for (const change of [
-    { approvalId: "bad" },
+    { offer: { ...sample.offer, approvalId: "bad" } },
+    { confirmed: false },
+    { action: "quote" },
+    { offer: undefined, confirmed: undefined, approvalId: sample.offer.approvalId },
     { eventId: "bad" },
     { actorId: owner.id },
     { role: "admin" },
