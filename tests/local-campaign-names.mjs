@@ -222,8 +222,50 @@ async function preview(page, picker, expected = people) {
   );
 }
 
+async function checkFreshDraftClose(page) {
+  const message = page.getByRole("textbox", { name: "נוסח ההודעה", exact: true });
+  const close = button(page, "סגירת הטיוטה");
+  const filter = page.getByLabel("בחרו נמענים");
+  const sender = page.getByRole("radio", { name: /מספר WhatsApp Business של הזוג/ });
+  const prompts = [];
+  const refuse = async (d) => {
+    prompts.push(d.type());
+    await d.dismiss();
+  };
+  page.on("dialog", refuse);
+  try {
+    await openDraft(page);
+    await close.click();
+    assert.deepEqual(prompts, [], "Untouched drafts should close without a prompt");
+    await openDraft(page);
+    const text = "היי $שם פרטי, נשמח לחגוג יחד! $קישור";
+    await message.fill(text);
+    await filter.selectOption("awaiting_only");
+    await sender.check();
+    // A browser reload cancelled by the user leaves the edited message in place.
+    const browserWarning = page.waitForEvent("dialog", { timeout: 4000 });
+    await page.evaluate(() => window.location.reload());
+    assert.equal((await browserWarning).type(), "beforeunload");
+    await close.click();
+    assert.deepEqual(
+      prompts,
+      ["beforeunload", "confirm"],
+      "Discarding unsaved campaign changes requires confirmation",
+    );
+    assert.equal(await message.inputValue(), text);
+    assert.equal(await filter.inputValue(), "awaiting_only");
+    assert.ok(await sender.isChecked());
+  } finally {
+    page.off("dialog", refuse);
+  }
+  page.once("dialog", (d) => d.accept());
+  await close.click();
+  assert.equal(await message.count(), 0);
+  assert.deepEqual(await rpc("get_workspace_rsvp_campaign_draft"), []);
+}
 async function mobileSave(session) {
   const { page, writes } = session;
+  await checkFreshDraftClose(page);
   const ui = await openNames(page);
   assert.equal(await ui.input(first).inputValue(), "");
   assert.equal(await ui.input(second).inputValue(), "");
@@ -232,7 +274,8 @@ async function mobileSave(session) {
   await verifyServer([null, null, existing.name]);
   await submit(session, ui, false);
   await verifyServer(people.map((person) => person.name));
-  await page.reload();
+  // Names are saved separately. The change to the personal template is still unsaved.
+  await reloadDiscardingChanges(page);
   const loaded = await openNames(page);
   for (const person of people) assert.equal(await loaded.input(person).inputValue(), person.name);
   await preview(page, loaded.picker);
@@ -280,6 +323,21 @@ async function setRsvp(person, status) {
   assert.equal(saved.status, status);
 }
 
+async function reloadDiscardingChanges(page) {
+  const dialogs = [];
+  const accept = async (d) => {
+    dialogs.push(d.type());
+    await d.accept();
+  };
+  page.on("dialog", accept);
+  try {
+    await page.reload();
+  } finally {
+    page.off("dialog", accept);
+  }
+  assert.deepEqual(dialogs, ["beforeunload"]);
+}
+
 async function dynamicAudience(browser, credentials, mobile) {
   await setRsvp(first, mobile ? "not_sent" : "sent");
   await setRsvp(second, "awaiting_response");
@@ -301,6 +359,20 @@ async function dynamicAudience(browser, credentials, mobile) {
     await preview(page, picker, expected);
     await button(page, "שמור טיוטה").click();
     await page.getByText("כל שינויי התכנון נשמרו.", { exact: true }).waitFor();
+    const prompts = [];
+    const refuse = async (d) => {
+      prompts.push(d.type());
+      await d.dismiss();
+    };
+    page.on("dialog", refuse);
+    try {
+      await button(page, "סגירת הטיוטה").click();
+      assert.deepEqual(prompts, [], "Saved draft should close without a prompt");
+      await openDraft(page);
+      await filter.waitFor();
+    } finally {
+      page.off("dialog", refuse);
+    }
     const [saved] = await rpc("get_workspace_rsvp_campaign_draft");
     assert.equal(saved.draft.selectionKind, kind);
     assert.deepEqual(saved.draft.manualGuestIds, []);
@@ -328,7 +400,20 @@ async function dynamicAudience(browser, credentials, mobile) {
   assert.equal(await button(page, "שמור טיוטה").isDisabled(), true);
   await filter.selectOption({ label: legacy });
   await preview(page, picker, [first, second]);
-  await page.reload();
+  const dialogs = [];
+  const reject = async (d) => {
+    dialogs.push(d.type());
+    await d.dismiss();
+  };
+  page.on("dialog", reject);
+  try {
+    await button(page, "סגירת הטיוטה").click();
+  } finally {
+    page.off("dialog", reject);
+  }
+  assert.deepEqual(dialogs, ["confirm"], "Changing only the audience must be protected");
+  assert.equal(await filter.inputValue(), "unanswered");
+  await reloadDiscardingChanges(page);
   await openDraft(page);
   assert.equal(await filter.inputValue(), "awaiting_only");
   await preview(page, picker, [first]);

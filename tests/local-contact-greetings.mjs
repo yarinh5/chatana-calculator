@@ -363,6 +363,24 @@ async function checkImportedDraft(page, dialog, eventId, guests, hasSavedDraft =
     await message.fill(customTemplate.replace("$שם_פרטי", "$שם פרטי"));
     await dialog.locator("pre").filter({ hasText: "נשמח להיפגש!" }).waitFor();
     await couple.check();
+    const prompts = [];
+    const reject = async (prompt) => {
+      prompts.push(prompt.type());
+      await prompt.dismiss();
+    };
+    page.on("dialog", reject);
+    try {
+      await button(dialog, "סגירת הטיוטה").tap();
+    } finally {
+      page.off("dialog", reject);
+    }
+    assert.deepEqual(prompts, ["confirm"]);
+    assert.equal(await message.inputValue(), customTemplate.replace("$שם_פרטי", "$שם פרטי"));
+    assert.ok(await couple.isChecked());
+    assert.deepEqual(
+      (await picker.locator("option").evaluateAll((options) => options.map((o) => o.value))).sort(),
+      expectedIds,
+    );
   }
   await checkWidth(dialog);
   assert.deepEqual(await read(), before, "Preview must not replace a saved audience");

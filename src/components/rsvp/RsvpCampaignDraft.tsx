@@ -185,6 +185,8 @@ export function RsvpCampaignDraft({
   const [draftRetry, setDraftRetry] = useState(0);
   const [draftVersion, setDraftVersion] = useState<number | null>(null);
   const [savedDraftJson, setSavedDraftJson] = useState<string | null>(null);
+  // Opening from an import can preselect different groups without editing the saved draft.
+  const [initialDraftJson, setInitialDraftJson] = useState<string | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
   const draftSaveInFlight = useRef(false);
   const previousEventIdRef = useRef(eventId);
@@ -336,34 +338,38 @@ export function RsvpCampaignDraft({
         setDraftLoading(false);
         return;
       }
-      if (saved) {
-        const draft = saved.draft as PersistedCampaignDraft;
-        setSelectionKind(imported ? "manual" : draft.selectionKind);
-        setCategory(draft.category);
-        setSide(draft.side);
-        setManualIds(new Set(imported ?? draft.manualGuestIds));
-        setTemplate(draft.template);
-        setSenderSource(draft.senderSource);
-        setCoupleNames(draft.coupleNames);
-        setVenueName(draft.venueName);
-        setDate(draft.weddingDate);
-        setPlannedSendLocal(draft.plannedSendLocal ?? "");
-        setDraftVersion(saved.version);
-        setSavedDraftJson(serializeCampaignDraft(draft));
-      } else {
-        setSelectionKind(imported ? "manual" : defaultAudience.current);
-        setCategory("");
-        setSide("משותף");
-        setManualIds(new Set(imported));
-        setTemplate(imported ? PERSONAL_TEMPLATE : DEFAULT_TEMPLATE);
-        setSenderSource("central");
-        setCoupleNames("");
-        setVenueName("");
-        setDate(previousWeddingDateRef.current ?? "");
-        setPlannedSendLocal("");
-        setDraftVersion(null);
-        setSavedDraftJson(null);
+      const stored = saved ? (saved.draft as PersistedCampaignDraft) : null;
+      const draft: PersistedCampaignDraft = stored
+        ? { ...stored }
+        : {
+            selectionKind: defaultAudience.current,
+            category: "",
+            side: "משותף",
+            manualGuestIds: [],
+            template: imported ? PERSONAL_TEMPLATE : DEFAULT_TEMPLATE,
+            senderSource: "central",
+            coupleNames: "",
+            venueName: "",
+            weddingDate: previousWeddingDateRef.current ?? "",
+          };
+      if (imported) {
+        draft.selectionKind = "manual";
+        draft.category = "";
+        draft.manualGuestIds = [...imported];
       }
+      setSelectionKind(draft.selectionKind);
+      setCategory(draft.category);
+      setSide(draft.side);
+      setManualIds(new Set(draft.manualGuestIds));
+      setTemplate(draft.template);
+      setSenderSource(draft.senderSource);
+      setCoupleNames(draft.coupleNames);
+      setVenueName(draft.venueName);
+      setDate(draft.weddingDate);
+      setPlannedSendLocal(draft.plannedSendLocal ?? "");
+      setDraftVersion(saved?.version ?? null);
+      setSavedDraftJson(stored ? serializeCampaignDraft(stored) : null);
+      setInitialDraftJson(serializeCampaignDraft(draft));
       setDraftLoading(false);
     })().catch(() => {
       if (!cancelled && lifecycle === lifecycleRef.current) {
@@ -389,6 +395,33 @@ export function RsvpCampaignDraft({
     plannedSendLocal,
   };
   const currentDraftJson = serializeCampaignDraft(draftToSave);
+  const hasNameEdits = Object.keys(firstNames).length > 0;
+  const hasPlanEdits =
+    initialDraftJson !== null &&
+    currentDraftJson !== initialDraftJson &&
+    currentDraftJson !== savedDraftJson;
+  const hasUnsavedEdits = canEdit && (hasPlanEdits || hasNameEdits);
+
+  useEffect(() => {
+    if (!hasUnsavedEdits) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasUnsavedEdits]);
+
+  const closeDraft = () => {
+    if (draftSaveInFlight.current || nameSaveInFlight.current) return;
+    if (
+      hasUnsavedEdits &&
+      !window.confirm("השינויים שלא שמרתם בטיוטה או בשמות הפנייה יאבדו. לסגור בכל זאת?")
+    )
+      return;
+    onClose();
+  };
+
   const reloadSavedDraft = () => {
     if (savingDraft) return;
     if (
@@ -443,6 +476,7 @@ export function RsvpCampaignDraft({
       }
       setDraftVersion(data[0].version);
       setSavedDraftJson(submittedJson);
+      setInitialDraftJson(submittedJson);
       toast.success("טיוטת הקמפיין נשמרה לאירוע.");
     } catch {
       if (lifecycle === lifecycleRef.current)
@@ -790,7 +824,7 @@ export function RsvpCampaignDraft({
         )}
         <button
           type="button"
-          onClick={onClose}
+          onClick={closeDraft}
           className="ms-2 rounded-lg border border-border px-3 py-2"
         >
           סגור
@@ -938,13 +972,7 @@ export function RsvpCampaignDraft({
           <button
             type="button"
             disabled={savingDraft || savingNames}
-            onClick={() => {
-              if (
-                !Object.keys(firstNames).length ||
-                window.confirm("סגירת הטיוטה תמחק עריכות לשמות שטרם נשמרו. להמשיך?")
-              )
-                onClose();
-            }}
+            onClick={closeDraft}
             className="rounded-lg border border-border px-3 py-2 text-sm"
           >
             סגירת הטיוטה
@@ -957,8 +985,7 @@ export function RsvpCampaignDraft({
           : savedDraftJson === currentDraftJson
             ? "כל שינויי התכנון נשמרו."
             : "יש שינויי תכנון שלא נשמרו."}
-        {Object.keys(firstNames).length > 0 &&
-          " עריכות לשמות פנייה נשמרות בנפרד. בדקו אותן לפני סגירה."}
+        {hasNameEdits && " עריכות לשמות פנייה נשמרות בנפרד. בדקו אותן לפני סגירה."}
       </p>
       {importedGuestIds && savedDraftJson !== currentDraftJson && (
         <p className="rounded-xl bg-secondary/60 p-3 text-sm">
