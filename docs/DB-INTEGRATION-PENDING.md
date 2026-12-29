@@ -59,7 +59,7 @@
 
 ## עדכון אינטגרציה — 2026-12-06
 
-- **Documents 10:** המיגרציה `20261206091105_persist_event_documents` הוחלה ב־Wedding. Metadata ו־Storage פרטי זמינים, עם RPCs לפי יכולות, מסלול העלאה וסיום, קישורים לפי אירוע, ו־outbox למחיקת קבצים. הפעולה `cleanup_document_objects` ב־`admin-actions` פרוסה ל־Wedding. סעיף Storage 10 לעיל הוא תכנון היסטורי; כעת הפערים הם E2E מחובר ב־Production, ניקוי outbox אוטומטי, ובדיקת תצוגת PDF בדפדפנים נתמכים.
+- **Documents 10:** המיגרציה `20261206091105_persist_event_documents` הוחלה ב־Wedding. Metadata ו־Storage פרטי זמינים, עם RPCs לפי יכולות, מסלול העלאה וסיום, קישורים לפי אירוע, ו־outbox למחיקת קבצים. הפעולה `cleanup_document_blobs` ב־`admin-actions` פרוסה ל־Wedding. סעיף Storage 10 לעיל הוא תכנון היסטורי; כעת הפערים הם E2E מחובר ב־Production, ניקוי outbox אוטומטי, ובדיקת תצוגת PDF בדפדפנים נתמכים.
 - **Gifts 9:** המיגרציה `20261206091529_guest_gift_ledger_foundation` הוחלה ב־Wedding. `guest_gifts` נשמרת ב־DB דרך RPCs, ללא grants ישירים למשתמשים. השלכת סכום למודל הקבוצה הישן אומתה ב־Production ללא נתונים חריגים; QA CRUD מקומי עבר. נותר E2E מחובר ל־Production והחלטת מוצר על חישוב רווח/הפסד בפועל.
 - **Tasks 8:** סעיף Tasks 8 לעיל מתאר מצב קודם. משימות וציר הזמן כבר נשמרים ב־`workspace_tasks` ב־Wedding; נותר E2E מחובר ל־Production והרשאות בדפדפן לכל תפקיד.
 - **Seating 7:** החיבור למסך Wedding Day הושלם ונבדק מקומית; הפערים הם E2E מול Wedding Production ובדיקת מגע בטלפון.
@@ -166,6 +166,31 @@
 [בדיקת הגרסאות](qa/contact-seating-reception-rollback.sql) עברה מקומית וב־Wedding בעסקה שבוטלה. שמירת חלופה שנייה לא הפעילה אותה. במעבר לסקיצה השנייה ובחזרה נדחו הפעלה ושמירה לפי גרסה ישנה ונשמרו המושבים, שני אישורי ההגעה והגעה אחת בפועל. צופה ובעלים אחרי פקיעה לא יכלו לשנות את הסקיצה הפעילה. לא נדרש שינוי סכימה.
 
 נותר להריץ את [תרחיש שתי העמדות](../tests/local-seating-versions.mjs) ידנית בדפדפנים מול Wedding עם חשבונות בדיקה ייעודיים, כולל אובדן תשובת שמירה, שימור טיוטה במעבר בין חלופות ואימות הסקיצה הפעילה בקבלה בטלפון פיזי. הסקריפט עצמו מוגבל לסביבת בדיקה מקומית.
+
+## ניקוי מסמכים ורקעי הושבה · חבילה 169
+
+**המצב ב־Wedding** — מיגרציה [20261229211217](../supabase/migrations/20261229211217_retry_document_cleanup_fairly.sql) מעדכנת את מועד הכניסה לתור אחרי כשל ושומרת את מספר הניסיונות. [בדיקת התור](qa/document-cleanup-retry-rollback.sql) עברה בעסקה שבוטלה. היא מיועדת לתור ריק בלי טריגרים מותאמים. שלוש פונקציות הניקוי נשארו מוגבלות ל־`service_role` מבין תפקידי היישום. אין שינוי בטיפוסי ה־API.
+
+ב־Wedding אומתו `admin-actions` גרסה 4 עם אימות JWT ופעולת `cleanup_document_blobs`, וכן `pg_cron` ו־Vault. חסרים פריסת קוד הניקוי החדש, `pg_net`, סוד מתזמן ותזמון מאושר. בזמן הבדיקה היו אפס משימות, קבצים בדלי, מסמכים ורקעים. אין לקרוא ל־`list_pending_document_cleanup` כבדיקת מצב. היא עשויה להסיר רשומות רקע שכבר מותר למחוק.
+
+### הפעלה נפרדת לאחר אישור
+
+1. לאמת את יעד הפריסה `ehafotldengktjwzjkch`, תדירות ועלויות. לאמת [הגדרות תזמון](https://supabase.com/docs/guides/functions/schedule-functions) ומדיניות גישה ל־[תור HTTP](https://supabase.com/changelog/pg-net-1-0-0-stops-granting-public) בגרסה המותקנת. קובץ התזמון אינו מפעיל הרחבות ואינו משנה את הרשאותיהן. אם תפקידי לקוח יכולים לקרוא כותרות, לעדכן את התור או לקרוא סודות גלויים, ההתקנה והשליחה נעצרות. יש לבדוק את ההשלכות על שירותים קיימים לפני כל שינוי הרשאות.
+2. להגדיר סוד ייעודי אקראי של 32 בתים בייצוג של 64 תווי hex קטנים, באותו ערך בסודות פונקציות השרת בשם `DOCUMENT_CLEANUP_TOKEN` וב־Vault בשם `wedding_document_cleanup_token`. לשמור אותו רק בממשקי הסודות המאושרים. אין להשתמש במפתח הפרויקט כסוד התזמון. במעבר בין סודות יש להשבית תחילה את התזמון.
+3. לפרוס את [פונקציית הניקוי](../supabase/functions/document-cleanup/index.ts) ואת [פעולות הניהול](../supabase/functions/admin-actions/index.ts) עם [הקוד המשותף](../supabase/functions/_shared/document-cleanup.ts). רק `document-cleanup` משתמשת ב־`verify_jwt=false` ובאימות כותרת השרת הייעודית. לאמת דחייה בלי סוד, עם סוד שגוי ובבקשת GET. פעולות הניהול ממשיכות לדרוש משתמש פעיל בעל תפקיד מנהל. אין שינוי בכתובת הדלי או במסלולים לפי קלט מהקורא.
+4. רק לאחר אישור הפעלת מחיקה מחזורית, להריץ את [תסריט התזמון](../supabase/pending/document-cleanup-schedule.sql) בתפקיד `postgres`. הוא מחוץ לשרשרת המיגרציות. התדירות המוצעת היא פעם בשעה בדקה 17. בדיקת תצורה בלבד נעשית באמצעות `private.request_document_cleanup(true)`. כשאין משימות או רקעים מנותקים מעל 24 שעות לא נשלחת בקשה. העובד מעבד עד 99 משימות בסבב ושומר מקום ברשימה לזיהוי משימה נוספת. הסרת קובץ נעשית דרך [Storage API](https://supabase.com/docs/guides/storage/management/delete-objects) ואישור המחיקה דורש היעדר רשומה ב־Storage.
+5. לאמת העלאה, הורדה, הרשאות ומחיקה בחשבונות בדיקה ייעודיים. להתאים את מזהה הבקשה ביומן `wedding-document-cleanup request id` לשורת `net._http_response` לפני פקיעתה. לבדוק `status_code=200`, ללא timeout, עם `failed=0`. הצלחת Cron מעידה על הכנסת בקשה לתור בלבד. אם `hasMore` חיובי, לבדוק שהסבב הבא מתקדם. במקרה של שגיאות חוזרות, לעצור בעזרת `select cron.unschedule('wedding-document-cleanup')` ולבדוק את הסיבה בלי למחוק משימות. עצירת התזמון אינה מבטלת בקשה שנשלחה.
+6. לניטור בלי חשיפת נתיבים, לקרוא רק ספירות, גיל מאז הכניסה האחרונה לתור ומספר ניסיונות. אין להדפיס כותרות, פרטי בקשה או שמות קבצים.
+
+```sql
+select count(*) as waiting, max(now() - queued_at) as longest_wait,
+       max(attempts) as most_retries
+from private.document_cleanup_jobs;
+```
+
+### בדיקה מקומית מבודדת
+
+[בדיקת האינטגרציה](../tests/local-document-cleanup.mjs) דורשת סביבה זמנית ריקה בשם `wedding-os-qa-storage` עם `supabase/roles.sql`, כל המיגרציות ו־`pg_net`. נבדק ב־CLI 2.95.4 עם פורטים 46321 ל־API, 46322 למסד, 46320 למסד הצל ו־46383 למנפה, ברשת ברירת המחדל. בהקמה הוחרגו `realtime,imgproxy,postgres-meta,studio,logflare,vector,supavisor,mailpit,edge-runtime`. לאחר מכן הופעלו שתי הפונקציות עם `supabase functions serve`, הגדרת האימות מתוך `supabase/config.toml` וקובץ `edge.env.local` זמני בשורש הסביבה עם סוד בדיקה אקראי. מהריפו מריצים `node tests/local-document-cleanup.mjs <qa-directory>`. הבדיקה משנה הרשאות בתור המקומי בלבד, מקצרת את התזמון לשתי שניות ומחליפה את כתובת היעד ב־Kong המקומי. בסיום יש לעצור ולהסיר את הסביבה הזמנית ואת קובץ סוד הבדיקה.
 
 ## הרחבה עתידית לפי החלטה D-11
 
