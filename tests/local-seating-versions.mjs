@@ -106,8 +106,18 @@ async function run(mobile) {
     await waitEditable();
     const draft = await choice.inputValue();
     assert.equal((await rows()).length, 0);
+    const unsaved = page.getByText(/יש שינויים שטרם נשמרו/);
+    assert.equal(await unsaved.count(), 0, "An untouched empty hall is not a pending change");
+    await page.getByText(/^עדיין אין סקיצה שמורה לאירוע/).waitFor();
+    const initialName = await input.inputValue();
+    await input.fill("ראשית");
+    await unsaved.waitFor();
+    await input.fill(initialName);
+    await page.getByText(/^עדיין אין סקיצה שמורה לאירוע/).waitFor();
+    assert.equal(writes.length, 0);
     await input.fill("אולם שני");
     await btn("שולחן עגול").click();
+    await unsaved.waitFor();
 
     // An editor saves the first plan after this browser has already loaded an empty workspace.
     const first = randomUUID();
@@ -115,6 +125,7 @@ async function run(mobile) {
     const original = await read(first);
     assert.ok(original.is_active);
     await saveOnce();
+    await page.getByText(/^הסקיצה נטענה מהאירוע/).waitFor();
     const race = await read(first);
     console.log("First plan after another ordinary save", {
       active: race.is_active,

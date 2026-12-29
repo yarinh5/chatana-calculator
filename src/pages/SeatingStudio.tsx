@@ -1951,6 +1951,20 @@ function Studio({
     commit({ ...plan, assignments: plan.assignments.filter((item) => item.id !== assignmentId) });
   }
 
+  function layoutStatus() {
+    if (layoutLoading) return "טוענים חלופות הושבה שמורות מהאירוע.";
+    if (currentDraft.conflict)
+      return "מוצגת טיוטה מקומית. בדקו את החלופה הפעילה לפני הכוונת אורחים.";
+    if (hasUnsavedLayouts)
+      return canEditPermission
+        ? "יש שינויים שטרם נשמרו בסביבת העבודה. לחצו ״שמור סקיצה״ לפני עזיבת העמוד."
+        : "יש שינויים שטרם נשמרו. העריכה אינה זמינה כרגע.";
+    if (currentDraft.version === null) return "עדיין אין סקיצה שמורה לאירוע.";
+    return canEditPermission
+      ? "הסקיצה נטענה מהאירוע. שינויים חדשים יישמרו רק לאחר לחיצה על ״שמור סקיצה״."
+      : "הסקיצה נטענה מהאירוע.";
+  }
+
   return (
     <main className="mx-auto max-w-7xl px-4 py-6 md:px-6 print:max-w-none print:p-0">
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3 print:hidden">
@@ -1981,18 +1995,14 @@ function Studio({
           </Link>
         </div>
       </div>
-      <div
-        role="status"
-        className="mb-5 rounded-2xl border border-gold/40 bg-gold/10 p-4 text-sm print:hidden"
-      >
-        {layoutLoading
-          ? "טוענים חלופות הושבה שמורות מהאירוע. העריכה תיפתח כשהטעינה תסתיים."
-          : currentDraft.conflict
-            ? "מוצגת טיוטה מקומית. בדקו את החלופה הפעילה לפני הכוונת אורחים."
-            : hasUnsavedLayouts || currentDraft.version === null
-              ? "יש שינויים שטרם נשמרו בסביבת העבודה. לחצו ״שמור סקיצה״ לפני עזיבת העמוד."
-              : "הסקיצה נטענה מהאירוע. שינויים חדשים יישמרו רק לאחר לחיצה על ״שמור סקיצה״."}
-      </div>
+      {!layoutError && (
+        <div
+          role="status"
+          className="mb-5 rounded-2xl border border-gold/40 bg-gold/10 p-4 text-sm print:hidden"
+        >
+          {layoutStatus()}
+        </div>
+      )}
       {layoutError && (
         <div
           role="alert"
