@@ -21,6 +21,7 @@ import {
   pinchSeatingViewport,
   seatDiagramPosition,
   seatingOccupancyState,
+  seatingPrintBounds,
   seatingTableLabel,
   SEATING_GRID_STEP,
   snapHallPoint,
@@ -34,6 +35,24 @@ test("distinguishes empty, partly occupied, full and over-capacity tables", () =
   assert.equal(seatingOccupancyState(5, 10), "partial");
   assert.equal(seatingOccupancyState(10, 10), "full");
   assert.equal(seatingOccupancyState(10, 8), "over");
+});
+
+test("print bounds keep a resized hall, rotated tables and objects in the same drawing", () => {
+  const table = { id: "t", shape: "rectangle", rotation: 90, x: 925, y: 550, zone: "חברים" };
+  const object = { kind: "zone", x: -80, y: -25, width: 120, height: 40, rotation: 90 };
+  const plan = { tables: [table], objects: [object], assignments: [] };
+  const smaller = changeHallSettings(plan, { ...DEFAULT_HALL, widthMeters: 8, lengthMeters: 5 });
+  assert.equal(isTableInsideHall(table, smaller.hall), false);
+  const bounds = seatingPrintBounds(smaller);
+  // Former fixed 70-unit padding ended at x=470, y=320 and clipped this table.
+  assert.ok(bounds.x <= -40 && bounds.y <= -65);
+  assert.ok(bounds.x + bounds.width >= 925 + 42);
+  assert.ok(bounds.y + bounds.height >= 550 + 65);
+  assert.deepEqual(smaller.tables, [table]);
+  const empty = seatingPrintBounds({ tables: [], objects: [], assignments: [] });
+  const hall = hallCanvasSize(DEFAULT_HALL);
+  assert.ok(empty.x < 0 && empty.y < 0);
+  assert.ok(empty.width + empty.x > hall.width && empty.height + empty.y > hall.height);
 });
 
 test("new table placement avoids earlier tables for every shape", () => {

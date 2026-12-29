@@ -51,7 +51,9 @@ import {
   SEATING_SEAT_VISUAL_LIMIT,
   SEATING_GRID_STEP,
   seatingOccupancyState,
+  seatingPrintBounds,
   seatingTableLabel,
+  tableHalfExtents,
   snapHallPoint,
   snapTablePosition,
   tableDimensions,
@@ -233,7 +235,10 @@ export default function SeatingStudio() {
   if (!canView) return <PageState title="אין לך הרשאה לצפייה בסקיצת האולם" />;
 
   return (
-    <div dir="rtl" className="min-h-screen bg-background text-foreground">
+    <div
+      dir="rtl"
+      className="min-h-screen bg-background print:min-h-0 print:bg-white text-foreground"
+    >
       <AppTopBar subscription={subscription} />
       <Studio
         key={user?.id + ":" + workspace.activeEventId}
@@ -884,6 +889,22 @@ function Studio({
           plan.assignments.some(
             (assignment) => assignment.memberId && !memberNames[assignment.memberId],
           ))));
+  const printBlock =
+    layoutLoading || layoutSaving
+      ? "אפשר להדפיס בסיום הטעינה והשמירה."
+      : layoutError && currentDraft.version === null && !hasUnsavedLayouts
+        ? "לא נטענה סקיצה להדפסה. נסו לטעון מחדש."
+        : printContent !== "map" && printUnavailable
+          ? "לא ניתן להדפיס רשימות לפני שנתוני השיבוצים והשמות נטענו"
+          : printContent !== "list" && backdrop.hasImage && !background
+            ? "יש לטעון את תמונת הרקע לפני ההדפסה."
+            : null;
+  const printVersion =
+    currentDraft.version === null
+      ? "טיוטה מקומית"
+      : hasUnsavedLayouts && layoutIsDirty(currentDraft)
+        ? `שינויים שלא נשמרו · על בסיס גרסה ${currentDraft.version}`
+        : `גרסה שמורה ${currentDraft.version}`;
 
   function commit(next: SeatingPlan) {
     if (!canEdit || next === history.present) return;
@@ -2260,15 +2281,8 @@ function Studio({
         <button
           type="button"
           onClick={() => window.print()}
-          disabled={
-            (printContent !== "map" && printUnavailable) ||
-            (printContent !== "list" && backdrop.hasImage && !background)
-          }
-          title={
-            printContent !== "map" && printUnavailable
-              ? "לא ניתן להדפיס רשימות לפני שנתוני השיבוצים והשמות נטענו"
-              : undefined
-          }
+          disabled={!!printBlock}
+          title={printBlock ?? undefined}
           className="inline-flex items-center gap-1 rounded-full border border-border px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Printer size={15} /> הדפסה / שמירה כ־PDF בדפדפן
@@ -4027,18 +4041,26 @@ function Studio({
           {outOfBoundsTables.length} שולחנות חורגים מגבולות האולם. בחרו אותם בסקיצה לתיקון.
         </p>
       )}
-      <SeatingPrintSheet
-        eventName={eventName}
-        weddingDate={weddingDate}
-        layoutName={currentDraft.name}
-        plan={plan}
-        guestNames={guestNames}
-        memberNames={memberNames}
-        background={background}
-        paper={printPaper}
-        orientation={printOrientation}
-        content={printContent}
-      />
+      {printBlock ? (
+        <p className="hidden print:block">{printBlock}</p>
+      ) : (
+        <SeatingPrintSheet
+          eventName={eventName}
+          weddingDate={weddingDate}
+          layoutName={currentDraft.name}
+          versionLabel={printVersion}
+          localPreview={!!backdrop.localFile}
+          warningCount={warnings.length}
+          summary={seatingSummary}
+          plan={plan}
+          guestNames={guestNames}
+          memberNames={memberNames}
+          background={background}
+          paper={printPaper}
+          orientation={printOrientation}
+          content={printContent}
+        />
+      )}
     </main>
   );
 }
@@ -4048,7 +4070,11 @@ export function SeatingPrintSheet({
   eventName,
   weddingDate = null,
   layoutName,
+  versionLabel = "טיוטה מקומית",
+  localPreview = false,
+  warningCount = 0,
   plan,
+  summary = summarizeSeatingPlan(plan, null),
   guestNames,
   memberNames,
   background = null,
@@ -4059,6 +4085,10 @@ export function SeatingPrintSheet({
   eventName: string;
   weddingDate?: string | null;
   layoutName: string;
+  versionLabel?: string;
+  localPreview?: boolean;
+  warningCount?: number;
+  summary?: ReturnType<typeof summarizeSeatingPlan>;
   plan: SeatingPlan;
   guestNames: Readonly<Record<string, string>>;
   memberNames: Readonly<Record<string, string>>;
@@ -4083,16 +4113,20 @@ export function SeatingPrintSheet({
     plan.assignments
       .filter((assignment) => assignment.tableId === tableId)
       .reduce((sum, assignment) => sum + assignment.count, 0);
-  const totalOccupied = plan.assignments.reduce((sum, assignment) => sum + assignment.count, 0);
+  const bounds = seatingPrintBounds(plan);
   const shortLabel = (value: string, length = 13) =>
     value.length > length ? `${value.slice(0, length - 1)}…` : value;
   const formattedWeddingDate = formatPrintWeddingDate(weddingDate);
   const paperSides = paper === "A3" ? { short: 297, long: 420 } : { short: 210, long: 297 };
   const pageWidth = orientation === "landscape" ? paperSides.long : paperSides.short;
   const pageHeight = orientation === "landscape" ? paperSides.short : paperSides.long;
+  const namedTables = plan.tables.filter(
+    (table) => table.name.trim() && table.name.trim() !== `שולחן ${table.number}`,
+  );
+  const legendSpace = content === "map" && namedTables.length ? 26 : 0;
   const boardHeight = Math.min(
-    pageHeight - 20 - 44,
-    ((pageWidth - 20) * (hallSize.height + 140)) / (hallSize.width + 140),
+    pageHeight - 20 - 52 - legendSpace,
+    ((pageWidth - 20) * bounds.height) / bounds.width,
   );
   const listColumns =
     paper === "A4" && orientation === "portrait"
@@ -4100,33 +4134,61 @@ export function SeatingPrintSheet({
       : paper === "A3" && orientation === "landscape"
         ? 3
         : 2;
+  function heading(title: string) {
+    return (
+      <header className="seating-print-header">
+        <h2 className="seating-print-title">
+          {title} · <bdi>{eventName}</bdi>
+          {formattedWeddingDate && (
+            <>
+              {" "}
+              · <bdi dir="ltr">{formattedWeddingDate}</bdi>
+            </>
+          )}
+        </h2>
+        <p className="seating-print-meta">
+          <bdi>{layoutName}</bdi> · {versionLabel}
+          {warningCount > 0 && <> · חריגות לבדיקה בסקיצה ובשיבוצים ({warningCount})</>}
+        </p>
+        <p className="seating-print-totals">
+          {summary.tableCount} שולחנות · {summary.seatCapacity} מקומות ישיבה ·{" "}
+          {summary.occupiedPlaces} משובצים · {summary.vacantPlaces} מקומות פנויים
+        </p>
+      </header>
+    );
+  }
 
   return (
     <section className="seating-print-sheet" dir="rtl" aria-label="סקיצת אולם להדפסה">
       <style>{`
         @media screen { .seating-print-sheet { display: none !important; } }
         @media print {
-          @page { size: ${paper} ${orientation}; margin: 10mm; }
+          @page {
+            size: ${paper} ${orientation};
+            margin: 10mm;
+            @bottom-center { content: counter(page) " / " counter(pages); font: 9pt Arial, sans-serif; color: #475569; direction: ltr; }
+          }
           html, body, #root { background: white !important; color: #17232a !important; }
-          .seating-print-sheet { display: block !important; color: #17232a; font: 12pt Arial, sans-serif; }
+          .seating-print-sheet { display: block !important; color: #17232a; font: 11pt/1.3 Arial, sans-serif; overflow-wrap: anywhere; }
           .seating-print-sheet * { box-sizing: border-box; }
           .seating-print-map-followed { break-after: page; page-break-after: always; }
-          .seating-print-board { display: block; width: 100%; height: ${boardHeight}mm; margin: 4mm auto 0; }
-          .seating-print-title { margin: 0 0 2mm; font-size: 22pt; font-weight: 700; }
-          .seating-print-meta { margin: 0 0 2mm; font-size: 11pt; }
+          .seating-print-board { display: block; width: 100%; height: ${boardHeight}mm; margin: 2mm auto; break-inside: avoid; }
+          .seating-print-header { border-bottom: 1pt solid #326e6a; padding-bottom: 2mm; margin-bottom: 2mm; break-after: avoid; break-inside: avoid; }
+          .seating-print-title { margin: 0 0 1mm; font-size: 17pt; font-weight: 700; line-height: 1.15; }
+          .seating-print-meta { margin: 0 0 1mm; font-size: 10pt; color: #475569; }
+          .seating-print-totals { margin: 0; font-weight: 700; color: #174a46; }
           .seating-print-note { margin: 0; font-size: 9pt; color: #475569; }
           .seating-print-occupancy-legend { display: flex; flex-wrap: wrap; gap: 1mm 4mm; margin-top: 2mm; font-size: 9pt; }
           .seating-print-occupancy-legend span { display: inline-flex; align-items: center; gap: 1mm; white-space: nowrap; }
           .seating-print-table-legend { margin-top: 3mm; }
-          .seating-print-table-legend h2 { margin: 0 0 1mm; font-size: 11pt; }
+          .seating-print-table-legend h2 { margin: 0 0 1mm; font-size: 11pt; break-after: avoid; }
           .seating-print-table-legend ol { margin: 0; padding: 0; list-style: none; column-count: ${orientation === "portrait" ? 2 : 3}; column-gap: 5mm; }
           .seating-print-table-legend li { break-inside: avoid; page-break-inside: avoid; overflow-wrap: anywhere; font-size: 9pt; line-height: 1.3; }
-          .seating-print-list-title { margin: 0 0 4mm; font-size: 18pt; font-weight: 700; }
           .seating-print-grid { display: grid; grid-template-columns: repeat(${listColumns}, minmax(0, 1fr)); gap: 4mm; }
           .seating-print-table { border: 1px solid #94a3b8; border-radius: 3mm; padding: 3mm; break-inside: avoid; page-break-inside: avoid; }
-          .seating-print-table h3 { margin: 0 0 1mm; font-size: 12pt; }
+          .seating-print-table h3 { margin: 0 0 1mm; font-size: 12pt; color: #174a46; break-after: avoid; }
           .seating-print-table ul { margin: 0; padding-inline-start: 6mm; }
-          .seating-print-table li { overflow-wrap: anywhere; line-height: 1.35; }
+          .seating-print-table li { break-inside: avoid; overflow-wrap: anywhere; line-height: 1.35; }
           .seating-print-objects { margin-top: 5mm; break-inside: avoid; }
         }
       `}</style>
@@ -4138,21 +4200,19 @@ export function SeatingPrintSheet({
               : "seating-print-map-page"
           }
         >
-          <h1 className="seating-print-title">סקיצת אולם · {eventName}</h1>
-          <p className="seating-print-meta">
-            {layoutName}
-            {formattedWeddingDate ? ` · ${formattedWeddingDate}` : ""} · {plan.tables.length}{" "}
-            שולחנות · {plan.tables.reduce((sum, table) => sum + table.capacity, 0)} מקומות ·{" "}
-            {totalOccupied} משובצים · {hallDisplayLength(hall.widthMeters, hall.unit)} ×{" "}
-            {hallDisplayLength(hall.lengthMeters, hall.unit)} {hall.unit === "m" ? "מטרים" : "רגל"}{" "}
-            · {hall.shape === "rectangle" ? "מלבן" : "אליפסה"}
-          </p>
+          {heading("סקיצת אולם")}
           <p className="seating-print-note">
-            טיוטה מקומית בלבד. הסקיצה אינה תוכנית הנדסית מאושרת. פרטי קשר ומתנות אינם נכללים.
+            {hall.shape === "rectangle" ? "אולם מלבני" : "אולם אליפטי"} ·{" "}
+            <bdi dir="ltr">
+              {hallDisplayLength(hall.widthMeters, hall.unit)} ×{" "}
+              {hallDisplayLength(hall.lengthMeters, hall.unit)}
+            </bdi>{" "}
+            {hall.unit === "m" ? "מטרים" : "רגל"} · הסקיצה אינה תוכנית הנדסית מאושרת.
+            {localPreview && " תמונת הרקע מוצגת מהמכשיר בלבד."}
           </p>
           <svg
             className="seating-print-board"
-            viewBox={`-70 -70 ${hallSize.width + 140} ${hallSize.height + 140}`}
+            viewBox={`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`}
             preserveAspectRatio="xMidYMid meet"
             role="img"
             aria-label="מפת שולחנות ואובייקטים בסקיצה"
@@ -4261,44 +4321,47 @@ export function SeatingPrintSheet({
                       strokeWidth="3"
                     />
                   )}
-                  <text
-                    y="-4"
-                    textAnchor="middle"
-                    direction="rtl"
-                    fontSize="16"
-                    fill="#2e2b25"
-                    fontFamily="Arial, sans-serif"
-                  >
-                    {`שולחן ${table.number}`}
-                  </text>
-                  <text
-                    y="20"
-                    textAnchor="middle"
-                    fontSize="14"
-                    fill="#2e2b25"
-                    fontFamily="Arial, sans-serif"
-                  >
-                    {occupied(table.id)}/{table.capacity}
-                  </text>
-                  {zoneLabel && (
+                  <g transform={`rotate(${-table.rotation})`}>
                     <text
-                      y={dimensions.height / 2 + 17}
+                      y="-4"
                       textAnchor="middle"
                       direction="rtl"
-                      fontSize="12"
-                      fill="#34475a"
+                      fontSize="17"
+                      fontWeight="bold"
+                      fill="#2e2b25"
                       fontFamily="Arial, sans-serif"
-                      transform={`rotate(${-table.rotation})`}
                     >
-                      {zoneLabel}
+                      {`שולחן ${table.number}`}
                     </text>
-                  )}
+                    <text
+                      y="20"
+                      textAnchor="middle"
+                      fontSize="16"
+                      direction="ltr"
+                      fill="#2e2b25"
+                      fontFamily="Arial, sans-serif"
+                    >
+                      {occupied(table.id)}/{table.capacity}
+                    </text>
+                    {zoneLabel && (
+                      <text
+                        y={tableHalfExtents(table).y + 17}
+                        textAnchor="middle"
+                        direction="rtl"
+                        fontSize="12"
+                        fill="#34475a"
+                        fontFamily="Arial, sans-serif"
+                      >
+                        {zoneLabel}
+                      </text>
+                    )}
+                  </g>
                 </g>
               );
             })}
           </svg>
           <p className="seating-print-note">
-            מקרא: עיגול / ריבוע / מלבן = צורת שולחן · 8/10 = 8 משובצים מתוך 10 מקומות.
+            הצורה מסמנת את סוג השולחן. <bdi dir="ltr">8/10</bdi> מציין 8 משובצים מתוך 10 מקומות.
           </p>
           <div className="seating-print-occupancy-legend" aria-label="מקרא צבעי תפוסת שולחנות">
             {OCCUPANCY_STATES.map((state) => {
@@ -4319,11 +4382,11 @@ export function SeatingPrintSheet({
               );
             })}
           </div>
-          {plan.tables.length > 0 && (
+          {content === "map" && namedTables.length > 0 && (
             <div className="seating-print-table-legend">
               <h2>מקרא שמות שולחנות</h2>
               <ol>
-                {plan.tables.map((table) => (
+                {namedTables.map((table) => (
                   <li key={table.id}>{seatingTableLabel(table)}</li>
                 ))}
               </ol>
@@ -4333,10 +4396,8 @@ export function SeatingPrintSheet({
       )}
       {content !== "map" && (
         <div className="seating-print-list-page">
-          <h2 className="seating-print-list-title">
-            רשימת שולחנות ושיבוצים · {layoutName}
-            {formattedWeddingDate ? ` · ${formattedWeddingDate}` : ""}
-          </h2>
+          {heading("רשימת שולחנות ושיבוצים")}
+          {!plan.tables.length && <p>אין שולחנות בסקיצה זו.</p>}
           <div className="seating-print-grid">
             {plan.tables.map((table) => (
               <article key={table.id} className="seating-print-table">
@@ -4374,7 +4435,9 @@ export function SeatingPrintSheet({
               אזורי האולם: {plan.objects.map((object) => object.label).join(" · ")}
             </p>
           )}
-          <p className="seating-print-note">טיוטה מקומית · השינויים לא נשמרו בענן</p>
+          <p className="seating-print-note">
+            הרשימה כוללת משובצים בלבד. פרטי קשר, מתנות והערות אישיות אינם נכללים.
+          </p>
         </div>
       )}
     </section>

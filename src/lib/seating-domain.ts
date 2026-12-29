@@ -500,6 +500,44 @@ export function tableHalfExtents(table: SeatingTable): { x: number; y: number } 
   };
 }
 
+/** A hall resize keeps all placements, even those now outside its outline. */
+export function seatingPrintBounds(plan: SeatingPlan) {
+  const hall = hallCanvasSize(hallForPlan(plan));
+  let left = 0,
+    top = 0,
+    right = hall.width,
+    bottom = hall.height;
+  function include(x: number, y: number) {
+    left = Math.min(left, x);
+    right = Math.max(right, x);
+    top = Math.min(top, y);
+    bottom = Math.max(bottom, y);
+  }
+  for (const table of plan.tables) {
+    const half = tableHalfExtents(table);
+    include(table.x - half.x, table.y - half.y);
+    include(table.x + half.x, table.y + half.y);
+  }
+  for (const object of plan.objects) {
+    const corners = rectangleCorners(
+      object.x + object.width / 2,
+      object.y + object.height / 2,
+      object.width,
+      object.height,
+      object.rotation,
+    );
+    for (const point of corners) include(point.x, point.y);
+  }
+  // Leave space for strokes and labels at the edges of the drawing.
+  const margin = 32;
+  return {
+    x: left - margin,
+    y: top - margin,
+    width: right - left + 2 * margin,
+    height: bottom - top + 2 * margin,
+  };
+}
+
 export function isTableInsideHall(table: SeatingTable, hall: SeatingHall = DEFAULT_HALL): boolean {
   if (
     (table.widthMeters !== undefined &&
