@@ -17,6 +17,7 @@ export type ReceptionSeating =
       kind: "ready";
       plan: SeatingPlan;
       layoutId: string;
+      version: number;
       layoutName: string;
       byGuestId: Record<string, ReceptionTable[]>;
     };

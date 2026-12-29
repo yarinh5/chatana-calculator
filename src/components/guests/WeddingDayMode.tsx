@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { ReceptionAssignmentDialog } from "./ReceptionAssignmentDialog";
+import type { AssignReceptionPlaces } from "@/hooks/useActiveSeatingLayout";
+import type { ReceptionTarget } from "@/lib/reception-assignment";
 import { Check, Gift, Search, X } from "lucide-react";
 import { formatILS } from "@/lib/wedding-data";
 import { arrivalPatch, receptionSearchResult, receptionSummary } from "@/lib/wedding-day";
@@ -28,6 +31,7 @@ export function WeddingDayMode({
   giftsLedgerReady,
   detailedGiftGuestIds,
   seating,
+  onAssignPlaces,
   memberNames,
   memberError,
   responseLabels,
@@ -46,6 +50,7 @@ export function WeddingDayMode({
   giftsLedgerReady: boolean;
   detailedGiftGuestIds: ReadonlySet<string>;
   seating: ReceptionSeating;
+  onAssignPlaces?: AssignReceptionPlaces;
   memberNames: Readonly<Record<string, readonly string[]>>;
   memberError: boolean;
   responseLabels: ReadonlyMap<string, string> | null;
@@ -55,6 +60,9 @@ export function WeddingDayMode({
   const [visibleLimit, setVisibleLimit] = useState(40);
   const [mapSelection, setMapSelection] = useState<ReceptionMapSelection | null>(null);
   const mapTrigger = useRef<HTMLButtonElement | null>(null);
+  const [target, setTarget] = useState<(ReceptionTarget & { remaining: number }) | null>(null);
+  const seatTrigger = useRef<HTMLButtonElement | null>(null);
+  const targetGuest = target ? guests.find((guest) => guest.id === target.guestId) : null;
   const searchInput = useRef<HTMLInputElement | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [arrivalDrafts, setArrivalDrafts] = useState<Record<string, string>>({});
@@ -73,6 +81,10 @@ export function WeddingDayMode({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (target && (!onAssignPlaces || readOnly || !targetGuest)) setTarget(null);
+  }, [target, onAssignPlaces, readOnly, targetGuest]);
 
   const tableSearch = useMemo(() => {
     if (seating.kind !== "ready") return null;
@@ -342,6 +354,11 @@ export function WeddingDayMode({
       <div className="space-y-3">
         {results.map((guest) => {
           const conflicted = receptionConflicts.has(guest.id);
+          const assigned =
+            seating.kind === "ready"
+              ? (seating.byGuestId[guest.id]?.reduce((total, place) => total + place.count, 0) ?? 0)
+              : 0;
+          const remaining = guest.group_size - assigned;
           const open = openId === guest.id;
           const busy = pendingId === guest.id;
           const matchingNames = normalizedTerm
@@ -424,6 +441,27 @@ export function WeddingDayMode({
                     setMapSelection(selection);
                   }}
                 />
+              )}
+              {seating.kind === "ready" && onAssignPlaces && !readOnly && remaining > 0 && (
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  aria-label={`שיבוץ לשולחן · ${guest.full_name}`}
+                  disabled={conflicted || refreshing || !!pendingId}
+                  className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-primary/30 bg-primary/5 px-3 text-sm font-semibold text-primary-deep disabled:opacity-50"
+                  onClick={(event) => {
+                    seatTrigger.current = event.currentTarget;
+                    setTarget({
+                      guestId: guest.id,
+                      groupSize: guest.group_size,
+                      remaining,
+                      layoutId: seating.layoutId,
+                      version: seating.version,
+                    });
+                  }}
+                >
+                  שיבוץ לשולחן · {remaining === 1 ? "מקום אחד" : `${remaining} מקומות`}
+                </button>
               )}
               {conflicted && (
                 <div
@@ -598,6 +636,20 @@ export function WeddingDayMode({
           </button>
         )}
       </div>
+      {target && targetGuest && onAssignPlaces && !readOnly && (
+        <ReceptionAssignmentDialog
+          target={target}
+          guest={targetGuest}
+          seating={seating}
+          onAssign={onAssignPlaces}
+          onClose={() => setTarget(null)}
+          restoreFocus={() => {
+            const trigger = seatTrigger.current;
+            (trigger?.isConnected ? trigger : searchInput.current)?.focus();
+            seatTrigger.current = null;
+          }}
+        />
+      )}
       {mapSelection && (
         <ReceptionMapDialog
           seating={seating}

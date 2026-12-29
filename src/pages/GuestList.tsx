@@ -326,6 +326,7 @@ export default function GuestList({
       return {
         kind: "ready",
         layoutId: seating.activeLayout.id,
+        version: seating.activeLayout.version,
         layoutName: name,
         plan,
         byGuestId: receptionTables(plan, allGuests, memberDataReady ? guestMembers.members : null),
@@ -654,7 +655,7 @@ export default function GuestList({
 
         {!canViewGuests || (guestsError && allGuests.length === 0) ? null : inReception ? (
           <WeddingDayMode
-            key={eventId}
+            key={`${userId}:${eventId}`}
             guests={allGuests}
             stats={dayStats}
             onUpdate={handleUpdateGuest}
@@ -681,6 +682,15 @@ export default function GuestList({
             giftsLedgerReady={guestGifts.loadedEventId === eventId && !guestGifts.error}
             detailedGiftGuestIds={detailedGiftGuestIds}
             seating={receptionSeating}
+            onAssignPlaces={
+              canViewSeating &&
+              workspace.can("seating_edit") &&
+              !guestListReadOnly &&
+              !attendanceLocked &&
+              subscription.canEdit
+                ? seating.assignPlaces
+                : undefined
+            }
             memberNames={receptionMembers}
             memberError={!!guestMembers.error}
             responseLabels={responseLabels}

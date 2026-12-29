@@ -143,16 +143,43 @@ async function seed(userId) {
     _arrived_count: 0,
   });
   assert.equal(attendance.arrived_count, 0);
+  const imports = [];
+  for (const name of ["משפחת אלמוג", "משפחת כלנית"]) {
+    const [contact] = await rpc("create_workspace_guest_from_contact", {
+      _event_id: eventId,
+      _request_id: randomUUID(),
+      _full_name: name,
+      _phone: "+97250100000" + imports.length,
+      _group_size: 3,
+    });
+    imports.push(contact);
+  }
+  const [seated] = await rpc("create_workspace_guest", {
+    _event_id: eventId,
+    _full_name: "אורח יחיד",
+    _group_size: 1,
+  });
   const first = table(2, "אורנים כחולים", 250);
   const second = table(8, "רקפות זהב", 750);
+  const locked = { ...table(3, "יציע", 180), y: 120, locked: true };
+  const full = { ...table(4, "מוזיקה", 450), y: 120, capacity: 1 };
+  const small = { ...table(5, "מקום יחיד", 800), y: 120, capacity: 1 };
   const other = table(11, "סביונים כתומים", 500);
   const primary = await saveLayout(
     eventId,
     "אולם הגבעות",
-    [first, second],
+    [first, second, locked, full, small],
     [
       { id: randomUUID(), tableId: first.id, guestId, memberId, count: 1, seatNumber: 3 },
       { id: randomUUID(), tableId: second.id, guestId, memberId: null, count: 2, seatNumber: null },
+      {
+        id: randomUUID(),
+        tableId: full.id,
+        guestId: seated.id,
+        memberId: null,
+        count: 1,
+        seatNumber: null,
+      },
     ],
     true,
   );
@@ -169,7 +196,7 @@ async function seed(userId) {
     layouts.filter((row) => row.is_active).map((row) => row.id),
     [primary.id],
   );
-  return alternate;
+  return { alternate, imports, eventId };
 }
 
 async function login(browser, mobile, email, password) {
@@ -208,7 +235,164 @@ async function checkScreen(page, locator) {
     "Private note in reception",
   );
 }
-async function checkReception(page, alternate) {
+async function checkQuickAssignment(page, eventId, guest) {
+  const args = { _event_id: eventId };
+  const layouts = () => rpc("list_seating_layouts", args);
+  const guestState = () => rpc("list_workspace_guests", args);
+  const responses = () => rpc("list_workspace_rsvps", args);
+  const beforeGuests = await guestState();
+  const beforeResponses = await responses();
+  assert.equal(beforeResponses.find((row) => row.guest_id === guest.id)?.status, "not_sent");
+  const [initial, alternative] = await layouts();
+  assert.equal(initial.is_active, true);
+  assert.equal(alternative.is_active, false);
+  const search = page.getByRole("textbox", { name: /חיפוש מהיר/ });
+  const card = page.getByRole("article").filter({ hasText: guest.full_name });
+  const title = "שיבוץ לשולחן · " + guest.full_name;
+  const open = button(card, title);
+  const dialog = page.getByRole("dialog", { name: title });
+  const select = dialog.getByRole("combobox");
+  const count = dialog.getByRole("spinbutton");
+  const save = button(dialog, "שמירת שיבוץ");
+  const tableId = (number) => initial.plan.tables.find((t) => t.number === number).id;
+  const option = (n) => select.getByRole("option", { name: new RegExp("^שולחן " + n + " ") });
+  const write = API_URL + "/rest/v1/rpc/save_seating_layout";
+  let attempts = 0;
+  let hold;
+  let failure;
+  let lostReplyStatus;
+  await page.route(write, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    attempts++;
+    if (hold) await hold.promise;
+    if (failure === "offline") return route.abort();
+    if (failure === "lost-response") {
+      const response = await route.fetch();
+      lostReplyStatus = response.status();
+      return route.abort();
+    }
+    return route.continue();
+  });
+  await search.fill(guest.full_name);
+  await card.getByText("טרם שובצו לשולחן").waitFor();
+  await open.click();
+  await checkScreen(page, dialog);
+  assert.equal(await dialog.evaluate((el) => getComputedStyle(el).animationName), "none");
+  assert.equal(await count.inputValue(), "3");
+  assert.equal(await select.inputValue(), "", "Table selection must be explicit");
+  assert.ok(await save.isDisabled());
+  // isDisabled() on a native option reports the enclosing select's state.
+  assert.ok(await option(3).evaluate((el) => el.disabled), "Locked table offered for assignment");
+  assert.ok(await option(4).evaluate((el) => el.disabled), "Full table offered for assignment");
+  assert.match(await option(5).innerText(), /מקום פנוי אחד/);
+  await select.selectOption(tableId(5));
+  await count.fill("2");
+  assert.ok(await save.isDisabled(), "Cannot exceed the available seats");
+  await select.selectOption(tableId(2));
+  for (const value of ["", "0", "1.5", "4"]) {
+    await count.fill(value);
+    assert.ok(await save.isDisabled(), "Unexpected count accepted: " + value);
+  }
+  await count.fill("1");
+  await dialog.getByText(/מקומות שיישארו לשיבוץ בקבוצה · 2/).waitFor();
+  assert.equal(attempts, 0);
+
+  // The other station changes the plan while the picker is open.
+  await rpc("save_seating_layout", {
+    ...args,
+    _layout_id: initial.id,
+    _expected_version: initial.version,
+    _name: initial.name,
+    _activate: false,
+    _plan: {
+      ...initial.plan,
+      tables: initial.plan.tables.map((t) => (t.number === 2 ? { ...t, x: t.x + 5 } : t)),
+    },
+  });
+  const [concurrent] = await layouts();
+  await save.click();
+  await dialog.getByText(/הסקיצה השתנתה בעמדה אחרת/).waitFor();
+  assert.equal(attempts, 1);
+  assert.deepEqual(await layouts(), [concurrent, alternative]);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+
+  await open.click();
+  await select.selectOption(tableId(2));
+  await count.fill("1");
+  failure = "offline";
+  await save.click();
+  await dialog.getByText(/לא הצלחנו לאמת את השיבוץ/).waitFor();
+  assert.equal(await count.inputValue(), "1");
+  assert.equal(await select.inputValue(), tableId(2));
+  assert.equal(attempts, 2);
+  assert.deepEqual(await layouts(), [concurrent, alternative]);
+
+  failure = null;
+  hold = Promise.withResolvers();
+  try {
+    const pending = page.waitForRequest((req) => req.method() === "POST" && req.url() === write);
+    await save.evaluate((el) => {
+      el.click();
+      el.click();
+    });
+    await pending;
+    await page.keyboard.press("Escape");
+    for (const input of [select, count, save]) assert.ok(await input.isDisabled());
+    // The POST succeeds while the browser puts subsequent reads on hold.
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  } finally {
+    hold.resolve();
+    hold = undefined;
+  }
+  await dialog.waitFor({ state: "hidden" });
+  await page.getByText(/השיבוץ נשמר. רעננו את הרשימה/).waitFor({ timeout: 5500 });
+  assert.equal(await open.count(), 0, "Stale seating is editable while the refetch is paused");
+  await page.getByText(/שיבוץ לא זמין/).waitFor({ timeout: 3500 });
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await card.getByText(/1 מתוך 3 שובצו/).waitFor();
+  assert.equal(attempts, 3, "Double submission");
+  await open.click();
+  assert.equal(await count.inputValue(), "2");
+  await select.selectOption(tableId(8));
+  await dialog.getByText(/הקבוצה תשב בכמה שולחנות/).waitFor();
+  await checkScreen(page, dialog);
+  failure = "lost-response";
+  await save.click();
+  await dialog.waitFor({ state: "hidden" });
+  await button(card, "הצגת שולחן 8 בסקיצה").waitFor();
+  assert.equal(lostReplyStatus, 200);
+  assert.equal(attempts, 4, "Retried a committed write");
+  await page.unroute(write);
+  const [after, untouched] = await layouts();
+  assert.deepEqual(untouched, alternative);
+  assert.equal(after.id, initial.id);
+  assert.equal(after.version, concurrent.version + 2);
+  const ours = after.plan.assignments.filter((a) => a.guestId === guest.id);
+  assert.equal(ours.length, 2);
+  assert.equal(ours.find((a) => a.tableId === tableId(2))?.count, 1);
+  assert.equal(ours.find((a) => a.tableId === tableId(8))?.count, 2);
+  assert.deepEqual(
+    {
+      ...after.plan,
+      assignments: after.plan.assignments.filter((a) => a.guestId !== guest.id),
+    },
+    concurrent.plan,
+    "Existing placements, seats and geometry must stay intact",
+  );
+  assert.deepEqual(await guestState(), beforeGuests, "Guest, attendance or gift changed");
+  assert.deepEqual(await responses(), beforeResponses, "RSVP changed");
+  await page.reload();
+  const enter = button(page, "מצב יום החתונה");
+  await enter.or(search).first().waitFor();
+  if (await enter.isVisible()) await enter.click();
+  await search.fill(guest.full_name);
+  await card.getByText(/הקבוצה מפוצלת/).waitFor();
+  assert.equal(await open.count(), 0);
+  await checkScreen(page, card);
+  await search.fill(group);
+}
+async function checkReception(page, { eventId, imports, alternate }, mobile) {
   // Reproduce a server row cap below the page size using the real local RPC.
   const memberOffsets = [];
   await page.route(API_URL + "/rest/v1/rpc/list_workspace_guest_members*", async (route) => {
@@ -244,7 +428,7 @@ async function checkReception(page, alternate) {
     assigned,
     unassigned,
   ]) {
-    // One group in scope. Force it out of the results before each positive search.
+    // Force the group out of the results before each positive search.
     await search.fill("שולחן 999");
     await card.waitFor({ state: "hidden" });
     await search.fill(query);
@@ -287,7 +471,9 @@ async function checkReception(page, alternate) {
   await checkSplit();
   await checkScreen(page, page.locator("html"));
 
-  if (alternate) {
+  await checkQuickAssignment(page, eventId, imports[Number(mobile)]);
+  await checkSplit();
+  if (mobile) {
     // The navigation may wrap to several rows on phones. The search must still
     // receive taps at the bottom of the list with a reduced viewport.
     await page.setViewportSize({ width: 390, height: 540 });
@@ -361,10 +547,10 @@ try {
     "create user",
   ).user.id;
   checked(await owner.auth.signInWithPassword({ email, password }), "sign in");
-  const alternate = await seed(userId);
+  const fixture = await seed(userId);
   for (const mobile of [false, true]) {
     const page = await login(browser, mobile, email, password);
-    await checkReception(page, mobile ? alternate : null);
+    await checkReception(page, fixture, mobile);
     await page.context().close();
   }
 } finally {
@@ -375,5 +561,5 @@ try {
   }
 }
 console.log(
-  "PASS desktop and mobile reception, member pagination, split seating, RSVP, partial arrival, map refresh, replacement and recovery",
+  "PASS desktop and mobile reception, member pagination, contact seating, conflict and lost reply, RSVP, partial arrival, map refresh, replacement and recovery",
 );
