@@ -81,6 +81,7 @@ import type { VendorRow } from "@/lib/vendors";
 
 type Expense = {
   id: string;
+  updatedAt: string;
   name: string;
   price: number;
   category: string;
@@ -112,6 +113,7 @@ type NewExpense = Pick<Expense, "name" | "price" | "category" | "mealPrice">;
 
 type ExpenseRowDB = {
   id: string;
+  updated_at: string;
   name: string;
   price: number | string | null;
   category: string;
@@ -134,6 +136,7 @@ type LifecycleContext = {
 function rowToExpense(r: ExpenseRowDB): Expense {
   return {
     id: r.id,
+    updatedAt: r.updated_at,
     name: r.name,
     price: Number(r.price ?? 0),
     category: r.category,
@@ -146,14 +149,14 @@ function rowToExpense(r: ExpenseRowDB): Expense {
   };
 }
 
+const EXPENSE_FIELDS =
+  "id,event_id,updated_at,name,price,category,meal_price,requires_deposit,deposit_percent,deposit_date,balance_date,vendor_id";
+
 async function loadEventExpenses(eventId: string): Promise<LoadedExpenseRowDB[]> {
   const rows = await loadCompleteFinanceRows<LoadedExpenseRowDB>((from, to) =>
     supabase
       .from("expenses")
-      .select(
-        "id,event_id,name,price,category,meal_price,position,created_at,requires_deposit,deposit_percent,deposit_date,balance_date,vendor_id",
-        { count: "exact" },
-      )
+      .select(`${EXPENSE_FIELDS},position,created_at`, { count: "exact" })
       .eq("event_id", eventId)
       .order("id", { ascending: true })
       .range(from, to),
@@ -748,9 +751,7 @@ export function WeddingCalculator({
       const { data, error, status } = await supabase
         .from("expenses")
         .insert(batch)
-        .select(
-          "id,event_id,name,price,category,meal_price,requires_deposit,deposit_percent,deposit_date,balance_date,vendor_id",
-        );
+        .select(EXPENSE_FIELDS);
       if (!active()) return false;
       if (!error && data?.length === batch.length) {
         const receipt = expenseReceipt(batch, data);
@@ -791,6 +792,9 @@ export function WeddingCalculator({
       return false;
     }
     if (!ensureEditable(touchesDeposit ? "payments" : "generic")) return false;
+    const original = expenses.find((expense) => expense.id === id);
+    if (!original?.updatedAt) return false;
+    if (!Object.keys(patch).length) return true;
     const requestContext = createLifecycleContext();
     const requestEventId = eventId;
     const dbPatch: Record<string, unknown> = {};
@@ -803,19 +807,44 @@ export function WeddingCalculator({
     if (patch.depositDate !== undefined) dbPatch.deposit_date = patch.depositDate;
     if (patch.balanceDate !== undefined) dbPatch.balance_date = patch.balanceDate;
     if (patch.vendorId !== undefined) dbPatch.vendor_id = patch.vendorId;
-    const { data, error } = await supabase
-      .from("expenses")
-      .update(dbPatch as never)
-      .eq("id", id)
-      .eq("event_id", requestEventId)
-      .select(
-        "id,name,price,category,meal_price,requires_deposit,deposit_percent,deposit_date,balance_date,vendor_id",
-      )
-      .single();
+    const save = (version: string) =>
+      supabase
+        .from("expenses")
+        .update(dbPatch as never)
+        .eq("id", id)
+        .eq("event_id", requestEventId)
+        .eq("updated_at", version)
+        .select(EXPENSE_FIELDS)
+        .maybeSingle();
+    let result = await save(original.updatedAt);
     if (!isLifecycleActive(requestContext)) return false;
-    if (error || !data) {
+    // Retry a proven no-op once if the intervening edit concerned other fields.
+    // Deposit settings form one unit, even when only one date changed.
+    if (!result.data && !result.error) {
+      const latest = await supabase
+        .from("expenses")
+        .select(EXPENSE_FIELDS)
+        .eq("event_id", requestEventId)
+        .eq("id", id)
+        .maybeSingle();
+      if (!isLifecycleActive(requestContext)) return false;
+      if (latest.data && latest.data.updated_at !== original.updatedAt) {
+        const current = rowToExpense(latest.data);
+        const fields: (keyof Expense)[] = touchesDeposit
+          ? ["requiresDeposit", "depositPercent", "depositDate", "balanceDate"]
+          : (Object.keys(patch) as (keyof Expense)[]);
+        if (fields.every((key) => current[key] === original[key]))
+          result = await save(current.updatedAt);
+      }
+    }
+    if (!isLifecycleActive(requestContext)) return false;
+    const { data, error } = result;
+    if (error || !data || data.id !== id || data.event_id !== requestEventId) {
       if (error) mapMutationError(error.message);
-      else toast.error("שמירת ההוצאה נכשלה");
+      else
+        toast.error(
+          "ההוצאה השתנתה או אינה זמינה. השינויים לא נשמרו. רעננו את התקציב ובדקו את הפרטים.",
+        );
       return false;
     }
     setExpenses((cur) =>
@@ -825,7 +854,7 @@ export function WeddingCalculator({
     return true;
   }
 
-  async function deleteExpense(id: string): Promise<boolean> {
+  async function deleteExpense({ id, updatedAt }: Expense): Promise<boolean> {
     if (!canEditExpenses) {
       toast.error("אין לך הרשאה למחוק הוצאות באירוע הזה");
       return false;
@@ -838,12 +867,13 @@ export function WeddingCalculator({
       .delete()
       .eq("id", id)
       .eq("event_id", requestEventId)
+      .eq("updated_at", updatedAt)
       .select("id")
-      .single();
+      .maybeSingle();
     if (!isLifecycleActive(requestContext)) return false;
-    if (error || !data?.id) {
+    if (error || data?.id !== id) {
       if (error) mapMutationError(error.message);
-      else toast.error("מחיקת ההוצאה נכשלה");
+      else toast.error("ההוצאה השתנתה או אינה זמינה. רעננו את התקציב לפני מחיקה.");
       return false;
     }
     setExpenses((cur) => cur.filter((expense) => expense.id !== id));
@@ -2015,7 +2045,7 @@ function ExpensesTable({
   expectedGuests: number;
   mealGuestCount: number;
   onUpdate: (id: string, patch: Partial<Expense>) => Promise<boolean>;
-  onDelete: (id: string) => Promise<boolean>;
+  onDelete: (expense: Expense) => Promise<boolean>;
   totalExpenses: number;
   costPerGuest: number;
   readOnly?: boolean;
@@ -2027,7 +2057,7 @@ function ExpensesTable({
   canViewVendors?: boolean;
   canEditVendorLink?: boolean;
 }) {
-  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
 
   return (
     <>
@@ -2068,7 +2098,7 @@ function ExpensesTable({
                     mealGuestCount={mealGuestCount}
                     pricePerGuest={expectedGuests > 0 ? effective / expectedGuests : 0}
                     onUpdate={(patch) => onUpdate(e.id, patch)}
-                    onAskDelete={() => setConfirmId(e.id)}
+                    onAskDelete={() => setDeleteTarget(e)}
                     readOnly={readOnly}
                     finance={financeById?.get(e.id)}
                     vendors={vendors}
@@ -2121,7 +2151,7 @@ function ExpensesTable({
               mealGuestCount={mealGuestCount}
               pricePerGuest={expectedGuests > 0 ? effective / expectedGuests : 0}
               onUpdate={(patch) => onUpdate(e.id, patch)}
-              onAskDelete={() => setConfirmId(e.id)}
+              onAskDelete={() => setDeleteTarget(e)}
               readOnly={readOnly}
               finance={financeById?.get(e.id)}
               vendors={vendors}
@@ -2148,18 +2178,16 @@ function ExpensesTable({
         )}
       </div>
 
-      {confirmId && (
+      {deleteTarget && (
         <ConfirmDialog
           title="למחוק את ההוצאה?"
           message="לא ניתן לבטל את הפעולה."
           confirmLabel="מחק"
           onConfirm={async () => {
-            const deleteId = confirmId;
-            if (!deleteId) return;
-            const ok = await onDelete(deleteId);
-            if (ok && confirmId === deleteId) setConfirmId(null);
+            const ok = await onDelete(deleteTarget);
+            if (ok) setDeleteTarget((current) => (current === deleteTarget ? null : current));
           }}
-          onCancel={() => setConfirmId(null)}
+          onCancel={() => setDeleteTarget(null)}
         />
       )}
     </>
@@ -2168,6 +2196,25 @@ function ExpensesTable({
 
 function editDraft(expense: Expense) {
   return { ...expense, priceText: String(expense.mealPrice ?? expense.price) };
+}
+
+function expenseChanges(
+  expense: Expense,
+  draft: ReturnType<typeof editDraft>,
+  amount: number,
+  canLink: boolean,
+) {
+  const patch: Partial<Expense> = {};
+  const name = draft.name.trim() || expense.name;
+  if (name !== expense.name) patch.name = name;
+  if (draft.category !== expense.category) patch.category = draft.category;
+  if (canLink && draft.vendorId !== expense.vendorId) patch.vendorId = draft.vendorId;
+  if (amount !== (expense.mealPrice ?? expense.price)) {
+    // Flat and per-guest pricing are a single choice.
+    patch.price = expense.mealPrice == null ? amount : 0;
+    patch.mealPrice = expense.mealPrice == null ? undefined : amount;
+  }
+  return patch;
 }
 
 function EditExpensePrice({
@@ -2258,13 +2305,9 @@ function ExpenseCard({
     if (saving || numericValue === null) return;
     setSaving(true);
     try {
-      const ok = await onUpdate({
-        name: draft.name.trim() || expense.name,
-        price: isPerGuest ? 0 : numericValue,
-        mealPrice: isPerGuest ? numericValue : undefined,
-        category: draft.category,
-        ...(showVendor && canEditVendorLink ? { vendorId: draft.vendorId } : {}),
-      });
+      const ok = await onUpdate(
+        expenseChanges(expense, draft, numericValue, showVendor && canEditVendorLink),
+      );
       if (ok) setEditing(false);
     } finally {
       if (mountedRef.current) setSaving(false);
@@ -2481,13 +2524,9 @@ function ExpenseRow({
     if (saving || numericValue === null) return;
     setSaving(true);
     try {
-      const ok = await onUpdate({
-        name: draft.name.trim() || expense.name,
-        price: isPerGuest ? 0 : numericValue,
-        mealPrice: isPerGuest ? numericValue : undefined,
-        category: draft.category,
-        ...(showVendor && canEditVendorLink ? { vendorId: draft.vendorId } : {}),
-      });
+      const ok = await onUpdate(
+        expenseChanges(expense, draft, numericValue, showVendor && canEditVendorLink),
+      );
       if (ok) setEditing(false);
     } finally {
       if (mountedRef.current) setSaving(false);
