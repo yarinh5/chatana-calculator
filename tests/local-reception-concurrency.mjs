@@ -1,6 +1,7 @@
 // Start tests/local-browser-qa.mjs first, then run:
 // node tests/local-reception-concurrency.mjs <wedding-os-qa directory> [Playwright package root]
 import assert from "node:assert/strict";
+import { interruptSubscriptionRefresh } from "./subscription-refresh-timeout.mjs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -313,6 +314,29 @@ async function quickArrival(page, card, verify, mobile) {
   assert.equal(await amount.inputValue(), "75");
   assert.equal(await method.inputValue(), "מזומן");
   await count.fill("2");
+  await amount.fill("318");
+  await method.selectOption("העברה");
+  await interruptSubscriptionRefresh(page, API_URL, () =>
+    page.getByText(/לא הצלחנו לטעון את מצב המנוי/).waitFor({ timeout: 16000 }),
+  );
+  assert.equal(await count.count(), 1, "Failed access recheck must retain the open reception card");
+  const partial = button(card, "שמור הגעה חלקית");
+  for (const field of [count, amount, method, partial, gift, all])
+    assert.ok(await field.isDisabled());
+  await expectDiscardPrompt(page, () => act(button(page, "חזרה לניהול")));
+  await act(button(page, "נסה שוב"));
+  await page.getByText(/לא הצלחנו לטעון את מצב המנוי/).waitFor({ state: "hidden", timeout: 6500 });
+  for (const field of [count, amount, method, partial, gift, all])
+    assert.ok(await field.isEnabled());
+  assert.equal(await search.inputValue(), group);
+  assert.equal(await count.inputValue(), "2");
+  assert.equal(await amount.inputValue(), "318");
+  assert.equal(await method.inputValue(), "העברה");
+  assert.equal(
+    writes.length,
+    4,
+    "A failed status check or retry must not write attendance or gifts",
+  );
   await expectDiscardPrompt(page, () => act(all));
   assert.equal(await count.inputValue(), "2");
   await verify(0, 75, "מזומן");
@@ -548,6 +572,33 @@ try {
   assert.equal(await first.amount.inputValue(), "580");
   await checkTable(second, first, verify);
   await checkManagerAccess(second);
+  // A confirmed expiry must close the operator station, unlike a temporary read failure.
+  await button(first.page, "מצב יום החתונה").click();
+  await first.page.getByRole("textbox", { name: /חיפוש מהיר/ }).fill(group);
+  await button(first.page, "הגעה חלקית / מתנה").click();
+  await first.amount.fill("390");
+  checked(
+    await service
+      .from("subscriptions")
+      .update({
+        premium_started_at: new Date(Date.now() - 30 * 86400000).toISOString(),
+        premium_expires_at: new Date(Date.now() - 86400000).toISOString(),
+      })
+      .eq("event_id", eventId)
+      .eq("plan", "premium")
+      .select("id")
+      .single(),
+    "expire local Premium",
+  );
+  await first.page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await first.page
+    .getByText(/תקופת ה-Premium הסתיימה/)
+    .first()
+    .waitFor({ timeout: 7500 });
+  assert.equal(await first.page.getByRole("textbox", { name: /חיפוש מהיר/ }).count(), 0);
+  assert.equal(await first.amount.count(), 0);
+  await verify(1, 580, "העברה");
+  console.log("PASS subscription timeout recovery and confirmed Premium expiry");
 } finally {
   try {
     await browser.close();

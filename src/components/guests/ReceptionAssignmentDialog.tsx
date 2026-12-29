@@ -14,13 +14,15 @@ export function ReceptionAssignmentDialog({
   guest,
   seating,
   onAssign,
+  onRetryAccess,
   onClose,
   restoreFocus,
 }: {
   target: ReceptionTarget & { remaining: number };
   guest: Guest;
   seating: ReceptionSeating;
-  onAssign: AssignReceptionPlaces;
+  onAssign?: AssignReceptionPlaces;
+  onRetryAccess?: () => Promise<void>;
   onClose: () => void;
   restoreFocus: () => void;
 }) {
@@ -57,10 +59,18 @@ export function ReceptionAssignmentDialog({
     failure === "conflict" ||
     (!current && (seating.kind === "ready" || seating.kind === "no_layout"));
   const blocked =
-    saving || !current || !table || !valid || table.locked || conflict || failure === "forbidden";
+    !onAssign ||
+    !!onRetryAccess ||
+    saving ||
+    !current ||
+    !table ||
+    !valid ||
+    table.locked ||
+    conflict ||
+    failure === "forbidden";
 
   async function submit() {
-    if (blocked || pending.current) return;
+    if (blocked || pending.current || !onAssign) return;
     pending.current = true;
     setSaving(true);
     setFailure(null);
@@ -101,7 +111,21 @@ export function ReceptionAssignmentDialog({
         <DialogDescription className="text-center">
           הקצאת מקומות לקבוצה בסקיצה הפעילה. השיבוץ אינו מסמן הגעה.
         </DialogDescription>
-        {saving && !current ? (
+        {onRetryAccess ? (
+          <div className="space-y-3">
+            <p role="alert">
+              לא הצלחנו לטעון את מצב המנוי. השיבוץ מושהה עד לאימות חוזר. הבחירה נשארת בחלון הזה.
+            </p>
+            <Button
+              className="min-h-11"
+              variant="outline"
+              disabled={saving}
+              onClick={() => void onRetryAccess()}
+            >
+              בדיקה חוזרת של המנוי
+            </Button>
+          </div>
+        ) : saving && !current ? (
           <p role="status">בודקים את השיבוץ שנשמר…</p>
         ) : failure === "forbidden" ? (
           <p role="alert">אין הרשאה לערוך את ההושבה. רעננו את הקבלה.</p>

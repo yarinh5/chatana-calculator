@@ -108,6 +108,9 @@ export default function GuestList({
     workspace.can("rsvp_view") &&
     workspace.can("rsvp_edit") &&
     (subscription.isTrialActive || subscription.isPremiumActive);
+  // A failed refresh may pause an open Premium station. It never authorizes a write.
+  const receptionPaused = !!subscription.error && subscription.isPremiumActive;
+  const keepReceptionOpen = subscription.canUseAttendance || receptionPaused;
   const attendanceLocked =
     !effectiveReadOnly && (!canEditAttendance || !subscription.canUseAttendance);
   const expiredReason: UpgradeReason =
@@ -125,17 +128,11 @@ export default function GuestList({
     if (
       dayMode &&
       !subscription.loading &&
-      (!subscription.canUseAttendance || !canViewAttendance || !canEditAttendance)
+      (!keepReceptionOpen || !canViewAttendance || !canEditAttendance)
     ) {
       setDayMode(false);
     }
-  }, [
-    dayMode,
-    subscription.canUseAttendance,
-    subscription.loading,
-    canViewAttendance,
-    canEditAttendance,
-  ]);
+  }, [dayMode, keepReceptionOpen, subscription.loading, canViewAttendance, canEditAttendance]);
 
   const loadEvent = useCallback(async () => {
     const requestId = ++loadSeq.current;
@@ -303,7 +300,8 @@ export default function GuestList({
     canViewGuests &&
     canViewAttendance &&
     canEditAttendance &&
-    subscription.canUseAttendance &&
+    !forceReadOnly &&
+    keepReceptionOpen &&
     !!guestEventId;
   const canViewSeating = inReception && workspace.can("seating_view");
   const canViewResponses = inReception && workspace.can("rsvp_view");
@@ -602,7 +600,10 @@ export default function GuestList({
       )}
       {banner}
       {subscription.error && (
-        <div className="border-b border-destructive/20 bg-destructive/10 text-destructive">
+        <div
+          role="alert"
+          className="border-b border-destructive/20 bg-destructive/10 text-destructive"
+        >
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm md:px-6">
             <span>לא הצלחנו לטעון את מצב המנוי. עריכה חסומה עד שהבדיקה תושלם.</span>
             <button
@@ -642,13 +643,17 @@ export default function GuestList({
           </div>
           {!forceReadOnly && canViewAttendance && (
             <button
+              disabled={!inReception && !!subscription.error}
               onClick={() => {
+                if (inReception) {
+                  if (canLeaveReception()) setDayMode(false);
+                  return;
+                }
                 if (!canEditAttendance || !subscription.canUseAttendance) {
                   openBlocked("attendance");
                   return;
                 }
-                if (inReception && !canLeaveReception()) return;
-                setDayMode((v) => !v);
+                setDayMode(true);
               }}
               className={`inline-flex min-h-10 items-center gap-1.5 rounded-full px-4 text-sm font-medium ring-1 ${
                 inReception
@@ -712,6 +717,15 @@ export default function GuestList({
             giftsLedgerReady={guestGifts.loadedEventId === eventId && !guestGifts.error}
             detailedGiftGuestIds={detailedGiftGuestIds}
             seating={receptionSeating}
+            onRetryAssignmentAccess={
+              receptionPaused &&
+              canViewSeating &&
+              workspace.can("seating_edit") &&
+              !guestsError &&
+              canEditGuests
+                ? subscription.refresh
+                : undefined
+            }
             onAssignPlaces={
               canViewSeating &&
               workspace.can("seating_edit") &&

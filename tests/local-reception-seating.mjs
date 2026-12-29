@@ -1,6 +1,7 @@
 // Start tests/local-browser-qa.mjs first, then run:
 // node tests/local-reception-seating.mjs <wedding-os-qa directory> [Playwright package root]
 import assert from "node:assert/strict";
+import { interruptSubscriptionRefresh } from "./subscription-refresh-timeout.mjs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -295,6 +296,23 @@ async function checkQuickAssignment(page, eventId, guest) {
   }
   await count.fill("1");
   await dialog.getByText(/מקומות שיישארו לשיבוץ בקבוצה · 2/).waitFor();
+  await interruptSubscriptionRefresh(page, API_URL, () =>
+    page
+      .getByText(/לא הצלחנו לטעון את מצב המנוי/)
+      .first()
+      .waitFor({ timeout: 16000 }),
+  );
+  assert.equal(
+    await dialog.count(),
+    1,
+    "Subscription timeout should pause, not discard, seat selection",
+  );
+  assert.ok(await save.isDisabled());
+  await button(dialog, "בדיקה חוזרת של המנוי").click();
+  await select.waitFor({ timeout: 6000 });
+  assert.equal(await select.inputValue(), tableId(2));
+  assert.equal(await count.inputValue(), "1");
+  assert.ok(await save.isEnabled());
   assert.equal(attempts, 0);
 
   // The other station changes the plan while the picker is open.

@@ -47,6 +47,7 @@ export function WeddingDayMode({
   detailedGiftGuestIds,
   seating,
   onAssignPlaces,
+  onRetryAssignmentAccess,
   memberNames,
   memberError,
   responseLabels,
@@ -67,6 +68,7 @@ export function WeddingDayMode({
   detailedGiftGuestIds: ReadonlySet<string>;
   seating: ReceptionSeating;
   onAssignPlaces?: AssignReceptionPlaces;
+  onRetryAssignmentAccess?: () => Promise<void>;
   memberNames: Readonly<Record<string, readonly string[]>>;
   memberError: boolean;
   responseLabels: ReadonlyMap<string, string> | null;
@@ -99,9 +101,10 @@ export function WeddingDayMode({
     };
   }, []);
 
+  const canKeepAssignment = (!!onAssignPlaces && !readOnly) || !!onRetryAssignmentAccess;
   useEffect(() => {
-    if (target && (!onAssignPlaces || readOnly || !targetGuest)) setTarget(null);
-  }, [target, onAssignPlaces, readOnly, targetGuest]);
+    if (target && (!canKeepAssignment || !targetGuest)) setTarget(null);
+  }, [target, canKeepAssignment, targetGuest]);
 
   useEffect(() => {
     if (!canViewGifts) setGiftDraft(null);
@@ -725,12 +728,13 @@ export function WeddingDayMode({
           </button>
         )}
       </div>
-      {target && targetGuest && onAssignPlaces && !readOnly && (
+      {target && targetGuest && canKeepAssignment && (
         <ReceptionAssignmentDialog
           target={target}
           guest={targetGuest}
           seating={seating}
           onAssign={onAssignPlaces}
+          onRetryAccess={onRetryAssignmentAccess}
           onClose={() => setTarget(null)}
           restoreFocus={() => {
             const trigger = seatTrigger.current;
