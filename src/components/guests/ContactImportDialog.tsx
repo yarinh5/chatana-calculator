@@ -893,7 +893,7 @@ export function ContactImportDialog({
     }
   };
 
-  const readFiles = async (files: File[]) => {
+  const readFiles = async (files: File[], replace: boolean) => {
     if (!files.length || reading || saving || saveInFlight.current || readOnlyRef.current) return;
     if ([...requests.current.keys()].some((index) => !confirmedRef.current.has(index))) {
       setError("יש מוזמן שניסיון שמירתו טרם אומת. נסו שוב את אותה שורה לפני טעינת קובץ אחר.");
@@ -905,11 +905,17 @@ export function ContactImportDialog({
     try {
       const contacts = await readContactFiles(files);
       if (!mounted.current || version !== fileVersion.current || readOnlyRef.current) return;
+      const source = files.length === 1 ? files[0].name : `${files.length} קבצים`;
+      if (rows?.length && !replace) {
+        appendContacts(contacts);
+        setFileName(source);
+        return;
+      }
       const nextRows = prepareContactPreview(contacts, existingGuests);
       if (
-        rows?.some((row, index) => row.status === "ready" && !confirmedRef.current.has(index)) &&
+        rows?.length &&
         !window.confirm(
-          "הייבוא החדש יחליף את אנשי הקשר ואת הבחירות שטרם נשמרו באירוע. להחליף את הטיוטה?",
+          "החלפת הטיוטה תסיר את הבחירות הנוכחיות. מוזמנים שכבר נשמרו באירוע יישארו ברשימה. להחליף את הטיוטה?",
         )
       )
         return;
@@ -935,7 +941,7 @@ export function ContactImportDialog({
       setReplayed(false);
       setNotImported(0);
       resetReview();
-      setFileName(files.length === 1 ? files[0].name : `${files.length} קבצים`);
+      setFileName(source);
     } catch (cause) {
       if (mounted.current && version === fileVersion.current) {
         setError(cause instanceof Error ? cause.message : "לא הצלחנו לקרוא את הקובץ.");
@@ -1146,6 +1152,22 @@ export function ContactImportDialog({
     onClose();
   };
 
+  const fileInput = (replace: boolean) => (
+    <input
+      type="file"
+      multiple
+      aria-label={replace ? "החלפת הטיוטה בקבצים אחרים" : "בחירת קובצי אנשי קשר"}
+      accept=".xlsx,.csv,.vcf,.vcard,text/csv,text/vcard,text/x-vcard,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      disabled={saving || reading || readOnly}
+      className="sr-only"
+      onChange={(event) => {
+        const files = Array.from(event.currentTarget.files ?? []);
+        event.currentTarget.value = "";
+        void readFiles(files, replace);
+      }}
+    />
+  );
+
   const undoButton = (
     <button
       type="button"
@@ -1289,24 +1311,23 @@ export function ContactImportDialog({
           )}
           <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-border p-4 text-center hover:bg-secondary/40 focus-within:ring-2 focus-within:ring-rose">
             <Upload aria-hidden="true" className="mb-2 text-rose" size={20} />
-            <span className="text-sm font-medium">בחרו קובץ אחד או כמה קובצי אנשי קשר</span>
+            <span className="text-sm font-medium">
+              {rows?.length ? "הוספת קובצי אנשי קשר לטיוטה" : "בחרו קובץ אחד או כמה קובצי אנשי קשר"}
+            </span>
             <span className="mt-1 text-xs text-muted-foreground">
               <bdi dir="ltr">VCF, CSV, XLSX</bdi> · עד 5MB לקובץ
             </span>
-            <input
-              type="file"
-              multiple
-              aria-label="בחירת קובצי אנשי קשר"
-              accept=".xlsx,.csv,.vcf,.vcard,text/csv,text/vcard,text/x-vcard,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-              disabled={saving || reading || readOnly}
-              className="sr-only"
-              onChange={(event) => {
-                const files = Array.from(event.currentTarget.files ?? []);
-                event.currentTarget.value = "";
-                void readFiles(files);
-              }}
-            />
+            {fileInput(false)}
           </label>
+          {!!rows?.length && (
+            <div className="flex flex-wrap items-center justify-between gap-x-2 text-sm">
+              <p className="text-muted-foreground">הבחירות הקיימות יישמרו בטיוטה.</p>
+              <label className="inline-flex min-h-11 cursor-pointer items-center rounded-lg px-1 font-medium text-primary-deep underline underline-offset-4 focus-within:ring-2 focus-within:ring-rose">
+                החלפת הטיוטה בקבצים אחרים
+                {fileInput(true)}
+              </label>
+            </div>
+          )}
           <details className="rounded-xl bg-secondary/40 px-3 text-sm">
             <summary className="cursor-pointer py-3 font-medium text-primary-deep">
               איך שומרים אנשי קשר מהטלפון בקובץ?
@@ -1360,7 +1381,7 @@ export function ContactImportDialog({
           </div>
           {fileName && (
             <p role="status" className="mt-2 break-words text-xs text-muted-foreground">
-              מקור הייבוא · <bdi>{fileName}</bdi>
+              מקור אחרון · <bdi>{fileName}</bdi>
             </p>
           )}
           {reading && (

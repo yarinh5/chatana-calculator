@@ -520,15 +520,90 @@ async function reviewPhoneFiles(page, email, password) {
   await alert.waitFor();
   assert.doesNotMatch(await alert.innerText(), /private|omit-this-note/);
   await dialog.getByText("3 קבצים", { exact: true }).waitFor();
+
+  // The phone can share contacts in several batches. Keep the previous decisions
+  // and recognise duplicates from earlier batches before any guest write.
+  let replacementPrompt = false;
+  const refuse = (question) => {
+    replacementPrompt = true;
+    return question.dismiss();
+  };
+  const chooseFiles = async (action, files) => {
+    const [picker] = await Promise.all([
+      page.waitForEvent("filechooser", { timeout: 5000 }),
+      dialog.getByText(action, { exact: true }).tap(),
+    ]);
+    assert.ok(picker.isMultiple());
+    await picker.setFiles(files);
+  };
+  page.on("dialog", refuse);
+  await chooseFiles("הוספת קובצי אנשי קשר לטיוטה", [
+    card("04.vcf", "N:סלע;מיכל;;;", "TEL:0500013404"),
+    card("other.vcf", "FN:כפול בהמשך", "TEL:+972500013402"),
+  ]);
+  await dialog.getByText("5 אנשי קשר · 1 להזמנה").waitFor({ timeout: 3500 });
+  page.off("dialog", refuse);
+  assert.equal(replacementPrompt, false);
   await tab("סקירה ושמירה").tap();
+  assert.equal(await dialog.getByText("מספר כפול בייבוא", { exact: true }).count(), 2);
+  assert.equal(await dialog.getByLabel("החלטה עבור מיכל סלע").inputValue(), "");
   assert.equal(await dialog.getByLabel("החלטה עבור דנה לוי").inputValue(), "invite");
+  await button(dialog, "בטל בחירה אחרונה").tap();
+  assert.equal(await dialog.getByLabel("החלטה עבור דנה לוי").inputValue(), "");
+  await dialog.getByLabel("החלטה עבור דנה לוי").selectOption("invite");
+  await checkWidth(dialog);
   await button(dialog, "בדיקת שמות לפנייה").tap();
   const review = page.getByRole("dialog", { name: "שמות לפנייה אישית" });
   assert.equal(await review.getByLabel("שם לפנייה עבור דנה לוי").inputValue(), "דנה");
   await checkWidth(review);
+  await button(review, "ביטול").tap();
+  await review.waitFor({ state: "hidden" });
+  await dialog.getByLabel("החלטה עבור מיכל סלע").selectOption("maybe");
+  await tab("ייבוא").tap();
+  await button(dialog, "שמור את הטיוטה במכשיר הזה").tap();
+  await dialog.getByText("הטיוטה שמורה במכשיר").waitFor();
+  await page.reload();
+  await button(page, "ייבוא אנשי קשר מהטלפון").tap();
+  await button(dialog, "המשך טיוטה שמורה במכשיר").tap();
+  await tab("סקירה ושמירה").tap();
+  assert.equal(await dialog.getByLabel("החלטה עבור דנה לוי").inputValue(), "invite");
+  assert.equal(await dialog.getByLabel("החלטה עבור מיכל סלע").inputValue(), "maybe");
+  await tab("ייבוא").tap();
+  await checkWidth(dialog);
+  const replace = "החלפת הטיוטה בקבצים אחרים";
+  const incomplete = {
+    ...second,
+    buffer: Buffer.concat([second.buffer, Buffer.from("\r\nBEGIN:VCARD\r\nFN:truncated")]),
+  };
+  await chooseFiles(replace, [incomplete]);
+  await dialog.getByRole("alert").filter({ hasText: "VCF" }).waitFor({ timeout: 3500 });
+  await tab("סקירה ושמירה").tap();
+  assert.equal(await dialog.getByLabel("החלטה עבור דנה לוי").inputValue(), "invite");
+  await tab("ייבוא").tap();
+  const confirmation = page.waitForEvent("dialog", { timeout: 5000 }).then(async (question) => {
+    assert.equal(question.type(), "confirm");
+    assert.match(question.message(), /החלפת הטיוטה/);
+    await question.accept();
+  });
+  await Promise.all([confirmation, chooseFiles(replace, [second])]);
+  await dialog.getByText("איש קשר אחד · 0 להזמנה").waitFor();
+  await tab("סקירה ושמירה").tap();
+  assert.equal(await dialog.getByLabel("החלטה עבור נועם הלוי").inputValue(), "");
+  assert.equal(await dialog.getByLabel("החלטה עבור דנה לוי").count(), 0);
+  assert.ok(await button(dialog, "בטל בחירה אחרונה").isDisabled());
+  await tab("ייבוא").tap();
+  await dialog.getByText("הטיוטה שמורה במכשיר").waitFor();
+  const [replaced] = await deviceDrafts(page);
+  assert.deepEqual(
+    replaced.rows.map((row) => row.fullName),
+    ["נועם הלוי"],
+  );
+  await button(dialog, "מחק טיוטה מהמכשיר").tap();
+  await button(dialog, "שמור את הטיוטה במכשיר הזה").waitFor();
+  assert.deepEqual(await deviceDrafts(page), []);
   assert.equal(writes.length, before, "Selecting and reviewing files must not save any contacts");
   console.log(
-    "PASS simulated HTTP phone fallback, multi-file vCard, Hebrew, cross-file duplicate, invalid replacement and privacy",
+    "PASS simulated HTTP phone fallback, multi-file Hebrew vCards, append, duplicate, undo, restore, incomplete file, confirmed replacement, cleanup and privacy",
   );
 }
 
@@ -579,7 +654,7 @@ async function reviewDesktopFile(page) {
     assert.equal(question.type(), "confirm");
     await question.dismiss();
   });
-  await dialog.locator("input[type=file]").setInputFiles(file);
+  await dialog.getByLabel("החלפת הטיוטה בקבצים אחרים").setInputFiles(file);
   await cancelled;
   await button(dialog, "שמור את הטיוטה במכשיר הזה").click();
   await dialog.getByText("הטיוטה שמורה במכשיר").waitFor();
