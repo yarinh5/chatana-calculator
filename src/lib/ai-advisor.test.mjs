@@ -34,6 +34,7 @@ const scenario = simulateScenario({
   averageGift: 200,
   budget: 2000,
 });
+
 const health = calculateHealthScore({
   daysUntilWedding: 14,
   budget: { plannedAmount: 1200, projectedAmount: 900 },
@@ -108,6 +109,163 @@ test("unconfigured provider is unavailable and never called", async () => {
   );
   assert.deepEqual(invalid, { ok: false, error: "invalid_request" });
   assert.equal(called, false);
+});
+
+test("a delayed adapter only sees the validated snapshot and cannot mutate an accepted reply", async () => {
+  const request = buildAdvisorRequest({ question: budgetQuestion, financial });
+  const snapshot = structuredClone(request);
+  const response = {
+    version: 1,
+    summary: "בדקו את הפער מול התקציב.",
+    recommendations: [{ code: "REVIEW_BUDGET", reason: "השוו בין הסכומים ששמרתם." }],
+  };
+  const expected = structuredClone(response);
+  let observed;
+  const pending = requestAdvisorAdvice(async (facts) => {
+    await Promise.resolve();
+    observed = structuredClone(facts);
+    return response;
+  }, request);
+  request.finance.guestName = "private guest";
+  request.intent.email = "private@example.test";
+  const result = await pending;
+  response.recommendations[0].reason = "הסכום הוא 1,000 ₪";
+  assert.deepEqual(observed, snapshot);
+  assert.deepEqual(result, { ok: true, response: expected });
+  assert.deepEqual(
+    await requestAdvisorAdvice(async () => response, { ...snapshot, callback() {} }),
+    { ok: false, error: "invalid_request" },
+  );
+  assert.deepEqual(
+    await requestAdvisorAdvice(async () => ({ ...expected, callback() {} }), snapshot),
+    { ok: false, error: "invalid_response" },
+  );
+});
+
+function evidence(kind, finance = null, scenario = null, health = null) {
+  return { version: 3, intent: { kind }, finance, scenario, health };
+}
+
+test("only consistent exact financial evidence reaches a provider", async () => {
+  const valid = [
+    evidence("budget_review", { planned: 0, committed: 0.29, variance: -0.29 }),
+    evidence("budget_review", { planned: null, committed: 10, variance: null }),
+    // Overpaying one vendor does not erase the balance owed to another one.
+    evidence("payment_risks", { committed: 60.42, paid: 20.03, remaining: 50.41, overpaid: 10.02 }),
+    evidence("vendor_review", { linkedVendors: 3, linkedCommitted: 0.29, largestCommitment: 0.1 }),
+    evidence("vendor_review", { linkedVendors: 1, linkedCommitted: 0, largestCommitment: 0 }),
+    evidence("break_even_gift", null, { breakEvenGift: 0 }),
+    evidence("guest_count_impact", null, {
+      expectedAttendees: 3,
+      expectedExpenses: 0.31,
+      expectedGiftIncome: 0.3,
+      expectedProfit: -0.01,
+    }),
+  ];
+  for (const request of valid) assert.ok(validateAdvisorRequest(request), request.intent.kind);
+  const saving = buildAdvisorRequest({
+    question: "איך אפשר להוריד את עלות החתונה ב־15,000 ₪?",
+    financial,
+    scenario,
+  });
+  const invalid = [
+    evidence("budget_review", { planned: 30000, committed: 32000, variance: 5000 }),
+    evidence("budget_review", { planned: null, committed: 5, variance: -5 }),
+    evidence("budget_review", { planned: 10, committed: 2, variance: null }),
+    evidence("budget_review", { planned: 1.001, committed: 1.001, variance: 0 }),
+    evidence("payment_risks", { committed: 100, paid: 40, remaining: 10, overpaid: 0 }),
+    evidence("payment_risks", { committed: 100, paid: 40, remaining: 110, overpaid: 50 }),
+    evidence("payment_risks", { committed: 100, paid: 40, remaining: null, overpaid: 0 }),
+    evidence("payment_risks", { committed: 100, paid: null, remaining: null, overpaid: null }),
+    evidence("vendor_review", { linkedVendors: 2, linkedCommitted: 1000, largestCommitment: 5 }),
+    evidence("break_even_gift", null, { breakEvenGift: 90.009 }),
+    evidence("break_even_gift", null, { breakEvenGift: null }),
+    evidence("guest_count_impact", null, {
+      expectedAttendees: 0,
+      expectedExpenses: 1,
+      expectedGiftIncome: 2,
+      expectedProfit: 1,
+    }),
+    evidence("guest_count_impact", null, {
+      expectedAttendees: 3,
+      expectedExpenses: 1,
+      expectedGiftIncome: 1,
+      expectedProfit: 0,
+    }),
+    evidence("guest_count_impact", null, {
+      expectedAttendees: 100,
+      expectedExpenses: 15000,
+      expectedGiftIncome: 10000,
+      expectedProfit: 5000,
+    }),
+    { ...saving, scenario: { expectedExpenses: 50, expectedProfit: -50.01 } },
+    { ...saving, scenario: { expectedExpenses: 100.001, expectedProfit: 0 } },
+  ];
+  let calls = 0;
+  for (const request of invalid) {
+    const result = await requestAdvisorAdvice(async () => {
+      calls++;
+    }, request);
+    assert.equal(result.error, "invalid_request", request.intent.kind);
+  }
+  assert.equal(calls, 0);
+});
+
+test("advisor score and coverage must match the shared health engine for every available subset", () => {
+  const inputs = {
+    budget: { plannedAmount: 30, projectedAmount: 35 },
+    payments: { dueCount: 2, overdueCount: 1 },
+    rsvp: { invitedCount: 100, respondedCount: 55 },
+    vendors: { requiredCount: 3, confirmedCount: 2 },
+    tasks: { openCount: 3, overdueCount: 2 },
+    seating: { guestCount: 100, seatedCount: 52 },
+    documents: { requiredCount: 1, completeCount: 1 },
+  };
+  for (const daysUntilWedding of [null, 10]) {
+    for (let mask = 0; mask < 128; mask++) {
+      const scores = calculateHealthScore({
+        daysUntilWedding,
+        ...Object.fromEntries(Object.entries(inputs).filter((_, index) => mask & (1 << index))),
+      });
+      const request = buildAdvisorRequest({
+        question: "אילו פערים בתכנון כדאי לבדוק?",
+        health: scores,
+      });
+      const h = request.health;
+      assert.ok(validateAdvisorRequest(request));
+      for (const patch of [
+        { score: h.score === null ? 90 : null },
+        { coveragePercent: (h.coveragePercent + 1) % 101 },
+        { areaScores: { ...h.areaScores, budget: 92.5 } },
+      ])
+        assert.equal(validateAdvisorRequest({ ...request, health: { ...h, ...patch } }), false);
+    }
+  }
+});
+
+test("provider commentary stays in Hebrew and cannot inject numerical claims, links or markup", async () => {
+  const request = buildAdvisorRequest({ question: budgetQuestion, financial });
+  const response = { version: 1, summary: "בדקו את ההתחייבויות שנותרו.", recommendations: [] };
+  for (const text of [
+    "הרווח הצפוי הוא 5,000 ₪",
+    "חסכו ٣ אחוזים",
+    "Save money",
+    "בחרו <a>קישור</a>",
+    "עיינו ב־https://example.test",
+    "שלחו אל test@example.test",
+    "בדקו\u202e עכשיו",
+  ]) {
+    for (const value of [
+      { ...response, summary: text },
+      { ...response, recommendations: [{ code: "REVIEW_BUDGET", reason: text }] },
+    ]) {
+      assert.deepEqual(await requestAdvisorAdvice(async () => value, request), {
+        ok: false,
+        error: "invalid_response",
+      });
+    }
+  }
+  assert.ok(validateAdvisorResponse(response));
 });
 
 test("response validation accepts a bounded structured result and rejects arbitrary output", async () => {

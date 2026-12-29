@@ -88,6 +88,19 @@ function urgency(days: number, distant: number, middle: number, near: number): n
   return 1;
 }
 
+/** A missing area carries no weight. Both the dashboard and the advisor use this calculation. */
+export function summarizeAreaScores(read: (name: HealthArea) => number | null) {
+  const available = HEALTH_AREAS.filter((name) => read(name) !== null);
+  const weightedPercent = available.reduce((sum, name) => sum + WEIGHTS[name], 0);
+  const score =
+    available.length >= 5 && weightedPercent >= 70
+      ? clamp(
+          available.reduce((sum, name) => sum + read(name)! * WEIGHTS[name], 0) / weightedPercent,
+        )
+      : null;
+  return { available, weightedPercent, score };
+}
+
 /** Deterministic score from aggregate planning signals, with explicit missing-data coverage. */
 export function calculateHealthScore(input: HealthScoreInput): HealthScoreResult {
   const daysAvailable =
@@ -154,15 +167,13 @@ export function calculateHealthScore(input: HealthScoreInput): HealthScoreResult
     areas.documents = area(missing * 100 * urgency(days, 0.3, 0.55, 0.8), ACTIONS.documents);
   }
 
-  const available = HEALTH_AREAS.filter((name) => areas[name] !== null);
-  const weightedPercent = available.reduce((sum, name) => sum + WEIGHTS[name], 0);
-  const sufficient = daysAvailable && available.length >= 5 && weightedPercent >= 70;
-  const score = sufficient
-    ? clamp(
-        available.reduce((sum, name) => sum + areas[name]!.score * WEIGHTS[name], 0) /
-          weightedPercent,
-      )
-    : null;
+  const {
+    available,
+    weightedPercent,
+    score: weightedScore,
+  } = summarizeAreaScores((name) => areas[name]?.score ?? null);
+  const score = daysAvailable ? weightedScore : null;
+  const sufficient = score !== null;
   const rankedActions = available
     .filter((name) => areas[name]!.deductions.length > 0)
     .sort(

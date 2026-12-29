@@ -1,7 +1,12 @@
 import type { FinancialAmounts, FinancialSnapshot } from "./financial-domain.ts";
 import { canStoreAgorot, wholeAgorot } from "./agorot.ts";
 import type { ScenarioResult } from "./scenario-domain.ts";
-import { HEALTH_AREAS, type HealthArea, type HealthScoreResult } from "./health-score.ts";
+import {
+  HEALTH_AREAS,
+  summarizeAreaScores,
+  type HealthArea,
+  type HealthScoreResult,
+} from "./health-score.ts";
 
 /** A bounded request topic. Free-text questions never cross the provider boundary. */
 export type AdvisorQuestionIntent =
@@ -198,152 +203,169 @@ const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const exactKeys = (value: Record<string, unknown>, keys: readonly string[]) =>
   Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-const amount = (value: unknown): value is number =>
-  typeof value === "number" && Number.isFinite(value);
-const nullableAmount = (value: unknown) => value === null || amount(value);
-const nonnegativeAmount = (value: unknown): value is number => amount(value) && value >= 0;
-const nullableNonnegativeAmount = (value: unknown) => value === null || nonnegativeAmount(value);
-const boundedScore = (value: unknown) =>
-  value === null || (amount(value) && value >= 0 && value <= 100);
+function agorot(value: unknown, signed = false): number | null {
+  if (typeof value !== "number" || (!signed && value < 0)) return null;
+  const cents = wholeAgorot(Math.abs(value));
+  if (cents === null || !canStoreAgorot(cents)) return null;
+  return value < 0 ? -cents : cents;
+}
+
+function validBudget(value: unknown) {
+  if (!record(value) || !exactKeys(value, ["planned", "committed", "variance"])) return false;
+  const committed = agorot(value.committed);
+  if (committed === null) return false;
+  if (value.planned === null) return value.variance === null;
+  const planned = agorot(value.planned);
+  return planned !== null && agorot(value.variance, true) === planned - committed;
+}
+
+function validPayments(value: unknown) {
+  if (!record(value) || !exactKeys(value, ["committed", "paid", "remaining", "overpaid"]))
+    return false;
+  const committed = agorot(value.committed);
+  const paid = agorot(value.paid);
+  const remaining = agorot(value.remaining);
+  const overpaid = agorot(value.overpaid);
+  // Outstanding and overpaid amounts belong to separate expenses and may coexist.
+  return (
+    committed !== null &&
+    paid !== null &&
+    remaining !== null &&
+    overpaid !== null &&
+    remaining <= committed &&
+    overpaid <= paid &&
+    committed - remaining === paid - overpaid
+  );
+}
+
+function validVendors(value: unknown) {
+  if (
+    !record(value) ||
+    !exactKeys(value, ["linkedVendors", "linkedCommitted", "largestCommitment"])
+  )
+    return false;
+  const count = value.linkedVendors;
+  const total = agorot(value.linkedCommitted);
+  const largest = agorot(value.largestCommitment);
+  return (
+    typeof count === "number" &&
+    Number.isSafeInteger(count) &&
+    count > 0 &&
+    total !== null &&
+    largest !== null &&
+    largest <= total &&
+    largest >= Math.ceil(total / count)
+  );
+}
+
+function validGuestImpact(value: unknown) {
+  if (
+    !record(value) ||
+    !exactKeys(value, [
+      "expectedAttendees",
+      "expectedExpenses",
+      "expectedGiftIncome",
+      "expectedProfit",
+    ])
+  )
+    return false;
+  const guests = value.expectedAttendees;
+  const expenses = agorot(value.expectedExpenses);
+  const gifts = agorot(value.expectedGiftIncome);
+  return (
+    typeof guests === "number" &&
+    Number.isSafeInteger(guests) &&
+    guests >= 0 &&
+    expenses !== null &&
+    gifts !== null &&
+    (guests === 0 ? gifts === 0 : gifts % guests === 0) &&
+    agorot(value.expectedProfit, true) === gifts - expenses
+  );
+}
+
+function validSavingsScenario(value: unknown) {
+  if (!record(value) || !exactKeys(value, ["expectedExpenses", "expectedProfit"])) return false;
+  const expenses = agorot(value.expectedExpenses);
+  const profit = agorot(value.expectedProfit, true);
+  // The scenario may differ from the committed budget. Implied income cannot be negative.
+  return expenses !== null && profit !== null && canStoreAgorot(expenses + profit);
+}
+
+function validHealth(value: unknown) {
+  if (!record(value) || !exactKeys(value, ["score", "coveragePercent", "areaScores"])) return false;
+  const areas = value.areaScores;
+  if (!record(areas) || !exactKeys(areas, HEALTH_AREAS)) return false;
+  for (const area of HEALTH_AREAS) {
+    const score = areas[area];
+    if (
+      score !== null &&
+      (typeof score !== "number" || !Number.isInteger(score) || score < 0 || score > 100)
+    )
+      return false;
+  }
+  // Without a wedding date only budget, payments and tasks can contribute,
+  // which is insufficient for an overall score.
+  const expected = summarizeAreaScores((name) => areas[name] as number | null);
+  return value.coveragePercent === expected.weightedPercent && value.score === expected.score;
+}
 
 export function validateAdvisorRequest(value: unknown): value is AdvisorRequest {
   if (!record(value) || !exactKeys(value, ["version", "intent", "finance", "scenario", "health"]))
     return false;
-  if (value.version !== 3 || (!value.finance && !value.scenario && !value.health)) return false;
-  if (!record(value.intent) || typeof value.intent.kind !== "string") return false;
-  switch (value.intent.kind) {
+  const { version, intent, finance, scenario, health } = value;
+  if (version !== 3 || !record(intent)) return false;
+  if (intent.kind === "saving_target") {
+    return (
+      exactKeys(intent, ["kind", "targetAmount"]) &&
+      typeof intent.targetAmount === "number" &&
+      Number.isSafeInteger(intent.targetAmount) &&
+      intent.targetAmount >= 1 &&
+      intent.targetAmount <= 1_000_000 &&
+      health === null &&
+      validBudget(finance) &&
+      validSavingsScenario(scenario)
+    );
+  }
+  if (!exactKeys(intent, ["kind"])) return false;
+  switch (intent.kind) {
     case "budget_review":
+      return scenario === null && health === null && validBudget(finance);
     case "vendor_review":
+      return scenario === null && health === null && validVendors(finance);
     case "payment_risks":
+      return scenario === null && health === null && validPayments(finance);
     case "planning_gaps":
+      return finance === null && scenario === null && validHealth(health);
     case "guest_count_impact":
+      return finance === null && health === null && validGuestImpact(scenario);
     case "break_even_gift":
-      if (!exactKeys(value.intent, ["kind"])) return false;
-      break;
-    case "saving_target":
-      if (
-        !exactKeys(value.intent, ["kind", "targetAmount"]) ||
-        !Number.isSafeInteger(value.intent.targetAmount) ||
-        (value.intent.targetAmount as number) < 1 ||
-        (value.intent.targetAmount as number) > 1_000_000
-      )
-        return false;
-      break;
+      return (
+        finance === null &&
+        health === null &&
+        record(scenario) &&
+        exactKeys(scenario, ["breakEvenGift"]) &&
+        agorot(scenario.breakEvenGift) !== null
+      );
     default:
       return false;
   }
-  const needsFinance =
-    value.intent.kind === "budget_review" ||
-    value.intent.kind === "vendor_review" ||
-    value.intent.kind === "payment_risks" ||
-    value.intent.kind === "saving_target";
-  const needsScenario =
-    value.intent.kind === "guest_count_impact" ||
-    value.intent.kind === "break_even_gift" ||
-    value.intent.kind === "saving_target";
-  const needsHealth = value.intent.kind === "planning_gaps";
-  if (
-    Boolean(value.finance) !== needsFinance ||
-    Boolean(value.scenario) !== needsScenario ||
-    Boolean(value.health) !== needsHealth
-  )
-    return false;
+}
 
-  if (value.intent.kind === "vendor_review") {
-    const v = value.finance;
-    return (
-      value.health === null &&
-      value.scenario === null &&
-      record(v) &&
-      exactKeys(v, ["linkedVendors", "linkedCommitted", "largestCommitment"]) &&
-      nonnegativeAmount(v.linkedVendors) &&
-      Number.isSafeInteger(v.linkedVendors) &&
-      v.linkedVendors > 0 &&
-      nonnegativeAmount(v.linkedCommitted) &&
-      wholeAgorot(v.linkedCommitted) !== null &&
-      nonnegativeAmount(v.largestCommitment) &&
-      wholeAgorot(v.largestCommitment) !== null &&
-      v.largestCommitment <= v.linkedCommitted &&
-      (v.linkedVendors === 1
-        ? v.largestCommitment === v.linkedCommitted
-        : v.linkedCommitted === 0 || v.largestCommitment > 0)
-    );
-  }
-  if (value.finance !== null) {
-    if (!record(value.finance) || !nonnegativeAmount(value.finance.committed)) return false;
-    if (value.intent.kind === "payment_risks") {
-      if (
-        !exactKeys(value.finance, ["committed", "paid", "remaining", "overpaid"]) ||
-        !nullableNonnegativeAmount(value.finance.paid) ||
-        !nullableNonnegativeAmount(value.finance.remaining) ||
-        !nullableNonnegativeAmount(value.finance.overpaid)
-      )
-        return false;
-    } else if (
-      !exactKeys(value.finance, ["planned", "committed", "variance"]) ||
-      !nullableNonnegativeAmount(value.finance.planned) ||
-      !nullableAmount(value.finance.variance)
-    )
-      return false;
-  }
-
-  if (value.scenario !== null) {
-    if (!record(value.scenario)) return false;
-    if (value.intent.kind === "break_even_gift") {
-      if (
-        !exactKeys(value.scenario, ["breakEvenGift"]) ||
-        !nullableNonnegativeAmount(value.scenario.breakEvenGift)
-      )
-        return false;
-    } else if (value.intent.kind === "saving_target") {
-      if (
-        !exactKeys(value.scenario, ["expectedExpenses", "expectedProfit"]) ||
-        !nonnegativeAmount(value.scenario.expectedExpenses) ||
-        !amount(value.scenario.expectedProfit)
-      )
-        return false;
-    } else if (
-      !exactKeys(value.scenario, [
-        "expectedAttendees",
-        "expectedExpenses",
-        "expectedGiftIncome",
-        "expectedProfit",
-      ]) ||
-      !nonnegativeAmount(value.scenario.expectedAttendees) ||
-      !Number.isSafeInteger(value.scenario.expectedAttendees) ||
-      !nonnegativeAmount(value.scenario.expectedExpenses) ||
-      !nonnegativeAmount(value.scenario.expectedGiftIncome) ||
-      !amount(value.scenario.expectedProfit)
-    )
-      return false;
-  }
-
-  const healthValue = value.health;
-  if (healthValue !== null) {
-    if (
-      !record(healthValue) ||
-      !exactKeys(healthValue, ["score", "coveragePercent", "areaScores"]) ||
-      !boundedScore(healthValue.score) ||
-      !amount(healthValue.coveragePercent) ||
-      healthValue.coveragePercent < 0 ||
-      healthValue.coveragePercent > 100 ||
-      !record(healthValue.areaScores) ||
-      !exactKeys(healthValue.areaScores, HEALTH_AREAS)
-    )
-      return false;
-    const areaScores = healthValue.areaScores as Record<string, unknown>;
-    if (!HEALTH_AREAS.every((name) => boundedScore(areaScores[name]))) return false;
-  }
-  return true;
+// The calculator renders figures. The provider supplies qualitative Hebrew text only.
+function commentary(value: unknown, limit: number): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= limit &&
+    /[א-ת]/u.test(value) &&
+    /^[\p{Script=Hebrew} .,!?״׳"“”'’():…–—\n-]+$/u.test(value.replace(/\bRSVP\b/gu, ""))
+  );
 }
 
 export function validateAdvisorResponse(value: unknown): value is AdvisorResponse {
   if (!record(value) || !exactKeys(value, ["version", "summary", "recommendations"])) return false;
   if (
     value.version !== 1 ||
-    typeof value.summary !== "string" ||
-    !value.summary.trim() ||
-    value.summary.length > 500 ||
+    !commentary(value.summary, 500) ||
     !Array.isArray(value.recommendations) ||
     value.recommendations.length > 5
   )
@@ -353,10 +375,18 @@ export function validateAdvisorResponse(value: unknown): value is AdvisorRespons
       record(item) &&
       exactKeys(item, ["code", "reason"]) &&
       ADVISOR_ACTION_CODES.includes(item.code as AdvisorActionCode) &&
-      typeof item.reason === "string" &&
-      !!item.reason.trim() &&
-      item.reason.length <= 300,
+      commentary(item.reason, 300),
   );
+}
+
+// Validate the same isolated value the next reader will receive, even when a
+// caller changes its draft while the adapter is awaiting a network operation.
+function snapshot(value: unknown): unknown {
+  try {
+    return structuredClone(value);
+  } catch {
+    return null;
+  }
 }
 
 /** No provider is configured in the app; a future backend can implement this boundary. */
@@ -365,9 +395,10 @@ export async function requestAdvisorAdvice(
   request: unknown,
 ): Promise<AdvisorResult> {
   if (!provider) return { ok: false, error: "unavailable" };
-  if (!validateAdvisorRequest(request)) return { ok: false, error: "invalid_request" };
+  const facts = snapshot(request);
+  if (!validateAdvisorRequest(facts)) return { ok: false, error: "invalid_request" };
   try {
-    const response = await provider(request);
+    const response = snapshot(await provider(facts));
     return validateAdvisorResponse(response)
       ? { ok: true, response }
       : { ok: false, error: "invalid_response" };
