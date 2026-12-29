@@ -476,10 +476,15 @@ begin
   for share;
   if not found then raise exception 'CAMPAIGN_STALE_DRAFT' using errcode = 'PT409'; end if;
 
+  -- Concurrent identical approvals conflict on both the primary key and the
+  -- active-draft index. Only a matching campaign ID may reuse the reservation.
   insert into private.rsvp_campaign_runs(id,event_id,draft_version,sender_id,sender_source)
-    values(cid,eid,ver,sender,source_name) on conflict (id) do nothing;
+    values(cid,eid,ver,sender,source_name) on conflict do nothing;
   is_initial := found;
-  select * into strict run from private.rsvp_campaign_runs r where r.id = cid for update;
+  select * into run from private.rsvp_campaign_runs r where r.id = cid for update;
+  if not found then
+    raise exception 'CAMPAIGN_DRAFT_ALREADY_RESERVED' using errcode = 'PT409';
+  end if;
   if run.event_id <> eid or run.draft_version <> ver or run.sender_source <> source_name
      or run.sender_id is distinct from sender then
     raise exception 'CAMPAIGN_SCOPE_CHANGED' using errcode = 'PT409';

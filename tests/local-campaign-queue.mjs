@@ -308,6 +308,22 @@ function plan(owner, cap, { quote, current }, now = Date.now()) {
 async function race(n, fn) {
   return Promise.all(Array.from({ length: n }, () => fn()));
 }
+async function checkConcurrentApprovals() {
+  const owner = await account();
+  const batch = await scenario(owner, await audience(owner, 1, { deferLinks: true }));
+  const cap = capacity(owner.eid, 1);
+  const before = batch.quote.scheduledAtMs - 1;
+  for (let round = 0; round < 8; round++) {
+    batch.quote.campaignId = batch.current.campaignId = randomUUID();
+    batch.quote.quoteId = randomUUID();
+    const results = await race(5, () => plan(owner, cap, batch, before));
+    assert.ok(results.every((r) => !r.messages.length && r.queue.jobs.length === 1));
+    assert.equal(remaining(cap), 0);
+    assert.equal(await store.cancel(owner.eid, batch.quote.campaignId), true);
+    assert.equal(remaining(cap), 1);
+  }
+  console.log("PASS eight simultaneous approval races, one reservation and one refund per round");
+}
 async function rejected(p) {
   await assert.rejects(p, /Campaign storage failed: commit_campaign_batch/);
 }
@@ -951,6 +967,7 @@ async function checkPartialReplyAfterApproval() {
   );
 }
 try {
+  await checkConcurrentApprovals();
   await checkPartialReplyAfterApproval();
   await checkSavedAudience({
     account,
@@ -1132,6 +1149,14 @@ try {
   assert.ok(reservations.every((r) => !r.claims.length));
   assert.equal(remaining(cap), 0);
   assert.equal((await store.pending()).filter((row) => row.quoteId === q.quoteId).length, 1);
+  // A second campaign cannot reuse the first approval or debit a new allocation.
+  const rival = structuredClone(batch);
+  rival.quote.campaignId = rival.current.campaignId = randomUUID();
+  rival.quote.quoteId = randomUUID();
+  const rivalCap = capacity(eid, people.length);
+  await rejected(plan(owner, rivalCap, rival, q.scheduledAtMs - 1));
+  assert.equal(await store.load(eid, rival.quote.campaignId), null);
+  assert.equal(remaining(rivalCap), people.length);
   assert.ok((await store.load(other.eid, cid)) === null);
   current.remainingMessages = 0;
   const claims = (await race(8, () => plan(owner, cap, batch))).flatMap((r) => r.claims);
