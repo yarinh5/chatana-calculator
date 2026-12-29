@@ -29,6 +29,11 @@ type Props = {
   blocked: string | null;
 };
 
+const senderLabels = {
+  central: "המספר העסקי של המערכת",
+  couple: "המספר העסקי של הזוג",
+};
+
 export function CampaignReview(props: Props) {
   const { senderSource, plannedInstant, recipients, blocked } = props;
   return (
@@ -43,11 +48,11 @@ export function CampaignReview(props: Props) {
           {campaignReviewQA ? "סביבת בדיקה בלבד" : "טיוטה בלבד"}
         </span>
       </div>
-      <dl className="grid gap-3 sm:grid-cols-3">
+      <dl aria-label="הטיוטה הנוכחית" className="grid gap-3 sm:grid-cols-3">
         <div>
           <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <Users aria-hidden size={15} />
-            קבוצות שנבחרו
+            קבוצות שנבחרו בטיוטה
           </dt>
           <dd className="mt-1 font-semibold tabular-nums">
             {props.countAvailable ? recipients.length : "טרם אומת"}
@@ -58,9 +63,7 @@ export function CampaignReview(props: Props) {
             <MessageCircle aria-hidden size={15} />
             מקור השליחה
           </dt>
-          <dd className="mt-1 font-semibold">
-            {senderSource === "central" ? "המספר העסקי של המערכת" : "המספר העסקי של הזוג"}
-          </dd>
+          <dd className="mt-1 font-semibold">{senderLabels[senderSource]}</dd>
         </div>
         <div>
           <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -116,7 +119,11 @@ function ReviewActions({
   const [agreed, setAgreed] = useState(false);
   const [pending, setPending] = useState<Action | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [lookup, setLookup] = useState<string | null>(null);
+  // Keep the submitted terms through draft edits, even when the response was lost.
+  const [submitted, setSubmitted] = useState<{
+    offer: CampaignOffer;
+    plannedInstant: number | null;
+  } | null>(null);
   const [status, setStatus] = useState<CampaignStatus | null>(null);
   const [now, setNow] = useState(Date.now);
   const busy = useRef(false);
@@ -130,11 +137,12 @@ function ReviewActions({
     };
   }, []);
   useLayoutEffect(() => {
+    if (submitted) return;
     revision.current++;
     setOffer(null);
     setAgreed(false);
     setMessage(null);
-  }, [snapshot, blocked, senderSource, plannedInstant]);
+  }, [snapshot, blocked, senderSource, plannedInstant, submitted]);
   const deadline = offer ? Math.min(offer.expiresAtMs, plannedInstant ?? Infinity) : plannedInstant;
   useEffect(() => {
     let timer: number | undefined;
@@ -160,11 +168,14 @@ function ReviewActions({
     if (busy.current || draftVersion === null) return;
     if (
       action !== "status" &&
-      (lookup || blocked || refreshing || (plannedInstant !== null && plannedInstant <= Date.now()))
+      (submitted ||
+        blocked ||
+        refreshing ||
+        (plannedInstant !== null && plannedInstant <= Date.now()))
     )
       return;
     if (action === "confirm" && (!offer || !agreed || offer.expiresAtMs <= Date.now())) return;
-    if (action === "status" && !lookup) return;
+    if (action === "status" && !submitted) return;
     const requesting = revision.current;
     busy.current = true;
     setPending(action);
@@ -174,7 +185,8 @@ function ReviewActions({
       setAgreed(false);
     }
     if (action === "confirm" && offer) {
-      setLookup(offer.quoteId);
+      setSubmitted({ offer, plannedInstant });
+      setOffer(null);
       setAgreed(false);
     }
     try {
@@ -184,7 +196,7 @@ function ReviewActions({
           ? { ...scope, previewDigest: await previewDigest(snapshot) }
           : action === "confirm" && offer
             ? { ...scope, approval: consentForOffer(offer) }
-            : { ...scope, quoteId: lookup };
+            : { ...scope, quoteId: submitted?.offer.quoteId };
       if (!mounted.current || (action === "quote" && revision.current !== requesting)) return;
       const { data, error } = await supabase.functions.invoke("rsvp-campaign-review", { body });
       if (!mounted.current) return;
@@ -204,7 +216,14 @@ function ReviewActions({
         setOffer(quote);
       } else {
         const current: unknown = data?.status;
-        if (!validCampaignStatus(current)) throw Error("No verified approval");
+        const terms = action === "confirm" ? offer : submitted?.offer;
+        if (
+          !validCampaignStatus(current) ||
+          !terms ||
+          current.recipients !== terms.recipientCount ||
+          current.scheduledAtMs !== terms.scheduledAtMs
+        )
+          throw Error("No verified approval");
         setStatus(current);
       }
     } catch {
@@ -226,8 +245,30 @@ function ReviewActions({
       <p className="text-xs text-muted-foreground">
         הסכומים והאישורים מיועדים לבדיקה בלבד. אין חיוב או מסירה ל־WhatsApp.
       </p>
-      {lookup ? (
+      {submitted ? (
         <>
+          <div role="group" aria-label="פרטי הבקשה לאישור" className="space-y-1">
+            <h4 className="font-semibold">פרטי הבקשה לאישור</h4>
+            <p>
+              {senderLabels[submitted.offer.senderSource]} ·{" "}
+              {submitted.offer.recipientCount === 1
+                ? "קבוצה אחת"
+                : `${submitted.offer.recipientCount} קבוצות`}{" "}
+              · <bdi>{campaignPrice(submitted.offer)}</bdi>
+            </p>
+            <p>
+              {submitted.plannedInstant === null ? (
+                "הכנה מיד עם האישור"
+              ) : (
+                <>
+                  הכנה ב־<bdi>{campaignTime(submitted.plannedInstant)}</bdi> לפי שעון ישראל
+                </>
+              )}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              הפרטים כאן משקפים את הטיוטה במועד הבקשה, גם אם ערכתם אותה מאז.
+            </p>
+          </div>
           {status && (
             <div role="status" className="space-y-2 rounded-lg bg-secondary p-3">
               <p className="flex items-center gap-2 font-semibold">

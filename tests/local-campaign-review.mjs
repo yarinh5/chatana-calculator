@@ -154,6 +154,7 @@ function reviewFixture(
   const accepted = new Map();
   const offers = new Map();
   let approvedQuoteId;
+  let approvedCampaignId;
   let cancelled = false;
   const allowed = (request) =>
     request.eventId === eventId &&
@@ -194,6 +195,7 @@ function reviewFixture(
           request.currency !== "ILS"
         )
           throw Error("Unexpected approval");
+        approvedCampaignId = request.campaignId;
         return {
           quoteId: request.quoteId,
           senderId,
@@ -202,6 +204,20 @@ function reviewFixture(
           templateAllowed: true,
           consents: people.map((p) => ({ guestId: p.guestId, consentedPhone: p.phone })).reverse(),
         };
+      },
+      async authorizedPhone(request) {
+        if (
+          request.actorId !== userId ||
+          request.eventId !== eventId ||
+          !approvedCampaignId ||
+          request.campaignId !== approvedCampaignId ||
+          request.quoteId !== approvedQuoteId ||
+          offers.get(request.quoteId) !== request.draftVersion ||
+          request.senderId !== senderId ||
+          request.senderSource !== "couple"
+        )
+          return null;
+        return people.find((person) => person.guestId === request.guestId)?.phone ?? null;
       },
     },
     transport: {
@@ -629,16 +645,51 @@ async function exercise(page, credentials, mobile, fixture) {
     expected.push("quote");
   }
   assert.deepEqual(fixture.calls, expected);
+  const draft = region.locator("dl");
+  const submitted = region.getByRole("group", { name: "פרטי הבקשה לאישור" });
+  const timing = page.locator('input[type="datetime-local"]');
+  const scheduledValue = await timing.inputValue();
+  const scheduledTime = fixture.scheduled ? await draft.locator("bdi").innerText() : null;
+  const lookup = button(region, "בדיקת מצב האישור");
+  const checkSubmitted = async () => {
+    const summary = await submitted.innerText();
+    assert.ok(
+      summary.includes("המספר העסקי של הזוג") && !summary.includes("המספר העסקי של המערכת"),
+    );
+    assert.match(summary, /2 קבוצות/);
+    assert.match(summary, /1\.23/);
+    assert.ok(summary.includes(scheduledTime ?? "הכנה מיד עם האישור"));
+    assert.equal(await confirm.count(), 0);
+    assert.equal(await price.count(), 0);
+  };
+  const audience = page.getByRole("combobox", { name: "בחרו נמענים" });
+  const oneGroup = page
+    .getByRole("group", { name: /קבוצות הזמנה שנבחרו/ })
+    .getByRole("checkbox", { name: /משפחת שקד/ });
+  const editAfterSubmit = async () => {
+    await page.getByRole("radio", { name: /מרכזי/ }).check();
+    await timing.fill(fixture.scheduled ? "" : "2099-11-10T11:33");
+    await audience.selectOption("manual");
+    await oneGroup.check();
+    await draft.getByText("1", { exact: true }).waitFor();
+    await draft.getByText("המספר העסקי של המערכת").waitFor();
+    assert.equal(await draft.locator("bdi").count(), fixture.scheduled ? 0 : 1);
+    await checkSubmitted();
+  };
   await checkbox.check();
   if (fixture.scheduled) {
     await confirm.click();
     expected.push("confirm");
   } else if (mobile) {
     await confirm.click();
-    const lookup = button(region, "בדיקת מצב האישור");
     await lookup.waitFor();
     assert.equal(fixture.calls.filter((action) => action === "confirm").length, 1);
     fixture.verifyQueue(true);
+    await editAfterSubmit();
+    await region
+      .getByRole("alert")
+      .filter({ hasText: /עדיין לא ניתן לאמת/ })
+      .waitFor();
     await lookup.click();
     expected.push("confirm", "status");
   } else {
@@ -649,12 +700,22 @@ async function exercise(page, credentials, mobile, fixture) {
   await result.getByText(/^האישור נקלט/).waitFor();
   if (fixture.scheduled) await result.getByText(/הקמפיין מתוזמן/).waitFor();
   await result.getByText(/קבוצות שאושרו 2/).waitFor();
+  if (!mobile || fixture.scheduled) await editAfterSubmit();
+  await checkSubmitted();
+  await result.getByText(/קבוצות שאושרו 2/).waitFor();
   assert.deepEqual(fixture.calls, expected);
   fixture.verifyQueue(true);
   assert.ok(
     await page.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth),
     "Horizontal overflow",
   );
+  // Restore the unmodified draft before navigating to campaign history.
+  await oneGroup.uncheck();
+  await audience.selectOption("all");
+  await timing.fill(scheduledValue);
+  await page.getByRole("radio", { name: /של הזוג/ }).check();
+  await page.getByText("כל שינויי התכנון נשמרו.").waitFor();
+  await checkSubmitted();
   await checkHistory(page, fixture, mobile);
   if (!fixture.scheduled && !mobile) await fixture.rejectFirst();
   await openDraft.click();
