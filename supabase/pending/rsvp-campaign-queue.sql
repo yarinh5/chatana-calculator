@@ -133,17 +133,55 @@ as $$
   ) from private.rsvp_campaign_runs r where r.event_id = _event_id and r.id = _campaign_id
 $$;
 
+-- Only a claimed batch may have left the system. A queued job on such
+-- a batch can have an unknown outcome and must not be invited twice.
+create index campaign_attempts_guest_idx on private.rsvp_campaign_attempts(guest_id,campaign_id)
+  where status in ('queued','sent','delivered','read');
+
+create function private.campaign_has_handoff(_event_id uuid, _guest_id uuid)
+returns boolean language sql stable security invoker set search_path = pg_catalog
+as $$
+  select exists (
+    select 1 from private.rsvp_campaign_attempts a
+    join private.rsvp_campaign_runs r on r.id = a.campaign_id
+    join private.rsvp_campaign_batches b on b.campaign_id = a.campaign_id and b.quote_id = a.quote_id
+    where r.event_id = _event_id and a.guest_id = _guest_id
+      and b.claimed_at is not null and a.status in ('queued','sent','delivered','read')
+  )
+$$;
+
+-- Shared across the workspace, unlike private approvals and their costs.
+-- Return only current RSVP groups, without phone numbers, receipts or sender details.
+create function public.list_campaign_previous_invitations(_actor_id uuid, _event_id uuid)
+returns jsonb language plpgsql security invoker set search_path = pg_catalog
+as $$
+declare
+  previous_subject text := current_setting('request.jwt.claim.sub',true);
+  result jsonb;
+begin
+  if _actor_id is null then return null; end if;
+  perform set_config('request.jwt.claim.sub',_actor_id::text,true);
+  if private.has_event_capability(_event_id,'rsvp_view') is true then
+    select coalesce(jsonb_agg(g.id order by g.id),'[]'::jsonb) into result
+    from public.guests g
+    where g.event_id = _event_id and private.campaign_has_handoff(g.event_id,g.id);
+  end if;
+  perform set_config('request.jwt.claim.sub',coalesce(previous_subject,''),true);
+  return result;
+end;
+$$;
+
 -- The worker and the final locked claim must apply the same audience rule.
 create function private.campaign_selected(
   _draft jsonb, _guest public.guests, _response public.guest_rsvps
-) returns boolean language sql immutable security invoker set search_path = pg_catalog
+) returns boolean language sql stable security invoker set search_path = pg_catalog
 as $$
   select case _draft->>'selectionKind'
     when 'all' then true
     when 'manual' then (_draft->'manualGuestIds') ? (_guest.id::text)
     when 'category' then _guest.group_category = _draft->>'category'
     when 'side' then _guest.side = _draft->>'side'
-    when 'not_sent' then _response.sent_at is null
+    when 'not_sent' then _response.sent_at is null and not private.campaign_has_handoff(_guest.event_id,_guest.id)
     -- The left join also includes groups with no RSVP yet. Older drafts include partial replies.
     when 'awaiting_only' then _response.status is null or _response.status in ('not_sent','sent','awaiting_response')
     when 'unanswered' then _response.status is null or _response.status in ('not_sent','sent','awaiting_response','partially_confirmed')
@@ -876,6 +914,7 @@ end;
 $$;
 
 revoke all on function
+  private.campaign_has_handoff(uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
   public.list_campaign_approvals(uuid,uuid),
   public.cancel_campaign_approval(uuid,uuid,bigint,uuid),
   public.find_campaign_approval(uuid,uuid,bigint,uuid),
@@ -891,6 +930,7 @@ revoke all on function
   public.apply_campaign_delivery_receipts(jsonb)
   from public,anon,authenticated;
 grant execute on function
+  private.campaign_has_handoff(uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
   public.list_campaign_approvals(uuid,uuid),
   public.cancel_campaign_approval(uuid,uuid,bigint,uuid),
   public.find_campaign_approval(uuid,uuid,bigint,uuid),

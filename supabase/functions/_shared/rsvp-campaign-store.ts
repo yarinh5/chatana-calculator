@@ -2,6 +2,7 @@ import {
   reviewedSelection,
   previewDigest,
   validCampaignHistory,
+  validPreviousInvitations,
 } from "../../../src/lib/campaign-review.ts";
 import {
   campaignTemplateTokens,
@@ -799,6 +800,14 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     quoteDraft,
     confirmDraft,
     draftStatus,
+    async previousInvitations({ actorId, eventId }: Pick<DraftScope, "actorId" | "eventId">) {
+      const result = await call("list_campaign_previous_invitations", {
+        _actor_id: internalId(actorId),
+        _event_id: internalId(eventId),
+      });
+      if (!validPreviousInvitations(result)) throw Error("Campaign selection unavailable");
+      return result;
+    },
     async history({ actorId, eventId }: Pick<DraftScope, "actorId" | "eventId">) {
       const result = await call("list_campaign_approvals", {
         _actor_id: internalId(actorId),

@@ -212,6 +212,66 @@ test("history is actor scoped, contains summaries only and cannot request anothe
   }
 });
 
+test("previous invitations return only excluded guest IDs for the authenticated actor and event", async () => {
+  const body = { action: "previousInvitations", eventId };
+  const scopes = [];
+  const ids = [randomUUID(), randomUUID()];
+  const { handler, calls } = fixture({
+    store: {
+      previousInvitations: async (scope) => {
+        scopes.push(scope);
+        return scopes.length === 1 ? ids : [];
+      },
+    },
+    pricing: null,
+    eligibility: null,
+  });
+  for (const extra of [
+    { actorId: randomUUID() },
+    { guestIds: ids },
+    { draftVersion },
+    { eventId: "" },
+  ])
+    assert.equal((await handler(request({ ...body, ...extra }))).status, 400);
+  assert.equal((await handler(request(body, { Authorization: "Bearer invalid" }))).status, 401);
+  assert.deepEqual(scopes, []);
+  for (const excludedGuestIds of [ids, []]) {
+    const response = await handler(request(body));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.deepEqual(await response.json(), { excludedGuestIds });
+  }
+  assert.deepEqual(scopes, [
+    { actorId, eventId },
+    { actorId, eventId },
+  ]);
+  assert.deepEqual(calls, []);
+});
+
+test("invalid or unavailable invitation history cannot masquerade as an empty exclusion list", async () => {
+  const id = randomUUID();
+  for (const result of [
+    null,
+    id,
+    [id, id],
+    [id, "invalid"],
+    [{ guestId: id, phone: "private" }],
+    Error("private"),
+  ]) {
+    const { handler } = fixture({
+      store: {
+        previousInvitations: async () => {
+          if (result instanceof Error) throw result;
+          return result;
+        },
+      },
+    });
+    const response = await handler(request({ action: "previousInvitations", eventId }));
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: "campaign_review_unavailable" });
+  }
+});
+
 test("cancel requires an exact reference, successful write and verified unclaimed cancellation", async () => {
   const cancelled = {
     ...status,

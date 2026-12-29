@@ -157,6 +157,11 @@ export type CampaignHistoryEntry = Pick<
   blockedBy: "draft" | "expired" | "access" | null;
 };
 
+// Only the IDs of groups already visible in this workspace's RSVP list.
+export function validPreviousInvitations(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(validReviewId) && new Set(value).size === value.length;
+}
+
 export function validCampaignHistory(value: unknown): value is CampaignHistoryEntry[] {
   if (!Array.isArray(value)) return false;
   const seen = new Set<string>();

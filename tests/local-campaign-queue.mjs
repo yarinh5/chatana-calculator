@@ -137,6 +137,7 @@ async function checkBulkReceipts(owner, quote, messages, otherSenderId) {
   const ids = messages.map(() => "wamid." + randomUUID());
   const callback = signedStatusCallback(quote.senderId);
   const count = async () => summarizeCampaignQueue(await store.load(eid, quote.campaignId)).counts;
+  const previous = () => store.previousInvitations({ eventId: eid, actorId: owner.actor });
   const updates = ids.map((id, i) => [id, ["sent", "delivered", "read", "failed"][i % 4]]);
   // Exercise provider-ID binding the same way as the outbound adapter.
   for (let offset = 0; offset < messages.length; offset += 10) {
@@ -153,6 +154,11 @@ async function checkBulkReceipts(owner, quote, messages, otherSenderId) {
   assert.equal(await callback(updates, false), 401);
   assert.equal(await signedStatusCallback(otherSenderId)(updates), 200);
   assert.equal((await count()).queued, 100);
+  assert.deepEqual(
+    (await previous()).sort(),
+    messages.map((m) => m.guestId).sort(),
+    "Accepted messages awaiting a provider receipt must not be invited again",
+  );
   const codes = await Promise.all([
     callback(updates),
     callback([...updates].reverse()),
@@ -161,6 +167,14 @@ async function checkBulkReceipts(owner, quote, messages, otherSenderId) {
   assert.deepEqual(codes, [200, 200, 200]);
   const expected = { queued: 0, sent: 25, delivered: 25, read: 25, failed: 25, cancelled: 0 };
   assert.deepEqual(await count(), expected);
+  assert.deepEqual(
+    (await previous()).sort(),
+    messages
+      .filter((_, i) => updates[i][1] !== "failed")
+      .map((m) => m.guestId)
+      .sort(),
+    "Only sent, delivered and read groups are excluded after definitive receipts",
+  );
   // Duplicate and late receipts must leave both status and timestamp unchanged.
   const versions = () =>
     sql(`select string_agg(updated_at::text,',' order by guest_id)
@@ -849,6 +863,69 @@ async function checkDraftFiltersAndSchedule() {
   console.log(
     "PASS service expiry cleanup, Israeli wall time, restart and frozen audience after approval",
   );
+
+  // New drafts must account for prior campaigns even when no manual contact was recorded.
+  // The extra group had a reservation but was never handed to a worker.
+  const extraBatch = await scenario(owner, [extra]);
+  version = extraBatch.quote.draftVersion;
+  const cancelled = await reserve(owner, extraBatch);
+  assert.equal(await store.cancel(eid, cancelled.campaignId), true);
+  const terms = { capacityId: capacity(eid, people.length + 1) };
+  const unsent = await save("not_sent");
+  const before = await quote(unsent, [extra], terms);
+  // Both a and e fail. Only a also has a manual contact mark. Group d was sent.
+  const keyFor = (person) => result.messages.find((m) => m.guestId === person.guestId).key;
+  for (const person of [a, e])
+    assert.equal(await store.submission(eid, id, keyFor(person), { kind: "rejected" }), true);
+  const providerMessageId = "wamid." + randomUUID();
+  assert.equal(
+    await store.submission(eid, id, keyFor(d), { kind: "accepted", providerMessageId }),
+    true,
+  );
+  assert.equal(await signedStatusCallback(senderId)([[providerMessageId, "sent"]]), 200);
+  await assert.rejects(
+    confirm(before, policyFor(consentEvidence([extra]))),
+    /Campaign storage failed: read_campaign_draft_inputs/,
+  );
+  const fresh = await quote(unsent, [e, extra], terms);
+  const eligible = [e, extra];
+  const consented = policyFor(consentEvidence(eligible));
+  // A definitive failure is eligible but never grants permission to rotate its link.
+  await assert.rejects(confirm(fresh, consented), /Campaign eligibility verification failed/);
+  assert.equal(remaining(terms.capacityId), people.length + 1);
+  const priorMessage = result.messages.find((m) => m.guestId === e.guestId);
+  const firstInvitations = await confirm(fresh, {
+    ...consented,
+    async resolveLink({ eventId, guestId }) {
+      if (eventId !== eid || guestId !== e.guestId) throw Error("Unexpected link lookup");
+      return priorMessage.body.split(" ").at(-1);
+    },
+  });
+  assert.deepEqual(
+    firstInvitations.messages.map((m) => m.guestId).sort(),
+    eligible.map((p) => p.guestId).sort(),
+  );
+  assert.ok(
+    firstInvitations.messages.find((m) => m.guestId === e.guestId).body === priorMessage.body,
+  );
+  assert.equal(remaining(terms.capacityId), people.length - 1);
+  await assert.rejects(
+    quote(unsent, [], terms),
+    /Campaign storage failed: read_campaign_draft_inputs/,
+  );
+  const everyone = await save("all");
+  // Only three slots remain after approval. Pricing all five requires separate capacity.
+  await assert.rejects(
+    quote(everyone, [...people, extra], terms),
+    /Campaign storage failed: save_campaign_offer/,
+  );
+  const allCapacity = capacity(eid, people.length + 1);
+  await quote(everyone, [...people, extra], { capacityId: allCapacity });
+  assert.equal(remaining(allCapacity), people.length + 1);
+  assert.equal(remaining(terms.capacityId), people.length - 1);
+  console.log(
+    "PASS not_sent excludes prior campaigns and manual contacts, rechecks changed quotes, allows cancelled or failed groups and preserves all",
+  );
 }
 async function checkPartialReplyAfterApproval() {
   const owner = await account();
@@ -934,6 +1011,7 @@ try {
     for (const [name, params] of [
       ["read_campaign_queue", scoped],
       ["apply_campaign_delivery_receipts", { _receipts: [] }],
+      ["list_campaign_previous_invitations", { _actor_id: owner.actor, _event_id: eid }],
       ["list_campaign_approvals", { _actor_id: owner.actor, _event_id: eid }],
       [
         "cancel_campaign_approval",
@@ -1147,6 +1225,11 @@ try {
     (await store.load(eid, cid)).jobs.find((job) => job.key === first.key)?.status,
     "failed",
   );
+  assert.deepEqual(
+    await store.previousInvitations({ eventId: eid, actorId: owner.actor }),
+    [two.guestId],
+    "An old timeout still has an unknown outcome, unlike a confirmed failure",
+  );
   const retryCap = capacity(eid, 1);
   const retry = {
     quote: { ...q, quoteId: randomUUID(), targets: [{ ...q.targets[0], attempt: 2 }] },
@@ -1219,11 +1302,17 @@ try {
   assert.equal(await stop({ ...original, eventId: other.eid }), false);
   const someoneElse = { ...original, actorId: other.actor };
   await assert.rejects(store.history(someoneElse));
+  await assert.rejects(store.previousInvitations(someoneElse));
   sql(
     `insert into public.event_members(event_id,user_id,role) values ('${eid}','${other.actor}','event_manager')`,
   );
   try {
     assert.deepEqual(await store.history(someoneElse), []);
+    // Different editor, same event. Prior handoffs are shared, private approvals are not.
+    assert.deepEqual(
+      (await store.previousInvitations(someoneElse)).sort(),
+      [one.guestId, two.guestId].sort(),
+    );
     assert.equal(await stop(someoneElse), false);
   } finally {
     sql(`delete from public.event_members where event_id='${eid}' and user_id='${other.actor}'`);
@@ -1231,6 +1320,7 @@ try {
   sql(`update public.profiles set is_active=false where id='${owner.actor}'`);
   try {
     await assert.rejects(store.history(mine));
+    await assert.rejects(store.previousInvitations(mine));
     assert.equal(await stop(original), false);
   } finally {
     sql(`update public.profiles set is_active=true where id='${owner.actor}'`);

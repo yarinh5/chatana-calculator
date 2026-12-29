@@ -5,6 +5,7 @@ import {
   validApproval,
   validCampaignOffer,
   validCampaignHistory,
+  validPreviousInvitations,
   validCampaignStatus,
 } from "../../../src/lib/campaign-review.ts";
 import type {
@@ -20,7 +21,15 @@ type ReviewServices = {
   auth: {
     getUser(jwt: string): Promise<{ data: { user: { id: string } | null }; error: unknown }>;
   };
-  store: Pick<Store, "quoteDraft" | "confirmDraft" | "draftStatus" | "history" | "cancelApproval">;
+  store: Pick<
+    Store,
+    | "quoteDraft"
+    | "confirmDraft"
+    | "draftStatus"
+    | "history"
+    | "previousInvitations"
+    | "cancelApproval"
+  >;
   pricing: CampaignPricingPolicy;
   eligibility: CampaignWorkerPolicy;
   // Only a server-side delivery adapter may receive the one-time personal URLs.
@@ -69,10 +78,18 @@ export function createCampaignReviewHandler(services: ReviewServices) {
     }
     const body: unknown = await request.json().catch(() => null);
     const action = body && typeof body === "object" && "action" in body ? body.action : null;
-    if (action === "history") {
+    if (action === "history" || action === "previousInvitations") {
       if (!exactRecord(body, ["action", "eventId"]) || !validReviewId(body.eventId))
         return fail(400);
       try {
+        if (action === "previousInvitations") {
+          const excludedGuestIds = await store.previousInvitations({
+            actorId,
+            eventId: body.eventId,
+          });
+          if (!validPreviousInvitations(excludedGuestIds)) return fail(502);
+          return Response.json({ excludedGuestIds }, { headers });
+        }
         const history = await store.history({ actorId, eventId: body.eventId });
         if (!validCampaignHistory(history)) return fail(502);
         return Response.json({ history }, { headers });
