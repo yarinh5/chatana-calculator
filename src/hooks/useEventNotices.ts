@@ -38,7 +38,7 @@ export function useEventNotices({
     !subscription.error;
   const notificationState = useNotificationState(userId, eventId, subscription.canEdit);
   const audience = usePlanningAudience(eventId, userId, {
-    guests: can("guests_view") && (can("budget_view") || can("seating_view")),
+    guests: can("guests_view"),
     rsvp: canViewRsvp,
     seating: can("seating_view"),
   });

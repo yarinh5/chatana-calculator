@@ -1,18 +1,22 @@
 import { Link } from "react-router-dom";
-import { HEALTH_AREAS } from "@/lib/health-score";
+import { HEALTH_AREAS, type HealthArea } from "@/lib/health-score";
 import { ACTIONS, AREA_LABELS } from "@/lib/health-labels";
 import type { buildHealthScoreEvidence } from "@/lib/health-score-evidence";
 
 export function HealthScorePanel({
   evidence,
+  visibleAreas,
   loading,
   refreshing,
 }: {
   evidence: ReturnType<typeof buildHealthScoreEvidence>;
+  visibleAreas: Record<HealthArea, boolean>;
   loading: boolean;
   refreshing: boolean;
 }) {
   const { result, details } = evidence;
+  const areas = HEALTH_AREAS.filter((area) => visibleAreas[area]);
+  if (!areas.length) return null;
   return (
     <section
       aria-label="מדד מצב החתונה"
@@ -46,12 +50,14 @@ export function HealthScorePanel({
       )}
       {result.score === null && (
         <p className="mt-3 text-sm text-muted-foreground">
-          לא מוצג ציון מספרי עד שיש כיסוי מספק. זמינים כעת {result.coverage.availableAreas} מתוך 7
-          תחומים{result.coverage.weddingDateAvailable ? "." : "; חסר גם תאריך חתונה תקין."}
+          הציון הכולל דורש נתונים מחמישה תחומים לפחות וכיסוי של 70% מהמדד. זמינים כעת{" "}
+          {result.coverage.availableAreas} מתוך {result.coverage.totalAreas} תחומים.
+          {areas.length < HEALTH_AREAS.length && " מוצגים רק תחומים שיש לכם הרשאה לראות."}
+          {!result.coverage.weddingDateAvailable && " חסר גם תאריך חתונה תקין."}
         </p>
       )}
       <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {HEALTH_AREAS.map((area) => {
+        {areas.map((area) => {
           const score = result.areas[area];
           const detail = details[area];
           return (

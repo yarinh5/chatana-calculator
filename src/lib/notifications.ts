@@ -276,7 +276,10 @@ export function createNotices(input: NoticeInput): Notice[] {
       category: "rsvp",
       severity: weddingDays <= 14 ? "urgent" : "soon",
       title: "ממתינים לאישורי הגעה",
-      detail: `${input.rsvp.unansweredGroups} קבוצות עדיין לא השיבו.`,
+      detail:
+        input.rsvp.unansweredGroups === 1
+          ? "קבוצה אחת עדיין לא השיבה."
+          : `${input.rsvp.unansweredGroups} קבוצות עדיין לא השיבו.`,
       path: "/rsvp",
     });
   }

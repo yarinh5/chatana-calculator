@@ -24,11 +24,14 @@ export default function Dashboard() {
   const navigate = useNavigate();
   const { profile, user } = useAuth();
   const { activeEventId: eventId, activeWorkspace, loading, error, can, refresh } = useWorkspace();
-  const subscription = useSubscription(eventId, { includeExpenseCount: can("expenses_view") });
-  const canShowOverview = can("budget_view");
+  const overviewEventId = can("event_view") ? eventId : null;
+  const canShowBudget = can("budget_view");
+  const subscription = useSubscription(overviewEventId, {
+    includeExpenseCount: can("expenses_view"),
+  });
   const feed = useEventNotices({
     userId: user?.id ?? null,
-    eventId: canShowOverview ? eventId : null,
+    eventId: overviewEventId,
     weddingDate: activeWorkspace?.wedding_date ?? null,
     today,
     can,
@@ -42,9 +45,9 @@ export default function Dashboard() {
     canViewPaymentNotices: paymentHealthEnabled,
     canViewBudget: budgetHealthEnabled,
   } = feed;
-  const charts = useDashboardOverview(eventId, user?.id ?? null, {
-    vendors: canShowOverview && can("vendors_view"),
-    gifts: canShowOverview && can("guests_view") && can("gifts_view"),
+  const charts = useDashboardOverview(overviewEventId, user?.id ?? null, {
+    vendors: can("vendors_view"),
+    gifts: can("guests_view") && can("gifts_view"),
   });
   const overview = { ...charts, ...feed.audience, tasks: feed.taskSource.query };
   const { seating } = overview;
@@ -65,13 +68,13 @@ export default function Dashboard() {
     (budgetHealthEnabled && budgetSource.isPending) ||
     (paymentHealthEnabled && paymentSource.isPending);
   const healthRefreshing =
-    overview.rsvp.isFetching ||
-    overview.vendors.isFetching ||
-    overview.tasks.isFetching ||
+    (can("rsvp_view") && overview.rsvp.isFetching) ||
+    (can("vendors_view") && overview.vendors.isFetching) ||
+    (can("tasks_view") && overview.tasks.isFetching) ||
     seating.refreshing ||
     (canViewContracts && documents.refreshing) ||
-    budgetSource.isFetching ||
-    paymentSource.isFetching;
+    (budgetHealthEnabled && budgetSource.isFetching) ||
+    (paymentHealthEnabled && paymentSource.isFetching);
   const healthEvidence = useMemo(() => {
     const source = <T,>(
       permitted: boolean,
@@ -96,19 +99,19 @@ export default function Dashboard() {
         budgetSource.error?.message,
       ),
       guestCounts: source(
-        canShowOverview && can("guests_view"),
+        can("guests_view"),
         overview.guests.data,
         overview.guests.error,
         "אין הרשאה לצפייה במוזמנים",
       ),
       rsvp: source(
-        canShowOverview && can("rsvp_view"),
+        can("rsvp_view"),
         overview.rsvp.data,
         overview.rsvp.error,
         "אין הרשאה לצפייה באישורי הגעה",
       ),
       vendors: source(
-        canShowOverview && can("vendors_view"),
+        can("vendors_view"),
         overview.vendors.data,
         overview.vendors.error,
         "אין הרשאה לצפייה בספקים",
@@ -124,7 +127,7 @@ export default function Dashboard() {
             : "אין הרשאה לצפייה בהוצאות ובתשלומים",
       ),
       tasks: source(
-        canShowOverview && can("tasks_view"),
+        can("tasks_view"),
         overview.tasks.data,
         overview.tasks.error,
         "אין הרשאה לצפייה במשימות",
@@ -146,7 +149,6 @@ export default function Dashboard() {
     });
   }, [
     can,
-    canShowOverview,
     budgetHealthEnabled,
     budgetSource.data,
     budgetSource.error,
@@ -226,25 +228,318 @@ export default function Dashboard() {
     );
   }
 
-  if (!can("budget_view")) {
+  if (!overviewEventId) {
     return (
       <div className="min-h-screen bg-background" dir="rtl">
-        <AppTopBar subscription={subscription} />
+        <AppTopBar />
         <main className="mx-auto max-w-3xl px-4 py-10 text-center">
-          <div className="rounded-2xl border border-border bg-card p-8 shadow-sm">
-            <h1 className="font-display text-2xl text-foreground">אין הרשאה לצפייה בתקציב</h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              יש לכם גישה לחלקים אחרים של סביבת העבודה.
-            </p>
-            {can("guests_view") && (
-              <Link
-                to="/guests"
-                className="mt-5 inline-flex min-h-10 items-center rounded-xl bg-rose px-4 text-sm font-medium text-white hover:bg-rose/90"
-              >
-                מעבר לרשימת המוזמנים
-              </Link>
-            )}
-          </div>
+          <h1 className="font-display text-2xl text-foreground">אין הרשאה לצפייה באירוע</h1>
+        </main>
+      </div>
+    );
+  }
+
+  const paymentAlert =
+    paymentNotice.requested && !paymentNotice.expenseId ? (
+      <div role="alert" dir="rtl" className="mx-auto max-w-6xl px-4 pt-4 text-sm md:px-6">
+        <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4">
+          קישור התשלום אינו זמין בסביבת העבודה הפעילה.
+          <button
+            type="button"
+            onClick={clearPaymentNotice}
+            className="mr-3 font-semibold underline"
+          >
+            סגור
+          </button>
+        </div>
+      </div>
+    ) : null;
+  const OverviewHeading = canShowBudget ? "h2" : "h1";
+  const eventOverview = (
+    <section className="border-b border-border bg-background" dir="rtl" aria-label="סקירת האירוע">
+      <div className="mx-auto max-w-6xl px-4 py-4 md:px-6">
+        <OverviewHeading className="mb-3 font-display text-lg text-foreground">
+          האירוע במבט אחד
+        </OverviewHeading>
+        <div className="grid grid-cols-2 gap-2 max-sm:[&>:first-child:nth-last-child(odd)]:col-span-2 sm:grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))] sm:gap-3">
+          <OverviewCard
+            title="חתונה"
+            value={
+              daysLeft === null
+                ? null
+                : daysLeft === 0
+                  ? "היום"
+                  : daysLeft === 1
+                    ? "מחר"
+                    : daysLeft === -1
+                      ? "אתמול"
+                      : daysLeft > 0
+                        ? String(daysLeft)
+                        : `חלפו ${-daysLeft}`
+            }
+            detail={
+              daysLeft === null
+                ? activeWorkspace?.wedding_date
+                  ? "תאריך החתונה אינו תקין"
+                  : "לא הוגדר תאריך חתונה"
+                : Math.abs(daysLeft) <= 1
+                  ? "יום החתונה"
+                  : daysLeft < 0
+                    ? "ימים מאז תאריך החתונה"
+                    : "ימים עד החתונה"
+            }
+            permitted
+            loading={false}
+            error={false}
+          />
+          <OverviewCard
+            title="מוזמנים"
+            to="/guests"
+            value={overview.guests.data ? String(overview.guests.data.invited) : null}
+            detail={
+              overview.guests.data?.groups === 1
+                ? "קבוצת הזמנה אחת"
+                : overview.guests.data
+                  ? `${overview.guests.data.groups} קבוצות הזמנה`
+                  : null
+            }
+            permitted={can("guests_view")}
+            loading={overview.guests.isPending}
+            error={!!overview.guests.error}
+            refreshing={overview.guests.isFetching}
+          />
+          <OverviewCard
+            title="אישורי הגעה"
+            to="/rsvp"
+            value={
+              overview.rsvp.data
+                ? overview.rsvp.data.groups
+                  ? `${overview.rsvp.data.responseRate}%`
+                  : "אין קבוצות"
+                : null
+            }
+            detail={
+              overview.rsvp.data && overview.rsvp.data.groups
+                ? overview.rsvp.data.groups === 1
+                  ? overview.rsvp.data.respondedGroups
+                    ? "הקבוצה השיבה"
+                    : "ממתינים לתשובת הקבוצה"
+                  : `${overview.rsvp.data.respondedGroups} מתוך ${overview.rsvp.data.groups} קבוצות השיבו`
+                : null
+            }
+            permitted={can("rsvp_view")}
+            loading={overview.rsvp.isPending}
+            error={!!overview.rsvp.error}
+            refreshing={overview.rsvp.isFetching}
+          />
+          <OverviewCard
+            title="ספקים"
+            to="/vendors"
+            value={overview.vendors.data ? String(overview.vendors.data.total) : null}
+            detail={
+              overview.vendors.data?.booked === 1
+                ? "ספק אחד סגור"
+                : overview.vendors.data
+                  ? `${overview.vendors.data.booked} ספקים סגורים`
+                  : null
+            }
+            permitted={can("vendors_view")}
+            loading={overview.vendors.isPending}
+            error={!!overview.vendors.error}
+            refreshing={overview.vendors.isFetching}
+          />
+          <OverviewCard
+            title="פריטי הוצאה"
+            value={
+              !subscription.loading && !subscription.error
+                ? String(subscription.currentExpenseCount)
+                : null
+            }
+            detail="מספר פריטים, ללא סכום כספי"
+            permitted={can("expenses_view")}
+            loading={subscription.loading}
+            error={!!subscription.error}
+          />
+          {canViewContracts && (
+            <Link
+              to="/documents"
+              className="min-w-0 rounded-xl hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose"
+            >
+              <OverviewCard
+                title="חוזי ספקים חסרים"
+                value={
+                  documents.summary
+                    ? documents.summary.requiredCount > 0
+                      ? String(documents.summary.missingCount)
+                      : "אין ספקים שנסגרו"
+                    : null
+                }
+                detail="למסמכים ולחוזים"
+                permitted
+                loading={documents.loading}
+                error={!!documents.error}
+                refreshing={documents.refreshing}
+              />
+            </Link>
+          )}
+        </div>
+        <div className="mt-3 grid gap-3 lg:grid-cols-2">
+          {can("rsvp_view") && overview.rsvp.data && overview.rsvp.data.invited > 0 && (
+            <section
+              className="rounded-xl border border-border bg-card p-4 text-xs"
+              aria-label="התפלגות אישורי הגעה"
+            >
+              <h3 className="mb-2 font-semibold text-foreground">אישורי הגעה · אנשים</h3>
+              <ProgressRow
+                label="אישרו"
+                value={overview.rsvp.data.confirmed}
+                total={overview.rsvp.data.invited}
+                color="bg-emerald-500"
+              />
+              <ProgressRow
+                label="לא מגיעים"
+                value={overview.rsvp.data.declined}
+                total={overview.rsvp.data.invited}
+                color="bg-rose"
+              />
+              <ProgressRow
+                label="ממתינים"
+                value={overview.rsvp.data.awaiting}
+                total={overview.rsvp.data.invited}
+                color="bg-gold"
+              />
+              <p className="mt-2 text-muted-foreground">
+                {overview.rsvp.data.responseRate}% מקבוצות ההזמנה השיבו
+              </p>
+              {overview.rsvp.error && (
+                <p className="mt-1 text-amber-700">הרענון נכשל; מוצגים הנתונים האחרונים שנטענו.</p>
+              )}
+              {!overview.rsvp.error && overview.rsvp.isFetching && (
+                <p className="mt-1 text-muted-foreground">מעדכן נתונים…</p>
+              )}
+            </section>
+          )}
+          {can("vendors_view") && overview.vendors.data && overview.vendors.data.total > 0 && (
+            <section
+              className="rounded-xl border border-border bg-card p-4 text-xs"
+              aria-label="מצב ספקים"
+            >
+              <h3 className="mb-2 font-semibold text-foreground">מצב ספקים</h3>
+              <ProgressRow
+                label="סגורים"
+                value={overview.vendors.data.booked}
+                total={overview.vendors.data.total}
+                color="bg-emerald-500"
+              />
+              <ProgressRow
+                label="בטיפול"
+                value={overview.vendors.data.inProgress}
+                total={overview.vendors.data.total}
+                color="bg-gold"
+              />
+              <ProgressRow
+                label="בוטלו"
+                value={overview.vendors.data.cancelled}
+                total={overview.vendors.data.total}
+                color="bg-rose"
+              />
+              {overview.vendors.error && (
+                <p className="mt-2 text-amber-700">הרענון נכשל; מוצגים הנתונים האחרונים שנטענו.</p>
+              )}
+              {!overview.vendors.error && overview.vendors.isFetching && (
+                <p className="mt-2 text-muted-foreground">מעדכן נתונים…</p>
+              )}
+            </section>
+          )}
+          {seating.enabled && <SeatingOverviewCard seating={seating} />}
+          {can("tasks_view") && (
+            <section
+              className="rounded-xl border border-border bg-card p-4 text-xs"
+              aria-label="התקדמות המשימות"
+            >
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h3 className="font-semibold">משימות</h3>
+                <Link to="/tasks" className="text-rose underline underline-offset-4">
+                  לרשימת המשימות
+                </Link>
+              </div>
+              {overview.tasks.error ? (
+                <p role="alert">
+                  לא ניתן לטעון את המשימות.{" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => void overview.tasks.refetch()}
+                  >
+                    נסו שוב
+                  </button>
+                </p>
+              ) : !tasks ? (
+                <p role="status">טוענים משימות…</p>
+              ) : tasks.total === 0 ? (
+                <p className="text-muted-foreground">עדיין אין משימות שמורות.</p>
+              ) : (
+                <>
+                  <ProgressRow
+                    label="הושלמו"
+                    value={tasks.done}
+                    total={tasks.total}
+                    color="bg-emerald-500"
+                  />
+                  <dl className="mt-4 grid grid-cols-3 gap-2">
+                    <div>
+                      <dt>פתוחות</dt>
+                      <dd className="text-lg font-semibold">{tasks.open}</dd>
+                    </div>
+                    <div>
+                      <dt>באיחור</dt>
+                      <dd className="text-lg font-semibold">{tasks.overdue}</dd>
+                    </div>
+                    <div>
+                      <dt>בשבוע הקרוב</dt>
+                      <dd className="text-lg font-semibold">{tasks.dueSoon}</dd>
+                    </div>
+                  </dl>
+                </>
+              )}
+            </section>
+          )}
+          <NoticeOverviewCard feed={feed} eventId={eventId} />
+          {can("guests_view") && can("gifts_view") && (
+            <GiftChart
+              summary={overview.gifts.data}
+              onRetry={() => void overview.gifts.refetch()}
+              loading={overview.gifts.isPending}
+              error={!!overview.gifts.error}
+              refreshing={overview.gifts.isFetching}
+            />
+          )}
+        </div>
+        <HealthScorePanel
+          evidence={healthEvidence}
+          visibleAreas={{
+            budget: budgetHealthEnabled,
+            payments: can("expenses_view") && can("payments_view"),
+            rsvp: can("rsvp_view"),
+            vendors: can("vendors_view"),
+            tasks: can("tasks_view"),
+            seating: seating.enabled,
+            documents: canViewContracts,
+          }}
+          loading={healthLoading}
+          refreshing={healthRefreshing}
+        />
+      </div>
+    </section>
+  );
+
+  if (!canShowBudget) {
+    return (
+      <div className="min-h-screen bg-background text-foreground" dir="rtl">
+        <AppTopBar subscription={subscription} />
+        <main>
+          {paymentAlert}
+          {eventOverview}
         </main>
       </div>
     );
@@ -261,22 +556,7 @@ export default function Dashboard() {
           : null
       }
       onClearPaymentNoticeTarget={clearPaymentNotice}
-      banner={
-        paymentNotice.requested && !paymentNotice.expenseId ? (
-          <div role="alert" dir="rtl" className="mx-auto max-w-6xl px-4 pt-4 text-sm md:px-6">
-            <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4">
-              קישור התשלום אינו זמין בסביבת העבודה הפעילה.
-              <button
-                type="button"
-                onClick={clearPaymentNotice}
-                className="mr-3 font-semibold underline"
-              >
-                סגור
-              </button>
-            </div>
-          </div>
-        ) : null
-      }
+      banner={paymentAlert}
       subscription={subscription}
       advisor={{
         health: healthEvidence.result,
@@ -298,259 +578,7 @@ export default function Dashboard() {
       topBar={
         <>
           <AppTopBar subscription={subscription} />
-          <section
-            className="border-b border-border bg-background"
-            dir="rtl"
-            aria-label="סקירת האירוע"
-          >
-            <div className="mx-auto max-w-6xl px-4 py-4 md:px-6">
-              <h2 className="mb-3 font-display text-lg text-foreground">האירוע במבט אחד</h2>
-              <div
-                className={`grid grid-cols-2 gap-2 sm:gap-3 ${canViewContracts ? "lg:grid-cols-6" : "lg:grid-cols-5"}`}
-              >
-                <OverviewCard
-                  title="חתונה"
-                  value={
-                    daysLeft === null
-                      ? null
-                      : daysLeft >= 0
-                        ? String(daysLeft)
-                        : `חלפו ${-daysLeft}`
-                  }
-                  detail={
-                    daysLeft === null
-                      ? activeWorkspace?.wedding_date
-                        ? "תאריך החתונה אינו תקין"
-                        : "לא הוגדר תאריך חתונה"
-                      : daysLeft < 0
-                        ? "ימים מאז תאריך החתונה"
-                        : "ימים עד החתונה"
-                  }
-                  permitted
-                  loading={false}
-                  error={false}
-                />
-                <OverviewCard
-                  title="מוזמנים"
-                  value={overview.guests.data ? String(overview.guests.data.invited) : null}
-                  detail={
-                    overview.guests.data ? `${overview.guests.data.groups} קבוצות הזמנה` : null
-                  }
-                  permitted={can("guests_view")}
-                  loading={overview.guests.isPending}
-                  error={!!overview.guests.error}
-                  refreshing={overview.guests.isFetching}
-                />
-                <OverviewCard
-                  title="אישורי הגעה"
-                  value={
-                    overview.rsvp.data
-                      ? overview.rsvp.data.groups
-                        ? `${overview.rsvp.data.responseRate}%`
-                        : "אין קבוצות"
-                      : null
-                  }
-                  detail={
-                    overview.rsvp.data && overview.rsvp.data.groups
-                      ? `${overview.rsvp.data.respondedGroups} מתוך ${overview.rsvp.data.groups} קבוצות השיבו`
-                      : null
-                  }
-                  permitted={can("rsvp_view")}
-                  loading={overview.rsvp.isPending}
-                  error={!!overview.rsvp.error}
-                  refreshing={overview.rsvp.isFetching}
-                />
-                <OverviewCard
-                  title="ספקים"
-                  value={overview.vendors.data ? String(overview.vendors.data.total) : null}
-                  detail={
-                    overview.vendors.data ? `${overview.vendors.data.booked} ספקים סגורים` : null
-                  }
-                  permitted={can("vendors_view")}
-                  loading={overview.vendors.isPending}
-                  error={!!overview.vendors.error}
-                  refreshing={overview.vendors.isFetching}
-                />
-                <OverviewCard
-                  title="פריטי הוצאה"
-                  value={
-                    !subscription.loading && !subscription.error
-                      ? String(subscription.currentExpenseCount)
-                      : null
-                  }
-                  detail="מספר פריטים, ללא סכום כספי"
-                  permitted={can("expenses_view")}
-                  loading={subscription.loading}
-                  error={!!subscription.error}
-                />
-                {canViewContracts && (
-                  <Link
-                    to="/documents"
-                    className="min-w-0 rounded-xl hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose"
-                  >
-                    <OverviewCard
-                      title="חוזי ספקים חסרים"
-                      value={
-                        documents.summary
-                          ? documents.summary.requiredCount > 0
-                            ? String(documents.summary.missingCount)
-                            : "אין ספקים שנסגרו"
-                          : null
-                      }
-                      detail="למסמכים ולחוזים"
-                      permitted
-                      loading={documents.loading}
-                      error={!!documents.error}
-                      refreshing={documents.refreshing}
-                    />
-                  </Link>
-                )}
-              </div>
-              <div className="mt-3 grid gap-3 lg:grid-cols-2">
-                {can("rsvp_view") && overview.rsvp.data && overview.rsvp.data.invited > 0 && (
-                  <section
-                    className="rounded-xl border border-border bg-card p-4 text-xs"
-                    aria-label="התפלגות אישורי הגעה"
-                  >
-                    <h3 className="mb-2 font-semibold text-foreground">אישורי הגעה · אנשים</h3>
-                    <ProgressRow
-                      label="אישרו"
-                      value={overview.rsvp.data.confirmed}
-                      total={overview.rsvp.data.invited}
-                      color="bg-emerald-500"
-                    />
-                    <ProgressRow
-                      label="לא מגיעים"
-                      value={overview.rsvp.data.declined}
-                      total={overview.rsvp.data.invited}
-                      color="bg-rose"
-                    />
-                    <ProgressRow
-                      label="ממתינים"
-                      value={overview.rsvp.data.awaiting}
-                      total={overview.rsvp.data.invited}
-                      color="bg-gold"
-                    />
-                    <p className="mt-2 text-muted-foreground">
-                      {overview.rsvp.data.responseRate}% מקבוצות ההזמנה השיבו
-                    </p>
-                    {overview.rsvp.error && (
-                      <p className="mt-1 text-amber-700">
-                        הרענון נכשל; מוצגים הנתונים האחרונים שנטענו.
-                      </p>
-                    )}
-                    {!overview.rsvp.error && overview.rsvp.isFetching && (
-                      <p className="mt-1 text-muted-foreground">מעדכן נתונים…</p>
-                    )}
-                  </section>
-                )}
-                {can("vendors_view") &&
-                  overview.vendors.data &&
-                  overview.vendors.data.total > 0 && (
-                    <section
-                      className="rounded-xl border border-border bg-card p-4 text-xs"
-                      aria-label="מצב ספקים"
-                    >
-                      <h3 className="mb-2 font-semibold text-foreground">מצב ספקים</h3>
-                      <ProgressRow
-                        label="סגורים"
-                        value={overview.vendors.data.booked}
-                        total={overview.vendors.data.total}
-                        color="bg-emerald-500"
-                      />
-                      <ProgressRow
-                        label="בטיפול"
-                        value={overview.vendors.data.inProgress}
-                        total={overview.vendors.data.total}
-                        color="bg-gold"
-                      />
-                      <ProgressRow
-                        label="בוטלו"
-                        value={overview.vendors.data.cancelled}
-                        total={overview.vendors.data.total}
-                        color="bg-rose"
-                      />
-                      {overview.vendors.error && (
-                        <p className="mt-2 text-amber-700">
-                          הרענון נכשל; מוצגים הנתונים האחרונים שנטענו.
-                        </p>
-                      )}
-                      {!overview.vendors.error && overview.vendors.isFetching && (
-                        <p className="mt-2 text-muted-foreground">מעדכן נתונים…</p>
-                      )}
-                    </section>
-                  )}
-                {seating.enabled && <SeatingOverviewCard seating={seating} />}
-                {can("tasks_view") && (
-                  <section
-                    className="rounded-xl border border-border bg-card p-4 text-xs"
-                    aria-label="התקדמות המשימות"
-                  >
-                    <div className="mb-3 flex items-center justify-between gap-2">
-                      <h3 className="font-semibold">משימות</h3>
-                      <Link to="/tasks" className="text-rose underline underline-offset-4">
-                        לרשימת המשימות
-                      </Link>
-                    </div>
-                    {overview.tasks.error ? (
-                      <p role="alert">
-                        לא ניתן לטעון את המשימות.{" "}
-                        <button
-                          type="button"
-                          className="underline"
-                          onClick={() => void overview.tasks.refetch()}
-                        >
-                          נסו שוב
-                        </button>
-                      </p>
-                    ) : !tasks ? (
-                      <p role="status">טוענים משימות…</p>
-                    ) : tasks.total === 0 ? (
-                      <p className="text-muted-foreground">עדיין אין משימות שמורות.</p>
-                    ) : (
-                      <>
-                        <ProgressRow
-                          label="הושלמו"
-                          value={tasks.done}
-                          total={tasks.total}
-                          color="bg-emerald-500"
-                        />
-                        <dl className="mt-4 grid grid-cols-3 gap-2">
-                          <div>
-                            <dt>פתוחות</dt>
-                            <dd className="text-lg font-semibold">{tasks.open}</dd>
-                          </div>
-                          <div>
-                            <dt>באיחור</dt>
-                            <dd className="text-lg font-semibold">{tasks.overdue}</dd>
-                          </div>
-                          <div>
-                            <dt>בשבוע הקרוב</dt>
-                            <dd className="text-lg font-semibold">{tasks.dueSoon}</dd>
-                          </div>
-                        </dl>
-                      </>
-                    )}
-                  </section>
-                )}
-                <NoticeOverviewCard feed={feed} eventId={eventId} />
-                {can("guests_view") && can("gifts_view") && (
-                  <GiftChart
-                    summary={overview.gifts.data}
-                    onRetry={() => void overview.gifts.refetch()}
-                    loading={overview.gifts.isPending}
-                    error={!!overview.gifts.error}
-                    refreshing={overview.gifts.isFetching}
-                  />
-                )}
-              </div>
-              <HealthScorePanel
-                evidence={healthEvidence}
-                loading={healthLoading}
-                refreshing={healthRefreshing}
-              />
-            </div>
-          </section>
+          {eventOverview}
         </>
       }
       subtitle={profile?.full_name ? `שלום ${profile.full_name} — בואו נתכנן 💕` : undefined}
@@ -560,6 +588,7 @@ export default function Dashboard() {
 
 function OverviewCard({
   title,
+  to,
   value,
   detail,
   permitted,
@@ -568,6 +597,7 @@ function OverviewCard({
   refreshing = false,
 }: {
   title: string;
+  to?: string;
   value: string | null;
   detail: string | null;
   permitted: boolean;
@@ -575,18 +605,17 @@ function OverviewCard({
   error: boolean;
   refreshing?: boolean;
 }) {
-  const display = !permitted ? "אין הרשאה" : value !== null ? value : loading ? "טוען…" : "לא זמין";
-  const caption = !permitted
-    ? "אין גישה לנתון בסביבת העבודה"
-    : error
-      ? value !== null
-        ? "הרענון נכשל · מוצג נתון קודם"
-        : "טעינת הנתון נכשלה"
-      : detail;
+  if (!permitted) return null;
+  const display = value !== null ? value : loading ? "טוען…" : "לא זמין";
+  const caption = error
+    ? value !== null
+      ? "הרענון נכשל · מוצג נתון קודם"
+      : "טעינת הנתון נכשלה"
+    : detail;
   const captionWithRefresh =
-    permitted && value !== null && refreshing && !error ? `${caption ?? ""} · מעדכן…` : caption;
+    value !== null && refreshing && !error ? `${caption ?? ""} · מעדכן…` : caption;
 
-  return (
+  const card = (
     <div className="h-full min-w-0 rounded-xl border border-border bg-card p-3 shadow-sm">
       <div className="text-xs text-muted-foreground">{title}</div>
       <div className="mt-1 text-lg font-semibold tabular-nums text-foreground sm:text-xl">
@@ -596,6 +625,16 @@ function OverviewCard({
         <p className="mt-0.5 text-xs text-muted-foreground">{captionWithRefresh}</p>
       )}
     </div>
+  );
+  return to ? (
+    <Link
+      to={to}
+      className="min-w-0 rounded-xl hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose"
+    >
+      {card}
+    </Link>
+  ) : (
+    card
   );
 }
 

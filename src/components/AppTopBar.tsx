@@ -1,7 +1,9 @@
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import {
   BriefcaseBusiness,
-  Calculator,
+  LayoutDashboard,
+  Menu,
+  type LucideIcon,
   ClipboardCheck,
   LogOut,
   Shield,
@@ -16,8 +18,15 @@ import {
   User as UserIcon,
   Users,
 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useAuth } from "@/hooks/use-auth";
-import { useWorkspace } from "@/hooks/useWorkspace";
+import { useWorkspace, type WorkspaceCapability } from "@/hooks/useWorkspace";
 import type { SubscriptionState } from "@/hooks/useSubscription";
 import { formatDateHe } from "@/lib/subscription";
 
@@ -41,27 +50,9 @@ export function AppTopBar({
   const navigate = useNavigate();
   const location = useLocation();
   const onAdmin = location.pathname.startsWith("/admin");
-  const onGuests = location.pathname.startsWith("/guests");
-  const onWorkspace = location.pathname.startsWith("/workspace");
-  const onRsvp = location.pathname === "/rsvp";
-  const onVendors = location.pathname.startsWith("/vendors");
-  const onSeating = location.pathname.startsWith("/seating");
-  const onScenarios = location.pathname.startsWith("/scenarios");
-  const onTasks = location.pathname.startsWith("/tasks");
-  const onDocuments = location.pathname.startsWith("/documents");
-  const onTransport = location.pathname.startsWith("/transport");
-  const onNotifications = location.pathname.startsWith("/notifications");
-  const onMarketPrices = location.pathname.startsWith("/market-prices");
+
   const planLabel = getPlanLabel(subscription);
   const urgentTrial = subscription?.isTrialActive && subscription.daysRemaining <= 7;
-  const showWorkspaceTools = !!activeWorkspace && can("workspace_manage");
-  const showGuestsNav = !!activeWorkspace && can("guests_view");
-  const showBudgetNav = !!activeWorkspace && can("budget_view");
-  const showRsvpNav = !!activeWorkspace && can("rsvp_view");
-  const showVendorsNav = !!activeWorkspace && can("vendors_view");
-  const showSeatingNav = !!activeWorkspace && can("seating_view");
-  const showTasksNav = !!activeWorkspace && can("tasks_view");
-  const showDocumentsNav = !!activeWorkspace && can("documents_view");
   const workspaceLabel = activeWorkspace
     ? `${activeWorkspace.event_name} · ${
         activeWorkspace.is_owner
@@ -69,152 +60,74 @@ export function AppTopBar({
           : workspaceRoleLabels[activeWorkspace.workspace_role ?? ""] || "שותף"
       }`
     : null;
+  const destinations: {
+    to: string;
+    label: string;
+    icon: LucideIcon;
+    permission: WorkspaceCapability;
+  }[] = [
+    {
+      to: "/dashboard",
+      label: can("budget_view") ? "סקירה ותקציב" : "סקירת האירוע",
+      icon: LayoutDashboard,
+      permission: "event_view",
+    },
+    { to: "/guests", label: "מוזמנים", icon: Users, permission: "guests_view" },
+    { to: "/rsvp", label: "אישורי הגעה", icon: ClipboardCheck, permission: "rsvp_view" },
+    { to: "/vendors", label: "ספקים", icon: Store, permission: "vendors_view" },
+    { to: "/seating", label: "הושבה", icon: LayoutGrid, permission: "seating_view" },
+    { to: "/tasks", label: "משימות", icon: CalendarDays, permission: "tasks_view" },
+    { to: "/documents", label: "מסמכים", icon: FileText, permission: "documents_view" },
+    { to: "/transport", label: "הסעות", icon: Bus, permission: "guests_view" },
+    { to: "/notifications", label: "התראות", icon: Bell, permission: "event_view" },
+    { to: "/scenarios", label: "סימולציות", icon: SlidersHorizontal, permission: "budget_view" },
+    { to: "/market-prices", label: "מחירון", icon: Tags, permission: "budget_view" },
+    { to: "/workspace", label: "שיתוף", icon: BriefcaseBusiness, permission: "workspace_manage" },
+  ];
+  const links: { to: string; label: string; icon: LucideIcon }[] = onAdmin
+    ? [{ to: "/dashboard", label: "סקירת האירוע", icon: LayoutDashboard }]
+    : destinations.filter(
+        ({ to, permission }) =>
+          can(permission) && location.pathname !== to && !location.pathname.startsWith(to + "/"),
+      );
+  if (isAdmin && !onAdmin) links.push({ to: "/admin", label: "ניהול", icon: Shield });
+  const logOut = async () => {
+    clearSelection();
+    await signOut();
+    navigate("/login");
+  };
 
   return (
-    <div
-      className={`no-print border-b border-border bg-card/80 backdrop-blur ${sticky ? "sticky top-0 z-40" : ""}`}
+    <nav
+      aria-label="ניווט באירוע"
+      dir="rtl"
+      className={`no-print border-b border-border bg-card/95 backdrop-blur ${sticky ? "sticky top-0 z-40" : ""}`}
     >
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:px-4 sm:py-3 md:px-6">
-        <Link to="/" className="font-display text-base text-foreground sm:text-lg">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-4 md:px-6 lg:flex-nowrap lg:py-3">
+        <Link
+          to="/"
+          aria-label="Wedding Budget IL"
+          className="shrink-0 whitespace-nowrap rounded font-display text-base text-foreground focus-visible:ring-2 focus-visible:ring-ring sm:text-lg"
+        >
           <span className="sm:hidden">💍 WB IL</span>
           <span className="hidden sm:inline">💍 Wedding Budget IL</span>
         </Link>
-        <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
-          {isAdmin && onAdmin && (
+        <div className="contents lg:flex lg:flex-wrap lg:items-center lg:justify-end lg:gap-2">
+          {links.map(({ to, label, icon: Icon }) => (
             <Link
-              to="/dashboard"
-              className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-rose/15 px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-rose/40 hover:bg-rose/25"
+              key={to}
+              to={to}
+              className={`hidden min-h-9 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-foreground ring-1 focus-visible:ring-2 focus-visible:ring-ring lg:inline-flex ${to === "/admin" ? "bg-gold/15 ring-gold/40 hover:bg-gold/25" : "bg-secondary ring-border hover:bg-secondary/80"}`}
             >
-              <Calculator size={14} /> <span className="hidden sm:inline">המחשבון שלי</span>
+              <Icon size={14} aria-hidden="true" /> {label}
             </Link>
-          )}
-          {!onAdmin && (
-            <>
-              {onGuests && showBudgetNav && (
-                <Link
-                  to="/dashboard"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
-                >
-                  <Calculator size={14} />
-                  <span className="hidden sm:inline">מחשבון</span>
-                </Link>
-              )}
-              {!onGuests && showGuestsNav && (
-                <Link
-                  to="/guests"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
-                >
-                  <Users size={14} />
-                  <span className="hidden sm:inline">מוזמנים</span>
-                </Link>
-              )}
-              {!onRsvp && showRsvpNav && (
-                <Link
-                  to="/rsvp"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
-                >
-                  <ClipboardCheck size={14} />
-                  <span className="hidden sm:inline">אישורי הגעה</span>
-                </Link>
-              )}
-              {!onVendors && showVendorsNav && (
-                <Link
-                  to="/vendors"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
-                >
-                  <Store size={14} />
-                  <span className="hidden sm:inline">ספקים</span>
-                </Link>
-              )}
-              {!onSeating && showSeatingNav && (
-                <Link
-                  to="/seating"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
-                >
-                  <LayoutGrid size={14} />
-                  <span className="hidden sm:inline">הושבה</span>
-                </Link>
-              )}
-              {!onTasks && showTasksNav && (
-                <Link
-                  to="/tasks"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
-                >
-                  <CalendarDays size={14} />
-                  <span className="hidden sm:inline">משימות</span>
-                </Link>
-              )}
-              {!onDocuments && showDocumentsNav && (
-                <Link
-                  to="/documents"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
-                >
-                  <FileText size={14} />
-                  <span className="hidden sm:inline">מסמכים</span>
-                </Link>
-              )}
-              {!onTransport && showGuestsNav && (
-                <Link
-                  to="/transport"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
-                >
-                  <Bus size={14} />
-                  <span className="hidden sm:inline">הסעות</span>
-                </Link>
-              )}
-              {!onNotifications && activeWorkspace && (
-                <Link
-                  to="/notifications"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
-                >
-                  <Bell size={14} />
-                  <span className="hidden sm:inline">התראות</span>
-                </Link>
-              )}
-              {!onScenarios && showBudgetNav && (
-                <Link
-                  to="/scenarios"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
-                >
-                  <SlidersHorizontal size={14} />
-                  <span className="hidden sm:inline">סימולציות</span>
-                </Link>
-              )}
-              {!onMarketPrices && showBudgetNav && (
-                <Link
-                  to="/market-prices"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
-                >
-                  <Tags size={14} />
-                  <span className="hidden sm:inline">מחירון</span>
-                </Link>
-              )}
-              {showWorkspaceTools && !onWorkspace && (
-                <Link
-                  to="/workspace"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-secondary/80"
-                >
-                  <BriefcaseBusiness size={14} />
-                  <span className="hidden sm:inline">שיתוף</span>
-                </Link>
-              )}
-            </>
-          )}
-          {isAdmin && !onAdmin && (
-            <Link
-              to="/admin"
-              className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-gold/15 px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-gold/40 hover:bg-gold/25"
-            >
-              <Shield size={14} /> ניהול
-            </Link>
-          )}
-
+          ))}
           {workspaces.length > 1 ? (
             <select
               aria-label="בחירת Workspace"
               value={activeEventId ?? ""}
               onChange={(event) => selectWorkspace(event.target.value)}
-              className="min-h-9 max-w-[150px] rounded-full border border-border bg-card px-2 text-xs text-foreground sm:max-w-[220px]"
+              className="order-last min-h-10 w-full min-w-0 rounded-full border border-border bg-card px-3 text-xs text-foreground sm:order-none sm:w-auto sm:max-w-[190px] lg:min-h-9"
             >
               {workspaces.map((workspace) => (
                 <option key={workspace.event_id} value={workspace.event_id}>
@@ -225,20 +138,19 @@ export function AppTopBar({
             </select>
           ) : (
             workspaceLabel && (
-              <div className="hidden max-w-[190px] truncate rounded-full bg-secondary px-3 py-1.5 text-xs text-muted-foreground sm:inline-flex">
+              <div className="hidden max-w-[190px] truncate rounded-full bg-secondary px-3 py-1.5 text-xs text-muted-foreground lg:inline-flex">
                 <span className="truncate">{workspaceLabel}</span>
               </div>
             )
           )}
-
-          <div className="hidden max-w-[180px] items-center gap-1.5 truncate rounded-full bg-secondary px-3 py-1.5 text-xs text-muted-foreground md:inline-flex">
-            <UserIcon size={14} />{" "}
+          <div className="hidden max-w-[180px] items-center gap-1.5 truncate rounded-full bg-secondary px-3 py-1.5 text-xs text-muted-foreground lg:inline-flex">
+            <UserIcon size={14} aria-hidden="true" />
             <span className="truncate">{profile?.full_name ?? profile?.email}</span>
           </div>
           {planLabel && (
             <Link
               to="/pricing"
-              className={`inline-flex min-h-9 max-w-[170px] items-center truncate rounded-full px-3 py-1.5 text-xs font-semibold ring-1 sm:max-w-none ${
+              className={`inline-flex min-h-10 min-w-0 max-w-[calc(100%-10rem)] items-center truncate rounded-full px-2 py-1.5 text-xs font-semibold ring-1 focus-visible:ring-2 focus-visible:ring-ring sm:max-w-none sm:px-3 lg:min-h-9 ${
                 subscription?.isExpired
                   ? "bg-destructive/10 text-destructive ring-destructive/30"
                   : urgentTrial
@@ -250,19 +162,42 @@ export function AppTopBar({
             </Link>
           )}
           <button
-            onClick={async () => {
-              clearSelection();
-              await signOut();
-              navigate("/login");
-            }}
-            aria-label="התנתק"
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs hover:bg-secondary"
+            type="button"
+            onClick={logOut}
+            className="hidden min-h-9 items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring lg:inline-flex"
           >
-            <LogOut size={14} /> <span className="hidden sm:inline">התנתק</span>
+            <LogOut size={14} aria-hidden="true" /> התנתק
           </button>
+          <DropdownMenu dir="rtl" key={activeEventId}>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-full border border-border bg-secondary px-3 text-xs font-semibold text-foreground focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
+              >
+                <Menu size={16} aria-hidden="true" /> תפריט
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              sideOffset={8}
+              align="end"
+              className="w-56 max-w-[calc(100vw-1.5rem)] rounded-xl p-1.5 motion-reduce:animate-none!"
+            >
+              {links.map(({ to, label, icon: Icon }) => (
+                <DropdownMenuItem key={to} asChild className="min-h-11 cursor-pointer rounded-lg">
+                  <Link to={to}>
+                    <Icon aria-hidden="true" /> {label}
+                  </Link>
+                </DropdownMenuItem>
+              ))}
+              {links.length > 0 && <DropdownMenuSeparator />}
+              <DropdownMenuItem onSelect={logOut} className="min-h-11 cursor-pointer rounded-lg">
+                <LogOut aria-hidden="true" /> התנתק
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
-    </div>
+    </nav>
   );
 }
 
