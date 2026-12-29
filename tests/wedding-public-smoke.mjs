@@ -1,22 +1,38 @@
 // After npm run build, run: node tests/wedding-public-smoke.mjs --wedding [Playwright package root]
-// The only allowed request outside localhost is an anonymous read of an invalid RSVP link.
+// --hosted-wedding checks the public app instead. Both targets use a new browser
+// context and only one anonymous API read per viewport with a known invalid token.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { preview } from "vite";
 
 const [, , target, packageRoot] = process.argv;
-if (target !== "--wedding")
-  throw Error("Explicitly select --wedding for this read-only smoke test");
+const hosted = target === "--hosted-wedding";
+if (!hosted && target !== "--wedding")
+  throw Error("Select --wedding (local build) or --hosted-wedding (public site)");
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
 const { chromium } = require("playwright");
 const api = "https://ehafotldengktjwzjkch.supabase.co/rest/v1/rpc/get_public_rsvp";
 const invalid = "qa-wedding-invalid";
 const join = "/workspace/join/" + invalid;
 const login = "/login?redirect=" + join;
-const site = "http://127.0.0.1:8098";
+const site = hosted ? "https://wed-calculator.vercel.app" : "http://127.0.0.1:8098";
+
+// Apply the release configuration to the local preview. The hosted check
+// reads the actual response headers and never injects simulated rules.
+function previewHeaders() {
+  const config = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+  const policy = config.headers
+    ?.find(({ source }) => source === "/(.*)")
+    ?.headers.find(({ key }) => key.toLowerCase() === "referrer-policy");
+  assert.equal(policy?.value, "strict-origin", "Expected an origin-only policy for all paths");
+  return { [policy.key]: policy.value };
+}
 
 async function verify(browser, mobile) {
+  // Playwright disposes fetched responses when their browser context closes.
+  const staticAssets = new Map();
   const context = await browser.newContext({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
     hasTouch: mobile,
@@ -25,15 +41,36 @@ async function verify(browser, mobile) {
     serviceWorkers: "block",
   });
   const failures = [];
-  const forwarded = [];
+  const forwarded = new Set();
+  const unprotected = new Set();
+  const missing = [];
   let calls = 0;
   try {
     await context.routeWebSocket("**/*", (ws) => ws.close());
     await context.route("**/*", async (route) => {
       const req = route.request();
       const url = new URL(req.url());
-      if ((req.headers().referer ?? "").includes(invalid)) forwarded.push(req.resourceType());
-      if (url.origin === site && req.method() === "GET") return route.continue();
+      const referer = req.headers().referer ?? "";
+      if (referer.includes(invalid)) {
+        const source = referer.includes("/rsvp/") ? "RSVP" : "workspace";
+        const destination = url.origin === site ? "same-site" : "external";
+        forwarded.add([source, destination, req.resourceType()].join(" "));
+      }
+      if (url.origin === site && req.method() === "GET") {
+        // Routing disables browser caching. Fetch each immutable bundle just once.
+        if (hosted && /^\/assets\/[\w.-]+-[\w-]+\.(js|css)$/.test(url.pathname) && !url.search) {
+          if (!staticAssets.has(url.href)) {
+            const asset = await route.fetch({ maxRedirects: 0 });
+            if (asset.status() !== 200) {
+              failures.push("Failed to load static asset");
+              return route.abort();
+            }
+            staticAssets.set(url.href, asset);
+          }
+          return route.fulfill({ response: staticAssets.get(url.href) });
+        }
+        return route.continue();
+      }
       if (
         url.origin === "https://fonts.googleapis.com" ||
         url.origin === "https://fonts.gstatic.com"
@@ -43,6 +80,7 @@ async function verify(browser, mobile) {
         req.url() === api &&
         req.method() === "POST" &&
         req.postDataJSON()?._token === invalid &&
+        Object.keys(req.postDataJSON()).length === 1 &&
         ++calls === 1
       )
         return route.continue();
@@ -52,6 +90,14 @@ async function verify(browser, mobile) {
     const page = await context.newPage();
     page.setDefaultTimeout(12000);
     page.on("pageerror", () => failures.push("Page error"));
+    const visit = async (path) => {
+      const response = await page.goto(site + path);
+      assert.equal(response?.status(), 200, "Expected the app shell for " + path);
+      assert.equal(new URL(page.url()).origin, site, "Unexpected navigation");
+      const policy = await response.headerValue("referrer-policy");
+      if (path.includes(invalid) && !["strict-origin", "no-referrer"].includes(policy))
+        unprotected.add(path.split("/")[1].split("?")[0]);
+    };
     const fit = async (path) => {
       assert.ok(
         await page.evaluate(
@@ -67,10 +113,12 @@ async function verify(browser, mobile) {
       assert.equal(new URL(page.url()).pathname, "/login");
     };
 
-    await page.goto(site + "/");
+    await visit("/");
     await page.getByRole("heading", { level: 1 }).first().waitFor();
+    assert.ok((await page.title()).includes("Wedding Budget IL"));
+    assert.ok(await page.evaluate(() => window.isSecureContext && window.top === window.self));
     await fit("home");
-    await page.goto(site + "/pricing");
+    await visit("/pricing");
     await page.getByRole("heading", { name: "מסלולי גישה" }).waitFor();
     for (const plan of ["ניסיון חינם", "Premium"])
       await page.getByText(plan, { exact: true }).first().waitFor();
@@ -92,50 +140,69 @@ async function verify(browser, mobile) {
       "/admin",
     ];
     for (const path of protectedPaths) {
-      await page.goto(site + path);
+      await visit(path);
+      const notFound = page.getByRole("heading", { name: "העמוד לא נמצא" });
+      await page.getByRole("button", { name: "התחבר", exact: true }).or(notFound).waitFor();
+      if (await notFound.isVisible()) {
+        missing.push(path);
+        continue;
+      }
       await loginReady();
       await fit("login");
     }
     for (const path of [join, login]) {
-      await page.goto(site + path);
+      await visit(path);
       await loginReady();
       assert.equal(new URL(page.url()).searchParams.get("redirect"), join);
     }
     const response = page.waitForResponse(
       (r) => r.url() === api && r.request().method() === "POST",
     );
-    const [, reply] = await Promise.all([page.goto(site + "/rsvp/" + invalid), response]);
+    const [, reply] = await Promise.all([visit("/rsvp/" + invalid), response]);
     assert.equal(reply.status(), 200);
     const rows = await reply.json();
     assert.ok(Array.isArray(rows) && rows.length === 0, "Invalid RSVP must return no rows");
     await page.getByRole("heading", { name: "הקישור אינו זמין או שפג תוקפו" }).waitFor();
     await fit("public RSVP");
     assert.equal(calls, 1);
-    assert.deepEqual(failures, []);
-    assert.deepEqual(forwarded, [], "Requests included a personal link in the Referer header");
-    console.log(
-      "PASS Wedding anonymous public read, navigation, invitation redirect, private links and RTL",
-      protectedPaths.length,
-      "protected routes",
-      mobile ? "mobile" : "desktop",
-    );
+    if (missing.length) failures.push("Routes rendered Not Found: " + missing.join(", "));
+    if (unprotected.size)
+      failures.push("Missing invitation response policy: " + Array.from(unprotected).join(", "));
+    if (forwarded.size)
+      failures.push("Invitation marker in Referer: " + Array.from(forwarded).join(", "));
+    console.log(site, mobile ? "mobile" : "desktop", {
+      protectedRoutes: protectedPaths.length - missing.length,
+      anonymousRsvpReads: calls,
+      failures,
+    });
+    return failures;
   } finally {
     await context.close();
   }
 }
 
-const server = await preview({
-  configFile: false,
-  envFile: false,
-  preview: { host: "127.0.0.1", port: 8098, strictPort: true, open: false },
-});
+const server = hosted
+  ? null
+  : await preview({
+      configFile: false,
+      envFile: false,
+      preview: {
+        host: "127.0.0.1",
+        port: 8098,
+        strictPort: true,
+        open: false,
+        headers: previewHeaders(),
+      },
+    });
 try {
   const browser = await chromium.launch();
   try {
-    for (const mobile of [true, false]) await verify(browser, mobile);
+    const failures = [];
+    for (const mobile of [true, false]) failures.push(...(await verify(browser, mobile)));
+    assert.equal(failures.length, 0, "Wedding public smoke checks failed");
   } finally {
     await browser.close();
   }
 } finally {
-  await server.close();
+  await server?.close();
 }
