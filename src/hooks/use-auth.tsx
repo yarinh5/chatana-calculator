@@ -1,4 +1,13 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useCallback,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 
@@ -30,26 +39,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [recoverySession, setRecoverySession] = useState<Session | null>(null);
 
-  const loadProfile = async (userId: string) => {
-    const [{ data: prof }, { data: roles }] = await Promise.all([
-      supabase
-        .from("profiles")
-        .select("id,email,full_name,is_active,created_at")
-        .eq("id", userId)
-        .maybeSingle(),
-      supabase.from("user_roles").select("role").eq("user_id", userId),
-    ]);
-    setProfile((prof as Profile | null) ?? null);
-    setIsAdmin(!!roles?.some((r) => r.role === "admin"));
+  const activeSession = useRef<Session | null>(null);
+  const profileRequest = useRef(0);
 
-    // If suspended, sign out immediately
-    if (prof && !prof.is_active) {
-      await supabase.auth.signOut();
-      if (typeof window !== "undefined") {
-        window.location.assign("/login?reason=suspended");
+  const loadProfile = useCallback(async (target: Session) => {
+    if (target !== activeSession.current) return;
+    const request = ++profileRequest.current;
+    const current = () => target === activeSession.current && request === profileRequest.current;
+    const userId = target.user.id;
+    try {
+      const [{ data: prof }, { data: roles }] = await Promise.all([
+        supabase
+          .from("profiles")
+          .select("id,email,full_name,is_active,created_at")
+          .eq("id", userId)
+          .maybeSingle(),
+        supabase.from("user_roles").select("role").eq("user_id", userId),
+      ]);
+      if (!current()) return;
+
+      if (prof && !prof.is_active) {
+        setProfile(null);
+        setIsAdmin(false);
+        // Storage can already belong to a different tab's new sign-in.
+        const { data } = await supabase.auth.getSession();
+        if (!current() || data.session?.access_token !== target.access_token) return;
+        await supabase.auth.signOut();
+        if (!activeSession.current || current()) window.location.assign("/login?reason=suspended");
+        return;
       }
+
+      setProfile(prof);
+      setIsAdmin(!!prof && !!roles?.some((role) => role.role === "admin"));
+    } catch {
+      if (!current()) return;
+      setProfile(null);
+      setIsAdmin(false);
+    } finally {
+      if (current()) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     // The reset route is lazy-loaded. Capture the implicit callback here, before
@@ -76,28 +105,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         );
       }
       if (callbackToken !== newSession?.access_token) callbackToken = null;
-      setSession(newSession);
-      if (newSession?.user) {
-        // defer to avoid deadlock
-        setTimeout(() => loadProfile(newSession.user.id), 0);
-      } else {
+      // A restored session can emit SIGNED_IN before INITIAL_SESSION.
+      const previous = activeSession.current;
+      if (
+        event === "INITIAL_SESSION" &&
+        previous &&
+        previous.access_token === newSession?.access_token
+      )
+        return;
+      activeSession.current = newSession;
+      if (!newSession || previous?.user.id !== newSession.user.id) {
         setProfile(null);
         setIsAdmin(false);
+        setLoading(!!newSession);
       }
+      setSession(newSession);
     });
 
-    // 2) then check existing session
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-      if (data.session?.user) {
-        loadProfile(data.session.user.id).finally(() => setLoading(false));
-      } else {
-        setLoading(false);
-      }
-    });
-
-    return () => subscription.unsubscribe();
+    return () => {
+      activeSession.current = null;
+      subscription.unsubscribe();
+    };
   }, []);
+
+  // Keep database requests outside the synchronous Auth callback.
+  useEffect(() => {
+    if (session) void loadProfile(session);
+  }, [session, loadProfile]);
 
   const value = useMemo<AuthState>(
     () => ({
@@ -111,10 +145,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await supabase.auth.signOut();
       },
       refreshProfile: async () => {
-        if (session?.user) await loadProfile(session.user.id);
+        if (session) await loadProfile(session);
       },
     }),
-    [session, profile, isAdmin, loading, recoverySession],
+    [session, profile, isAdmin, loading, recoverySession, loadProfile],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
