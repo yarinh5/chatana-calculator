@@ -60,6 +60,10 @@ export type ContactPreview = RawContact & {
   selectedPhone: string | null;
   status: ContactPreviewStatus;
   existingGuestId?: string;
+  /** For display on a blocked row, independent of the user's chosen destination. */
+  matchedPhone?: string;
+  /** Positions in normalizedPhones that were shared before draft compaction. */
+  sharedPhoneIndexes?: number[];
 };
 
 /** A local hint for the optional review. Never use this as a saved identity without approval. */
@@ -112,6 +116,20 @@ export function contactSearch(query: string) {
   };
 }
 
+/** Account for all source rows, including blocked aliases omitted from an opted-in draft. */
+export function sharedContactPhones(rows: readonly ContactPreview[]) {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const row of rows) {
+    for (const i of row.sharedPhoneIndexes ?? []) shared.add(row.normalizedPhones[i]);
+    for (const phone of row.normalizedPhones) {
+      if (seen.has(phone)) shared.add(phone);
+      seen.add(phone);
+    }
+  }
+  return shared;
+}
+
 /** Keep original indexes so filtering cannot change the destination of a saved or pending edit. */
 export function reviewContactSelection(
   rows: readonly ContactPreview[],
@@ -119,17 +137,11 @@ export function reviewContactSelection(
   locked: ReadonlySet<number>,
   search: string,
   filter: ContactReviewFilter,
+  shared: ReadonlySet<string> = sharedContactPhones(rows),
 ) {
   const matches: number[] = [];
   const eligible: number[] = [];
   const include = contactSearch(search);
-  // The first row of a duplicate pair can still be chosen manually. Inspect
-  // the entire import before allowing it into an automatic batch.
-  const occurrences = new Map<string, number>();
-  for (const row of rows) {
-    for (const phone of row.normalizedPhones)
-      occurrences.set(phone, (occurrences.get(phone) ?? 0) + 1);
-  }
   rows.forEach((row, index) => {
     const ready = row.status === "ready";
     const undecided = ready && !choices[index] && !locked.has(index);
@@ -137,11 +149,7 @@ export function reviewContactSelection(
     if (filter !== "all" && filter !== status) return;
     if (!include(row.fullName, row.phones)) return;
     matches.push(index);
-    if (
-      undecided &&
-      row.normalizedPhones.length === 1 &&
-      occurrences.get(row.normalizedPhones[0]) === 1
-    )
+    if (undecided && row.normalizedPhones.length === 1 && !shared.has(row.normalizedPhones[0]))
       eligible.push(index);
   });
   return { matches, eligible };
@@ -650,14 +658,15 @@ export function prepareContactPreview(
         contact.phones.map(normalizePhone).filter((phone): phone is string => Boolean(phone)),
       ),
     ];
-    const existingGuestId = normalizedPhones.map((phone) => existing.get(phone)).find(Boolean);
-    const importedDuplicate = normalizedPhones.some((phone) => seen.has(phone));
+    const existingPhone = normalizedPhones.find((phone) => existing.has(phone));
+    const existingGuestId = existingPhone && existing.get(existingPhone);
+    const matchedPhone = existingPhone ?? normalizedPhones.find((phone) => seen.has(phone));
     let status: ContactPreviewStatus = "ready";
     if (!contact.fullName.trim()) status = "missing_name";
     else if (!contact.phones.length) status = "missing_phone";
     else if (!normalizedPhones.length) status = "invalid_phone";
     else if (existingGuestId) status = "existing_guest";
-    else if (importedDuplicate) status = "duplicate_import";
+    else if (matchedPhone) status = "duplicate_import";
     if (status !== "missing_name" && status !== "missing_phone" && status !== "invalid_phone") {
       normalizedPhones.forEach((phone) => seen.add(phone));
     }
@@ -667,6 +676,7 @@ export function prepareContactPreview(
       normalizedPhones,
       selectedPhone: normalizedPhones[0] ?? null,
       status,
+      ...(matchedPhone ? { matchedPhone } : {}),
       ...(existingGuestId ? { existingGuestId } : {}),
     };
   });

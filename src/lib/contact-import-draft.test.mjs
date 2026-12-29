@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { prepareContactPreview, reviewContactSelection } from "./contact-import.ts";
 import {
   makeContactDraft,
   readContactDraft,
@@ -85,6 +86,53 @@ const pendingImport = {
   saved: new Set([0]),
   receipts: [{ ...firstReceipt, index: 0, fullName: "כבר נשמרה" }],
 };
+
+test("bulk invitation still excludes shared numbers after device draft compaction and reload", () => {
+  const contacts = [
+    { fullName: "ראשונה", phones: ["0500001001"] },
+    { fullName: "ייחודית", phones: ["0500001002"] },
+    { fullName: "כמה מספרים", phones: ["0500001003", "0500001004"] },
+  ];
+  const omitted = [
+    { fullName: "כפולה", phones: ["+972 50-000-1001", "0500001005"] },
+    { fullName: "", phones: ["0500001004"] },
+  ];
+  const input = {
+    ...pendingImport,
+    choices: {},
+    saved: new Set(),
+    requests: new Map(),
+    receipts: [],
+  };
+  const unique = prepareContactPreview(contacts, []);
+  const additions = prepareContactPreview([...contacts, ...omitted], []).slice(contacts.length);
+  let rows = [...unique, ...additions];
+  for (let cycle = 0; cycle < 3; cycle++) {
+    const review = reviewContactSelection(rows, {}, new Set(), "", "undecided");
+    assert.deepEqual(review.eligible, [1]);
+    assert.deepEqual(review.matches, [0, 1, 2]);
+    const draft = readContactDraft(makeContactDraft({ ...input, rows }), scope, 1_001);
+    assert.equal(draft.rows.length, 3);
+    assert.doesNotMatch(JSON.stringify(draft), /כפולה|500001005/);
+    assert.deepEqual(
+      draft.rows.map((row) => row.sharedPhoneIndexes),
+      [[0], undefined, [1]],
+    );
+    rows = prepareContactPreview(draft.rows, []);
+  }
+  assert.deepEqual(reviewContactSelection(unique, {}, new Set(), "", "all").eligible, [0, 1]);
+});
+
+test("restoring phone conflict flags requires valid positions within that contact", () => {
+  const draft = makeContactDraft(pendingImport);
+  const row = draft.rows[0];
+  for (const sharedPhoneIndexes of [false, "0", [-1], [1], [0, 0], [0.1], ["0"]]) {
+    assert.equal(
+      readContactDraft({ ...draft, rows: [{ ...row, sharedPhoneIndexes }] }, scope, 1_001),
+      null,
+    );
+  }
+});
 
 test("partial import keeps only group IDs and destinations apart from compacted draft rows", () => {
   const draft = makeContactDraft(pendingImport);

@@ -483,6 +483,22 @@ test("an unusable contact does not reserve its phone against a later valid conta
   );
 });
 
+test("review identifies the phone that actually overlapped even if it was the second number", () => {
+  const [original, duplicate, existing] = prepareContactPreview(
+    [
+      { fullName: "ראשון", phones: ["0500000101"] },
+      { fullName: "שני", phones: ["0500000102", "00972500000101"] },
+      { fullName: "שלישי", phones: ["0500000103", "+972500000104"] },
+    ],
+    [{ id: "guest-a", phone: "050-0000104" }],
+  );
+  assert.equal(original.matchedPhone, undefined);
+  assert.equal(duplicate.matchedPhone, "+972500000101");
+  assert.equal(existing.matchedPhone, "+972500000104");
+  assert.equal(existing.existingGuestId, "guest-a");
+  assert.equal(existing.selectedPhone, "+972500000103");
+});
+
 test("an existing guest still reserves all imported phones for duplicate detection", () => {
   const rows = prepareContactPreview(
     [

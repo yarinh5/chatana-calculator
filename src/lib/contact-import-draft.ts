@@ -1,6 +1,7 @@
 import {
   normalizePhone,
   normalizeRecipientFirstName,
+  sharedContactPhones,
   type ContactDecision,
   type ContactPreview,
 } from "./contact-import.ts";
@@ -15,6 +16,7 @@ export type ContactDraftScope = { userId: string; eventId: string };
 export type ContactDraftRow = {
   fullName: string;
   phones: string[];
+  sharedPhoneIndexes?: number[];
   givenName?: string;
   decision?: ContactDecision;
   selectedPhone?: string;
@@ -76,12 +78,18 @@ export function makeContactDraft(
   },
 ): ContactDraftRecord {
   const rows: ContactDraftRow[] = [];
+  // Preserve the need for individual review without keeping the other contact's details.
+  const shared = sharedContactPhones(input.rows);
   input.rows.forEach((row, index) => {
     if ((row.status !== "ready" && !input.requests.has(index)) || input.saved.has(index)) return;
     const givenName = normalizeRecipientFirstName(row.givenName ?? null);
+    const sharedPhoneIndexes = row.normalizedPhones.flatMap((phone, i) =>
+      shared.has(phone) ? [i] : [],
+    );
     rows.push({
       fullName: row.fullName,
       phones: [...row.normalizedPhones],
+      ...(sharedPhoneIndexes.length ? { sharedPhoneIndexes } : {}),
       ...(row.givenName === "" ? { givenName: "" } : givenName ? { givenName } : {}),
       ...(input.choices[index] ? { decision: input.choices[index] } : {}),
       ...(input.phones[index] ? { selectedPhone: input.phones[index] } : {}),
@@ -138,6 +146,15 @@ export function readContactDraft(
       !Array.isArray(row.phones) ||
       !row.phones.length ||
       !row.phones.every((phone) => typeof phone === "string" && phonePattern.test(phone)) ||
+      (row.sharedPhoneIndexes !== undefined &&
+        (!Array.isArray(row.sharedPhoneIndexes) ||
+          !row.sharedPhoneIndexes.every(
+            (i, position, list) =>
+              Number.isSafeInteger(i) &&
+              i >= 0 &&
+              i < row.phones.length &&
+              (position === 0 || i > list[position - 1]),
+          ))) ||
       (row.decision !== undefined && !decisions.has(row.decision)) ||
       (row.selectedPhone !== undefined && !row.phones.includes(row.selectedPhone)) ||
       // A number field can be empty or between edits. Import still requires a positive integer.
