@@ -1,6 +1,38 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { computeFinance, parseDepositPercent, parsePaymentAmount, todayISO } from "./payments.ts";
+import {
+  computeFinance,
+  matchesPayment,
+  parseDepositPercent,
+  parsePaymentAmount,
+  todayISO,
+} from "./payments.ts";
+
+test("payment confirmation requires matching identity, destination, date and every entered field", () => {
+  const payment = {
+    id: "first",
+    expenseId: "supplier",
+    amount: 320.18,
+    paymentDate: "2026-12-28",
+    paymentType: "מקדמה",
+    paymentMethod: "מזומן",
+    note: null,
+  };
+  assert.equal(
+    matchesPayment({ ...payment, updatedAt: "2026-12-28T10:00:00.000001Z" }, payment),
+    true,
+  );
+  for (const [key, value] of Object.entries({
+    id: "second",
+    expenseId: "other",
+    amount: 320.19,
+    paymentDate: "2026-12-29",
+    paymentType: "יתרה",
+    paymentMethod: "אחר",
+    note: "נוסף",
+  }))
+    assert.equal(matchesPayment({ ...payment, [key]: value }, payment), false, key);
+});
 
 test("payment dates and due status follow the calendar day in Israel", () => {
   const beforeMidnight = todayISO(new Date("2026-06-01T20:30:00Z"));

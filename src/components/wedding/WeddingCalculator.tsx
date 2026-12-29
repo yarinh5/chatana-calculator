@@ -1225,6 +1225,7 @@ export function WeddingCalculator({
 
       {openExpense && paymentsLoaded && canOpenPayments && (
         <ExpensePaymentDialog
+          key={`${eventId}:${openExpense.id}`}
           today={today}
           expense={{
             id: openExpense.id,
@@ -1256,13 +1257,13 @@ export function WeddingCalculator({
             if (!ensureEditable("payments")) return false;
             return addPayment(payment);
           }}
-          onUpdatePayment={async (id, patch) => {
+          onUpdatePayment={async (payment, patch) => {
             if (!ensureEditable("payments")) return false;
-            return updatePayment(id, patch);
+            return updatePayment(payment, patch);
           }}
-          onDeletePayment={async (id) => {
+          onDeletePayment={async (payment) => {
             if (!ensureEditable("payments")) return false;
-            return deletePayment(id);
+            return deletePayment(payment);
           }}
         />
       )}

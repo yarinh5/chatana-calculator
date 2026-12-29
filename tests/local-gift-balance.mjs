@@ -160,7 +160,7 @@ async function seed(userId, credentials, premium) {
       "change current payment",
     );
   };
-  return { eventId, today, future, updatePaid };
+  return { owner, eventId, expenseId, today, future, updatePaid };
 }
 
 const button = (root, name) => root.getByRole("button", { name, exact: true });
@@ -402,8 +402,181 @@ async function checkDashboardPayments(page, mobile, fixture) {
   await changeDate(fixture.today, fixture.future);
   await checkDialog(1000.14, 3999.86, true);
   await totals(1000.14, 3999.86, 600.17);
+  await checkPaymentWrites(page, dialog, fixture, totals);
   await button(dialog, "סגור").click();
   await history.waitFor({ state: "hidden" });
+}
+
+async function checkPaymentWrites(page, dialog, fixture, totals) {
+  const { owner, expenseId, today, future } = fixture;
+  await button(dialog, "עריכת פרטי מקדמה ויתרה").click();
+  await dialog.getByLabel("נדרשת מקדמה").check();
+  await dialog.getByLabel("אחוז מקדמה").fill("35");
+  await dialog.getByLabel("תאריך מקדמה").fill(today);
+  await dialog.getByLabel("תאריך יתרה").fill(future);
+  await button(dialog, "שמור פרטי מקדמה").click();
+  await dialog.getByText("מקדמה (35%)", { exact: true }).waitFor();
+  assert.deepEqual(
+    checked(
+      await owner
+        .from("expenses")
+        .select("requires_deposit,deposit_percent,deposit_date,balance_date")
+        .eq("id", expenseId)
+        .single(),
+      "read deposit",
+    ),
+    { requires_deposit: true, deposit_percent: 35, deposit_date: today, balance_date: future },
+  );
+
+  const note = "בדיקת שמירה חוזרת";
+  const records = async () =>
+    checked(
+      await owner
+        .from("expense_payments")
+        .select("id,amount")
+        .eq("expense_id", expenseId)
+        .eq("note", note),
+      "payment reconciliation",
+    );
+  const save = button(dialog, "שמור תשלום");
+  const amount = dialog.getByLabel("סכום", { exact: true });
+  const startSamePayment = async () => {
+    await button(dialog, "תשלום חדש").click();
+    await amount.fill("320.18");
+    await dialog.getByLabel("הערה", { exact: true }).fill(note);
+  };
+  const pattern = API_URL + "/rest/v1/expense_payments*";
+  const attempts = [];
+  let offline = false;
+  let dropReply = true;
+  await page.route(pattern, async (route) => {
+    const request = route.request();
+    if (request.method() === "GET" && offline) return route.abort("failed");
+    if (request.method() === "POST") {
+      attempts.push(request.postDataJSON().id);
+      if (dropReply) {
+        // Commit under real RLS. Lose the response, and on the first run also block read-back.
+        dropReply = false;
+        const response = await route.fetch({ maxRedirects: 0 });
+        assert.ok(response.ok());
+        await response.dispose();
+        offline = attempts.length === 1;
+        return route.abort("failed");
+      }
+    }
+    return route.continue();
+  });
+  await startSamePayment();
+  await save.click();
+  await dialog.getByRole("alert").waitFor();
+  assert.equal(await amount.inputValue(), "320.18");
+  const committed = await records();
+  assert.equal(committed.length, 1);
+  assert.equal(attempts[0], committed[0].id);
+  offline = false;
+
+  // Different data with a reused ID must neither overwrite the original nor report success.
+  await amount.fill("320.19");
+  await save.click();
+  await dialog.getByText(note, { exact: false }).waitFor();
+  await dialog.getByRole("alert").waitFor();
+  assert.equal(await amount.inputValue(), "320.19");
+  assert.deepEqual(await records(), committed);
+  await amount.fill("320.18");
+  await save.click();
+  // The button changes its label during a save. Only the field disappearing proves completion.
+  await amount.waitFor({ state: "hidden" });
+  assert.deepEqual(await records(), committed);
+  assert.deepEqual(attempts, Array(3).fill(committed[0].id));
+  await totals(1320.32, 3679.68, 600.17);
+  const entries = dialog.getByRole("listitem").filter({ hasText: note });
+  assert.equal(await entries.count(), 1, "Retry counted the same payment twice in the UI");
+
+  // A separate intentional payment of the same amount is allowed. Read-back is now online.
+  dropReply = true;
+  await startSamePayment();
+  await save.click();
+  await amount.waitFor({ state: "hidden" });
+  assert.equal(attempts.length, 4);
+  assert.notEqual(attempts[3], attempts[0]);
+  assert.equal((await records()).length, 2);
+  await totals(1640.5, 3359.5, 600.17);
+  await page.unroute(pattern);
+  const remove = async () => {
+    page.once("dialog", (confirm) => confirm.accept());
+    await button(entries.last(), "מחק תשלום").click();
+  };
+  await remove();
+  await totals(1320.32, 3679.68, 600.17);
+  const [target] = await records();
+
+  const credentials = {
+    email: "qa-payments-editor-" + randomUUID() + "@example.test",
+    password: randomUUID() + randomUUID(),
+  };
+  const { user } = checked(
+    await service.auth.admin.createUser({ ...credentials, email_confirm: true }),
+    "create editor",
+  );
+  try {
+    const editor = createClient(API_URL, ANON_KEY, options);
+    checked(await editor.auth.signInWithPassword(credentials), "editor login");
+    const [invitation] = checked(
+      await owner.rpc("create_event_invitation", {
+        _event_id: fixture.eventId,
+        _email: credentials.email,
+        _role: "editor",
+      }),
+      "invite editor",
+    );
+    checked(
+      await editor.rpc("accept_event_invitation", { _token: invitation.token }),
+      "accept editor",
+    );
+    // Change the payment from another session after the owner submits, before SQL runs.
+    const intercept = (method, value) => async (route) => {
+      if (route.request().method() !== method) return route.continue();
+      checked(
+        await editor
+          .from("expense_payments")
+          .update({ amount: value })
+          .eq("id", target.id)
+          .select("id")
+          .single(),
+        "concurrent change",
+      );
+      return route.continue();
+    };
+    await button(entries, "ערוך תשלום").click();
+    await amount.fill("350");
+    await page.route(pattern, intercept("PATCH", 320.21));
+    await button(dialog, "עדכן תשלום").click();
+    await dialog.getByRole("alert").filter({ hasText: "העדכון לא אושר" }).waitFor();
+    await entries.getByText(money(320.21)).waitFor();
+    assert.equal(await amount.inputValue(), "350");
+    assert.deepEqual(await records(), [{ id: target.id, amount: 320.21 }]);
+    await button(dialog, "ביטול").click();
+    await page.unroute(pattern);
+    await page.route(pattern, intercept("DELETE", 320.22));
+    await remove();
+    await dialog.getByRole("alert").filter({ hasText: "המחיקה לא אושרה" }).waitFor();
+    await entries.getByText(money(320.22)).waitFor();
+    assert.deepEqual(await records(), [{ id: target.id, amount: 320.22 }]);
+    await page.unroute(pattern);
+    await button(entries, "ערוך תשלום").click();
+    await amount.fill("350");
+    await button(dialog, "עדכן תשלום").click();
+    await amount.waitFor({ state: "hidden" });
+    await totals(1350.14, 3649.86, 600.17);
+    await remove();
+    await totals(1000.14, 3999.86, 600.17);
+    assert.deepEqual(await records(), []);
+  } finally {
+    checked(await service.auth.admin.deleteUser(user.id), "remove editor");
+  }
+  console.log(
+    "PASS deposit dates, lost replies, changed retry, separate identical payments, stale edit/delete, totals and cleanup",
+  );
 }
 
 async function exercise(page, updatePaid) {

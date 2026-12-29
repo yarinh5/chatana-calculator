@@ -32,6 +32,21 @@ export type Payment = {
   note: string | null;
 };
 
+/** The revision seen when editing or confirming deletion, including database precision. */
+export type StoredPayment = Payment & { updatedAt: string };
+
+export function matchesPayment(saved: Payment, requested: Payment): boolean {
+  return (
+    saved.id === requested.id &&
+    saved.expenseId === requested.expenseId &&
+    saved.amount === requested.amount &&
+    saved.paymentDate === requested.paymentDate &&
+    saved.paymentType === requested.paymentType &&
+    saved.paymentMethod === requested.paymentMethod &&
+    saved.note === requested.note
+  );
+}
+
 export type PaymentMovement = Omit<Payment, "paymentMethod" | "note">;
 
 export type DepositInfo = {

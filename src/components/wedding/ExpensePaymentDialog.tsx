@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { X, Plus, Trash2, Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatILS } from "@/lib/wedding-data";
+import { newSecureUuid } from "@/lib/secure-uuid";
 import {
   PAYMENT_METHODS,
   PAYMENT_TYPES,
@@ -13,6 +14,7 @@ import {
   isPaymentDate,
   type ExpenseFinance,
   type Payment,
+  type StoredPayment,
   type PaymentStatus,
 } from "@/lib/payments";
 
@@ -95,19 +97,20 @@ export function ExpensePaymentDialog({
   today: string;
   expense: DialogExpense;
   finance: ExpenseFinance;
-  payments: Payment[];
+  payments: StoredPayment[];
   readOnly?: boolean;
   onClose: () => void;
   onUpdateExpense: (patch: Partial<DialogExpense>) => Promise<boolean>;
-  onAddPayment: (p: Omit<Payment, "id">) => Promise<boolean>;
+  onAddPayment: (p: Payment) => Promise<boolean>;
   onUpdatePayment: (
-    id: string,
-    patch: Partial<Omit<Payment, "id" | "expenseId">>,
+    payment: StoredPayment,
+    patch: Omit<Payment, "id" | "expenseId">,
   ) => Promise<boolean>;
-  onDeletePayment: (id: string) => Promise<boolean>;
+  onDeletePayment: (payment: StoredPayment) => Promise<boolean>;
 }) {
   const [form, setForm] = useState<FormState>(emptyForm(today));
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<StoredPayment | null>(null);
+  const newPaymentId = useRef<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -197,15 +200,28 @@ export function ExpensePaymentDialog({
     if (success && mountedRef.current) setEditingDeposit(false);
   }
 
-  async function removePayment(id: string) {
-    if (busyRef.current || !window.confirm("למחוק את התשלום?")) return;
-    await runMutation(() => onDeletePayment(id), "מחיקת התשלום נכשלה. נסו שוב.");
+  function resetPaymentForm(open = false) {
+    newPaymentId.current = null;
+    setEditing(null);
+    setForm(emptyForm(today));
+    setFormError(null);
+    setShowForm(open);
   }
 
-  function startEdit(p: Payment) {
-    if (busyRef.current) return;
+  async function removePayment(payment: StoredPayment) {
+    if (readOnly || busyRef.current || !window.confirm("למחוק את התשלום?")) return;
+    const removed = await runMutation(
+      () => onDeletePayment(payment),
+      "המחיקה לא אושרה. בדקו את פרטי התשלום העדכניים לפני ניסיון נוסף.",
+    );
+    if (removed && mountedRef.current && editing?.id === payment.id) resetPaymentForm();
+  }
+
+  function startEdit(p: StoredPayment) {
+    if (readOnly || busyRef.current) return;
+    newPaymentId.current = null;
     setFormError(null);
-    setEditingId(p.id);
+    setEditing(p);
     setShowForm(true);
     setForm({
       amount: String(p.amount),
@@ -236,15 +252,18 @@ export function ExpensePaymentDialog({
     };
     const success = await runMutation(
       () =>
-        editingId
-          ? onUpdatePayment(editingId, base)
-          : onAddPayment({ expenseId: expense.id, ...base }),
-      "שמירת התשלום נכשלה. הפרטים שהזנת נשמרו בטופס.",
+        editing
+          ? onUpdatePayment(editing, base)
+          : onAddPayment({
+              id: (newPaymentId.current ??= newSecureUuid()),
+              expenseId: expense.id,
+              ...base,
+            }),
+      editing
+        ? "העדכון לא אושר. ייתכן שהתשלום השתנה. בדקו את ההיסטוריה ופתחו את התשלום מחדש לעריכה."
+        : "לא הצלחנו לאמת את השמירה. הפרטים נשארו בטופס. בדקו את ההיסטוריה או נסו שוב מאותו טופס.",
     );
-    if (!success || !mountedRef.current) return;
-    setForm(emptyForm(today));
-    setEditingId(null);
-    setShowForm(false);
+    if (success && mountedRef.current) resetPaymentForm();
   }
 
   return (
@@ -422,12 +441,7 @@ export function ExpensePaymentDialog({
             {!readOnly && (
               <button
                 disabled={busy}
-                onClick={() => {
-                  setFormError(null);
-                  setEditingId(null);
-                  setForm(emptyForm(today));
-                  setShowForm((s) => !s);
-                }}
+                onClick={() => resetPaymentForm(!showForm)}
                 className="inline-flex items-center gap-1.5 rounded-full bg-gold/15 px-3 py-1.5 text-sm font-semibold ring-1 ring-gold/40 hover:bg-gold/25"
               >
                 <Plus size={15} /> תשלום חדש
@@ -468,7 +482,7 @@ export function ExpensePaymentDialog({
                     </button>
                     <button
                       onClick={() => {
-                        void removePayment(p.id);
+                        void removePayment(p);
                       }}
                       disabled={busy}
                       aria-label="מחק תשלום"
@@ -554,16 +568,11 @@ export function ExpensePaymentDialog({
                   disabled={busy}
                   className="rounded-full bg-gold/20 px-4 py-2 text-sm font-semibold ring-1 ring-gold/40 hover:bg-gold/30"
                 >
-                  {busy ? "שומר..." : editingId ? "עדכן תשלום" : "שמור תשלום"}
+                  {busy ? "שומר..." : editing ? "עדכן תשלום" : "שמור תשלום"}
                 </button>
                 <button
                   disabled={busy}
-                  onClick={() => {
-                    setFormError(null);
-                    setShowForm(false);
-                    setEditingId(null);
-                    setForm(emptyForm(today));
-                  }}
+                  onClick={() => resetPaymentForm()}
                   className="rounded-full px-4 py-2 text-sm font-semibold text-muted-foreground hover:bg-secondary"
                 >
                   ביטול

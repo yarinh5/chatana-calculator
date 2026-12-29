@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { isPaymentDate, type Payment } from "@/lib/payments";
+import { isPaymentDate, matchesPayment, type Payment, type StoredPayment } from "@/lib/payments";
 import { loadCompleteFinanceRows, orderPaymentRows } from "@/lib/finance-pagination";
+
+const paymentFields =
+  "id,expense_id,amount,payment_date,payment_type,payment_method,note,updated_at";
 
 type Row = {
   id: string;
@@ -12,17 +15,28 @@ type Row = {
   payment_type: string;
   payment_method: string;
   note: string | null;
+  updated_at: string;
 };
 
 type Snapshot = {
   version: number;
-  rows: Payment[];
+  rows: StoredPayment[];
   loaded: boolean;
   refreshing: boolean;
   error: string | null;
 };
 
-function toPayment(r: Row): Payment {
+function isCurrentPayment(snapshot: Snapshot, version: number, target: StoredPayment) {
+  return (
+    snapshot.version === version &&
+    snapshot.rows.some(
+      (p) =>
+        p.id === target.id && p.expenseId === target.expenseId && p.updatedAt === target.updatedAt,
+    )
+  );
+}
+
+function toPayment(r: Row): StoredPayment {
   if (!isPaymentDate(r.payment_date)) throw new Error("Invalid payment date");
   return {
     id: r.id,
@@ -32,6 +46,7 @@ function toPayment(r: Row): Payment {
     paymentType: r.payment_type,
     paymentMethod: r.payment_method,
     note: r.note,
+    updatedAt: r.updated_at,
   };
 }
 
@@ -105,10 +120,7 @@ export function useExpensePayments(eventId: string | null | undefined) {
       const rows = await loadCompleteFinanceRows<Row>((from, to) =>
         supabase
           .from("expense_payments")
-          .select(
-            "id,expense_id,amount,payment_date,payment_type,payment_method,note,expenses!inner(event_id)",
-            { count: "exact" },
-          )
+          .select(`${paymentFields},expenses!inner(event_id)`, { count: "exact" })
           .eq("expenses.event_id", currentEventId)
           .order("id", { ascending: true })
           .range(from, to),
@@ -156,7 +168,7 @@ export function useExpensePayments(eventId: string | null | undefined) {
       : emptySnapshot(lifecycleRef.current.version, !currentEventId);
   const payments = current.rows;
   const byExpense = useMemo(() => {
-    const map = new Map<string, Payment[]>();
+    const map = new Map<string, StoredPayment[]>();
     for (const payment of payments) {
       const list = map.get(payment.expenseId) ?? [];
       list.push(payment);
@@ -176,7 +188,6 @@ export function useExpensePayments(eventId: string | null | undefined) {
       const scopedKey = `${version}:${key}`;
       if (pendingRef.current.has(scopedKey)) return false;
       pendingRef.current.add(scopedKey);
-      ++requestRef.current;
       try {
         return await action(version, requestEventId);
       } catch {
@@ -192,12 +203,29 @@ export function useExpensePayments(eventId: string | null | undefined) {
     [currentEventId, isActive, reload],
   );
 
+  // Realtime can finish a read before the mutation response, or start one with
+  // an older snapshot while the mutation is in flight. Never append a second copy.
+  const applyWrite = useCallback(
+    (version: number, event: string, change: (rows: StoredPayment[]) => StoredPayment[]) => {
+      const refresh = snapshotRef.current.refreshing || !!snapshotRef.current.error;
+      ++requestRef.current;
+      commit(version, event, (current) => ({
+        ...current,
+        rows: change(current.rows),
+        refreshing: false,
+      }));
+      if (refresh) void reload();
+    },
+    [commit, reload],
+  );
+
   const addPayment = useCallback(
-    (payment: Omit<Payment, "id">): Promise<boolean> =>
+    (payment: Payment): Promise<boolean> =>
       mutate(`add:${payment.expenseId}`, async (version, requestEventId) => {
-        const { data, error } = await supabase
+        const result = await supabase
           .from("expense_payments")
           .insert({
+            id: payment.id,
             expense_id: payment.expenseId,
             amount: payment.amount,
             payment_date: payment.paymentDate,
@@ -205,95 +233,93 @@ export function useExpensePayments(eventId: string | null | undefined) {
             payment_method: payment.paymentMethod,
             note: payment.note,
           })
-          .select("id,expense_id,amount,payment_date,payment_type,payment_method,note")
+          .select(paymentFields)
           .single();
         if (!isActive(version, requestEventId)) return false;
-        if (error || !data || data.expense_id !== payment.expenseId) {
-          toast.error("הוספת התשלום נכשלה");
+        let row = result.data;
+        if (result.status === 0 || result.status >= 500 || result.error?.code === "23505") {
+          // A lost response or replay can refer to a committed payment. Read it
+          // through the user's RLS rather than overwriting a collaborator's edit.
+          const verified = await supabase
+            .from("expense_payments")
+            .select(paymentFields)
+            .eq("id", payment.id)
+            .eq("expense_id", payment.expenseId)
+            .maybeSingle();
+          if (!isActive(version, requestEventId)) return false;
+          row = verified.data;
+        }
+        const saved = row && toPayment(row);
+        if (!saved || !matchesPayment(saved, payment)) {
           void reload();
           return false;
         }
-        commit(version, requestEventId, (current) => ({
-          ...current,
-          rows: [...current.rows, toPayment(data as Row)],
-          loaded: true,
-          error: null,
-        }));
+        applyWrite(version, requestEventId, (rows) =>
+          rows.some((p) => p.id === saved.id) ? rows : [...rows, saved],
+        );
         toast.success("התשלום נוסף");
         return true;
       }),
-    [commit, isActive, mutate, reload],
+    [applyWrite, isActive, mutate, reload],
   );
 
   const updatePayment = useCallback(
-    (id: string, patch: Partial<Omit<Payment, "id" | "expenseId">>): Promise<boolean> =>
-      mutate(`payment:${id}`, async (version, requestEventId) => {
-        const existing =
-          snapshotRef.current.version === version
-            ? snapshotRef.current.rows.find((row) => row.id === id)
-            : undefined;
-        if (!existing) return false;
-        const dbPatch: Record<string, unknown> = {};
-        if (patch.amount !== undefined) dbPatch.amount = patch.amount;
-        if (patch.paymentDate !== undefined) dbPatch.payment_date = patch.paymentDate;
-        if (patch.paymentType !== undefined) dbPatch.payment_type = patch.paymentType;
-        if (patch.paymentMethod !== undefined) dbPatch.payment_method = patch.paymentMethod;
-        if (patch.note !== undefined) dbPatch.note = patch.note;
-        if (Object.keys(dbPatch).length === 0) return false;
+    (target: StoredPayment, patch: Omit<Payment, "id" | "expenseId">): Promise<boolean> =>
+      mutate(`payment:${target.id}`, async (version, requestEventId) => {
+        const { id, expenseId, updatedAt } = target;
+        if (!isCurrentPayment(snapshotRef.current, version, target)) return false;
         const { data, error } = await supabase
           .from("expense_payments")
-          .update(dbPatch as never)
+          .update({
+            amount: patch.amount,
+            payment_date: patch.paymentDate,
+            payment_type: patch.paymentType,
+            payment_method: patch.paymentMethod,
+            note: patch.note,
+          })
           .eq("id", id)
-          .eq("expense_id", existing.expenseId)
-          .select("id,expense_id,amount,payment_date,payment_type,payment_method,note")
+          .eq("expense_id", expenseId)
+          .eq("updated_at", updatedAt)
+          .select(paymentFields)
           .single();
         if (!isActive(version, requestEventId)) return false;
-        if (error || !data || data.id !== id || data.expense_id !== existing.expenseId) {
-          toast.error("עדכון התשלום נכשל");
+        if (error || !data || data.id !== id || data.expense_id !== expenseId) {
           void reload();
           return false;
         }
-        commit(version, requestEventId, (current) => ({
-          ...current,
-          rows: current.rows.map((row) => (row.id === id ? toPayment(data as Row) : row)),
-          error: null,
-        }));
+        const saved = toPayment(data);
+        applyWrite(version, requestEventId, (rows) =>
+          rows.map((row) => (row.id === id && row.updatedAt === updatedAt ? saved : row)),
+        );
         toast.success("התשלום עודכן");
         return true;
       }),
-    [commit, isActive, mutate, reload],
+    [applyWrite, isActive, mutate, reload],
   );
 
   const deletePayment = useCallback(
-    (id: string): Promise<boolean> =>
-      mutate(`payment:${id}`, async (version, requestEventId) => {
-        const existing =
-          snapshotRef.current.version === version
-            ? snapshotRef.current.rows.find((row) => row.id === id)
-            : undefined;
-        if (!existing) return false;
+    (target: StoredPayment): Promise<boolean> =>
+      mutate(`payment:${target.id}`, async (version, requestEventId) => {
+        const { id, expenseId, updatedAt } = target;
+        if (!isCurrentPayment(snapshotRef.current, version, target)) return false;
         const { data, error } = await supabase
           .from("expense_payments")
           .delete()
           .eq("id", id)
-          .eq("expense_id", existing.expenseId)
+          .eq("expense_id", expenseId)
+          .eq("updated_at", updatedAt)
           .select("id")
           .single();
         if (!isActive(version, requestEventId)) return false;
         if (error || !data || data.id !== id) {
-          toast.error("מחיקת התשלום נכשלה");
           void reload();
           return false;
         }
-        commit(version, requestEventId, (current) => ({
-          ...current,
-          rows: current.rows.filter((row) => row.id !== id),
-          error: null,
-        }));
+        applyWrite(version, requestEventId, (rows) => rows.filter((row) => row.id !== id));
         toast.success("התשלום נמחק");
         return true;
       }),
-    [commit, isActive, mutate, reload],
+    [applyWrite, isActive, mutate, reload],
   );
 
   return {
