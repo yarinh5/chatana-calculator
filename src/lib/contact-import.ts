@@ -16,11 +16,10 @@ export type PickedContact = {
 
 export function normalizeRecipientFirstName(value: string | null): string | null {
   const name = value?.trim().replace(/\s+/gu, " ").normalize("NFC") ?? "";
-  return name.length > 0 &&
-    name.length <= 40 &&
-    /^[\p{L}\p{M}]+(?:[ '\-־][\p{L}\p{M}]+)*$/u.test(name)
-    ? name
-    : null;
+  if (!name || name.length > 40) return null;
+  // A geresh can end a Hebrew word (ג׳ורג׳ לוי). Preserve its spelling in the message.
+  const check = name.replace(/([א-ת])['׳’](?=$|[ \-־])/gu, "$1");
+  return /^\p{L}[\p{L}\p{M}]*(?:[ '׳’\-־]\p{L}[\p{L}\p{M}]*)*$/u.test(check) ? name : null;
 }
 
 /** Keep only the fields the person explicitly shared through Contact Picker. */

@@ -42,8 +42,8 @@ const owner = createClient(API_URL, ANON_KEY, options);
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
 const { chromium } = require("playwright");
 const contacts = [
-  { name: "דנה כהן", phone: "+972501000101", greeting: "דנית" },
-  { name: "משפחת לוי", phone: "+972501000102", greeting: "אורי" },
+  { name: "ג׳ני כהן", phone: "+972501000101", greeting: "ג׳ני" },
+  { name: "משפחת לוי", phone: "+972501000102", greeting: "ג׳ורג׳" },
   { name: "יוסי הררי", phone: "+972501000103", greeting: null },
 ];
 const invited = contacts.filter((contact) => contact.greeting);
@@ -255,7 +255,7 @@ async function importContacts(page, eventId) {
   const openReview = async () => {
     await button(dialog, "בדיקת שמות לפנייה").click();
     await review.waitFor();
-    assert.equal(await fields[0].inputValue(), "דנה");
+    assert.equal(await fields[0].inputValue(), "ג׳ני");
     assert.equal(await fields[1].inputValue(), "");
     assert.equal(await fields[2].count(), 0);
   };

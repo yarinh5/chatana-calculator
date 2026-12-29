@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  contactGreetingSuggestion,
+  fromPickedContacts,
+  parseContactCsv,
+  parseVCardContacts,
+  prepareContactPreview,
+} from "../src/lib/contact-import.ts";
+import { contactImportPayload } from "../src/lib/contact-import-request.ts";
+import {
   campaignNameChanges,
   campaignEditorTemplate,
   campaignVariableInsertion,
@@ -33,6 +41,46 @@ const candidate = (overrides = {}) => ({
 });
 
 const variables = { coupleNames: "דנה ואורי", weddingDate: "12/06/2027", venueName: "גן האירועים" };
+
+test("structured first names with geresh reach personal RSVP messages in their original spelling", () => {
+  for (const name of ["ג׳ני", "ג׳ורג׳", "ג'ורג'", "ג’ורג’", "O’Neal", "ג׳ון־פול"]) {
+    const fullName = "לוי " + name;
+    const tel = "0501234567";
+    for (const source of [
+      parseVCardContacts(
+        `BEGIN:VCARD\r\nFN:${fullName}\r\nN:לוי;${name};;;\r\nTEL:${tel}\r\nEND:VCARD`,
+      ),
+      parseContactCsv(`Display Name,Given Name,Phone\n${fullName},${name},${tel}`),
+    ]) {
+      const [row] = prepareContactPreview(source, []);
+      assert.equal(contactGreetingSuggestion(row), name);
+      const payload = contactImportPayload(
+        { _phone: row.selectedPhone, _full_name: row.fullName },
+        row.givenName,
+      );
+      assert.equal(payload._first_name, name);
+      const [preview] = prepareCampaignPreview(
+        [candidate({ fullName, firstName: payload._first_name, phone: payload._phone })],
+        { kind: "all" },
+        campaignEditorTemplate("היי $שם פרטי, נשמח לראותך! $קישור"),
+        variables,
+      );
+      assert.deepEqual(preview.problems, []);
+      assert.equal(preview.message, `היי ${name}, נשמח לראותך! https://example.test/rsvp/one`);
+    }
+    const [picked] = prepareContactPreview(
+      fromPickedContacts([{ name: [name + " לוי"], tel: [tel] }]),
+      [],
+    );
+    assert.equal(contactGreetingSuggestion(picked), name);
+    assert.equal(picked.givenName, undefined, "A display name is only a hint until approved");
+  }
+});
+
+test("a name still needs letters and cannot contain repeated quotes or template markers", () => {
+  for (const invalid of ["׳", "׳שם", "ג׳׳ורג", "ג׳ורג׳׳", "O’", "דנה $קישור", "ג׳ני3", "’”", "ְ"])
+    assert.equal(normalizeCampaignFirstName(invalid), null);
+});
 
 test("natural Hebrew placeholders use the existing canonical grammar for preview and storage", () => {
   const raw = "היי $שם פרטי! $שמות הזוג מזמינים אותך ב־$תאריך החתונה ל$שם האולם. $קישור";
