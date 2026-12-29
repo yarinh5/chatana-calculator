@@ -21,11 +21,16 @@ export function useMarketCatalog(eventId: string | null) {
     queryKey: [...marketCatalogKey, user?.id, eventId],
     enabled,
     retry: false,
+    refetchOnMount: "always",
+    // Surface an offline error with an explicit example option instead of
+    // waiting indefinitely or treating the cached catalog as a fresh read.
+    networkMode: "always",
     queryFn: () => readMarketCatalog({ _event_id: eventId! }),
   });
+  const loading = enabled && !query.isFetchedAfterMount;
   return {
-    catalog: enabled && !query.error ? (query.data ?? null) : null,
-    loading: enabled && query.isLoading,
+    catalog: enabled && !loading && !query.error ? (query.data ?? null) : null,
+    loading,
     error: query.error,
     refresh: async () => {
       if (enabled) await query.refetch();

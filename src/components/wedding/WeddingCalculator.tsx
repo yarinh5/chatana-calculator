@@ -61,6 +61,13 @@ import {
 } from "@/lib/payments";
 import { PLAN_CONFIG, upgradeReasonFromError, type UpgradeReason } from "@/lib/subscription";
 import { getEffectivePrice } from "@/lib/expense-pricing";
+import {
+  expenseInputPrice,
+  expenseAttempt,
+  expenseReceipt,
+  sameExpenseSelection,
+  type ExpenseAttempt,
+} from "@/lib/expense-entry";
 import { summarizeGifts } from "@/lib/gifts";
 import { buildPaymentTimeline, sumOpenDueWithinDays } from "@/lib/payment-timeline";
 import { loadCompleteFinanceRows, orderExpenseRows } from "@/lib/finance-pagination";
@@ -112,7 +119,8 @@ type ExpenseRowDB = {
   vendor_id?: string | null;
 };
 
-type LoadedExpenseRowDB = ExpenseRowDB & { position: number; created_at: string };
+type LoadedExpenseRowDB = ExpenseRowDB & { event_id: string; position: number; created_at: string };
+type ExpenseSource = "manual" | "market";
 
 type LifecycleContext = {
   eventId: string;
@@ -139,7 +147,7 @@ async function loadEventExpenses(eventId: string): Promise<LoadedExpenseRowDB[]>
     supabase
       .from("expenses")
       .select(
-        "id,name,price,category,meal_price,position,created_at,requires_deposit,deposit_percent,deposit_date,balance_date,vendor_id",
+        "id,event_id,name,price,category,meal_price,position,created_at,requires_deposit,deposit_percent,deposit_date,balance_date,vendor_id",
         { count: "exact" },
       )
       .eq("event_id", eventId)
@@ -210,6 +218,10 @@ export function WeddingCalculator({
   const [expensesRetryKey, setExpensesRetryKey] = useState(0);
   const [guestSyncRetrying, setGuestSyncRetrying] = useState(false);
   const resetInFlightRef = useRef<LifecycleContext | null>(null);
+  const [pendingExpenses, setPendingExpenses] = useState<
+    Partial<Record<ExpenseSource, ExpenseAttempt>>
+  >({});
+  const creating = useRef<Partial<Record<ExpenseSource, LifecycleContext>>>({});
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
   const lifecycleRef = useRef({ eventId, mounted: true, version: 0 });
   if (lifecycleRef.current.eventId !== eventId) {
@@ -256,6 +268,12 @@ export function WeddingCalculator({
     canViewVendors && canEditVendors && canEditExpenses && !effectiveReadOnly;
   const canAddExpense =
     canEditExpenses && !effectiveReadOnly && (subscription ? subscription.canAddExpense : true);
+  const reviewAtLimit = subscription?.isTrialActive && !effectiveReadOnly && !canAddExpense;
+  const reviewManual = !!reviewAtLimit && pendingExpenses.manual?.[0].event_id === eventId;
+  const reviewMarket =
+    reviewAtLimit && pendingExpenses.market?.[0].event_id === eventId
+      ? pendingExpenses.market
+      : undefined;
   const vendors = useVendors(eventId, {
     canView: canViewVendors,
     canEdit: canEditVendors && !effectiveReadOnly,
@@ -390,6 +408,7 @@ export function WeddingCalculator({
 
   useEffect(() => {
     setShowMarket(false);
+    setPendingExpenses({});
     setConfirmReset(false);
     setUpgradeReason(null);
     setOpenExpenseId(null);
@@ -635,36 +654,121 @@ export function WeddingCalculator({
     if (ensureEditable()) guestSettings.edit(changes);
   };
 
-  async function addExpense(e: NewExpense): Promise<boolean> {
-    if (!ensureEditable("expense_limit")) return false;
-    const requestContext = createLifecycleContext();
-    const requestEventId = eventId;
-    const { data, error } = await supabase
-      .from("expenses")
-      .insert({
-        event_id: requestEventId,
-        name: e.name,
-        price: e.price,
-        category: e.category,
-        meal_price: e.mealPrice ?? null,
-        position: expenses.length,
-      })
-      .select(
-        "id,name,price,category,meal_price,requires_deposit,deposit_percent,deposit_date,balance_date,vendor_id",
-      )
-      .single();
-    if (!isLifecycleActive(requestContext)) return false;
-    if (error || !data) {
-      if (error) mapMutationError(error.message);
-      else toast.error("הוספת ההוצאה נכשלה");
+  function addExpense(e: NewExpense) {
+    return createExpenses("manual", [
+      { name: e.name, category: e.category, price: e.price, meal_price: e.mealPrice ?? null },
+    ]);
+  }
+
+  async function createExpenses(
+    source: ExpenseSource,
+    items: Parameters<typeof expenseAttempt>[1],
+  ): Promise<boolean> {
+    const inFlight = creating.current[source];
+    if (!items.length || (inFlight && isLifecycleActive(inFlight))) return false;
+    const context = createLifecycleContext();
+    const active = () => isLifecycleActive(context);
+    creating.current[source] = context;
+    try {
+      const prior = pendingExpenses[source];
+      const pending = prior?.[0]?.event_id === eventId ? prior : undefined;
+      const same = !!pending && sameExpenseSelection(pending, items);
+
+      async function confirm(batch: ExpenseAttempt, received: ExpenseRowDB[], sameDraft: boolean) {
+        setPendingExpenses((current) => ({ ...current, [source]: undefined }));
+        setExpenses((current) => {
+          const ids = new Set(current.map((row) => row.id));
+          return [...current, ...received.filter((row) => !ids.has(row.id)).map(rowToExpense)];
+        });
+        refreshBudgetHealth(eventId);
+        if (
+          !(await refreshSubscription(
+            context,
+            "ההוצאות נשמרו, אבל רענון מצב המנוי נכשל. נסו לרענן ידנית.",
+          ))
+        )
+          return false;
+        if (!sameDraft) {
+          toast.info("השמירה הקודמת אומתה. בדקו את ההוצאות לפני הוספת הבחירה החדשה.");
+          return false;
+        }
+        if (source === "market")
+          toast.success(batch.length === 1 ? "נוסף פריט אחד" : `נוספו ${batch.length} פריטים`);
+        return true;
+      }
+
+      // No retry writes until the previous outcome is known, even when the
+      // user changed their selection or a collaborator filled the last Trial slot.
+      async function recover(batch: ExpenseAttempt, sameDraft: boolean) {
+        const rows = await loadEventExpenses(eventId);
+        if (!active()) return false;
+        const receipt = expenseReceipt(batch, rows);
+        if (receipt.state === "absent") return null;
+        // The verification read also includes other editors' changes. A local
+        // mutation that finished during this request takes precedence over it.
+        setExpenses((current) => (current === expenses ? rows.map(rowToExpense) : current));
+        if (receipt.state === "saved") return confirm(batch, receipt.rows, sameDraft);
+        refreshBudgetHealth(eventId);
+        await refreshSubscription(context, "לא הצלחנו לרענן את מצב המנוי.");
+        if (active())
+          toast.warning("חלק מההוצאות השתנו מאז השמירה. רעננו את הרשימה לפני הוספה נוספת.", {
+            action: {
+              label: "רענון התקציב",
+              onClick: () => {
+                if (!active()) return;
+                setPendingExpenses((current) =>
+                  current[source] === batch ? { ...current, [source]: undefined } : current,
+                );
+                setShowMarket(false);
+                setExpensesRetryKey((value) => value + 1);
+              },
+            },
+          });
+        return false;
+      }
+      if (pending) {
+        const recovered = await recover(pending, same);
+        if (!active() || recovered !== null) return recovered === true && active();
+      }
+      if (!ensureEditable("expense_limit")) return false;
+      if (
+        subscription?.expenseLimit != null &&
+        items.length > subscription.expenseLimit - subscription.currentExpenseCount
+      ) {
+        openCommercialBlock("expense_limit");
+        return false;
+      }
+
+      const batch = same && pending ? pending : expenseAttempt(eventId, items, expenses.length);
+      setPendingExpenses((current) => ({ ...current, [source]: batch }));
+      const { data, error, status } = await supabase
+        .from("expenses")
+        .insert(batch)
+        .select(
+          "id,event_id,name,price,category,meal_price,requires_deposit,deposit_percent,deposit_date,balance_date,vendor_id",
+        );
+      if (!active()) return false;
+      if (!error && data?.length === batch.length) {
+        const receipt = expenseReceipt(batch, data);
+        if (receipt.state === "saved") return await confirm(batch, receipt.rows, true);
+      }
+      if (error && status >= 400 && status < 500 && status !== 408 && status !== 409 && !pending) {
+        setPendingExpenses((current) => ({ ...current, [source]: undefined }));
+        mapMutationError(error.message);
+        return false;
+      }
+      const recovered = await recover(batch, true);
+      if (!active() || recovered !== null) return recovered === true && active();
+      if (error && status >= 400 && status < 500) mapMutationError(error.message);
+      else toast.error("לא נמצאו ההוצאות לאחר השמירה. אפשר לנסות שוב.");
       return false;
+    } catch {
+      if (active())
+        toast.error("לא הצלחנו לאמת את השמירה. בניסיון הבא נבדוק קודם אם ההוצאות כבר נשמרו.");
+      return false;
+    } finally {
+      if (creating.current[source] === context) delete creating.current[source];
     }
-    setExpenses((cur) => [...cur, rowToExpense(data as ExpenseRowDB)]);
-    refreshBudgetHealth(requestEventId);
-    return refreshSubscription(
-      requestContext,
-      "ההוצאה נוספה, אבל רענון מצב המנוי נכשל. נסו לרענן ידנית.",
-    );
   }
 
   async function updateExpense(id: string, patch: Partial<Expense>): Promise<boolean> {
@@ -744,47 +848,6 @@ export function WeddingCalculator({
       requestContext,
       "ההוצאה נמחקה, אבל רענון מצב המנוי נכשל. נסו לרענן ידנית.",
     );
-  }
-
-  async function importMarketItems(items: MarketExpense[]): Promise<boolean> {
-    if (!ensureEditable("expense_limit")) return false;
-    if (subscription?.expenseLimit !== null && subscription?.expenseLimit !== undefined) {
-      const available = Math.max(0, subscription.expenseLimit - subscription.currentExpenseCount);
-      if (items.length > available) {
-        openCommercialBlock("expense_limit");
-        return false;
-      }
-    }
-    const requestContext = createLifecycleContext();
-    const requestEventId = eventId;
-    const rows = items.map((item, i) => ({
-      ...item,
-      event_id: requestEventId,
-      position: expenses.length + i,
-    }));
-
-    const { data, error } = await supabase
-      .from("expenses")
-      .insert(rows)
-      .select(
-        "id,name,price,category,meal_price,requires_deposit,deposit_percent,deposit_date,balance_date,vendor_id",
-      );
-    if (!isLifecycleActive(requestContext)) return false;
-    if (error || !data) {
-      if (error) mapMutationError(error.message);
-      else toast.error("ייבוא נכשל");
-      return false;
-    }
-    setExpenses((cur) => [...cur, ...(data as ExpenseRowDB[]).map(rowToExpense)]);
-    refreshBudgetHealth(requestEventId);
-    const stillActive = await refreshSubscription(
-      requestContext,
-      "הייבוא הצליח, אבל רענון מצב המנוי נכשל. נסו לרענן ידנית.",
-    );
-    if (!stillActive) return false;
-
-    toast.success(rows.length === 1 ? "נוסף פריט אחד" : `נוספו ${rows.length} פריטים`);
-    return true;
   }
 
   async function resetAll() {
@@ -1140,17 +1203,25 @@ export function WeddingCalculator({
           </div>
           {!readOnly && canEditExpenses && (
             <button
-              onClick={() =>
-                canAddExpense ? setShowMarket(true) : openCommercialBlock("expense_limit")
-              }
+              onClick={() => {
+                if (reviewMarket) void createExpenses("market", reviewMarket);
+                else if (canAddExpense) setShowMarket(true);
+                else openCommercialBlock("expense_limit");
+              }}
               className="no-print inline-flex items-center gap-2 rounded-full bg-gold/15 px-5 py-2.5 text-sm font-semibold text-foreground ring-1 ring-gold/40 transition hover:bg-gold/25"
             >
-              {canAddExpense ? (
+              {reviewMarket ? (
+                <RefreshCw size={16} />
+              ) : canAddExpense ? (
                 <Sparkles size={16} className="text-gold" />
               ) : (
                 <Lock size={16} className="text-gold" />
               )}
-              {canViewBudget ? "הוסף הוצאות ממחירון" : "הוסף הוצאות לדוגמה"}
+              {reviewMarket
+                ? "בדיקת הייבוא"
+                : canViewBudget
+                  ? "הוסף הוצאות ממחירון"
+                  : "הוסף הוצאות לדוגמה"}
             </button>
           )}
         </div>
@@ -1159,7 +1230,8 @@ export function WeddingCalculator({
           <AddExpenseForm
             onAdd={addExpense}
             mealGuestCount={totalGuestsForCost}
-            disabled={!canAddExpense}
+            disabled={!canAddExpense && !reviewManual}
+            verifyOnly={reviewManual}
             onBlocked={() => openCommercialBlock("expense_limit")}
           />
         )}
@@ -1208,12 +1280,13 @@ export function WeddingCalculator({
 
       {showMarket && !readOnly && canEditExpenses && (
         <MarketModal
+          covered={!!upgradeReason}
           key={canViewBudget ? eventId : "examples"}
           eventId={canViewBudget ? eventId : null}
           today={today}
           onClose={() => setShowMarket(false)}
           onImport={async (items) => {
-            const ok = await importMarketItems(items);
+            const ok = await createExpenses("market", items);
             if (ok) setShowMarket(false);
             return ok;
           }}
@@ -1760,9 +1833,11 @@ function AddExpenseForm({
   onAdd,
   mealGuestCount,
   disabled,
+  verifyOnly,
   onBlocked,
 }: {
   onAdd: (e: NewExpense) => Promise<boolean>;
+  verifyOnly: boolean;
   mealGuestCount: number;
   disabled?: boolean;
   onBlocked?: () => void;
@@ -1778,7 +1853,8 @@ function AddExpenseForm({
   const autoMeal = isMealName(name);
   const effectivePerGuest = perGuestTouched ? perGuest : autoMeal;
 
-  const canAdd = name.trim() && Number(price) > 0 && category;
+  const num = expenseInputPrice(price, effectivePerGuest ? mealGuestCount : 1);
+  const canAdd = name.trim() && num !== null && num > 0 && category;
 
   async function submit() {
     if (saving) return;
@@ -1786,8 +1862,7 @@ function AddExpenseForm({
       onBlocked?.();
       return;
     }
-    if (!canAdd) return;
-    const num = Number(price);
+    if (!canAdd || num === null) return;
     setSaving(true);
     try {
       const ok = effectivePerGuest
@@ -1798,7 +1873,7 @@ function AddExpenseForm({
             category: category as CategoryKey,
           })
         : await onAdd({ name: name.trim(), price: num, category: category as CategoryKey });
-      if (!ok) return;
+      if (!ok || !mountedRef.current) return;
       setName("");
       setPrice("");
       setCategory("");
@@ -1826,7 +1901,10 @@ function AddExpenseForm({
         <Field label={effectivePerGuest ? "מחיר למנה (₪)" : "מחיר (₪)"}>
           <input
             type="number"
-            inputMode="numeric"
+            inputMode="decimal"
+            min={0}
+            step="0.01"
+            aria-invalid={!!price && (num === null || num <= 0)}
             value={price}
             disabled={saving}
             onChange={(e) => setPrice(e.target.value)}
@@ -1853,17 +1931,19 @@ function AddExpenseForm({
         <button
           onClick={() => void submit()}
           disabled={saving || (!canAdd && !disabled)}
-          aria-label="הוסף הוצאה"
+          aria-label={verifyOnly ? "בדיקת השמירה" : "הוסף הוצאה"}
           className="inline-flex h-[42px] items-center justify-center gap-1.5 rounded-lg bg-rose px-5 text-sm font-semibold text-primary-foreground transition hover:bg-primary-deep disabled:cursor-not-allowed disabled:opacity-40"
         >
           {saving ? (
             <Loader2 size={16} className="animate-spin" />
+          ) : verifyOnly ? (
+            <RefreshCw size={16} />
           ) : disabled ? (
             <Lock size={16} />
           ) : (
             <Plus size={16} />
           )}{" "}
-          הוסף
+          {verifyOnly ? "בדיקת השמירה" : "הוסף"}
         </button>
       </div>
       <label className="mt-3 inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
@@ -1884,9 +1964,14 @@ function AddExpenseForm({
           </span>
         )}
       </label>
-      {effectivePerGuest && Number(price) > 0 && (
+      {price && (num === null || num <= 0) && (
+        <p role="alert" className="mt-2 text-sm text-destructive">
+          הזינו מחיר חיובי עד שתי ספרות אחרי הנקודה ובטווח החישוב.
+        </p>
+      )}
+      {effectivePerGuest && num !== null && num > 0 && (
         <p className="mt-1.5 text-[11px] text-muted-foreground">
-          סה״כ צפוי: {formatILS(Number(price) * mealGuestCount)}
+          סה״כ צפוי: {formatILS(getEffectivePrice({ price: 0, mealPrice: num }, mealGuestCount))}
         </p>
       )}
     </div>
@@ -2067,6 +2152,53 @@ function ExpensesTable({
   );
 }
 
+function editDraft(expense: Expense) {
+  return { ...expense, priceText: String(expense.mealPrice ?? expense.price) };
+}
+
+function EditExpensePrice({
+  text,
+  onChange,
+  disabled,
+  value,
+  guestCount,
+}: {
+  text: string;
+  onChange: (text: string) => void;
+  disabled: boolean;
+  value: number | null;
+  guestCount: number | null;
+}) {
+  return (
+    <div>
+      <input
+        type="number"
+        inputMode="decimal"
+        aria-label={guestCount === null ? "מחיר ההוצאה" : "מחיר למנה או לאורח"}
+        aria-invalid={value === null}
+        min={0}
+        step="0.01"
+        value={text}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+        className="w-full rounded-md border border-input bg-background px-2 py-2 text-sm tabular-nums md:w-28 md:py-1.5"
+      />
+      {value === null ? (
+        <p role="alert" className="mt-1 max-w-48 text-xs text-destructive">
+          הזינו מחיר תקין מאפס ומעלה, עד שתי ספרות אחרי הנקודה.
+        </p>
+      ) : (
+        guestCount !== null && (
+          <div className="mt-1 text-[11px] text-muted-foreground">
+            ₪ למנה × {guestCount} ={" "}
+            {formatILS(getEffectivePrice({ price: 0, mealPrice: value }, guestCount))}
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
 function ExpenseCard({
   index,
   expense,
@@ -2100,17 +2232,17 @@ function ExpenseCard({
 }) {
   const [editing, setEditing] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [draft, setDraft] = useState(expense);
+  const [draft, setDraft] = useState(() => editDraft(expense));
   const [saving, setSaving] = useState(false);
   const mountedRef = useMountedRef();
-  useEffect(() => setDraft(expense), [expense]);
+  useEffect(() => setDraft(editDraft(expense)), [expense]);
   const cat = displayExpenseCategory(expense.category);
   const isPerGuest = expense.mealPrice != null;
 
+  const numericValue = expenseInputPrice(draft.priceText, isPerGuest ? mealGuestCount : 1);
   async function save() {
-    if (saving) return;
+    if (saving || numericValue === null) return;
     setSaving(true);
-    const numericValue = isPerGuest ? Number(draft.mealPrice) || 0 : Number(draft.price) || 0;
     try {
       const ok = await onUpdate({
         name: draft.name.trim() || expense.name,
@@ -2161,29 +2293,19 @@ function ExpenseCard({
           />
         )}
         <div className="mt-2">
-          <input
-            type="number"
-            value={isPerGuest ? (draft.mealPrice ?? 0) : draft.price}
+          <EditExpensePrice
+            text={draft.priceText}
+            onChange={(priceText) => setDraft({ ...draft, priceText })}
             disabled={saving}
-            onChange={(e) =>
-              isPerGuest
-                ? setDraft({ ...draft, mealPrice: Number(e.target.value) || 0 })
-                : setDraft({ ...draft, price: Number(e.target.value) || 0 })
-            }
-            className="w-full rounded-md border border-input bg-background px-2 py-2 text-sm tabular-nums"
+            value={numericValue}
+            guestCount={isPerGuest ? mealGuestCount : null}
           />
-          {isPerGuest && (
-            <div className="mt-1 text-[11px] text-muted-foreground">
-              ₪ למנה × {mealGuestCount} ={" "}
-              {formatILS((Number(draft.mealPrice) || 0) * mealGuestCount)}
-            </div>
-          )}
         </div>
         <div className="mt-3 flex gap-2">
           <button
             onClick={() => void save()}
-            disabled={saving}
-            className="flex-1 rounded-md bg-rose px-3 py-2 text-xs font-semibold text-primary-foreground"
+            disabled={saving || numericValue === null}
+            className="flex-1 rounded-md bg-rose px-3 py-2 text-xs font-semibold text-primary-foreground disabled:opacity-50"
           >
             {saving ? <Loader2 className="mx-auto size-3.5 animate-spin" /> : "שמור"}
           </button>
@@ -2191,7 +2313,7 @@ function ExpenseCard({
             disabled={saving}
             onClick={() => {
               if (saving) return;
-              setDraft(expense);
+              setDraft(editDraft(expense));
               setEditing(false);
             }}
             className="flex-1 rounded-md border border-border bg-card px-3 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-60"
@@ -2331,19 +2453,19 @@ function ExpenseRow({
   canUsePayments?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(expense);
+  const [draft, setDraft] = useState(() => editDraft(expense));
   const [saving, setSaving] = useState(false);
   const mountedRef = useMountedRef();
 
-  useEffect(() => setDraft(expense), [expense]);
+  useEffect(() => setDraft(editDraft(expense)), [expense]);
 
   const cat = displayExpenseCategory(expense.category);
   const isPerGuest = expense.mealPrice != null;
 
+  const numericValue = expenseInputPrice(draft.priceText, isPerGuest ? mealGuestCount : 1);
   async function save() {
-    if (saving) return;
+    if (saving || numericValue === null) return;
     setSaving(true);
-    const numericValue = isPerGuest ? Number(draft.mealPrice) || 0 : Number(draft.price) || 0;
     try {
       const ok = await onUpdate({
         name: draft.name.trim() || expense.name,
@@ -2391,29 +2513,13 @@ function ExpenseRow({
           </select>
         </td>
         <td className="px-3 py-2">
-          {isPerGuest ? (
-            <div>
-              <input
-                type="number"
-                value={draft.mealPrice ?? 0}
-                disabled={saving}
-                onChange={(e) => setDraft({ ...draft, mealPrice: Number(e.target.value) || 0 })}
-                className="w-28 rounded-md border border-input bg-background px-2 py-1.5 text-sm tabular-nums"
-              />
-              <div className="mt-1 text-[10px] text-muted-foreground">
-                ₪ למנה × {mealGuestCount} ={" "}
-                {formatILS((Number(draft.mealPrice) || 0) * mealGuestCount)}
-              </div>
-            </div>
-          ) : (
-            <input
-              type="number"
-              value={draft.price}
-              disabled={saving}
-              onChange={(e) => setDraft({ ...draft, price: Number(e.target.value) || 0 })}
-              className="w-28 rounded-md border border-input bg-background px-2 py-1.5 text-sm tabular-nums"
-            />
-          )}
+          <EditExpensePrice
+            text={draft.priceText}
+            onChange={(priceText) => setDraft({ ...draft, priceText })}
+            disabled={saving}
+            value={numericValue}
+            guestCount={isPerGuest ? mealGuestCount : null}
+          />
         </td>
         {showVendor && (
           <td className="px-3 py-2">
@@ -2428,13 +2534,18 @@ function ExpenseRow({
         <td className="px-3 py-2 tabular-nums text-muted-foreground">{formatILS(pricePerGuest)}</td>
         <td className="no-print px-3 py-2">
           <div className="flex justify-center gap-1">
-            <IconBtn onClick={() => void save()} title="שמור" tone="success" disabled={saving}>
+            <IconBtn
+              onClick={() => void save()}
+              title="שמור"
+              tone="success"
+              disabled={saving || numericValue === null}
+            >
               {saving ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
             </IconBtn>
             <IconBtn
               onClick={() => {
                 if (saving) return;
-                setDraft(expense);
+                setDraft(editDraft(expense));
                 setEditing(false);
               }}
               title="ביטול"
@@ -2679,6 +2790,7 @@ function ConfirmDialog({
 /* ============================= MARKET MODAL ============================= */
 
 function MarketModal({
+  covered,
   eventId,
   today,
   onClose,
@@ -2687,6 +2799,7 @@ function MarketModal({
   totalForCost,
   totalInvited,
 }: {
+  covered: boolean;
   eventId: string | null;
   today: string;
   onClose: () => void;
@@ -2720,11 +2833,14 @@ function MarketModal({
   ]);
 
   useEffect(() => {
+    if (covered) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !savingRef.current && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [covered, onClose]);
 
+  // Only the upgrade dialog handles Escape. Preserve the selection behind it.
+  if (covered) return null;
   const catalog = draft?.catalog;
   const dateReview = catalog && reviewCatalogDates(catalog, today);
   const changedVersion =
