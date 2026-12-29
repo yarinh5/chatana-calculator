@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { waitForGuestSettingsSave } from "@/hooks/useGuestSettings";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 import type { CommittedExpenseRow } from "@/lib/expense-pricing";
 
@@ -42,6 +43,7 @@ export function useBudgetHealthSource(
       if (!expenses.some((expense) => expense.meal_price !== null)) {
         return { planAmount, expenses, settings: null };
       }
+      await waitForGuestSettingsSave(userId, eventId);
       const { data: settings, error: settingsError } = await supabase
         .from("guest_settings")
         .select("attendance_rate,reserve")

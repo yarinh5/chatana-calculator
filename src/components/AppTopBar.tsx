@@ -26,6 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useAuth } from "@/hooks/use-auth";
+import { useGuestSettingsWarning } from "@/hooks/useGuestSettings";
 import { useWorkspace, type WorkspaceCapability } from "@/hooks/useWorkspace";
 import type { SubscriptionState } from "@/hooks/useSubscription";
 import { formatDateHe } from "@/lib/subscription";
@@ -50,6 +51,11 @@ export function AppTopBar({
   const navigate = useNavigate();
   const location = useLocation();
   const onAdmin = location.pathname.startsWith("/admin");
+  const hasUnsavedSettings = useGuestSettingsWarning(
+    !onAdmin && location.pathname !== "/dashboard" && can("budget_edit") && !subscription?.isExpired
+      ? activeEventId
+      : null,
+  );
 
   const planLabel = getPlanLabel(subscription);
   const urgentTrial = subscription?.isTrialActive && subscription.daysRemaining <= 7;
@@ -197,6 +203,20 @@ export function AppTopBar({
           </DropdownMenu>
         </div>
       </div>
+      {hasUnsavedSettings && (
+        <div
+          role="alert"
+          className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 border-t border-border px-4 py-1 text-sm"
+        >
+          <span>הגדרות האורחים לא נשמרו. החישובים כאן מבוססים על הנתונים השמורים.</span>
+          <Link
+            to="/dashboard"
+            className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4"
+          >
+            חזרה לתקציב
+          </Link>
+        </div>
+      )}
     </nav>
   );
 }

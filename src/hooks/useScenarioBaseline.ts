@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { waitForGuestSettingsSave } from "@/hooks/useGuestSettings";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import {
@@ -65,6 +66,7 @@ export function useScenarioBaseline(
     refetchOnWindowFocus: true,
     queryFn: async () => {
       if (!eventId) throw new Error("Missing event");
+      await waitForGuestSettingsSave(userId, eventId);
       const { data, error } = await supabase
         .from("guest_settings")
         .select("total_invited,attendance_rate,reserve,avg_envelope_price")

@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { Loader2, UserPlus, Upload, PartyPopper, List, ContactRound } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { waitForGuestSettingsSave } from "@/hooks/useGuestSettings";
 import { useAuth } from "@/hooks/use-auth";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { AppTopBar } from "@/components/AppTopBar";
@@ -168,6 +169,8 @@ export default function GuestList({
       setHasEvent(true);
       if (canViewBudget && canViewExpenses && canViewGifts) {
         try {
+          await waitForGuestSettingsSave(userId, ev.id);
+          if (requestId !== loadSeq.current) return;
           const [expenses, guestSettingsResult] = await Promise.all([
             loadCompleteFinanceRows((from, to) =>
               supabase

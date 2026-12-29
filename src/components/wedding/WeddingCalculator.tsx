@@ -38,6 +38,7 @@ import {
 } from "@/lib/market-import";
 import { cn } from "@/lib/utils";
 import { useGuests } from "@/hooks/useGuests";
+import { useGuestSettings, type GuestSettings } from "@/hooks/useGuestSettings";
 import { useExpensePayments } from "@/hooks/useExpensePayments";
 import { useVendors } from "@/hooks/useVendors";
 import { FinancialPlanPreview } from "@/components/wedding/FinancialPlanPreview";
@@ -81,18 +82,11 @@ type Expense = {
   vendorId: string | null;
 };
 
-type GuestSettings = {
-  totalInvited: number;
-  attendanceRate: number;
-  reserve: number;
-  avgEnvelopePrice: number;
-};
-
 const DEFAULT_GUESTS: GuestSettings = {
-  totalInvited: 250,
-  attendanceRate: 80,
+  total_invited: 250,
+  attendance_rate: 80,
   reserve: 20,
-  avgEnvelopePrice: 600,
+  avg_envelope_price: 600,
 };
 
 const MEAL_KEYWORDS = /אולם|אוכל|מנה|מנת/;
@@ -208,20 +202,15 @@ export function WeddingCalculator({
 }: Props) {
   const queryClient = useQueryClient();
   const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [guests, setGuests] = useState<GuestSettings>(DEFAULT_GUESTS);
   const [showMarket, setShowMarket] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [expensesLoading, setLoading] = useState(true);
   const [expensesDataEventId, setExpensesDataEventId] = useState<string | null>(null);
   const [expensesLoadError, setExpensesLoadError] = useState(false);
-  const [guestSettingsLoadError, setGuestSettingsLoadError] = useState(false);
-  const [hasGuestSettings, setHasGuestSettings] = useState(false);
   const [expensesRetryKey, setExpensesRetryKey] = useState(0);
   const [guestSyncRetrying, setGuestSyncRetrying] = useState(false);
   const resetInFlightRef = useRef<LifecycleContext | null>(null);
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
-  const guestsDirty = useRef(false);
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lifecycleRef = useRef({ eventId, mounted: true, version: 0 });
   if (lifecycleRef.current.eventId !== eventId) {
     lifecycleRef.current = {
@@ -241,11 +230,19 @@ export function WeddingCalculator({
   const canEditVendors = permissions?.canEditVendors ?? true;
   const canViewGifts = permissions?.canViewGifts ?? true;
   const canViewGuests = permissions?.canViewGuests ?? true;
-  const coreLoadError = expensesLoadError || (canViewBudget && guestSettingsLoadError);
   const expiredReason: UpgradeReason =
     subscription?.status === "premium_expired" ? "premium_expired" : "trial_expired";
   const effectiveReadOnly =
     readOnly || subscriptionBlocked || (subscription ? !subscription.canEdit : false);
+  const guestSettings = useGuestSettings(
+    eventId,
+    canViewBudget,
+    canEditBudget && !effectiveReadOnly,
+  );
+  const loading = expensesLoading || guestSettings.loading;
+  const coreLoadError = expensesLoadError || guestSettings.error;
+  const guests = guestSettings.settings ?? DEFAULT_GUESTS;
+  const hasGuestSettings = !!guestSettings.settings;
   const canOpenPayments =
     canViewExpenses &&
     canViewPayments &&
@@ -301,72 +298,25 @@ export function WeddingCalculator({
     setLoading(true);
     setExpensesDataEventId(null);
     setExpensesLoadError(false);
-    setGuestSettingsLoadError(false);
     (async () => {
-      const [{ data: exp, error: expErr }, { data: gs, error: gsErr }] = await Promise.all([
-        canViewExpenses
-          ? loadEventExpenses(eventId)
-              .then((data) => ({ data, error: null }))
-              .catch((error: unknown) => ({ data: [] as LoadedExpenseRowDB[], error }))
-          : Promise.resolve({ data: [] as LoadedExpenseRowDB[], error: null }),
-        canViewBudget
-          ? supabase
-              .from("guest_settings")
-              .select("total_invited,attendance_rate,reserve,avg_envelope_price")
-              .eq("event_id", eventId)
-              .maybeSingle()
-          : Promise.resolve({ data: null, error: null }),
-      ]);
-      if (cancelled) return;
-      if (expErr) toast.error("שגיאה בטעינת הוצאות");
-      setExpensesLoadError(!!expErr);
-      if (!expErr) setExpensesDataEventId(eventId);
-      if (gsErr) toast.error("שגיאה בטעינת הגדרות אורחים");
-      setGuestSettingsLoadError(!!gsErr);
-      setHasGuestSettings(!!gs);
-
-      setExpenses((exp ?? []).map(rowToExpense));
-
-      if (gs) {
-        setGuests({
-          totalInvited: gs.total_invited,
-          attendanceRate: gs.attendance_rate,
-          reserve: gs.reserve,
-          avgEnvelopePrice: gs.avg_envelope_price,
-        });
+      try {
+        const exp = canViewExpenses ? await loadEventExpenses(eventId) : [];
+        if (cancelled) return;
+        setExpensesDataEventId(eventId);
+        setExpenses(exp.map(rowToExpense));
+      } catch {
+        if (cancelled) return;
+        toast.error("שגיאה בטעינת הוצאות");
+        setExpensesLoadError(true);
+        setExpenses([]);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setLoading(false);
     })();
     return () => {
       cancelled = true;
     };
-  }, [canViewBudget, canViewExpenses, eventId, expensesRetryKey]);
-
-  // Debounced save of guest settings
-  useEffect(() => {
-    if (!guestsDirty.current || effectiveReadOnly || !canEditBudget) return;
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(async () => {
-      const { error } = await supabase
-        .from("guest_settings")
-        .update({
-          total_invited: guests.totalInvited,
-          attendance_rate: guests.attendanceRate,
-          reserve: guests.reserve,
-          avg_envelope_price: guests.avgEnvelopePrice,
-        })
-        .eq("event_id", eventId);
-      if (error) toast.error("שמירת הגדרות נכשלה");
-      else {
-        void queryClient
-          .invalidateQueries({ queryKey: ["budget-health-source", eventId] })
-          .catch(() => undefined);
-      }
-    }, 500);
-    return () => {
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-    };
-  }, [canEditBudget, guests, eventId, effectiveReadOnly, queryClient]);
+  }, [canViewExpenses, eventId, expensesRetryKey]);
 
   // ===== סנכרון חי מרשימת המוזמנים =====
   const {
@@ -398,15 +348,15 @@ export function WeddingCalculator({
     listLoading: guestListLoading,
     listError: !!guestListError,
     listInvited: listStats.totalInvited,
-    manualInvited: guests.totalInvited,
+    manualInvited: guests.total_invited,
   });
   const guestCountUnavailable = guestCountSource.invited === null;
   const linked = guestCountSource.status === "linked";
 
   // Unavailable source values are never rendered or used for a write; the screen is gated below.
   const effInvited = guestCountSource.invited ?? 0;
-  const effAttendance = guests.attendanceRate;
-  const effAvgEnvelope = guests.avgEnvelopePrice;
+  const effAttendance = guests.attendance_rate;
+  const effAvgEnvelope = guests.avg_envelope_price;
 
   const expectedGuests = forecastAttendees(effInvited, attendanceRatio(effAttendance));
   const totalGuestsForCost = expectedGuests + guests.reserve;
@@ -446,8 +396,6 @@ export function WeddingCalculator({
     setPaymentNoticeUnavailable(false);
     setGuestSyncRetrying(false);
     handledPaymentNoticeRef.current = null;
-    guestsDirty.current = false;
-    if (saveTimer.current) clearTimeout(saveTimer.current);
   }, [eventId]);
 
   useEffect(() => {
@@ -683,10 +631,8 @@ export function WeddingCalculator({
     }
   }
 
-  const setGuestsTracked = (g: GuestSettings) => {
-    if (!ensureEditable()) return;
-    guestsDirty.current = true;
-    setGuests(g);
+  const setGuestsTracked = (changes: Partial<GuestSettings>) => {
+    if (ensureEditable()) guestSettings.edit(changes);
   };
 
   async function addExpense(e: NewExpense): Promise<boolean> {
@@ -894,7 +840,17 @@ export function WeddingCalculator({
   }
 
   function exportJSON() {
-    const data = { expenses, guests, exportedAt: new Date().toISOString() };
+    // Keep the original export contract independent of database column names.
+    const data = {
+      expenses,
+      guests: {
+        totalInvited: guests.total_invited,
+        attendanceRate: guests.attendance_rate,
+        reserve: guests.reserve,
+        avgEnvelopePrice: guests.avg_envelope_price,
+      },
+      exportedAt: new Date().toISOString(),
+    };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -926,7 +882,10 @@ export function WeddingCalculator({
             </p>
             <button
               type="button"
-              onClick={() => setExpensesRetryKey((current) => current + 1)}
+              onClick={() => {
+                if (guestSettings.error) void guestSettings.reload();
+                if (expensesLoadError) setExpensesRetryKey((current) => current + 1);
+              }}
               className="mt-4 rounded-full bg-gold/15 px-5 py-2.5 text-sm font-semibold ring-1 ring-gold/40"
             >
               נסו לטעון שוב
@@ -1024,6 +983,23 @@ export function WeddingCalculator({
       <div className="mx-auto max-w-6xl px-4 py-8 sm:py-12 md:px-6">
         <Header title={title} subtitle={subtitle} />
 
+        {canViewBudget && !hasGuestSettings && (
+          <div
+            role="status"
+            className="mt-4 flex flex-wrap items-center gap-x-4 rounded-xl border border-border bg-card px-4 py-2 text-sm"
+          >
+            <span>
+              חסרות הגדרות אורחים שמורות. החישוב לפי מנה מבוסס על ערכי ברירת המחדל שמוצגים למטה.
+            </span>
+            <button
+              type="button"
+              className="min-h-11 font-semibold underline"
+              onClick={() => void guestSettings.reload()}
+            >
+              טעינה חוזרת של ההגדרות
+            </button>
+          </div>
+        )}
         {canViewBudget && canViewExpenses && (
           <SummaryCards
             totalExpenses={totalExpenses}
@@ -1129,9 +1105,14 @@ export function WeddingCalculator({
           guests={guests}
           displayedInvited={effInvited}
           onChange={setGuestsTracked}
+          saveStatus={guestSettings.status}
+          onDiscard={guestSettings.discard}
+          onRetry={() => {
+            if (ensureEditable()) guestSettings.retry();
+          }}
           expectedGuests={expectedGuests}
           totalGuestsForCost={totalGuestsForCost}
-          disabled={effectiveReadOnly || !canEditBudget}
+          disabled={effectiveReadOnly || !canEditBudget || !hasGuestSettings}
           linked={linked}
           hasGuestList={hasGuestList}
           onToggleLink={() => setLinkList((v) => !v)}
@@ -1219,7 +1200,9 @@ export function WeddingCalculator({
         />
 
         <footer className="mt-12 text-center text-xs text-muted-foreground">
-          הנתונים שלכם מסונכרנים בענן — נגישים מכל מכשיר, מאובטחים אישית ♥
+          {guestSettings.status === "failed"
+            ? "השינויים האחרונים בהגדרות האורחים ממתינים לשמירה."
+            : "נתוני האירוע השמורים זמינים לכם מכל מכשיר."}
         </footer>
       </div>
 
@@ -1583,6 +1566,9 @@ function GuestSettingsPanel({
   guests,
   displayedInvited,
   onChange,
+  saveStatus,
+  onRetry,
+  onDiscard,
   expectedGuests,
   totalGuestsForCost,
   disabled,
@@ -1593,7 +1579,10 @@ function GuestSettingsPanel({
 }: {
   guests: GuestSettings;
   displayedInvited: number;
-  onChange: (g: GuestSettings) => void;
+  onChange: (changes: Partial<GuestSettings>) => void;
+  saveStatus?: "saving" | "failed";
+  onRetry: () => void;
+  onDiscard: () => void;
   expectedGuests: number;
   totalGuestsForCost: number;
   disabled?: boolean;
@@ -1607,13 +1596,16 @@ function GuestSettingsPanel({
   };
 }) {
   const set = <K extends keyof GuestSettings>(k: K, v: GuestSettings[K]) =>
-    !disabled && onChange({ ...guests, [k]: v });
+    !disabled && onChange({ [k]: v });
 
   return (
     <section className="mt-8 rounded-2xl bg-card p-5 shadow-sm ring-1 ring-border sm:p-6">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Users size={18} className="text-rose" />
         <h2 className="font-display text-xl text-foreground">הגדרות אורחים</h2>
+        <span role="status" className="no-print text-xs text-muted-foreground">
+          {saveStatus === "saving" && "שומרים…"}
+        </span>
         {hasGuestList && (
           <button
             type="button"
@@ -1629,6 +1621,32 @@ function GuestSettingsPanel({
           </button>
         )}
       </div>
+      {saveStatus === "failed" && (
+        <div
+          role="alert"
+          className="no-print mt-3 flex flex-wrap items-center gap-x-4 rounded-xl border border-destructive/30 px-3 py-2 text-sm"
+        >
+          <span className="text-destructive">
+            השינויים בהגדרות האורחים לא נשמרו. החישוב כולל את הערכים שערכתם.
+          </span>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={onRetry}
+            className="min-h-11 font-semibold underline underline-offset-4"
+          >
+            ניסיון שמירה נוסף
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={onDiscard}
+            className="min-h-11 font-medium underline underline-offset-4"
+          >
+            חזרה לערכים השמורים
+          </button>
+        </div>
+      )}
       {linked && listStats && (
         <p className="mt-2 text-xs text-muted-foreground">
           מתעדכן אוטומטית: {listStats.totalInvited} מוזמנים ברשימה · {listStats.arrivedCount} הגיעו
@@ -1645,23 +1663,23 @@ function GuestSettingsPanel({
         <Field label="מספר מוזמנים">
           <NumberInput
             value={displayedInvited}
-            onChange={(v) => set("totalInvited", v)}
+            onChange={(v) => set("total_invited", v)}
             min={0}
             disabled={disabled || linked}
           />
         </Field>
 
         <Field
-          label={`אחוז הגעה צפוי — ${guests.attendanceRate}%`}
+          label={`אחוז הגעה צפוי — ${guests.attendance_rate}%`}
           hint={`~${expectedGuests} אורחים צפויים`}
         >
           <input
             type="range"
             min={50}
             max={100}
-            value={guests.attendanceRate}
+            value={guests.attendance_rate}
             disabled={disabled}
-            onChange={(e) => set("attendanceRate", Number(e.target.value))}
+            onChange={(e) => set("attendance_rate", Number(e.target.value))}
             className="w-full accent-[color:var(--rose)] disabled:cursor-not-allowed disabled:opacity-60"
           />
         </Field>
@@ -1677,8 +1695,8 @@ function GuestSettingsPanel({
 
         <Field label="מחיר מעטפה ממוצע (₪)">
           <NumberInput
-            value={guests.avgEnvelopePrice}
-            onChange={(v) => set("avgEnvelopePrice", v)}
+            value={guests.avg_envelope_price}
+            onChange={(v) => set("avg_envelope_price", v)}
             min={0}
             disabled={disabled}
           />
