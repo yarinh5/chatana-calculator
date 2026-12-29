@@ -562,6 +562,11 @@ function Studio({
       sourceRefreshPendingRef.current = false;
     }
   }, [canViewGuests, reloadGuests, refreshMembers]);
+  // Automatic refetch is managed by useRsvp. An explicit refresh should also fetch new replies.
+  function refreshGuestsAndRsvp() {
+    void refreshSeatingSources();
+    if (canViewRsvp) void rsvpSource.refresh();
+  }
   useEffect(() => {
     if (!canViewGuests) return;
     const refreshIfVisible = () => {
@@ -751,6 +756,7 @@ function Studio({
   const rsvpReady =
     canViewRsvp &&
     guestDataReady &&
+    rsvpSource.rowsVerified &&
     !rsvpSource.loading &&
     !rsvpSource.refreshing &&
     !rsvpSource.error &&
@@ -1956,8 +1962,12 @@ function Studio({
           {canViewGuests && (
             <button
               type="button"
-              onClick={() => void refreshSeatingSources()}
-              disabled={guestSource.refreshing || memberSource.loading}
+              onClick={refreshGuestsAndRsvp}
+              disabled={
+                guestSource.refreshing ||
+                memberSource.loading ||
+                (canViewRsvp && rsvpSource.refreshing)
+              }
               className="rounded-full border border-border px-4 py-2 text-sm hover:bg-secondary disabled:opacity-50"
             >
               רענון נתוני מוזמנים
@@ -3454,18 +3464,20 @@ function Studio({
                           סטטוס RSVP הוא ברמת קבוצת הזמנה; אין כאן אישור אישי לכל משתתף.
                         </p>
                       )}
-                      {requiresRsvp && canViewRsvp && rsvpSource.error && (
-                        <div role="alert" className="text-destructive">
-                          <p>נתוני אישורי ההגעה לא נטענו. אי אפשר לסנן לפיהם כרגע.</p>
-                          <button
-                            type="button"
-                            onClick={() => void rsvpSource.refresh()}
-                            className="underline"
-                          >
-                            נסו שוב
-                          </button>
-                        </div>
-                      )}
+                      {requiresRsvp &&
+                        canViewRsvp &&
+                        (rsvpSource.error || rsvpSource.rowsRefreshError) && (
+                          <div role="alert" className="text-destructive">
+                            <p>נתוני אישורי ההגעה לא נטענו. אי אפשר לסנן לפיהם כרגע.</p>
+                            <button
+                              type="button"
+                              onClick={refreshGuestsAndRsvp}
+                              className="underline"
+                            >
+                              נסו שוב
+                            </button>
+                          </div>
+                        )}
                       {missingRsvpCount > 0 && (
                         <p role="status" className="text-xs text-destructive">
                           {missingRsvpCount} קבוצות חסרות בתשובת RSVP ולכן אינן מסווגות במסנן זה.
@@ -4042,7 +4054,9 @@ function Studio({
               <p className="text-sm" aria-live="polite">
                 {rsvpReconciliation.groupsWithoutRsvp > 0 ||
                 rsvpReconciliation.groupsWithUnknownCount > 0
-                  ? `לפחות ${rsvpReconciliation.confirmedUnseated} אישרו הגעה וטרם שובצו`
+                  ? rsvpReconciliation.confirmedUnseated > 0
+                    ? `לפחות ${rsvpReconciliation.confirmedUnseated} אישרו הגעה וטרם שובצו`
+                    : "עדיין אין ספירה מלאה של המאשרים שטרם שובצו"
                   : `${rsvpReconciliation.confirmedUnseated} אישרו הגעה וטרם שובצו`}
               </p>
               {rsvpReconciliation.groupsWithoutRsvp > 0 && (
@@ -4053,8 +4067,12 @@ function Studio({
               )}
               {rsvpReconciliation.groupsWithUnknownCount > 0 && (
                 <p role="status" className="text-xs text-destructive">
-                  {rsvpReconciliation.groupsWithUnknownCount} קבוצות עם מספר מאשרים חסר או לא תקין
-                  אינן נכללות בסיכום. בדקו את נתוני אישורי ההגעה.
+                  {rsvpReconciliation.groupsWithUnknownCount === 1
+                    ? "קבוצה אחת הושמטה מהסיכום ומהמסננים של אישורי ההגעה כי הנתונים אינם תואמים."
+                    : `${rsvpReconciliation.groupsWithUnknownCount} קבוצות הושמטו מהסיכום ומהמסננים של אישורי ההגעה כי הנתונים אינם תואמים.`}{" "}
+                  <button type="button" className="underline" onClick={refreshGuestsAndRsvp}>
+                    רענון מוזמנים ואישורים
+                  </button>
                 </p>
               )}
               {rsvpReconciliation.conflicts.length > 0 && (

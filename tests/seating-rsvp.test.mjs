@@ -14,9 +14,9 @@ const assignments = [
   { guestId: "partial", count: 2 },
 ];
 const responses = [
-  { guest_id: "confirmed", status: "confirmed", confirmed_count: 3 },
-  { guest_id: "declined", status: "declined", confirmed_count: 0 },
-  { guest_id: "partial", status: "partially_confirmed", confirmed_count: 1 },
+  { guest_id: "confirmed", group_size: 3, status: "confirmed", confirmed_count: 3 },
+  { guest_id: "declined", group_size: 2, status: "declined", confirmed_count: 0 },
+  { guest_id: "partial", group_size: 4, status: "partially_confirmed", confirmed_count: 1 },
 ];
 
 test("loaded RSVP reports confirmed guests still unseated and seated response conflicts", () => {
@@ -45,7 +45,7 @@ test("partial RSVP without a valid confirmed count is excluded and disclosed", (
     const result = reconcileSeatingRsvp(
       [{ id: "partial", groupSize: 4 }],
       [{ guestId: "partial", count: 2 }],
-      [{ guest_id: "partial", status: "partially_confirmed", confirmed_count }],
+      [{ guest_id: "partial", group_size: 4, status: "partially_confirmed", confirmed_count }],
     );
     assert.deepEqual(result, {
       confirmedUnseated: 0,
@@ -53,6 +53,29 @@ test("partial RSVP without a valid confirmed count is excluded and disclosed", (
       groupsWithoutRsvp: 0,
       groupsWithUnknownCount: 1,
     });
+  }
+});
+
+test("a stale full reply cannot confirm extra invites or manufacture a seating conflict", () => {
+  const group = [{ id: "family", groupSize: 4 }];
+  for (const count of [0, 3]) {
+    const seats = [{ guestId: "family", count }];
+    const current = { guest_id: "family", group_size: 4, status: "confirmed", confirmed_count: 4 };
+    for (const reply of [
+      { ...current, group_size: 2, confirmed_count: 2 },
+      { ...current, confirmed_count: 2 },
+      { ...current, confirmed_count: null },
+      { ...current, group_size: 3, status: "partially_confirmed", confirmed_count: 1 },
+    ]) {
+      assert.deepEqual(reconcileSeatingRsvp(group, seats, [reply]), {
+        confirmedUnseated: 0,
+        conflicts: [],
+        groupsWithoutRsvp: 0,
+        groupsWithUnknownCount: 1,
+      });
+    }
+    assert.equal(reconcileSeatingRsvp(group, seats, [current]).confirmedUnseated, 4 - count);
+    assert.equal(seats[0].count, count);
   }
 });
 

@@ -1,4 +1,6 @@
 import { addSeatingAssignment, type SeatingPlan } from "./seating-domain.ts";
+import { isUnansweredRsvp, rsvpMatchesGroup } from "./rsvp.ts";
+import type { SeatingRsvpResponse } from "./seating-rsvp.ts";
 
 export type SeatingCandidateMode =
   "all" | "confirmed" | "awaiting" | "unassigned" | "category" | "side";
@@ -10,11 +12,7 @@ export type SeatingCandidateGuest = {
   side: string | null;
 };
 
-export type SeatingCandidateRsvp = {
-  guest_id: string;
-  status: string;
-  confirmed_count: number | null;
-};
+export type SeatingCandidateRsvp = SeatingRsvpResponse;
 
 /** A filter changes who may be newly seated, never existing assignments. */
 export function remainingSeatingCandidateCount(
@@ -31,20 +29,12 @@ export function remainingSeatingCandidateCount(
   )
     throw new Error("נתוני קבוצת ההזמנה אינם תקינים");
   let limit = guest.group_size;
-  if (mode === "confirmed") {
+  if (mode === "confirmed" || mode === "awaiting") {
     if (!rsvpRows) throw new Error("נתוני אישורי ההגעה אינם זמינים לסינון");
     const rsvp = rsvpRows.find((row) => row.guest_id === guest.id);
-    if (
-      rsvp?.confirmed_count !== null &&
-      rsvp?.confirmed_count !== undefined &&
-      (!Number.isSafeInteger(rsvp.confirmed_count) || rsvp.confirmed_count < 0)
-    )
-      throw new Error("מספר המאשרים ב־RSVP אינו תקין");
-    if (rsvp?.status === "confirmed")
-      limit = Math.min(limit, rsvp.confirmed_count ?? guest.group_size);
-    else if (rsvp?.status === "partially_confirmed")
-      limit = Math.min(limit, rsvp.confirmed_count ?? 0);
-    else limit = 0;
+    if (!rsvp || !rsvpMatchesGroup(guest.group_size, rsvp)) return 0;
+    if (mode === "confirmed") limit = rsvp.confirmed_count ?? 0;
+    else if (!isUnansweredRsvp(rsvp.status)) return 0;
   }
   return Math.max(0, limit - assignedCount);
 }
@@ -83,16 +73,9 @@ export function filterSeatingCandidates<T extends SeatingCandidateGuest>(
     if (mode === "category") return value !== "" && guest.group_category?.trim() === value;
     if (mode === "side") return value !== "" && guest.side === value;
     const rsvp = rsvpByGuest.get(guest.id);
-    if (!rsvp) return false;
-    if (mode === "confirmed")
-      return (
-        rsvp.status === "confirmed" ||
-        (rsvp.status === "partially_confirmed" && (rsvp.confirmed_count ?? 0) > 0)
-      );
-    if (mode === "awaiting")
-      return (
-        rsvp.status === "not_sent" || rsvp.status === "sent" || rsvp.status === "awaiting_response"
-      );
+    if (!rsvp || !rsvpMatchesGroup(guest.group_size, rsvp)) return false;
+    if (mode === "confirmed") return (rsvp.confirmed_count ?? 0) > 0;
+    if (mode === "awaiting") return isUnansweredRsvp(rsvp.status);
     return false;
   });
 }

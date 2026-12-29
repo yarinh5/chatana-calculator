@@ -85,6 +85,22 @@ export function validateConfirmedCount(
 
 export type RsvpStatsInput = Pick<RsvpRow, "group_size" | "status" | "confirmed_count">;
 
+/** Guest lists and replies refresh independently. Never infer extra confirmations across versions. */
+export function rsvpMatchesGroup(
+  groupSize: number,
+  answer: { group_size: number; status: RsvpStatus; confirmed_count: number | null },
+): boolean {
+  const { group_size, status, confirmed_count } = answer;
+  return (
+    Number.isSafeInteger(groupSize) &&
+    groupSize > 0 &&
+    group_size === groupSize &&
+    RSVP_STATUSES.includes(status) &&
+    validateConfirmedCount(status, groupSize, confirmed_count) === null &&
+    confirmed_count === getConfirmedCountForStatus(status, groupSize, confirmed_count)
+  );
+}
+
 export function calculateRsvpStats(rows: readonly RsvpStatsInput[]) {
   const invited = rows.reduce((sum, row) => sum + (row.group_size || 0), 0);
   const confirmed = rows.reduce((sum, row) => sum + (row.confirmed_count ?? 0), 0);

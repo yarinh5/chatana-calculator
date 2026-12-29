@@ -1,9 +1,10 @@
-import { getConfirmedCountForStatus, type RsvpStatus } from "./rsvp.ts";
+import { rsvpMatchesGroup, type RsvpStatus } from "./rsvp.ts";
 
 export type SeatingRsvpGuest = { id: string; groupSize: number };
 export type SeatingRsvpAssignment = { guestId: string; count: number };
 export type SeatingRsvpResponse = {
   guest_id: string;
+  group_size: number;
   status: RsvpStatus;
   confirmed_count: number | null;
 };
@@ -52,23 +53,11 @@ export function reconcileSeatingRsvp(
       result.groupsWithoutRsvp += 1;
       continue;
     }
-    if (
-      !Number.isSafeInteger(guest.groupSize) ||
-      guest.groupSize < 1 ||
-      (response.status === "partially_confirmed" &&
-        (!Number.isSafeInteger(response.confirmed_count) ||
-          response.confirmed_count === null ||
-          response.confirmed_count < 1 ||
-          response.confirmed_count >= guest.groupSize))
-    ) {
+    if (!rsvpMatchesGroup(guest.groupSize, response)) {
       result.groupsWithUnknownCount += 1;
       continue;
     }
-    const confirmed = getConfirmedCountForStatus(
-      response.status,
-      guest.groupSize,
-      response.confirmed_count,
-    );
+    const confirmed = response.confirmed_count;
     if (confirmed === null) continue;
 
     const seated = seatedByGuest.get(guest.id) ?? 0;

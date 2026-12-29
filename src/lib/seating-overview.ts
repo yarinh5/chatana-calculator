@@ -1,5 +1,4 @@
 import { stableNoticeKey } from "./notice-key.ts";
-import { getConfirmedCountForStatus, RSVP_STATUSES } from "./rsvp.ts";
 import { assessSeating, type SeatingWarning } from "./seating-domain.ts";
 import { remainingSeatingCandidateCount } from "./seating-guest-filter.ts";
 import type { SavedSeatingLayout } from "./seating-persistence.ts";
@@ -24,7 +23,6 @@ export type SeatingOverview = {
 };
 
 type Group = { id: string; group_size: number };
-type Response = SeatingRsvpResponse & { group_size: number };
 
 /** Aggregate descriptions only. No guest names or table notes are needed outside the studio. */
 export function seatingIssueLabels(summary: SeatingOverview): string[] {
@@ -58,7 +56,7 @@ function warningPart(warning: SeatingWarning) {
 export function summarizeActiveSeating(
   layout: SavedSeatingLayout,
   guests: readonly Group[],
-  responses: readonly Response[] | null,
+  responses: readonly SeatingRsvpResponse[] | null,
 ): SeatingOverview {
   const { plan } = layout;
   if (
@@ -110,17 +108,7 @@ export function summarizeActiveSeating(
   const missing: string[] = [];
   for (const group of guests) {
     const answer = answers.get(group.id);
-    if (answer) {
-      const { status, confirmed_count, group_size } = answer;
-      if (
-        group_size !== group.group_size ||
-        !RSVP_STATUSES.includes(status) ||
-        confirmed_count !== getConfirmedCountForStatus(status, group_size, confirmed_count)
-      ) {
-        throw new Error("מספר המאשרים אינו תואם לקבוצת ההזמנה ולמצב האישור.");
-      }
-      confirmedTotal += confirmed_count ?? 0;
-    }
+    confirmedTotal += answer?.confirmed_count ?? 0;
     const mode = answer ? "confirmed" : "all";
     const remaining = remainingSeatingCandidateCount(
       group,

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const { app, API_URL, chromium, account, checked, cleanupAccounts } = localAuthFixture(false);
+const { app, API_URL, ANON_KEY, chromium, account, checked, cleanupAccounts } =
+  localAuthFixture(false);
 const browser = await chromium.launch();
 async function run(mobile) {
   const owner = await account();
@@ -178,6 +179,51 @@ async function run(mobile) {
     // Switching active alternatives advances metadata even on a dirty previous plan.
     await choice.selectOption(first);
     await input.fill("עמדת קבלה מעודכנת");
+    // A family changes its reply while the organizer is editing this two-seat layout.
+    const [{ token }] = await owner.rpc("issue_guest_rsvp_link", { _guest_id: guest.id });
+    const summary = page.getByRole("region", { name: "התאמת הושבה לאישורי הגעה" });
+    const refreshGuests = btn("רענון נתוני מוזמנים");
+    const beforeReplies = writes.length;
+    for (const count of [1, 0, 2]) {
+      const reply = await fetch(API_URL + "/rest/v1/rpc/submit_public_rsvp", {
+        method: "POST",
+        headers: { apikey: ANON_KEY, "Content-Type": "application/json" },
+        redirect: "error",
+        body: JSON.stringify({ _token: token, _confirmed_count: count }),
+      });
+      assert.equal(reply.ok, true, "Anonymous local RSVP submission");
+      assert.equal((await reply.json())[0].confirmed_count, count);
+      await refreshGuests.click();
+      if (count < 2) {
+        await summary.getByText(`QA family: 2 שובצו, ${count} אישרו`, { exact: false }).waitFor();
+      } else {
+        await summary.getByText("0 אישרו הגעה וטרם שובצו", { exact: true }).waitFor();
+        await summary.getByRole("alert").waitFor({ state: "detached" });
+      }
+      assert.equal(await input.inputValue(), "עמדת קבלה מעודכנת");
+      assert.equal(writes.length, beforeReplies);
+    }
+    // Simulate an RSVP response from a different group size during an independent refetch.
+    await page.route(
+      API_URL + "/rest/v1/rpc/list_workspace_rsvps*",
+      async (route) => {
+        const response = await route.fetch({ maxRedirects: 0 });
+        const [answer] = await response.json();
+        await route.fulfill({ response, json: [{ ...answer, group_size: 1, confirmed_count: 1 }] });
+      },
+      { times: 1 },
+    );
+    await refreshGuests.click();
+    await summary.getByText(/עדיין אין ספירה מלאה/).waitFor();
+    assert.equal(await summary.getByRole("alert").count(), 0);
+    await btn("רענון מוזמנים ואישורים").click();
+    await summary.getByText("0 אישרו הגעה וטרם שובצו", { exact: true }).waitFor();
+    assert.equal(await input.inputValue(), "עמדת קבלה מעודכנת");
+    assert.equal(writes.length, beforeReplies);
+    assert.deepEqual((await read(first)).plan, original.plan);
+    console.log(
+      "PASS public reply 1 → 0 → 2, snapshot mismatch, preserved draft and assigned seats",
+    );
     await choice.selectOption(draft);
     const listRpc = API_URL + "/rest/v1/rpc/list_seating_layouts";
     if (mobile) await page.route(listRpc, (route) => route.abort(), { times: 1 });

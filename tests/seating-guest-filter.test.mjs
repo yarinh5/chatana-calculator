@@ -18,9 +18,9 @@ const assignments = [
   { guestId: "b", count: 2 },
 ];
 const rsvps = [
-  { guest_id: "a", status: "partially_confirmed", confirmed_count: 2 },
-  { guest_id: "b", status: "confirmed", confirmed_count: 2 },
-  { guest_id: "c", status: "not_sent", confirmed_count: null },
+  { guest_id: "a", group_size: 4, status: "partially_confirmed", confirmed_count: 2 },
+  { guest_id: "b", group_size: 2, status: "confirmed", confirmed_count: 2 },
+  { guest_id: "c", group_size: 1, status: "not_sent", confirmed_count: null },
   // d intentionally has no RSVP row; it must not be inferred as awaiting.
 ];
 
@@ -223,7 +223,7 @@ test("partial RSVP 2/4 with one already seated permits only one new place", () =
   const guest = guests[0];
   const existingAssignments = [{ guestId: guest.id, count: 1 }];
   const assignedCount = existingAssignments.reduce((sum, item) => sum + item.count, 0);
-  const partial = [{ guest_id: guest.id, status: "partially_confirmed", confirmed_count: 2 }];
+  const partial = [rsvps[0]];
   assert.equal(remainingSeatingCandidateCount(guest, assignedCount, "all"), 3);
   assert.equal(remainingSeatingCandidateCount(guest, assignedCount, "confirmed", partial), 1);
   assert.doesNotThrow(() =>
@@ -234,15 +234,29 @@ test("partial RSVP 2/4 with one already seated permits only one new place", () =
     /חורג/,
   );
   // A later RSVP reduction prevents new seating but leaves the existing assignment untouched.
-  const reduced = [{ guest_id: guest.id, status: "partially_confirmed", confirmed_count: 1 }];
+  const reduced = [{ ...rsvps[0], confirmed_count: 1 }];
   assert.equal(remainingSeatingCandidateCount(guest, assignedCount, "confirmed", reduced), 0);
   assert.deepEqual(existingAssignments, [{ guestId: guest.id, count: 1 }]);
 });
 
 test("switching from all to confirmed cannot reuse the larger group-size quota", () => {
   const guest = guests[0];
-  const partial = [{ guest_id: guest.id, status: "partially_confirmed", confirmed_count: 2 }];
+  const partial = [rsvps[0]];
   assert.doesNotThrow(() => assertSeatingCandidateCount(guest, 1, 2, "all"));
   assert.throws(() => assertSeatingCandidateCount(guest, 1, 2, "confirmed", partial), /חורג/);
   assert.throws(() => assertSeatingCandidateCount(guest, 1, 1, "confirmed"), /אינם זמינים/);
+});
+
+test("mismatched snapshots exclude only the affected groups in RSVP filters", () => {
+  const stale = [
+    { ...rsvps[0], group_size: 2, status: "confirmed" },
+    rsvps[1],
+    { ...rsvps[2], group_size: 2 },
+  ];
+  assert.deepEqual(ids(filterSeatingCandidates(guests, [], "confirmed", "", stale)), ["b"]);
+  assert.deepEqual(filterSeatingCandidates(guests, [], "awaiting", "", stale), []);
+  assert.equal(remainingSeatingCandidateCount(guests[0], 0, "confirmed", stale), 0);
+  assert.equal(remainingSeatingCandidateCount(guests[2], 0, "awaiting", stale), 0);
+  assert.equal(remainingSeatingCandidateCount(guests[0], 0, "all", stale), 4);
+  assert.equal(remainingSeatingCandidateCount(guests[2], 0, "awaiting", rsvps), 1);
 });

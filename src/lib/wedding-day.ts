@@ -1,24 +1,12 @@
 import { normalizePhone } from "./contact-import.ts";
-import {
-  getConfirmedCountForStatus,
-  RSVP_STATUS_LABELS,
-  RSVP_STATUSES,
-  type RsvpStatus,
-} from "./rsvp.ts";
+import { rsvpMatchesGroup, RSVP_STATUS_LABELS, type RsvpStatus } from "./rsvp.ts";
 
 export function receptionRsvpLabel(
   groupSize: number,
   answer?: { group_size: number; status: RsvpStatus; confirmed_count: number | null },
 ): string | null {
-  if (!answer || answer.group_size !== groupSize || !RSVP_STATUSES.includes(answer.status))
-    return null;
+  if (!answer || !rsvpMatchesGroup(groupSize, answer)) return null;
   const { status, confirmed_count: count } = answer;
-  if (
-    status === "partially_confirmed" &&
-    (count === null || !Number.isSafeInteger(count) || count < 1 || count >= groupSize)
-  )
-    return null;
-  if (count !== getConfirmedCountForStatus(status, groupSize, count)) return null;
   const label = RSVP_STATUS_LABELS[status];
   return status === "confirmed" || status === "partially_confirmed"
     ? `${label} · ${count} מתוך ${groupSize}`
