@@ -2025,6 +2025,20 @@ export type Database = {
         Args: { _document_id: string; _event_id: string };
         Returns: boolean;
       };
+      get_event_gift_balance: {
+        Args: { _event_id: string };
+        Returns: {
+          as_of: string;
+          event_id: string;
+          future_gifts_agorot: number;
+          future_payments_agorot: number;
+          paid_agorot: number;
+          pending_checks_agorot: number;
+          received_agorot: number;
+          recorded_agorot: number;
+          undated_agorot: number;
+        }[];
+      };
       get_market_catalog: {
         Args: { _event_id?: string; _revision?: number };
         Returns: {
