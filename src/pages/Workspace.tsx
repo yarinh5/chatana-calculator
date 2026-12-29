@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Copy, Loader2, RefreshCw, Link as LinkIcon, Trash2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -8,6 +8,7 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { useSubscription } from "@/hooks/useSubscription";
+import { useAuth } from "@/hooks/use-auth";
 
 type WorkspaceRole = Database["public"]["Enums"]["workspace_role"];
 type MemberRow = Database["public"]["Functions"]["list_workspace_members"]["Returns"][number];
@@ -25,17 +26,32 @@ const roleLabels: Record<WorkspaceRole, string> = {
 const roles = Object.keys(roleLabels) as WorkspaceRole[];
 
 export default function Workspace() {
-  const { activeWorkspace, activeEventId, loading, error, can, isOwner, refresh } = useWorkspace();
+  const { user } = useAuth();
+  const { activeEventId, can, isOwner } = useWorkspace();
+  // A return to the same event is a new editing session. Never reuse its old link or form.
+  const allowed = isOwner || can("workspace_manage");
+  const scope = [user?.id, activeEventId, allowed].join(":");
+  return <WorkspaceManagement key={scope} userId={user?.id} allowed={allowed} />;
+}
+
+function WorkspaceManagement({ userId, allowed }: { userId?: string; allowed: boolean }) {
+  const { activeWorkspace, activeEventId, loading, error, refresh } = useWorkspace();
   const subscription = useSubscription(activeEventId, { includeExpenseCount: false });
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<WorkspaceRole>("viewer");
   const [createBusy, setCreateBusy] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [generatedLink, setGeneratedLink] = useState<string | null>(null);
+  const [generated, setGenerated] = useState<{ id: string; link: string } | null>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
-  const allowed = isOwner || can("workspace_manage");
   const workspaceQuery = useQuery({
-    queryKey: ["workspace-management", activeEventId],
+    queryKey: ["workspace-management", userId, activeEventId],
     enabled: !!activeEventId && allowed,
     queryFn: async () => {
       if (!activeEventId) return { owner: null, members: [], invitations: [] };
@@ -55,29 +71,36 @@ export default function Workspace() {
     },
   });
 
-  useEffect(() => {
-    setGeneratedLink(null);
-  }, [activeEventId]);
-
   const reload = useCallback(async () => {
     await Promise.all([workspaceQuery.refetch(), refresh()]);
   }, [refresh, workspaceQuery]);
 
   const copyInvite = async (link: string) => {
+    if (!mounted.current) return;
     try {
       await navigator.clipboard.writeText(link);
-      toast.success("הקישור הועתק");
+      if (mounted.current) toast.success("הקישור הועתק");
     } catch {
-      toast.warning("הקישור נוצר, אך ההעתקה נכשלה — ניתן להעתיק אותו ידנית.");
+      if (mounted.current) toast.warning("הקישור נוצר, אך ההעתקה נכשלה — ניתן להעתיק אותו ידנית.");
     }
   };
 
+  const subscriptionUnavailable =
+    !!subscription.error || (!subscription.loading && !subscription.subscription);
+  const managementUnavailable = workspaceQuery.isLoading || workspaceQuery.isError;
+  const pending = createBusy || !!busyAction;
+  const canInvite = subscription.canEdit && !managementUnavailable && !pending;
   const requireEditableSubscription = () => {
+    if (!mounted.current || managementUnavailable || pending) return false;
     if (subscription.loading) {
       toast.error("בודקים את מצב המנוי, נסו שוב בעוד רגע");
       return false;
     }
-    if (subscription.isExpired || !subscription.canEdit) {
+    if (subscriptionUnavailable) {
+      toast.error("לא הצלחנו לאמת את המנוי. נסו לבדוק שוב.");
+      return false;
+    }
+    if (!subscription.canEdit) {
       toast.error("הגישה לעריכה פגה. ניתן עדיין לבטל הזמנות או להסיר חברים קיימים.");
       return false;
     }
@@ -95,39 +118,44 @@ export default function Workspace() {
         _event_id: activeEventId,
         _role: role,
       });
-      if (inviteError) throw inviteError;
-      const token = data?.[0]?.token;
-      if (!token) throw new Error("Invitation token was not returned");
-      const link = `${window.location.origin}/workspace/join/${token}`;
-      setGeneratedLink(link);
+      if (!mounted.current) return;
+      const result = data?.[0];
+      if (inviteError || !result?.token || !result.invitation_id) {
+        toast.error("יצירת קישור הזמנה נכשלה");
+        await reload();
+        return;
+      }
+      const link = `${window.location.origin}/workspace/join/${result.token}`;
+      setGenerated({ id: result.invitation_id, link });
       await copyInvite(link);
+      if (!mounted.current) return;
       setEmail("");
       toast.success("קישור ההזמנה נוצר");
       await reload();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "יצירת קישור הזמנה נכשלה");
+    } catch {
+      if (mounted.current) toast.error("לא התקבל אישור. רעננו את רשימת ההזמנות לפני ניסיון נוסף.");
     } finally {
-      setCreateBusy(false);
+      if (mounted.current) setCreateBusy(false);
     }
   };
 
   const runAction = async (key: string, action: () => Promise<void>) => {
-    if (busyAction) return;
+    if (pending || managementUnavailable || !mounted.current) return;
     setBusyAction(key);
     try {
       await action();
     } finally {
-      setBusyAction(null);
+      if (mounted.current) setBusyAction(null);
     }
   };
 
   const invitations = workspaceQuery.data?.invitations ?? [];
+  const generatedLink =
+    generated && invitations.some((row) => row.invitation_id === generated.id)
+      ? generated.link
+      : null;
   const members = workspaceQuery.data?.members ?? [];
   const owner = workspaceQuery.data?.owner ?? null;
-  const readOnlyMessage =
-    subscription.isExpired || (!subscription.loading && !subscription.canEdit)
-      ? "הגישה לעריכה פגה. יצירת קישורים, חידוש קישורים ושינוי תפקידים חסומים; ביטול הזמנה והסרת חבר עדיין זמינים."
-      : null;
 
   const content = useMemo(() => {
     if (loading)
@@ -142,12 +170,32 @@ export default function Workspace() {
     }
     if (!activeWorkspace) return <State title="אין סביבת עבודה להצגה" />;
     if (!allowed) return <State title="אין לך הרשאה לניהול השיתוף באירוע הזה" />;
+    if (workspaceQuery.isError)
+      return (
+        <State
+          title="לא הצלחנו לטעון את החברים וההזמנות."
+          action={
+            <Button disabled={workspaceQuery.isFetching} onClick={() => void reload()}>
+              רענון
+            </Button>
+          }
+        />
+      );
     return null;
-  }, [activeWorkspace, allowed, error, loading, refresh]);
+  }, [
+    activeWorkspace,
+    allowed,
+    error,
+    loading,
+    refresh,
+    reload,
+    workspaceQuery.isError,
+    workspaceQuery.isFetching,
+  ]);
 
   return (
     <div className="min-h-screen bg-background" dir="rtl">
-      <AppTopBar />
+      <AppTopBar subscription={subscriptionUnavailable ? undefined : subscription} />
       <main className="mx-auto max-w-5xl px-4 py-8 md:px-6">
         {content ?? (
           <div className="space-y-6">
@@ -163,10 +211,27 @@ export default function Workspace() {
               </Button>
             </header>
 
-            {readOnlyMessage && (
-              <div className="rounded-xl border border-gold/30 bg-gold/10 p-3 text-sm text-foreground">
-                {readOnlyMessage}
+            {subscriptionUnavailable ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gold/30 bg-gold/10 p-3 text-sm"
+              >
+                לא הצלחנו לאמת את המנוי. יצירת קישורים ושינוי תפקידים מושהים.
+                <Button variant="outline" onClick={() => void subscription.refresh()}>
+                  בדיקה חוזרת של המנוי
+                </Button>
               </div>
+            ) : (
+              !subscription.loading &&
+              subscription.isExpired && (
+                <div
+                  role="status"
+                  className="rounded-xl border border-gold/30 bg-gold/10 p-3 text-sm text-foreground"
+                >
+                  הגישה לעריכה פגה. יצירת קישורים, חידוש קישורים ושינוי תפקידים חסומים. עדיין אפשר
+                  לבטל הזמנה או להסיר חבר.
+                </div>
+              )
             )}
 
             <form
@@ -176,6 +241,8 @@ export default function Workspace() {
               <input
                 required
                 type="email"
+                aria-label="דוא״ל להזמנה"
+                disabled={createBusy}
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
                 placeholder="email@example.com"
@@ -183,6 +250,8 @@ export default function Workspace() {
                 className="min-h-11 rounded-xl border border-input bg-background px-3 text-sm"
               />
               <select
+                aria-label="תפקיד בהזמנה"
+                disabled={createBusy}
                 value={role}
                 onChange={(event) => setRole(event.target.value as WorkspaceRole)}
                 className="min-h-11 rounded-xl border border-input bg-background px-3 text-sm"
@@ -193,7 +262,7 @@ export default function Workspace() {
                   </option>
                 ))}
               </select>
-              <Button disabled={createBusy || !!readOnlyMessage} type="submit">
+              <Button disabled={!canInvite} type="submit">
                 {createBusy ? (
                   <Loader2 size={16} className="animate-spin" />
                 ) : (
@@ -209,11 +278,16 @@ export default function Workspace() {
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <input
                     readOnly
+                    aria-label="קישור הזמנה חדש"
                     dir="ltr"
                     value={generatedLink}
                     className="min-h-10 flex-1 rounded-lg border border-input bg-background px-3 text-xs"
                   />
-                  <Button variant="outline" onClick={() => void copyInvite(generatedLink)}>
+                  <Button
+                    disabled={pending}
+                    variant="outline"
+                    onClick={() => void copyInvite(generatedLink)}
+                  >
                     <Copy size={14} /> העתקה
                   </Button>
                 </div>
@@ -256,6 +330,7 @@ export default function Workspace() {
                       </div>
                       <div className="flex items-center gap-2">
                         <select
+                          aria-label={`תפקיד עבור ${member.email}`}
                           value={member.role}
                           onChange={async (event) => {
                             const nextRole = event.target.value as WorkspaceRole;
@@ -268,6 +343,7 @@ export default function Workspace() {
                                   _role: nextRole,
                                 },
                               );
+                              if (!mounted.current) return;
                               if (updateError || data !== true) {
                                 toast.error("עדכון התפקיד נכשל");
                                 await reload();
@@ -277,7 +353,7 @@ export default function Workspace() {
                               await reload();
                             });
                           }}
-                          disabled={!!busyAction || !!readOnlyMessage}
+                          disabled={!canInvite}
                           className="min-h-9 rounded-lg border border-input bg-background px-2 text-xs"
                         >
                           {roles.map((nextRole) => (
@@ -298,6 +374,7 @@ export default function Workspace() {
                                   _member_id: member.member_id,
                                 },
                               );
+                              if (!mounted.current) return;
                               if (removeError || data !== true) {
                                 toast.error("הסרת המשתמש נכשלה");
                                 await reload();
@@ -307,7 +384,8 @@ export default function Workspace() {
                               await reload();
                             });
                           }}
-                          disabled={busyAction === `remove:${member.member_id}`}
+                          aria-label={`הסרת חבר עבור ${member.email}`}
+                          disabled={pending}
                         >
                           {busyAction === `remove:${member.member_id}` ? (
                             <Loader2 size={14} className="animate-spin" />
@@ -355,19 +433,21 @@ export default function Workspace() {
                                 _invitation_id: invitation.invitation_id,
                               },
                             );
-                            const token = data?.[0]?.token;
-                            if (reissueError || !token) {
+                            if (!mounted.current) return;
+                            const result = data?.[0];
+                            if (reissueError || !result?.token || !result.invitation_id) {
                               toast.error("יצירת קישור חדש נכשלה");
                               await reload();
                               return;
                             }
-                            const link = `${window.location.origin}/workspace/join/${token}`;
-                            setGeneratedLink(link);
+                            const link = `${window.location.origin}/workspace/join/${result.token}`;
+                            setGenerated({ id: result.invitation_id, link });
                             await copyInvite(link);
+                            if (!mounted.current) return;
                             await reload();
                           });
                         }}
-                        disabled={!!busyAction || !!readOnlyMessage}
+                        disabled={!canInvite}
                       >
                         <Copy size={14} /> קישור חדש
                       </Button>
@@ -382,16 +462,19 @@ export default function Workspace() {
                                 _invitation_id: invitation.invitation_id,
                               },
                             );
+                            if (!mounted.current) return;
                             if (revokeError || data !== true) {
                               toast.error("ביטול ההזמנה נכשל");
                               await reload();
                               return;
                             }
+                            if (generated?.id === invitation.invitation_id) setGenerated(null);
                             toast.success("ההזמנה בוטלה");
                             await reload();
                           });
                         }}
-                        disabled={busyAction === `revoke:${invitation.invitation_id}`}
+                        aria-label={`ביטול הזמנה עבור ${invitation.email}`}
+                        disabled={pending}
                       >
                         <Trash2 size={14} />
                       </Button>
