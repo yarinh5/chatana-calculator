@@ -160,6 +160,50 @@ test("reception search makes matches beyond the first 40 reachable in bounded st
   assert.throws(() => receptionSearchResult(many, "", -1), /page size/);
 });
 
+test("default reception list retains only the open complete family and keeps its position", () => {
+  const complete = { ...guests[0], arrived_count: 3 };
+  const other = { ...complete, id: "other", full_name: "קבוצה אחרת" };
+  const people = [guests[1], complete, other, { ...guests[0], id: "partial" }];
+  const search = (open, limit = 40) =>
+    receptionSearchResult(people, "   ", limit, undefined, undefined, undefined, open);
+  assert.deepEqual(
+    search(null).rows.map((g) => g.id),
+    ["b", "partial"],
+  );
+  assert.deepEqual(
+    search("a").rows.map((g) => g.id),
+    ["b", "a", "partial"],
+  );
+  assert.deepEqual(
+    search("other").rows.map((g) => g.id),
+    ["b", "other", "partial"],
+  );
+  assert.deepEqual(search("missing"), search(null));
+  assert.deepEqual(search("partial"), search(null));
+  assert.equal(search("a", 2).total, 3);
+  assert.equal(search("a", 2).rows.length, 2);
+  assert.deepEqual(search("a").rows[1], complete);
+});
+
+test("an open family never gets added to unrelated phone, member or table results", () => {
+  const people = [{ ...guests[0], arrived_count: 3 }, guests[1]];
+  const search = (term) =>
+    receptionSearchResult(
+      people,
+      term,
+      40,
+      { a: [1], b: [2] },
+      { b: ["דניאל"] },
+      { a: ["אורנים"], b: ["פרחים"] },
+      "a",
+    ).rows.map((g) => g.id);
+  for (const query of ["אורי", "054123", "דניאל", "שולחן 2", "פרחים"]) {
+    assert.deepEqual(search(query), ["b"], query);
+  }
+  assert.deepEqual(search("#1"), ["a"]);
+  assert.deepEqual(search("לא נמצא"), []);
+});
+
 test("arrival totals include partial groups and cannot exceed invited", () => {
   assert.deepEqual(receptionSummary(guests), {
     invited: 5,

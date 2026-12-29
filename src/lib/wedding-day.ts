@@ -55,6 +55,7 @@ export function receptionSearchResult<T extends ReceptionGuest>(
   tablesByGuestId?: Readonly<Record<string, readonly number[]>>,
   membersByGuestId?: Readonly<Record<string, readonly string[]>>,
   tableNamesByGuestId?: Readonly<Record<string, readonly string[]>>,
+  openGuestId?: string | null,
 ): { rows: T[]; total: number } {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("Invalid reception page size");
   const text = term.trim().toLocaleLowerCase("he-IL");
@@ -80,7 +81,10 @@ export function receptionSearchResult<T extends ReceptionGuest>(
               (israeliPrefix
                 ? (normalizePhone(guest.phone ?? "") ?? "").startsWith(`+${israeliPrefix}`)
                 : (guest.phone ?? "").replace(/\D/g, "").includes(digits)))
-          : guest.arrived !== true || (guest.arrived_count ?? guest.group_size) < guest.group_size;
+          : // Finish check-in on the same card. An explicit search still filters every group.
+            guest.id === openGuestId ||
+            guest.arrived !== true ||
+            (guest.arrived_count ?? guest.group_size) < guest.group_size;
     if (!matches) continue;
     total += 1;
     if (rows.length < limit) rows.push(guest);

@@ -114,7 +114,16 @@ async function seed(owner, editor) {
     assert.equal(saved.gift_amount, amount);
     assert.equal(saved.payment_method, method);
   }
-  async function checkManagerAccess() {
+  async function checkManagerAccess({ page, count, amount, method, showCount }) {
+    // Prime the UI as an editor. Between the role change and the next workspace
+    // refresh the write response can be the first signal of gift masking.
+    await page.goto(app + "/guests");
+    await button(page, "מצב יום החתונה").click();
+    await page.getByRole("textbox", { name: /חיפוש מהיר/ }).fill(group);
+    await button(page, "הגעה חלקית / מתנה").click();
+    assert.equal(await amount.inputValue(), "580");
+    await amount.fill("715");
+    assert.equal(await method.inputValue(), "העברה");
     const member = checked(
       await owner.client.rpc("list_workspace_members", { _event_id: eventId }),
       "members",
@@ -127,6 +136,26 @@ async function seed(owner, editor) {
         }),
         "change member role",
       );
+      if (role === "event_manager") {
+        const update = page.waitForResponse(
+          (r) =>
+            r.url().includes("/rpc/set_workspace_guest_reception") &&
+            r.request().method() === "POST",
+          { timeout: 6000 },
+        );
+        await button(page, "סמן את קבוצת " + group + " כלא הגיעה").tap();
+        const reply = await (await update).json();
+        assert.equal(reply.can_view_gifts, false);
+        await showCount(0);
+        assert.equal(await count.inputValue(), "0");
+        assert.equal(await amount.count(), 0, "Masked response must remove the open gift editor");
+        assert.equal(await method.count(), 0);
+        assert.equal(await page.getByText("מתנות", { exact: true }).count(), 0);
+        assert.equal(await button(page, "שמור מתנה").count(), 0);
+        await verify(0, 580, "העברה");
+        await button(page, "סגור פרטים").click();
+        assert.equal(await button(page, "הגעה חלקית / מתנה").count(), 0);
+      }
       const [before] = checked(
         await editor.client.rpc("list_workspace_guests", { _event_id: eventId }),
         "manager reads guest",
@@ -156,7 +185,85 @@ async function seed(owner, editor) {
   return { eventId, verify, checkManagerAccess };
 }
 
-async function station(browser, account, sharedEventId) {
+async function quickArrival(page, card, verify, mobile) {
+  const all = button(card, "סמן את כל קבוצת " + group + " כהגיעה");
+  const none = button(card, "סמן את קבוצת " + group + " כלא הגיעה");
+  const search = page.getByRole("textbox", { name: /חיפוש מהיר/ });
+  const count = card.getByLabel("מספר אנשים שהגיעו");
+  const amount = card.getByLabel("סכום מתנה");
+  const method = card.getByLabel("אמצעי תשלום");
+  const gift = button(card, "שמור מתנה");
+  const close = button(card, "סגור פרטים");
+  const act = async (target) => (mobile ? target.tap() : target.click());
+  const rpc = "/rpc/set_workspace_guest_reception";
+  const writes = [];
+  const track = (r) => {
+    if (r.url().includes(rpc) && r.method() === "POST") writes.push(r.postDataJSON());
+  };
+  page.on("request", track);
+  const submit = async (target) => {
+    const result = page.waitForResponse(
+      (r) => r.url().includes(rpc) && r.request().method() === "POST",
+      { timeout: 7000 },
+    );
+    await act(target);
+    assert.equal((await result).status(), 200);
+    await card.getByRole("status").filter({ hasText: "שומרים..." }).waitFor({ state: "hidden" });
+  };
+  await all.waitFor();
+  assert.equal(await search.inputValue(), "");
+  await submit(all);
+  await page.getByText(/4 מתוך 4 מוזמנים סומנו כהגיעו/).waitFor({ timeout: 5000 });
+  await verify(4);
+  assert.equal(
+    await card.count(),
+    1,
+    "A full check-in must keep its group available for the gift and table",
+  );
+  assert.equal(await count.inputValue(), "4");
+  assert.equal(await amount.inputValue(), "0");
+  assert.ok(await all.isDisabled(), "A completed group cannot be checked in twice");
+  assert.ok(await gift.isDisabled(), "The untouched amount is not a pending gift edit");
+  await amount.fill("75");
+  await method.selectOption("מזומן");
+  await page.route(
+    API_URL + "/rest/v1/rpc/set_workspace_guest_reception*",
+    (route) => route.abort("failed"),
+    { times: 1 },
+  );
+  await act(gift);
+  await card.getByRole("alert").filter({ hasText: "הפעולה לא נשמרה" }).waitFor({ timeout: 5000 });
+  assert.equal(await amount.inputValue(), "75");
+  assert.equal(await method.inputValue(), "מזומן");
+  await verify(4);
+  await submit(gift);
+  await page.getByText("75 ₪", { exact: true }).waitFor({ timeout: 5000 });
+  assert.ok(await gift.isDisabled());
+  await verify(4, 75, "מזומן");
+  assert.equal(await card.count(), 1);
+  assert.ok(await card.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await act(close);
+  await card.waitFor({ state: "hidden", timeout: 4000 });
+  await search.fill(group);
+  await submit(none);
+  await card.getByText("0 מתוך 4 הגיעו").waitFor();
+  assert.equal(await amount.inputValue(), "75");
+  assert.equal(await method.inputValue(), "מזומן");
+  await amount.fill("0");
+  await method.selectOption("");
+  await submit(gift);
+  await verify(0);
+  await act(close);
+  await search.fill("");
+  assert.deepEqual(
+    writes.map((v) => v._arrived_count ?? v._gift_amount),
+    [4, 75, 75, 0, 0],
+  );
+  assert.deepEqual(writes[1], writes[2], "Only the explicit retry repeats the failed gift request");
+  page.off("request", track);
+}
+
+async function station(browser, account, sharedEventId, verify) {
   const mobile = !!sharedEventId;
   const context = await browser.newContext({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
@@ -192,6 +299,7 @@ async function station(browser, account, sharedEventId) {
   const conflict = page.getByRole("alert").filter({ hasText: "עודכנו בעמדה אחרת" });
   const refresh = button(page, "רענון רשימת המוזמנים");
   const open = button(card, "הגעה חלקית / מתנה");
+  await quickArrival(page, card, verify, mobile);
   await open.click();
   assert.equal(await count.inputValue(), "0");
   // Check the confirmed value after the write completes.
@@ -335,14 +443,15 @@ try {
   const owner = await account();
   const editor = await account();
   const { eventId, verify, checkManagerAccess } = await seed(owner, editor);
-  const first = await station(browser, owner);
-  const second = await station(browser, editor, eventId);
+  const first = await station(browser, owner, undefined, verify);
+  const second = await station(browser, editor, eventId, verify);
+  await first.refresh();
   await checkStaleEdits(first, second, verify);
   // The last gift was saved by the editor. Both tables must start at that revision.
   await first.refresh();
   assert.equal(await first.amount.inputValue(), "580");
   await checkTable(second, first, verify);
-  await checkManagerAccess();
+  await checkManagerAccess(second);
 } finally {
   try {
     await browser.close();
@@ -359,4 +468,6 @@ try {
     if (failed) throw Error("Local operator cleanup failed");
   }
 }
-console.log("PASS owner/editor stale arrival and gift edits, conflict alerts and explicit refresh");
+console.log(
+  "PASS full check-in, retained gift after failure, retry, masked gift access, owner/editor conflicts and explicit refresh",
+);

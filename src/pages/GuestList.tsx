@@ -81,8 +81,7 @@ export default function GuestList({
   const adminView = !!eventIdOverride || forceReadOnly;
   const canViewGuests = adminView || workspace.can("guests_view");
   const canEditGuests = !adminView && workspace.can("guests_edit");
-  const canViewGifts = adminView || workspace.can("gifts_view");
-  const canEditGifts = !adminView && workspace.can("gifts_edit");
+  const workspaceCanViewGifts = adminView || workspace.can("gifts_view");
   const canViewAttendance = adminView || workspace.can("wedding_day_view");
   const canEditAttendance = !adminView && workspace.can("wedding_day_edit");
   const canViewBudget = adminView || workspace.can("budget_view");
@@ -98,7 +97,6 @@ export default function GuestList({
     subscription.isExpired;
   const attendanceLocked =
     !effectiveReadOnly && (!canEditAttendance || !subscription.canUseAttendance);
-  const giftsReadOnly = effectiveReadOnly || !canEditGifts;
   const expiredReason: UpgradeReason =
     subscription.status === "premium_expired" ? "premium_expired" : "trial_expired";
 
@@ -167,7 +165,7 @@ export default function GuestList({
       if (requestId !== loadSeq.current) return;
       setEventId(ev.id);
       setHasEvent(true);
-      if (canViewBudget && canViewExpenses && canViewGifts) {
+      if (canViewBudget && canViewExpenses && workspaceCanViewGifts) {
         try {
           await waitForGuestSettingsSave(userId, ev.id);
           if (requestId !== loadSeq.current) return;
@@ -209,7 +207,7 @@ export default function GuestList({
   }, [
     canViewBudget,
     canViewExpenses,
-    canViewGifts,
+    workspaceCanViewGifts,
     eventIdOverride,
     userId,
     workspace.activeEventId,
@@ -240,6 +238,31 @@ export default function GuestList({
     [guestMembers.members, memberDataReady],
   );
   const guestEventId = adminView || eventId === workspace.activeEventId ? eventId : null;
+  const {
+    allGuests,
+    guests,
+    loading,
+    error: guestsError,
+    reload: reloadGuests,
+    refreshReceptionGuests,
+    refreshing: refreshingGuests,
+    receptionConflicts,
+    stats,
+    searchTerm,
+    setSearchTerm,
+    filter,
+    setFilter,
+    addGuest,
+    updateGuest,
+    deleteGuest,
+    importGuests,
+  } = useGuests(guestEventId, effectiveReadOnly, memberSearchByGuestId);
+  // A masked RPC result can arrive before the next workspace permission refresh.
+  // A single denial makes the whole event's gift data and totals unsafe to display.
+  const canViewGifts =
+    workspaceCanViewGifts && !allGuests.some((guest) => guest.can_view_gifts === false);
+  const canEditGifts = canViewGifts && !adminView && workspace.can("gifts_edit");
+  const giftsReadOnly = effectiveReadOnly || !canEditGifts;
   const guestGifts = useGuestGifts(canViewGifts ? guestEventId : null);
   const detailedGiftGuestIds = useMemo(
     () =>
@@ -261,25 +284,6 @@ export default function GuestList({
     [guestGifts.entries],
   );
 
-  const {
-    allGuests,
-    guests,
-    loading,
-    error: guestsError,
-    reload: reloadGuests,
-    refreshReceptionGuests,
-    refreshing: refreshingGuests,
-    receptionConflicts,
-    stats,
-    searchTerm,
-    setSearchTerm,
-    filter,
-    setFilter,
-    addGuest,
-    updateGuest,
-    deleteGuest,
-    importGuests,
-  } = useGuests(guestEventId, effectiveReadOnly, memberSearchByGuestId);
   const inReception =
     dayMode &&
     !adminView &&

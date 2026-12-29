@@ -473,6 +473,37 @@ async function checkReception(page, { eventId, imports, alternate }, mobile) {
 
   await checkQuickAssignment(page, eventId, imports[Number(mobile)]);
   await checkSplit();
+  await search.fill("");
+  await button(card, "הגעה חלקית / מתנה").click();
+  const giftAmount = card.getByLabel("סכום מתנה");
+  await giftAmount.fill("127");
+  const checkIn = button(card, "סמן את כל קבוצת " + group + " כהגיעה");
+  if (mobile) await checkIn.tap();
+  else await checkIn.click();
+  await card.getByText("4 מתוך 4 הגיעו").waitFor({ timeout: 5000 });
+  await card.getByText("אישרו חלקית · 3 מתוך 4").waitFor();
+  await card.getByText("מושב 3").waitFor();
+  await card.getByText(/הקבוצה מפוצלת/).waitFor();
+  await mapButton.click();
+  await dialog.getByRole("img", { name: "סקיצת האולם · שולחן 2 מודגש" }).waitFor();
+  await checkScreen(page, dialog);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await giftAmount.inputValue(), "127");
+  const savedGuest = (await rpc("list_workspace_guests", { _event_id: eventId })).find(
+    (g) => g.full_name === group,
+  );
+  assert.equal(savedGuest.arrived_count, 4);
+  assert.equal(savedGuest.gift_amount, 0, "Check-in never writes an unfinished gift");
+  await button(card, "סגור פרטים").click();
+  await card.waitFor({ state: "hidden", timeout: 4000 });
+  await search.fill("שולחן 2");
+  await button(card, "סמן את קבוצת " + group + " כלא הגיעה").click();
+  await checkSplit();
+  assert.equal(await giftAmount.inputValue(), "0");
+  await button(card, "סגור פרטים").click();
+  // The next checks change or remove the layout, so find the family independently of its table.
+  await search.fill(group);
   if (mobile) {
     // The navigation may wrap to several rows on phones. The search must still
     // receive taps at the bottom of the list with a reduced viewport.
@@ -531,6 +562,9 @@ async function checkReception(page, { eventId, imports, alternate }, mobile) {
     await page.getByText(/חלק מנתוני הקבלה לא התרעננו/).waitFor();
     assert.equal(await mapButton.count(), 0);
     assert.doesNotMatch(await card.innerText(), /אורנים כחולים|רקפות זהב|מושב 3/);
+    await search.fill("שולחן 2");
+    await card.waitFor({ state: "hidden", timeout: 4000 });
+    await search.fill(group);
     await page.unroute(layoutRpc);
     await refresh.click();
     await checkSplit();

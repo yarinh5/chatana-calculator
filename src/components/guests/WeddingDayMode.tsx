@@ -26,7 +26,7 @@ export function WeddingDayMode({
   readOnly,
   attendanceLocked,
   onAttendanceBlocked,
-  canViewGifts = true,
+  canViewGifts,
   giftsReadOnly,
   giftsLedgerReady,
   detailedGiftGuestIds,
@@ -45,7 +45,7 @@ export function WeddingDayMode({
   readOnly?: boolean;
   attendanceLocked?: boolean;
   onAttendanceBlocked?: () => void;
-  canViewGifts?: boolean;
+  canViewGifts: boolean;
   giftsReadOnly?: boolean;
   giftsLedgerReady: boolean;
   detailedGiftGuestIds: ReadonlySet<string>;
@@ -66,7 +66,7 @@ export function WeddingDayMode({
   const searchInput = useRef<HTMLInputElement | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [arrivalDrafts, setArrivalDrafts] = useState<Record<string, string>>({});
-  const [giftDrafts, setGiftDrafts] = useState<Record<string, GiftDraft>>({});
+  const [giftDraft, setGiftDraft] = useState<GiftDraft | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [refreshing, setRefreshing] = useState(false);
@@ -85,6 +85,10 @@ export function WeddingDayMode({
   useEffect(() => {
     if (target && (!onAssignPlaces || readOnly || !targetGuest)) setTarget(null);
   }, [target, onAssignPlaces, readOnly, targetGuest]);
+
+  useEffect(() => {
+    if (!canViewGifts) setGiftDraft(null);
+  }, [canViewGifts]);
 
   const tableSearch = useMemo(() => {
     if (seating.kind !== "ready") return null;
@@ -105,8 +109,9 @@ export function WeddingDayMode({
         tableSearch?.numbers,
         memberNames,
         tableSearch?.names,
+        openId,
       ),
-    [guests, term, visibleLimit, tableSearch, memberNames],
+    [guests, term, visibleLimit, tableSearch, memberNames, openId],
   );
   const results = search.rows;
   const normalizedTerm = term.trim().toLocaleLowerCase("he-IL");
@@ -121,13 +126,7 @@ export function WeddingDayMode({
       ...current,
       [guest.id]: String(guest.arrived ? (guest.arrived_count ?? guest.group_size) : 0),
     }));
-    setGiftDrafts((current) => ({
-      ...current,
-      [guest.id]: {
-        amount: storedGiftDraftAmount(guest.gift_amount),
-        method: guest.payment_method ?? "",
-      },
-    }));
+    setGiftDraft(null);
     setErrors((current) => ({ ...current, [guest.id]: "" }));
   }
 
@@ -138,7 +137,7 @@ export function WeddingDayMode({
       onAttendanceBlocked?.();
       return;
     }
-    if (kind === "gift" && giftsReadOnly) return;
+    if (kind === "gift" && (!canViewGifts || giftsReadOnly)) return;
     pendingRef.current = true;
     setRefreshStatus("idle");
     setPendingId(guest.id);
@@ -160,7 +159,10 @@ export function WeddingDayMode({
             [guest.id]: String(updates.arrived_count),
           }));
         }
+        if (openId !== guest.id) setGiftDraft(null);
         setOpenId(guest.id);
+      } else {
+        setGiftDraft(null);
       }
     } catch {
       if (mountedRef.current)
@@ -194,7 +196,8 @@ export function WeddingDayMode({
     }
   }
 
-  function saveGift(guest: Guest) {
+  function saveGift(guest: Guest, draft: GiftDraft) {
+    if (!canViewGifts || giftsReadOnly) return;
     if (!giftsLedgerReady || detailedGiftGuestIds.has(guest.id)) {
       setErrors((current) => ({
         ...current,
@@ -204,10 +207,9 @@ export function WeddingDayMode({
       }));
       return;
     }
-    const draft = giftDrafts[guest.id];
     let parsed: ReturnType<typeof parseGiftDraft>;
     try {
-      parsed = parseGiftDraft(draft?.amount ?? "", draft?.method ?? "", PAYMENT_METHODS);
+      parsed = parseGiftDraft(draft.amount, draft.method, PAYMENT_METHODS);
     } catch (error) {
       setErrors((current) => ({
         ...current,
@@ -237,7 +239,7 @@ export function WeddingDayMode({
       // An open draft may contain counts from before another operator's update.
       setOpenId(null);
       setArrivalDrafts({});
-      setGiftDrafts({});
+      setGiftDraft(null);
       setErrors({});
       setRefreshStatus(detailsUpdated ? "success" : "failed");
     } catch {
@@ -298,7 +300,8 @@ export function WeddingDayMode({
       </div>
       <p className="text-xs text-muted-foreground">
         {arrivedCount} מתוך {invitedCount} מוזמנים סומנו כהגיעו. כברירת מחדל מוצגות קבוצות שטרם
-        הגיעו או שהגיעו חלקית.
+        הגיעו או שהגיעו חלקית. אחרי סימון הגעה מלאה, הכרטיס יישאר פתוח עד לסגירת הפרטים או למעבר
+        לקבוצה אחרת.
       </p>
       {memberError && (
         <p role="alert" className="text-xs text-destructive">
@@ -360,6 +363,13 @@ export function WeddingDayMode({
               : 0;
           const remaining = guest.group_size - assigned;
           const open = openId === guest.id;
+          const gift =
+            open && canViewGifts
+              ? (giftDraft ?? {
+                  amount: storedGiftDraftAmount(guest.gift_amount),
+                  method: guest.payment_method ?? "",
+                })
+              : null;
           const busy = pendingId === guest.id;
           const matchingNames = normalizedTerm
             ? memberNames[guest.id]?.filter((name) =>
@@ -369,6 +379,7 @@ export function WeddingDayMode({
           const currentCount = guest.arrived
             ? Math.max(0, Math.min(guest.group_size, guest.arrived_count ?? guest.group_size))
             : 0;
+          const complete = guest.arrived === true && currentCount === guest.group_size;
           return (
             <article
               key={guest.id}
@@ -397,7 +408,8 @@ export function WeddingDayMode({
                 <div className="flex shrink-0 gap-2">
                   <button
                     type="button"
-                    disabled={readOnly || conflicted || refreshing || !!pendingId}
+                    aria-pressed={complete}
+                    disabled={complete || readOnly || conflicted || refreshing || !!pendingId}
                     onClick={() =>
                       void save(
                         guest,
@@ -406,7 +418,7 @@ export function WeddingDayMode({
                       )
                     }
                     aria-label={`סמן את כל קבוצת ${guest.full_name} כהגיעה`}
-                    className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border disabled:opacity-50 ${guest.arrived && currentCount === guest.group_size ? "border-emerald-600 bg-emerald-600 text-white" : "border-emerald-600/40 text-emerald-700"}`}
+                    className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border ${complete ? "border-emerald-600 bg-emerald-600 text-white" : "border-emerald-600/40 text-emerald-700 disabled:opacity-50"}`}
                   >
                     <Check size={20} />
                   </button>
@@ -423,11 +435,12 @@ export function WeddingDayMode({
                   </button>
                   <button
                     type="button"
+                    aria-expanded={open}
                     onClick={() => showDetails(guest)}
                     disabled={refreshing || !!pendingId}
                     className="rounded-xl border border-border px-3 text-sm disabled:opacity-50"
                   >
-                    {open ? "סגור פרטים" : "הגעה חלקית / מתנה"}
+                    {open ? "סגור פרטים" : canViewGifts ? "הגעה חלקית / מתנה" : "הגעה חלקית"}
                   </button>
                 </div>
               </div>
@@ -517,7 +530,7 @@ export function WeddingDayMode({
                       שמור הגעה חלקית
                     </button>
                   </div>
-                  {canViewGifts && (
+                  {gift && (
                     <div className="flex flex-wrap items-end gap-2 border-t border-border pt-3">
                       <Gift size={17} className="mb-2 text-gold" />
                       <label className="text-sm">
@@ -534,17 +547,9 @@ export function WeddingDayMode({
                             refreshing ||
                             busy
                           }
-                          value={
-                            giftDrafts[guest.id]?.amount ?? storedGiftDraftAmount(guest.gift_amount)
-                          }
+                          value={gift.amount}
                           onChange={(event) =>
-                            setGiftDrafts((current) => ({
-                              ...current,
-                              [guest.id]: {
-                                amount: event.target.value,
-                                method: current[guest.id]?.method ?? guest.payment_method ?? "",
-                              },
-                            }))
+                            setGiftDraft({ ...gift, amount: event.target.value })
                           }
                           className="mt-1 block min-h-10 w-28 rounded-lg border border-border bg-background px-2"
                         />
@@ -561,17 +566,9 @@ export function WeddingDayMode({
                             refreshing ||
                             busy
                           }
-                          value={giftDrafts[guest.id]?.method ?? guest.payment_method ?? ""}
+                          value={gift.method}
                           onChange={(event) =>
-                            setGiftDrafts((current) => ({
-                              ...current,
-                              [guest.id]: {
-                                amount:
-                                  current[guest.id]?.amount ??
-                                  storedGiftDraftAmount(guest.gift_amount),
-                                method: event.target.value,
-                              },
-                            }))
+                            setGiftDraft({ ...gift, method: event.target.value })
                           }
                           className="mt-1 block min-h-10 rounded-lg border border-border bg-background px-2"
                         >
@@ -591,10 +588,11 @@ export function WeddingDayMode({
                           giftsReadOnly ||
                           !giftsLedgerReady ||
                           detailedGiftGuestIds.has(guest.id) ||
+                          !giftDraft ||
                           refreshing ||
                           !!pendingId
                         }
-                        onClick={() => saveGift(guest)}
+                        onClick={() => saveGift(guest, gift)}
                         className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50"
                       >
                         שמור מתנה
