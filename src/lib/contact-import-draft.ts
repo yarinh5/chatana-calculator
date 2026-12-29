@@ -1,9 +1,11 @@
 import {
+  normalizePhone,
   normalizeRecipientFirstName,
   type ContactDecision,
   type ContactPreview,
 } from "./contact-import.ts";
 import type { GuestSide } from "./guest-domain.ts";
+import type { ImportedContact } from "./contact-import-request.ts";
 import type { Database } from "../integrations/supabase/types.ts";
 
 type ContactRequest =
@@ -27,6 +29,8 @@ export type ContactDraftRecord = ContactDraftScope & {
   createdAt: number;
   expiresAt: number;
   rows: ContactDraftRow[];
+  /** Verified batches of an unfinished import. Never persist source indexes or names here. */
+  receipts?: ImportedContact[];
 };
 
 const DRAFT_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
@@ -55,7 +59,7 @@ export function frozenContactCategoryIsCurrent(
   );
 }
 
-/** A local draft only keeps eligible, unsaved contacts and omits photos and raw files. */
+/** Keep editable rows separate from the destinations needed to finish a split import. */
 export function makeContactDraft(
   input: ContactDraftScope & {
     now: number;
@@ -68,6 +72,7 @@ export function makeContactDraft(
     sides: Readonly<Record<number, GuestSide>>;
     requests: ReadonlyMap<number, ContactRequest>;
     saved: ReadonlySet<number>;
+    receipts?: readonly ImportedContact[];
   },
 ): ContactDraftRecord {
   const rows: ContactDraftRow[] = [];
@@ -80,7 +85,7 @@ export function makeContactDraft(
       ...(row.givenName === "" ? { givenName: "" } : givenName ? { givenName } : {}),
       ...(input.choices[index] ? { decision: input.choices[index] } : {}),
       ...(input.phones[index] ? { selectedPhone: input.phones[index] } : {}),
-      ...(input.groupSizes[index] ? { groupSize: input.groupSizes[index] } : {}),
+      ...(input.groupSizes[index] !== undefined ? { groupSize: input.groupSizes[index] } : {}),
       ...(input.categoryIds[index] ? { categoryId: input.categoryIds[index] } : {}),
       ...(input.sides[index] ? { side: input.sides[index] } : {}),
       ...(input.requests.get(index) ? { request: { ...input.requests.get(index)! } } : {}),
@@ -95,6 +100,9 @@ export function makeContactDraft(
     createdAt,
     expiresAt: createdAt + DRAFT_LIFETIME_MS,
     rows,
+    ...(input.receipts?.length && rows.some((row) => row.decision === "invite")
+      ? { receipts: input.receipts.map(({ guestId, phone }) => ({ guestId, phone })) }
+      : {}),
   };
 }
 
@@ -132,7 +140,10 @@ export function readContactDraft(
       !row.phones.every((phone) => typeof phone === "string" && phonePattern.test(phone)) ||
       (row.decision !== undefined && !decisions.has(row.decision)) ||
       (row.selectedPhone !== undefined && !row.phones.includes(row.selectedPhone)) ||
-      (row.groupSize !== undefined && !/^\d+$/.test(row.groupSize)) ||
+      // A number field can be empty or between edits. Import still requires a positive integer.
+      (row.groupSize !== undefined &&
+        (typeof row.groupSize !== "string" ||
+          (row.groupSize !== "" && !/^-?(?:\d+|\d*\.\d+)(?:e[+-]?\d+)?$/i.test(row.groupSize)))) ||
       (row.categoryId !== undefined && typeof row.categoryId !== "string") ||
       (row.side !== undefined && !sides.has(row.side))
     )
@@ -153,6 +164,24 @@ export function readContactDraft(
         row.decision !== "invite"
       )
         return null;
+    }
+  }
+  if (draft.receipts !== undefined) {
+    if (!Array.isArray(draft.receipts) || !draft.rows.some((row) => row.decision === "invite"))
+      return null;
+    const seen = new Set<string>();
+    for (const receipt of draft.receipts) {
+      if (
+        !receipt ||
+        Object.keys(receipt).length !== 2 ||
+        typeof receipt.guestId !== "string" ||
+        !uuidPattern.test(receipt.guestId) ||
+        seen.has(receipt.guestId.toLowerCase()) ||
+        typeof receipt.phone !== "string" ||
+        normalizePhone(receipt.phone) !== receipt.phone
+      )
+        return null;
+      seen.add(receipt.guestId.toLowerCase());
     }
   }
   return draft as ContactDraftRecord;

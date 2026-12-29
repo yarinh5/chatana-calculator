@@ -53,7 +53,7 @@ export function verifiedContactOutcomes(
   return result;
 }
 
-// Session only. Never use a phone number to find a replacement for a deleted group.
+// Match both fields again after resuming a device draft. Never replace a deleted group by phone.
 export type ImportedContact = { guestId: string; phone: string };
 
 export function matchImportedRecipients(

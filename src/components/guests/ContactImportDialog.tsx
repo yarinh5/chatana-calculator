@@ -38,6 +38,7 @@ import {
   frozenContactCategoryIsCurrent,
   loadContactDraft,
   makeContactDraft,
+  purgeExpiredContactDrafts,
   saveContactDraft,
   type ContactDraftRecord,
 } from "@/lib/contact-import-draft";
@@ -94,6 +95,9 @@ const REDUCED_CARD_VARIANTS = {
   center: { opacity: 1 },
   exit: { opacity: 1 },
 };
+
+// Restoring a draft compacts its rows. Older groups have no index in the new review.
+type ContactReceipt = ImportedContact & { index?: number };
 
 type ContactImportDialogProps = {
   scopeId: string;
@@ -232,8 +236,18 @@ export function ContactImportDialog({
   const [cardTransition, setCardTransition] = useState<CardTransition>("undo");
   const [dragX, setDragX] = useState(0);
   const [dragging, setDragging] = useState(false);
-  const [receipts, setReceipts] = useState<(ImportedContact & { index: number })[]>([]);
-  const saved = useMemo(() => new Set(receipts.map((row) => row.index)), [receipts]);
+  const [receipts, setReceipts] = useState<readonly ContactReceipt[]>([]);
+  const currentReceipts = useRef(receipts);
+  function replaceReceipts(next: readonly ContactReceipt[]) {
+    // The next batch can persist its snapshot before React renders this batch.
+    currentReceipts.current = next;
+    setReceipts(next);
+  }
+  const saved = useMemo(
+    () => new Set(receipts.flatMap(({ index }) => (index === undefined ? [] : [index]))),
+    [receipts],
+  );
+  const resumedCount = receipts.length - saved.size;
   const [preparing, setPreparing] = useState(false);
   const campaignTitle = useRef<HTMLHeadingElement>(null);
   const campaignTrigger = useRef<HTMLButtonElement>(null);
@@ -270,7 +284,9 @@ export function ContactImportDialog({
   const [saving, setSaving] = useState(false);
   const [availableDraft, setAvailableDraft] = useState<ContactDraftRecord | null>(null);
   const [draftEnabled, setDraftEnabled] = useState(false);
-  const [draftStatus, setDraftStatus] = useState<"off" | "saving" | "saved" | "error">("off");
+  const [draftStatus, setDraftStatus] = useState<"off" | "saving" | "saved" | "error" | "expired">(
+    "off",
+  );
   const [pickerSupported, setPickerSupported] = useState<boolean | null>(() =>
     browserContacts() ? null : false,
   );
@@ -294,12 +310,22 @@ export function ContactImportDialog({
   scopeRef.current = scopeId;
   onImportedRef.current = onImported;
 
+  const expireDeviceDraft = useCallback(() => {
+    draftWriteVersion.current++;
+    draftCreatedAt.current = null;
+    setDraftEnabled(false);
+    setAvailableDraft(null);
+    setDraftStatus("expired");
+    void draftWriteQueue.current
+      .then(() => purgeExpiredContactDrafts())
+      .catch(() => {
+        if (mounted.current) setError("ניקוי הטיוטה שפג תוקפה נכשל. נסו למחוק את הטיוטות מהמכשיר.");
+      });
+  }, []);
+
   const persistDraft = useCallback(async () => {
-    if (!userId) throw new Error("LOCAL_DRAFT_USER_UNAVAILABLE");
+    if (!userId || draftCreatedAt.current === null) throw new Error("LOCAL_DRAFT_UNAVAILABLE");
     const now = Date.now();
-    if (!draftCreatedAt.current || now >= draftCreatedAt.current + 30 * 24 * 60 * 60 * 1000) {
-      draftCreatedAt.current = now;
-    }
     const snapshot = makeContactDraft({
       userId,
       eventId: scopeId,
@@ -313,7 +339,12 @@ export function ContactImportDialog({
       sides,
       requests: requests.current,
       saved: confirmedRef.current,
+      receipts: canPrepareCampaign ? currentReceipts.current : undefined,
     });
+    if (snapshot.expiresAt <= now) {
+      expireDeviceDraft();
+      throw new Error("LOCAL_DRAFT_EXPIRED");
+    }
     const version = ++draftWriteVersion.current;
     setDraftStatus("saving");
     const write = draftWriteQueue.current.then(() =>
@@ -332,7 +363,18 @@ export function ContactImportDialog({
       if (mounted.current && version === draftWriteVersion.current) setDraftStatus("error");
       throw cause;
     }
-  }, [userId, scopeId, rows, choices, phones, groupSizes, categoryIds, sides]);
+  }, [
+    userId,
+    scopeId,
+    rows,
+    choices,
+    phones,
+    groupSizes,
+    categoryIds,
+    sides,
+    canPrepareCampaign,
+    expireDeviceDraft,
+  ]);
 
   useEffect(() => {
     if (!userId) return;
@@ -406,6 +448,10 @@ export function ContactImportDialog({
       !window.confirm("שחזור הטיוטה השמורה יחליף את אנשי הקשר שבחלון הנוכחי. להמשיך?")
     )
       return;
+    if (availableDraft.expiresAt <= Date.now()) {
+      expireDeviceDraft();
+      return;
+    }
     const restoredRows = prepareContactPreview(
       availableDraft.rows.map((row) => ({
         fullName: row.fullName,
@@ -423,7 +469,7 @@ export function ContactImportDialog({
     availableDraft.rows.forEach((row, index) => {
       if (row.decision) nextChoices[index] = row.decision;
       if (row.selectedPhone) nextPhones[index] = row.selectedPhone;
-      if (row.groupSize) nextSizes[index] = row.groupSize;
+      if (row.groupSize !== undefined) nextSizes[index] = row.groupSize;
       if (row.categoryId) nextCategories[index] = row.categoryId;
       if (row.side) nextSides[index] = row.side;
       if (row.request) {
@@ -447,7 +493,7 @@ export function ContactImportDialog({
     setSides(nextSides);
     requests.current = nextRequests;
     confirmedRef.current.clear();
-    setReceipts([]);
+    replaceReceipts(availableDraft.receipts ?? []);
     setAttempted([...nextRequests.keys()]);
     setReplayed(false);
     setNotImported(0);
@@ -533,7 +579,7 @@ export function ContactImportDialog({
     [choices, rows, saved],
   );
   const showCampaignAction =
-    canPrepare && saved.size > 0 && !hasUnresolvedAttempt && !pending.length && !saving;
+    canPrepare && receipts.length > 0 && !hasUnresolvedAttempt && !pending.length && !saving;
   useEffect(() => {
     if (showCampaignAction && step === "review" && !preparing)
       campaignTrigger.current?.scrollIntoView({ block: "nearest" });
@@ -789,7 +835,7 @@ export function ContactImportDialog({
       setHistory([]);
       confirmedRef.current.clear();
       requests.current.clear();
-      setReceipts([]);
+      replaceReceipts([]);
       setAttempted([]);
       setReplayed(false);
       setNotImported(0);
@@ -932,7 +978,7 @@ export function ContactImportDialog({
         });
         confirmedThisAttempt += confirmed.length;
         setAttempted([...requests.current.keys()]);
-        setReceipts((previous) => [...previous, ...confirmed]);
+        replaceReceipts([...currentReceipts.current, ...confirmed]);
         if (outcomes.some((row) => row.outcome === "replayed")) setReplayed(true);
         if (omitted.size) {
           setRows(
@@ -1026,7 +1072,7 @@ export function ContactImportDialog({
             ref={campaignTitle}
             className="mb-3 text-sm font-semibold text-primary-deep"
           >
-            מהייבוא הנוכחי · {saved.size === 1 ? "קבוצה אחת" : `${saved.size} קבוצות`}
+            מהייבוא הנוכחי · {receipts.length === 1 ? "קבוצה אחת" : `${receipts.length} קבוצות`}
           </h2>
           <Suspense fallback={<p role="status">טוענים את טיוטת ההודעה…</p>}>
             <ImportedContactCampaign
@@ -1097,6 +1143,11 @@ export function ContactImportDialog({
             סקירה ושמירה
           </TabsTrigger>
         </TabsList>
+        {draftStatus === "expired" && (
+          <p role="alert" className="mt-3 rounded-xl bg-secondary p-3 text-sm">
+            תוקף הטיוטה במכשיר פג. כדי לשמור בחירות חדשות, בחרו שוב בשמירת טיוטה בלשונית הייבוא.
+          </p>
+        )}
         {step !== "import" && draftEnabled && draftStatus === "error" && (
           <p role="alert" className="mt-2 text-sm text-destructive">
             שמירת הטיוטה במכשיר נכשלה. אל תרעננו לפני שמירת המוזמנים.
@@ -1224,8 +1275,10 @@ export function ContactImportDialog({
           )}
           <section className="mb-4 rounded-xl border border-border bg-secondary/30 p-3 text-sm">
             <p>
-              אנשי הקשר מעובדים במכשיר. שמירת טיוטה מקומית היא לבחירתכם; היא כוללת שם ומספרי טלפון
-              שנבחרו, החלטות ושיוכים, וניתן למחוק אותה בכל עת. תמונות וקובץ המקור אינם נשמרים.
+              אנשי הקשר מעובדים במכשיר. אם תבחרו לשמור טיוטה, היא תכלול שמות, מספרי טלפון, החלטות
+              ושיוכים. בייבוא שנעצר באמצע נשמרים גם מזהי הקבוצות שכבר נוספו ומספרי הטלפון שלהן עד
+              להשלמת הייבוא, כדי שתוכלו להכין הודעה לכולן. אפשר למחוק את הטיוטה בכל עת. תמונות וקובץ
+              המקור אינם נשמרים.
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
               הטיוטה נשמרת בדפדפן הזה בלבד, לחשבון ולאירוע הנוכחיים, עד 30 יום. במכשיר משותף מומלץ
@@ -2119,13 +2172,21 @@ export function ContactImportDialog({
                 )}
               </div>
             </footer>
+            {resumedCount > 0 && canPrepare && (
+              <p role="status" className="text-sm text-muted-foreground">
+                {resumedCount === 1
+                  ? "בטיוטה יש גם קבוצה אחת מהחלק הקודם של הייבוא."
+                  : `בטיוטה יש גם ${resumedCount} קבוצות מהחלק הקודם של הייבוא.`}{" "}
+                נבדוק שוב את מספרי הטלפון לפני הצגת ההודעה.
+              </p>
+            )}
             {showCampaignAction && (
               <section className="rounded-xl bg-secondary/50 p-3">
                 <h3 className="text-sm font-semibold">אישורי הגעה ב־WhatsApp</h3>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {saved.size === 1
+                  {receipts.length === 1
                     ? "הקבוצה שנשמרה בייבוא הזה תיבחר"
-                    : `${saved.size} הקבוצות שנשמרו בייבוא הזה ייבחרו`}{" "}
+                    : `${receipts.length} הקבוצות שנשמרו בייבוא הזה ייבחרו`}{" "}
                   לטיוטה. תוכלו לבדוק את הפנייה האישית לכל קבוצה. שום הודעה לא תישלח.
                 </p>
                 <button
@@ -2149,7 +2210,10 @@ export function ContactImportDialog({
             )}
             {saved.size > 0 && (
               <p className="text-xs text-muted-foreground">
-                {saved.size} מוזמנים כבר נשמרו במערכת ויישארו גם לאחר סגירה. יתר הבחירות
+                {resumedCount > 0
+                  ? `בסבב הנוכחי נשמרו ${saved.size} קבוצות.`
+                  : `${saved.size} מוזמנים כבר נשמרו במערכת ויישארו גם לאחר סגירה.`}{" "}
+                יתר הבחירות
                 {draftEnabled ? " יישמרו בטיוטה המקומית." : " יימחקו."}
                 הקטגוריות שנוצרו באירוע יישארו זמינות.
               </p>

@@ -312,6 +312,11 @@ async function checkImportedDraft(page, dialog, eventId, guests, hasSavedDraft =
   const optionIds = await picker
     .locator("option")
     .evaluateAll((options) => options.map((o) => o.value));
+  assert.equal(
+    optionIds.length,
+    expectedIds.length,
+    "Every imported group must be in the RSVP preview",
+  );
   assert.deepEqual(optionIds.sort(), expectedIds);
   const message = dialog.getByRole("textbox", { name: "נוסח ההודעה", exact: true });
   const couple = dialog.getByRole("radio", { name: /מספר WhatsApp Business של הזוג/ });
@@ -372,7 +377,7 @@ async function checkImportedDraft(page, dialog, eventId, guests, hasSavedDraft =
   assert.equal(saved.draft.senderSource, "couple");
   await button(dialog, "סגירת הטיוטה").click();
   await dialog.getByRole("tab", { name: "סקירה ושמירה", selected: true }).waitFor();
-  await dialog.getByText(guests.length + " מוזמנים כבר נשמרו במערכת").waitFor();
+  await dialog.getByText(guests.length + " הקבוצות שנשמרו בייבוא הזה", { exact: false }).waitFor();
   assert.deepEqual(
     writes.slice(offset),
     [draftRpc],
@@ -521,6 +526,8 @@ async function reviewDesktopFile(page) {
   await button(dialog, "לסקירה ושמירה").click();
   await dialog.getByText("1 מתוך 1 עם שם לפנייה בטיוטה").waitFor();
   await dialog.getByLabel("מספר להזמנה").selectOption("+972501000701");
+  const size = dialog.getByRole("spinbutton", { name: "כמות בקבוצה" });
+  await size.fill("1.5");
   await dialog.getByText("0 מתוך 1 עם שם לפנייה בטיוטה").waitFor();
   await button(dialog, "בדיקת שמות לפנייה").click();
   const review = page.getByRole("dialog", { name: "שמות לפנייה אישית" });
@@ -544,11 +551,68 @@ async function reviewDesktopFile(page) {
   await button(page, "ייבוא אנשי קשר מהטלפון").click();
   await button(dialog, "המשך טיוטה שמורה במכשיר").click();
   assert.equal(await dialog.getByLabel("מספר להזמנה").inputValue(), "+972501000701");
+  assert.equal(await size.inputValue(), "1.5");
+  await button(dialog, "שמור את המוזמן שנבחר").click();
+  await dialog.getByText(/בדקו את המספר ואת גודל הקבוצה/).waitFor();
+  await size.fill("");
+  await button(dialog, "סגור ושמור טיוטה").click();
+  await dialog.waitFor({ state: "hidden" });
+  await button(page, "ייבוא אנשי קשר מהטלפון").click();
+  await button(dialog, "המשך טיוטה שמורה במכשיר").click();
+  assert.equal(await size.inputValue(), "");
+  await button(dialog, "שמור את המוזמן שנבחר").click();
+  await dialog.getByText(/בדקו את המספר ואת גודל הקבוצה/).waitFor();
   await button(dialog, "בדיקת שמות לפנייה").click();
   assert.equal(await field.inputValue(), "שיר");
   await button(review, "ביטול").click();
   await checkWidth(dialog);
+  // Reach expiry while editing, then again with an already loaded resume button.
+  const [activeDraft] = await deviceDrafts(page);
+  await page.clock.setFixedTime(new Date(activeDraft.expiresAt));
+  await size.fill("3");
+  const expired = dialog.getByText(/תוקף הטיוטה במכשיר פג/);
+  await expired.waitFor({ timeout: 5000 });
+  assert.deepEqual(await deviceDrafts(page), []);
+  assert.equal(await size.inputValue(), "3");
+  await tab("ייבוא").click();
+  await button(dialog, "שמור את הטיוטה במכשיר הזה").click();
+  await dialog.getByText("הטיוטה שמורה במכשיר").waitFor();
+  await button(dialog, "סגור ושמור טיוטה במכשיר").click();
+  await dialog.waitFor({ state: "hidden" });
+  const [newDraft] = await deviceDrafts(page);
+  assert.equal(newDraft.createdAt, activeDraft.expiresAt);
+  await button(page, "ייבוא אנשי קשר מהטלפון").click();
+  const resume = button(dialog, "המשך טיוטה שמורה במכשיר");
+  await resume.waitFor({ timeout: 5000 });
+  await page.clock.setFixedTime(new Date(newDraft.expiresAt));
+  await resume.click();
+  await expired.waitFor({ timeout: 5000 });
+  assert.equal(await resume.count(), 0);
+  assert.deepEqual(await deviceDrafts(page), []);
   assert.equal(writes.length, before, "Restoring a device draft must not write guests");
+  console.log(
+    "PASS incomplete sizes preserved, save rejected, no silent TTL renewal in active or unopened device draft",
+  );
+}
+
+// Read only the isolated test context's opt-in draft, including after page.reload().
+async function deviceDrafts(page) {
+  return page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open("wb-contact-import-drafts");
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const all = db.transaction("drafts", "readonly").objectStore("drafts").getAll();
+        all.onsuccess = () => resolve(all.result);
+        all.onerror = () => reject(all.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
 }
 
 async function checkLargeImport(page, eventId) {
@@ -605,6 +669,10 @@ async function checkLargeImport(page, eventId) {
   await button(dialog, "שמור 102 מוזמנים שנבחרו").waitFor();
   assert.equal(requests.length, before, "Bulk selection is only a local draft");
   await checkWidth(dialog);
+  await dialog.getByRole("tab", { name: "ייבוא" }).click();
+  await button(dialog, "שמור את הטיוטה במכשיר הזה").click();
+  await dialog.getByText("הטיוטה שמורה במכשיר").waitFor();
+  await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
   // A concurrent manual addition appeared after preview.
   const [manual] = checked(
     await owner.rpc("create_workspace_guest", {
@@ -626,9 +694,24 @@ async function checkLargeImport(page, eventId) {
     [100, 2],
   );
   assert.ok(await button(dialog, "בטל בחירה אחרונה").isDisabled());
+  const drafts = await deviceDrafts(page);
+  assert.equal(drafts.length, 1);
+  assert.equal(drafts[0].rows.length, 2);
+  assert.equal(drafts[0].receipts.length, 99);
+  assert.ok(drafts[0].receipts.every((r) => Object.keys(r).sort().join() === "guestId,phone"));
+  assert.ok(!drafts[0].receipts.some((r) => r.guestId === manual.id));
+  await page.reload();
+  await button(page, "ייבוא אנשי קשר מהטלפון").click();
+  await button(dialog, "המשך טיוטה שמורה במכשיר").click();
+  await dialog.getByText(/2 ממתינות לאימות/).waitFor();
+  await dialog.getByText(/99 קבוצות מהחלק הקודם/).waitFor();
+  assert.equal(requests.length, before + 2, "Resuming must not write guests");
+  assert.equal(await button(dialog, prepareMessage).count(), 0);
   assert.ok(await button(dialog, "סימון להזמנה (0)").isDisabled());
   await button(dialog, "שמור 2 מוזמנים שנבחרו").click();
-  await dialog.getByText("101 מוזמנים כבר נשמרו במערכת").waitFor();
+  await button(dialog, prepareMessage).waitFor();
+  await dialog.getByText(/101 הקבוצות שנשמרו בייבוא הזה/).waitFor();
+  assert.deepEqual(await deviceDrafts(page), [], "Completed import must clear recovery data");
   assert.equal(requests.length, before + 3);
   assert.deepEqual(requests.at(-1), requests.at(-2));
   const guests = checked(await owner.rpc("list_workspace_guests", { _event_id: eventId }));
@@ -643,13 +726,17 @@ async function checkLargeImport(page, eventId) {
   const imported = guests.filter((guest) => importedNames.has(guest.full_name));
   assert.equal(imported.length, 101);
   await checkImportedDraft(page, dialog, eventId, imported, true);
+  await dialog.getByText(/בסבב הנוכחי נשמרו 2 קבוצות/).waitFor();
+  await dialog.getByText(/99 קבוצות מהחלק הקודם/).waitFor();
   // The cached RSVP list still knows this group. A different operator changed its
   // destination after the import. Reopening must wait for a fresh, complete read.
+  const priorGroup = imported.find((guest) => guest.id === drafts[0].receipts[0].guestId);
+  assert.ok(priorGroup);
   const [changed] = checked(
     await owner.rpc("update_workspace_guest_details", {
-      _guest_id: imported[0].id,
+      _guest_id: priorGroup.id,
       _phone: "+12025550188",
-      _side: imported[0].side ?? "משותף",
+      _side: priorGroup.side ?? "משותף",
     }),
   );
   assert.equal(changed.phone, "+12025550188");
@@ -697,7 +784,7 @@ async function checkLargeImport(page, eventId) {
     "PASS manual campaign draft for exactly 101 new groups, preserved message and sender",
   );
   console.log(
-    "PASS filtered bulk selection and undo, 102 marked at once, normalized duplicate skipped, only unconfirmed tail retried",
+    "PASS filtered bulk selection and undo, 102 marked at once, duplicate skipped, 99 resumed after reload, only 2 retried, draft cleared",
   );
 }
 

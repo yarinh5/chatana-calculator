@@ -52,6 +52,90 @@ test("retains only a valid structured given name in an opted-in draft", () => {
   );
 });
 
+const firstReceipt = {
+  guestId: "ca391818-6f43-4aca-986d-fb361a242c04",
+  phone: "+972547654321",
+};
+const pendingImport = {
+  ...scope,
+  now: 1_000,
+  rows: [
+    {
+      fullName: "כבר נשמרה",
+      normalizedPhones: [firstReceipt.phone],
+      status: "ready",
+    },
+    {
+      fullName: request._full_name,
+      normalizedPhones: [request._phone],
+      status: "ready",
+    },
+    {
+      fullName: "שורה לעריכה",
+      normalizedPhones: ["+972502000701"],
+      status: "ready",
+    },
+  ],
+  choices: { 0: "invite", 1: "invite", 2: "maybe" },
+  phones: {},
+  groupSizes: {},
+  categoryIds: {},
+  sides: {},
+  requests: new Map([[1, request]]),
+  saved: new Set([0]),
+  receipts: [{ ...firstReceipt, index: 0, fullName: "כבר נשמרה" }],
+};
+
+test("partial import keeps only group IDs and destinations apart from compacted draft rows", () => {
+  const draft = makeContactDraft(pendingImport);
+  assert.deepEqual(draft.receipts, [firstReceipt]);
+  assert.ok(!JSON.stringify(draft).includes("כבר נשמרה"));
+  assert.equal(draft.rows.length, 2);
+  const restored = readContactDraft(structuredClone(draft), scope, 1_001);
+  assert.deepEqual(restored.receipts, [firstReceipt]);
+  assert.deepEqual(restored.rows[0].request, request);
+  assert.equal(readContactDraft(draft, { ...scope, eventId: "other" }, 1_001), null);
+  assert.equal(readContactDraft(draft, { ...scope, userId: "other" }, 1_001), null);
+  assert.equal(readContactDraft(draft, scope, draft.expiresAt), null);
+  const { receipts: _previous, ...legacy } = draft;
+  assert.deepEqual(readContactDraft(legacy, scope, 1_001), legacy);
+});
+
+test("a completed import retains no destination even when undecided contacts remain", () => {
+  const finished = makeContactDraft({ ...pendingImport, saved: new Set([0, 1]) });
+  assert.equal(finished.rows.length, 1);
+  assert.equal(finished.receipts, undefined);
+  assert.ok(!JSON.stringify(finished).includes(firstReceipt.phone));
+  assert.ok(!JSON.stringify(finished).includes(firstReceipt.guestId));
+  const none = makeContactDraft({ ...pendingImport, receipts: [] });
+  assert.equal(none.receipts, undefined);
+});
+
+test("malformed or repeated group references cannot silently change the resumed audience", () => {
+  const draft = makeContactDraft(pendingImport);
+  for (const receipts of [
+    false,
+    [null],
+    [{ ...firstReceipt, guestId: "not-a-group" }],
+    [{ ...firstReceipt, phone: "0547654321" }],
+    [{ ...firstReceipt, phone: "+9720547654321" }],
+    [{ ...firstReceipt, index: 1 }],
+    [firstReceipt, firstReceipt],
+  ]) {
+    assert.equal(readContactDraft({ ...draft, receipts }, scope, 1_001), null);
+  }
+});
+
+test("an unfinished group size never drops earlier receipts or changes an empty input to one", () => {
+  for (const groupSize of ["", "1.5", "-2", "0", "1e2", "03"]) {
+    const draft = makeContactDraft({ ...pendingImport, groupSizes: { 2: groupSize } });
+    const resumed = readContactDraft(structuredClone(draft), scope, 1_001);
+    assert.equal(resumed?.rows[1]?.groupSize, groupSize);
+    assert.deepEqual(resumed.rows[0].request, request);
+    assert.deepEqual(resumed.receipts, [firstReceipt]);
+  }
+});
+
 test("a deliberately cleared greeting stays empty after restoring the device draft", () => {
   const draft = makeContactDraft({
     ...scope,
