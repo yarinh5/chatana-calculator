@@ -23,7 +23,6 @@ export function CinematicVideo({
   rotate = [0, 0],
   scrollTarget,
 }: Props) {
-  const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const { scrollYProgress } = useScroll({
@@ -36,36 +35,38 @@ export function CinematicVideo({
   const rotateV = useTransform(scrollYProgress, [0, 1], rotate);
   const opacityV = useTransform(scrollYProgress, [0, 0.15, 0.85, 1], [0.4, 1, 1, 0.5]);
 
-  useEffect(() => {
-    const el = videoRef.current;
-    if (!el) return;
-    const obs = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) el.play().catch(() => {});
-        else el.pause();
-      },
-      { threshold: 0.2 },
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, []);
-
   return (
     <motion.div
       ref={containerRef}
       style={{ scale: scaleV, y: yV, rotate: rotateV, opacity: opacityV }}
       className={`relative overflow-hidden ${className}`}
     >
-      <video
-        ref={videoRef}
-        src={src}
-        muted
-        playsInline
-        loop
-        preload="metadata"
-        className="h-full w-full object-cover"
-      />
+      <InViewVideo src={src} className="h-full w-full object-cover" />
     </motion.div>
+  );
+}
+
+export function InViewVideo({ src, className }: { src: string; className: string }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.2) el.play().catch(() => {});
+        else el.pause();
+      },
+      { threshold: 0.2 },
+    );
+    obs.observe(el);
+    return () => {
+      obs.disconnect();
+      el.pause();
+    };
+  }, [src]);
+
+  return (
+    <video ref={videoRef} src={src} muted playsInline loop preload="none" className={className} />
   );
 }
 

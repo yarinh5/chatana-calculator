@@ -1,7 +1,9 @@
-import { lazy, Suspense, type ReactElement } from "react";
-import { Routes, Route, Navigate, Link } from "react-router-dom";
+import { lazy, Suspense } from "react";
+import { Routes, Route, Navigate, Link, Outlet } from "react-router-dom";
 import { Loader2 } from "lucide-react";
-import { useAuth } from "@/hooks/use-auth";
+import { AuthProvider, useAuth } from "@/hooks/use-auth";
+
+const WorkspaceLayout = lazy(() => import("./WorkspaceLayout"));
 const Landing = lazy(() => import("@/pages/Landing"));
 const Login = lazy(() => import("@/pages/Login"));
 const Register = lazy(() => import("@/pages/Register"));
@@ -33,12 +35,12 @@ function FullPageLoader() {
   );
 }
 
-function ProtectedRoute({ children, adminOnly }: { children: ReactElement; adminOnly?: boolean }) {
+function ProtectedRoute({ adminOnly }: { adminOnly?: boolean }) {
   const { session, isAdmin, loading } = useAuth();
   if (loading) return <FullPageLoader />;
   if (!session) return <Navigate to="/login" replace />;
   if (adminOnly && !isAdmin) return <Navigate to="/dashboard" replace />;
-  return children;
+  return <Outlet />;
 }
 
 function NotFound() {
@@ -62,130 +64,53 @@ function NotFound() {
 
 export default function App() {
   return (
-    <Suspense fallback={<FullPageLoader />}>
-      <Routes>
+    <Routes>
+      <Route
+        path="/rsvp/:token"
+        element={
+          <Suspense fallback={<FullPageLoader />}>
+            <PublicRsvp />
+          </Suspense>
+        }
+      />
+      <Route
+        element={
+          <AuthProvider>
+            <Suspense fallback={<FullPageLoader />}>
+              <Outlet />
+            </Suspense>
+          </AuthProvider>
+        }
+      >
         <Route path="/" element={<Landing />} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route path="/reset-password" element={<ResetPassword />} />
-        <Route path="/pricing" element={<Pricing />} />
-        <Route path="/rsvp/:token" element={<PublicRsvp />} />
-        <Route path="/workspace/join/:token" element={<WorkspaceJoin />} />
-        <Route
-          path="/dashboard"
-          element={
-            <ProtectedRoute>
-              <Dashboard />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/guests"
-          element={
-            <ProtectedRoute>
-              <GuestList />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/workspace"
-          element={
-            <ProtectedRoute>
-              <Workspace />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/rsvp"
-          element={
-            <ProtectedRoute>
-              <Rsvp />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/vendors"
-          element={
-            <ProtectedRoute>
-              <Vendors />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/seating"
-          element={
-            <ProtectedRoute>
-              <SeatingStudio />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/tasks"
-          element={
-            <ProtectedRoute>
-              <Tasks />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/documents"
-          element={
-            <ProtectedRoute>
-              <Documents />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/transport"
-          element={
-            <ProtectedRoute>
-              <TransportPlanner />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/notifications"
-          element={
-            <ProtectedRoute>
-              <Notifications />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/market-prices"
-          element={
-            <ProtectedRoute>
-              <MarketPrices />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/scenarios"
-          element={
-            <ProtectedRoute>
-              <Scenarios />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/admin/market-prices"
-          element={
-            <ProtectedRoute adminOnly>
-              <AdminMarketCatalog />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/admin"
-          element={
-            <ProtectedRoute adminOnly>
-              <Admin />
-            </ProtectedRoute>
-          }
-        />
+        <Route element={<WorkspaceLayout />}>
+          <Route path="/pricing" element={<Pricing />} />
+          <Route path="/workspace/join/:token" element={<WorkspaceJoin />} />
+          <Route element={<ProtectedRoute />}>
+            <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/guests" element={<GuestList />} />
+            <Route path="/workspace" element={<Workspace />} />
+            <Route path="/rsvp" element={<Rsvp />} />
+            <Route path="/vendors" element={<Vendors />} />
+            <Route path="/seating" element={<SeatingStudio />} />
+            <Route path="/tasks" element={<Tasks />} />
+            <Route path="/documents" element={<Documents />} />
+            <Route path="/transport" element={<TransportPlanner />} />
+            <Route path="/notifications" element={<Notifications />} />
+            <Route path="/market-prices" element={<MarketPrices />} />
+            <Route path="/scenarios" element={<Scenarios />} />
+          </Route>
+          <Route element={<ProtectedRoute adminOnly />}>
+            <Route path="/admin/market-prices" element={<AdminMarketCatalog />} />
+            <Route path="/admin" element={<Admin />} />
+          </Route>
+        </Route>
         <Route path="*" element={<NotFound />} />
-      </Routes>
-    </Suspense>
+      </Route>
+    </Routes>
   );
 }

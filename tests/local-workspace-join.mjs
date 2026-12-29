@@ -149,6 +149,7 @@ async function confirmSignup(browser, owner, eventId, scenario) {
   let stage = "registering from an invitation";
   let accepts = 0;
   let fromOriginal = 0;
+  let originalLists = 0;
   const releaseList = Promise.withResolvers();
   try {
     const allowedPort = confirmationTest ? 45321 : 54321;
@@ -166,6 +167,7 @@ async function confirmSignup(browser, owner, eventId, scenario) {
         url.pathname === "/rest/v1/rpc/list_my_workspace_access" &&
         request.frame().page() === original
       ) {
+        originalLists++;
         const response = await route.fetch({ maxRedirects: 0 });
         await releaseList.promise;
         return route.fulfill({ response });
@@ -216,6 +218,11 @@ async function confirmSignup(browser, owner, eventId, scenario) {
       else {
         await original.getByText("כתובת המייל אומתה", { exact: true }).waitFor();
         await original.waitForURL(app + "/register");
+        // The confirmation screen has no workspace. Exercise its explicit dashboard link
+        // before releasing the original tab's first workspace response.
+        assert.equal(originalLists, 0);
+        await original.getByRole("link", { name: "מעבר לחשבון המחובר" }).click();
+        await original.waitForURL(app + "/dashboard");
       }
       // A delayed workspace response must not replace the choice persisted by
       // the tab that actually accepted the invitation.
@@ -229,7 +236,7 @@ async function confirmSignup(browser, owner, eventId, scenario) {
         );
       stage = "saved choice before late list";
       assert.ok(await selectedHere());
-      stage = "late list on registration tab";
+      stage = "late dashboard list on original tab";
       const read = original.waitForResponse(
         (r) =>
           r.url() === API_URL + "/rest/v1/rpc/list_my_workspace_access" &&

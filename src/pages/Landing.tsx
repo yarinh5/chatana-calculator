@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { Link } from "react-router-dom";
 import { motion, useScroll, useTransform, useSpring } from "framer-motion";
 import { useAuth } from "@/hooks/use-auth";
-import { CinematicVideo, ScrollRevealText } from "@/components/landing/CinematicVideo";
+import { CinematicVideo, InViewVideo, ScrollRevealText } from "@/components/landing/CinematicVideo";
 const videoIntro = "/media/videos/video-intro.mp4";
 const videoMarket = "/media/videos/video-market.mp4";
 const videoEnvelopes = "/media/videos/video-envelopes.mp4";
@@ -122,14 +122,7 @@ function HeroPin({
     <section ref={ref} className="relative h-[140vh]">
       <div className="sticky top-0 h-screen overflow-hidden">
         <motion.div style={{ scale, y }} className="absolute inset-0">
-          <video
-            src={videoUrl}
-            autoPlay
-            muted
-            playsInline
-            loop
-            className="h-full w-full object-cover"
-          />
+          <InViewVideo src={videoUrl} className="h-full w-full object-cover" />
         </motion.div>
         <motion.div
           style={{ opacity: overlayOpacity }}
@@ -341,14 +334,7 @@ function FinalCTA({
   return (
     <section ref={ref} className="relative overflow-hidden border-t border-border py-32">
       <motion.div style={{ scale, y }} className="absolute inset-0 -z-10">
-        <video
-          src={videoUrl}
-          muted
-          autoPlay
-          loop
-          playsInline
-          className="h-full w-full object-cover opacity-40"
-        />
+        <InViewVideo src={videoUrl} className="h-full w-full object-cover opacity-40" />
         <div className="absolute inset-0 bg-gradient-to-b from-background/70 via-background/85 to-background" />
       </motion.div>
 
