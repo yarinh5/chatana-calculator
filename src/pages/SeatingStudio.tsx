@@ -117,6 +117,7 @@ type Drag =
       y: number;
       currentX: number;
       currentY: number;
+      moved: boolean;
       view: Viewport;
     }
   | {
@@ -1144,6 +1145,7 @@ function Studio({
       y: table.y,
       currentX: table.x,
       currentY: table.y,
+      moved: false,
       view: viewport,
     };
     svgRef.current?.setPointerCapture(event.pointerId);
@@ -1191,6 +1193,7 @@ function Studio({
       y: object.y,
       currentX: object.x,
       currentY: object.y,
+      moved: false,
       view: viewport,
     };
     svgRef.current?.setPointerCapture(event.pointerId);
@@ -1216,12 +1219,18 @@ function Studio({
     if (!drag || drag.pointerId !== event.pointerId || !rect) return;
     const dx = ((event.clientX - drag.startX) / rect.width) * drag.view.width;
     const dy = ((event.clientY - drag.startY) / rect.height) * drag.view.height;
-    if (drag.kind === "pan")
+    if (drag.kind === "pan") {
       setViewport({ ...drag.view, x: drag.view.x - dx, y: drag.view.y - dy });
-    else if (drag.kind === "group") {
-      if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 3)
-        return;
+      return;
+    }
+    if (!drag.moved) {
+      // Decide once in screen pixels, before zoom or snapping can turn a tap into an edit.
+      const threshold =
+        event.pointerType === "touch" || isMobile ? 6 : drag.kind === "group" ? 3 : 0;
+      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < threshold) return;
       drag.moved = true;
+    }
+    if (drag.kind === "group") {
       try {
         const next = translateSeatingItems(plan, drag.keys, dx, dy, snapEnabled);
         drag.nextPlan = next;
@@ -1283,8 +1292,7 @@ function Studio({
         if (isMobile) setMobileSheetOpen(true);
       }
     } else if (drag.kind === "table") {
-      if (isMobile && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6)
-        setMobileSheetOpen(true);
+      if (isMobile && !drag.moved) setMobileSheetOpen(true);
       const table = plan.tables.find((item) => item.id === drag.targetId);
       if (table && (table.x !== drag.currentX || table.y !== drag.currentY)) {
         commit({
@@ -1295,8 +1303,7 @@ function Studio({
         });
       }
     } else if (drag.kind === "object") {
-      if (isMobile && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6)
-        setMobileSheetOpen(true);
+      if (isMobile && !drag.moved) setMobileSheetOpen(true);
       const object = plan.objects.find((item) => item.id === drag.targetId);
       if (object && (object.x !== drag.currentX || object.y !== drag.currentY)) {
         commit({

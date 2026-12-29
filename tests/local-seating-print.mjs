@@ -1,4 +1,4 @@
-// Start tests/local-browser-qa.mjs first, then run:
+// Start tests/local-browser-qa.mjs first, then run (append --touch to check touch editing instead):
 // node tests/local-seating-print.mjs <wedding-os-qa directory> [Playwright package root]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -177,6 +177,7 @@ async function seed(userId) {
     },
   });
   assert.equal(saved.id, layoutId);
+  return eventId;
 }
 
 async function print(page, paper, orientation, content, dirty) {
@@ -230,6 +231,166 @@ async function print(page, paper, orientation, content, dirty) {
   }
 }
 
+async function checkTouch(page, eventId, guestId) {
+  page.setDefaultTimeout(7000);
+  const canvas = page.getByRole("img", { name: /^סקיצת אולם/ });
+  const table = canvas.locator("[data-seating-table-id]").first();
+  const floor = canvas.locator('[aria-label^="רחבת ריקודים,"]');
+  const sheet = page.getByRole("dialog", { name: /^פרטי / });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const undo = button("בטל פעולה");
+  const save = button("שמור סקיצה");
+  const layouts = () => rpc("list_seating_layouts", { _event_id: eventId });
+  const [original] = await layouts();
+  const position = (node) => node.getAttribute("transform");
+  const view = () => canvas.getAttribute("viewBox");
+  const baseView = await view();
+  const fit = async () => {
+    await button("התאם למסך").tap();
+    await canvas.and(page.locator(`svg[viewBox="${baseView}"]`)).waitFor();
+  };
+  const start = await position(table);
+  const floorStart = await position(floor);
+  const screen = async (x, y) =>
+    canvas.evaluate(
+      async (svg, [x, y]) => {
+        svg.scrollIntoView({ block: "center", behavior: "instant" });
+        await new Promise(requestAnimationFrame);
+        const p = new DOMPoint(x, y).matrixTransform(svg.getScreenCTM());
+        return { x: Math.round(p.x), y: Math.round(p.y) };
+      },
+      [x, y],
+    );
+  // Real browser pointer capture and cancellation require touch input, not JS-dispatched events.
+  const session = await page.context().newCDPSession(page);
+  const touch = async (type, ...points) => {
+    await session.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: points.map(({ x, y }, id) => ({ id: id + 1, x, y })),
+    });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    // Model the time to lift a finger and reach the toolbar. Immediately after
+    // a flick Chromium can send both pointer events without emitting a click.
+    if (type === "touchEnd") await page.waitForTimeout(220);
+  };
+  const move = (p, dx, dy) => ({ x: p.x + dx, y: p.y + dy });
+  const gesture = async (p, dx, dy, cancel = false) => {
+    await touch("touchStart", p);
+    await touch("touchMove", move(p, dx, dy));
+    await touch(cancel ? "touchCancel" : "touchEnd");
+  };
+  assert.ok(await save.isDisabled());
+  assert.ok(await undo.isDisabled());
+  assert.equal(start, "translate(125 115) rotate(0)");
+  for (const [node, x, y] of [
+    [table, 125, 115],
+    [floor, 500, 325],
+  ]) {
+    const initial = await position(node);
+    await gesture(await screen(x, y), 3, 2);
+    await sheet.waitFor();
+    assert.equal(
+      await position(node),
+      initial,
+      "Opening details with a small finger movement changed the plan",
+    );
+    await button("סגור").tap();
+    await sheet.waitFor({ state: "hidden" });
+    assert.ok(await undo.isDisabled());
+    assert.ok(await save.isDisabled());
+  }
+  // A tap must not snap the table or move a multi-selection either.
+  const snap = page.getByRole("button", { name: /הצמדה לרשת/ });
+  await snap.tap();
+  assert.equal(await snap.getAttribute("aria-pressed"), "true");
+  const selection = page.locator("details").filter({ hasText: "בחירה מרובה ויישור" });
+  await selection.locator("summary").tap();
+  assert.ok(await selection.getByRole("checkbox", { name: "רחבת ריקודים" }).isChecked());
+  await selection.getByRole("checkbox", { name: /משפחת הכלה/ }).tap();
+  await selection.locator("summary").filter({ hasText: "2 נבחרו" }).waitFor();
+  await selection.locator("summary").tap();
+  await gesture(await screen(125, 115), 4, 2);
+  await sheet.waitFor();
+  assert.equal(await position(table), start);
+  assert.equal(await position(floor), floorStart);
+  assert.ok(await undo.isDisabled());
+  await button("סגור").tap();
+  await snap.tap();
+  await snap.and(page.locator('[aria-pressed="false"]')).waitFor();
+  const p = await screen(125, 115);
+  await gesture(p, 32, 28, true);
+  assert.equal(await position(table), start);
+  assert.ok(await undo.isDisabled());
+  const first = await screen(380, 325);
+  const second = await screen(620, 325);
+  await touch("touchStart", first, second);
+  await touch("touchMove", move(first, -30, 4), move(second, 30, 4));
+  await touch("touchEnd");
+  assert.ok(Number((await view()).split(" ")[2]) < 1000, "Pinch should zoom in");
+  assert.equal(await position(floor), floorStart);
+  assert.ok(await undo.isDisabled());
+  await fit();
+  await gesture(await screen(250, 325), 30, -6);
+  assert.notEqual(await view(), baseView, "Pan should change the viewport");
+  await fit();
+  assert.ok(await save.isDisabled());
+  // Returning close to the start of a deliberate drag must not open details.
+  const origin = await screen(125, 115);
+  await touch("touchStart", origin);
+  await touch("touchMove", move(origin, 28, 12));
+  await touch("touchMove", move(origin, 2, 1));
+  await touch("touchEnd");
+  assert.equal(await sheet.count(), 0);
+  await undo.tap();
+  assert.equal(await position(table), start);
+  await gesture(await screen(125, 115), 30, 27);
+  const moved = await position(table);
+  assert.notEqual(moved, start);
+  assert.equal(await sheet.count(), 0);
+  await undo.tap();
+  assert.equal(await position(table), start);
+  await button("בצע שוב").tap();
+  assert.equal(await position(table), moved);
+  await table.tap();
+  await sheet.waitFor();
+  await sheet.getByRole("combobox", { name: /קבוצת הזמנה/ }).selectOption(guestId);
+  await sheet.getByRole("spinbutton", { name: "מספר אנשים מהקבוצה" }).fill("2");
+  await button("שבצו לשולחן").tap();
+  assert.equal(await table.getAttribute("data-seating-occupancy"), "full");
+  await button("סגור").tap();
+  await page.setViewportSize({ width: 844, height: 390 });
+  assert.equal(await position(table), moved);
+  assert.deepEqual(await layouts(), [original], "Only explicit save should persist a move");
+  const saved = page.waitForResponse(
+    (r) => r.url().includes("/rpc/save_seating_layout") && r.request().method() === "POST",
+  );
+  await save.tap();
+  assert.ok((await saved).ok());
+  await page.getByText(/הסקיצה נטענה מהאירוע/).waitFor();
+  const [updated] = await layouts();
+  assert.equal(updated.version, original.version + 1);
+  assert.equal(updated.plan.assignments.length, original.plan.assignments.length + 1);
+  const added = updated.plan.assignments.filter((a) => a.guestId === guestId);
+  assert.equal(added.length, 1);
+  assert.equal(added[0].count, 2);
+  assert.equal(added[0].tableId, original.plan.tables[0].id);
+  assert.deepEqual(
+    updated.plan.assignments.filter((a) => a.guestId !== guestId),
+    original.plan.assignments,
+    "Existing groups and named seats must not change",
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await table.waitFor();
+  assert.equal(await position(table), moved);
+  assert.equal(await position(floor), floorStart);
+  assert.equal(await table.getAttribute("data-seating-occupancy"), "full");
+  assert.ok(await save.isDisabled());
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+}
+
+const touchTest = process.argv.includes("--touch");
+
 async function run(browser) {
   const credentials = {
     email: "qa-print-" + randomUUID() + "@example.test",
@@ -242,9 +403,18 @@ async function run(browser) {
   let context;
   try {
     checked(await owner.auth.signInWithPassword(credentials), "sign in");
-    await seed(user.id);
+    const eventId = await seed(user.id);
+    const [guest] = touchTest
+      ? await rpc("create_workspace_guest", {
+          _event_id: eventId,
+          _full_name: "משפחת בדיקת מגע",
+          _group_size: 2,
+        })
+      : [];
     context = await browser.newContext({
-      viewport: { width: 1280, height: 860 },
+      viewport: touchTest ? { width: 390, height: 844 } : { width: 1280, height: 860 },
+      isMobile: touchTest,
+      hasTouch: touchTest,
       reducedMotion: "reduce",
       serviceWorkers: "block",
     });
@@ -269,6 +439,10 @@ async function run(browser) {
       .locator(".seating-print-table")
       .filter({ hasText: member })
       .waitFor({ state: "attached" });
+    if (touchTest) {
+      await checkTouch(page, eventId, guest.id);
+      return;
+    }
     await print(page, "A4", "landscape", "both", false);
     await print(page, "A3", "landscape", "map", false);
     await page.getByLabel("שם הסקיצה", { exact: true }).fill(renamed);
@@ -332,4 +506,9 @@ try {
 } finally {
   await browser.close();
 }
-console.log("PASS local PDF export, saved and modified layouts, named seat, privacy, pagination");
+if (touchTest)
+  console.log(
+    "PASS touch tap, cancelled drag, pan, pinch, undo/redo, assignment, rotation, save and reload",
+  );
+else
+  console.log("PASS local PDF export, saved and modified layouts, named seat, privacy, pagination");
