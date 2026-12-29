@@ -1,81 +1,23 @@
 // Start tests/local-browser-qa.mjs first, then run:
 // node tests/local-workspace-join.mjs <wedding-os-qa directory> [Playwright package root]
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { resolve } from "node:path";
-import { createClient } from "@supabase/supabase-js";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const [, , directory, packageRoot] = process.argv;
 // Append --confirmation with wedding-os-qa-auth (Mailpit on 45324, confirmation enabled).
 const confirmationTest = process.argv.includes("--confirmation");
-const project = confirmationTest ? "wedding-os-qa-auth" : "wedding-os-qa";
-if (
-  !directory ||
-  /^project_id\s*=\s*"([^"]+)"\s*$/m.exec(
-    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )?.[1] !== project
-)
-  throw Error("Select the isolated " + project + " workspace");
-
-function localKeys() {
-  try {
-    return JSON.parse(
-      execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    );
-  } catch {
-    throw Error("Unable to read local Supabase status");
-  }
-}
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, MAILPIT_URL } = localKeys();
-if (
-  API_URL !== (confirmationTest ? "http://127.0.0.1:45321" : "http://127.0.0.1:54321") ||
-  !ANON_KEY ||
-  !SERVICE_ROLE_KEY ||
-  (confirmationTest && MAILPIT_URL !== "http://127.0.0.1:45324")
-)
-  throw Error("Local keys required");
-
-const app = "http://127.0.0.1:8097";
-const options = {
-  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
-};
-const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
-const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
-
-const created = [];
-function checked({ error, data }, action) {
-  if (error)
-    throw Error("Local fixture failed at " + action + " (" + (error.code ?? "unknown") + ")");
-  return data;
-}
-async function account() {
-  const email = "qa-workspace-join-" + randomUUID() + "@example.test";
-  const password = randomUUID() + randomUUID();
-  const { user } = checked(
-    await service.auth.admin.createUser({ email, password, email_confirm: true }),
-    "create user",
-  );
-  created.push(user.id);
-  const client = createClient(API_URL, ANON_KEY, options);
-  checked(await client.auth.signInWithPassword({ email, password }), "sign in");
-  return {
-    id: user.id,
-    email,
-    password,
-    client,
-    async rpc(name, args) {
-      return checked(await client.rpc(name, args), name);
-    },
-  };
-}
+const {
+  API_URL,
+  ANON_KEY,
+  app,
+  service,
+  chromium,
+  created,
+  checked,
+  account,
+  readLink,
+  cleanupAccounts,
+} = localAuthFixture(confirmationTest);
 
 async function join(browser, owner, eventId, slowInitialList) {
   const member = await account();
@@ -207,7 +149,6 @@ async function confirmSignup(browser, owner, eventId, scenario) {
   let stage = "registering from an invitation";
   let accepts = 0;
   let fromOriginal = 0;
-  let messageId;
   const releaseList = Promise.withResolvers();
   try {
     const allowedPort = confirmationTest ? 45321 : 54321;
@@ -259,28 +200,9 @@ async function confirmSignup(browser, owner, eventId, scenario) {
       }
       assert.equal(accepts, 0);
       stage = "reading the locally captured confirmation";
-      const mailApi = MAILPIT_URL + "/api/v1";
-      const until = Date.now() + 5000;
-      while (!messageId && Date.now() < until) {
-        const mailbox = await fetch(
-          mailApi + "/search?query=" + encodeURIComponent("to:" + email),
-          {
-            redirect: "error",
-          },
-        );
-        const { messages } = await mailbox.json();
-        messageId = messages.find((m) => m.To.some((to) => to.Address === email))?.ID;
-        if (!messageId) await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      assert.ok(messageId);
-      const message = await (
-        await fetch(mailApi + "/message/" + encodeURIComponent(messageId), { redirect: "error" })
-      ).json();
-      const url = new URL(message.HTML.match(/href="([^"]+)"/i)[1].replaceAll("&amp;", "&"));
-      assert.ok(url.origin === API_URL && url.pathname === "/auth/v1/verify");
-      assert.ok(url.searchParams.get("redirect_to") === app + path);
+      const link = await readLink(email, path);
       stage = "accepting once after email confirmation";
-      await confirmation.goto(url.href);
+      await confirmation.goto(link);
     } else {
       stage = "immediate sign-in after registration";
     }
@@ -356,15 +278,6 @@ async function confirmSignup(browser, owner, eventId, scenario) {
     const { users } = checked(await service.auth.admin.listUsers(), "cleanup lookup");
     const user = users.find((row) => row.email === email);
     if (user) created.push(user.id);
-    if (messageId) {
-      const cleanup = await fetch(MAILPIT_URL + "/api/v1/messages", {
-        method: "DELETE",
-        redirect: "error",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ IDs: [messageId] }),
-      });
-      assert.ok(cleanup.ok, "Local mail cleanup failed");
-    }
   }
 }
 
@@ -389,15 +302,6 @@ try {
   try {
     await browser.close();
   } finally {
-    // Removing collaborators first allows the event owner's cascade.
-    let failed = false;
-    for (const id of created.reverse()) {
-      try {
-        checked(await service.auth.admin.deleteUser(id), "cleanup");
-      } catch {
-        failed = true;
-      }
-    }
-    if (failed) throw Error("Local invitation cleanup failed");
+    await cleanupAccounts();
   }
 }

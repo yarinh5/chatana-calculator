@@ -16,6 +16,7 @@ type AuthState = {
   profile: Profile | null;
   isAdmin: boolean;
   loading: boolean;
+  isPasswordRecovery: boolean;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 };
@@ -27,6 +28,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [recoverySession, setRecoverySession] = useState<Session | null>(null);
 
   const loadProfile = async (userId: string) => {
     const [{ data: prof }, { data: roles }] = await Promise.all([
@@ -50,10 +52,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => {
-    // 1) set up listener FIRST
+    // The reset route is lazy-loaded. Capture the implicit callback here, before
+    // Supabase clears the hash. Recovery events can also arrive from another tab.
+    let callbackToken =
+      window.location.pathname === "/reset-password"
+        ? new URLSearchParams(window.location.hash.slice(1)).get("access_token")
+        : null;
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, newSession) => {
+    } = supabase.auth.onAuthStateChange((event, newSession) => {
+      if (
+        event === "PASSWORD_RECOVERY" &&
+        callbackToken &&
+        newSession?.access_token === callbackToken
+      ) {
+        setRecoverySession(newSession);
+        callbackToken = null;
+      } else {
+        setRecoverySession((previous) =>
+          event !== "USER_UPDATED" && previous?.access_token === newSession?.access_token
+            ? previous
+            : null,
+        );
+      }
+      if (callbackToken !== newSession?.access_token) callbackToken = null;
       setSession(newSession);
       if (newSession?.user) {
         // defer to avoid deadlock
@@ -84,6 +106,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profile,
       isAdmin,
       loading,
+      isPasswordRecovery: !!session && recoverySession?.access_token === session.access_token,
       signOut: async () => {
         await supabase.auth.signOut();
       },
@@ -91,7 +114,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (session?.user) await loadProfile(session.user.id);
       },
     }),
-    [session, profile, isAdmin, loading],
+    [session, profile, isAdmin, loading, recoverySession],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
