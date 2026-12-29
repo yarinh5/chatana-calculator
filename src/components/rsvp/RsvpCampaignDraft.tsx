@@ -104,6 +104,7 @@ function serializeCampaignDraft(draft: PersistedCampaignDraft): string {
 export function RsvpCampaignDraft({
   leaveGuard,
   importWarning,
+  onRetrySubscription,
   eventId,
   initialAudience,
   importedGuestIds,
@@ -122,6 +123,7 @@ export function RsvpCampaignDraft({
   initialAudience: "all" | "awaiting_only";
   leaveGuard: DraftLeaveGuard;
   importWarning?: string | null;
+  onRetrySubscription?: () => Promise<void>;
   importedGuestIds?: readonly string[];
   rowsWarning?: string;
   rows: RsvpRow[];
@@ -145,7 +147,8 @@ export function RsvpCampaignDraft({
   const [side, setSide] = useState<"חתן" | "כלה" | "משותף">("משותף");
   const [manualIds, setManualIds] = useState<ReadonlySet<string>>(new Set());
   const [templateText, setTemplate] = useState(DEFAULT_TEMPLATE);
-  const template = canEdit ? campaignEditorTemplate(templateText) : templateText;
+  const editing = canEdit || !!onRetrySubscription;
+  const template = editing ? campaignEditorTemplate(templateText) : templateText;
   const templateField = useRef<HTMLTextAreaElement>(null);
   const insertVariable = (token: (typeof campaignVariableOptions)[number]["token"]) => {
     const field = templateField.current;
@@ -405,7 +408,7 @@ export function RsvpCampaignDraft({
     initialDraftJson !== null &&
     currentDraftJson !== initialDraftJson &&
     currentDraftJson !== savedDraftJson;
-  const hasUnsavedEdits = canEdit && (hasPlanEdits || hasNameEdits);
+  const hasUnsavedEdits = editing && (hasPlanEdits || hasNameEdits);
 
   const draftWarning =
     savingDraft || savingNames
@@ -807,24 +810,36 @@ export function RsvpCampaignDraft({
   const draftExample =
     examples.find((recipient) => recipient.guestId === exampleGuestId) ?? examples[0];
 
-  if (draftLoading || draftLoadError) {
+  if (draftLoading || draftLoadError || onRetrySubscription) {
     return (
       <section dir="rtl" className="rounded-2xl border border-gold/40 bg-card p-5 text-sm">
         {exitGuard}
         <h2 className="font-display text-xl">טיוטת הודעה לאישורי הגעה</h2>
-        <p role={draftLoadError ? "alert" : "status"} className="my-3">
-          {draftLoadError
-            ? "לא ניתן לטעון את הטיוטה השמורה. נסו לטעון אותה מחדש."
-            : "טוענים את הטיוטה השמורה…"}
+        <p role={draftLoadError || onRetrySubscription ? "alert" : "status"} className="my-3">
+          {onRetrySubscription
+            ? "לא הצלחנו לאמת את המנוי. העריכה נעצרה. השינויים שלא שמרתם זמינים בחלון הזה עד ליציאה."
+            : draftLoadError
+              ? "לא ניתן לטעון את הטיוטה השמורה. נסו לטעון אותה מחדש."
+              : "טוענים את הטיוטה השמורה…"}
         </p>
-        {draftLoadError && (
+        {onRetrySubscription ? (
           <button
             type="button"
-            onClick={() => setDraftRetry((current) => current + 1)}
+            onClick={() => void onRetrySubscription()}
             className="rounded-lg border border-border px-3 py-2"
           >
-            נסו שוב
+            בדיקה חוזרת של המנוי
           </button>
+        ) : (
+          draftLoadError && (
+            <button
+              type="button"
+              onClick={() => setDraftRetry((current) => current + 1)}
+              className="rounded-lg border border-border px-3 py-2"
+            >
+              נסו שוב
+            </button>
+          )
         )}
         <button
           type="button"

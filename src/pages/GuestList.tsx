@@ -98,6 +98,16 @@ export default function GuestList({
     subscription.loading ||
     !!subscription.error ||
     subscription.isExpired;
+  // A failed refresh keeps an already open campaign in memory, without permitting edits.
+  const canRetainCampaign =
+    !!userId &&
+    canViewGuests &&
+    canEditGuests &&
+    !adminView &&
+    !forceReadOnly &&
+    workspace.can("rsvp_view") &&
+    workspace.can("rsvp_edit") &&
+    (subscription.isTrialActive || subscription.isPremiumActive);
   const attendanceLocked =
     !effectiveReadOnly && (!canEditAttendance || !subscription.canUseAttendance);
   const expiredReason: UpgradeReason =
@@ -1026,13 +1036,11 @@ export default function GuestList({
           leaveGuard={contactLeaveGuard}
           key={`contacts:${userId}:${workspace.activeEventId ?? eventId}`}
           scopeId={workspace.activeEventId ?? eventId}
-          canPrepareCampaign={
-            !!userId &&
-            canViewGuests &&
-            workspace.can("rsvp_view") &&
-            workspace.can("rsvp_edit") &&
-            subscription.canEdit &&
-            !adminView
+          canPrepareCampaign={canRetainCampaign && subscription.canEdit}
+          onRetrySubscription={
+            canRetainCampaign && subscription.error && !guestsError
+              ? subscription.refresh
+              : undefined
           }
           weddingDate={workspace.activeWorkspace?.wedding_date ?? null}
           existingGuests={allGuests}

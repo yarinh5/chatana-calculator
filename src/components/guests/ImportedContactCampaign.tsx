@@ -9,6 +9,7 @@ export default function ImportedContactCampaign({
   imported,
   leaveGuard,
   importWarning,
+  onRetrySubscription,
   weddingDate,
   onClose,
 }: {
@@ -16,6 +17,7 @@ export default function ImportedContactCampaign({
   imported: readonly ImportedContact[];
   leaveGuard: DraftLeaveGuard;
   importWarning: string | null;
+  onRetrySubscription?: () => Promise<void>;
   weddingDate: string | null;
   onClose: () => void;
 }) {
@@ -45,7 +47,8 @@ export default function ImportedContactCampaign({
             : undefined
       }
       onRetryRows={() => void rsvp.refresh()}
-      canEdit
+      canEdit={!onRetrySubscription}
+      onRetrySubscription={onRetrySubscription}
       canViewGuests
       weddingDate={weddingDate}
       linkMutationVersion={0}

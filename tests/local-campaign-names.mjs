@@ -1,6 +1,7 @@
 // Start tests/local-browser-qa.mjs first, then run:
 // node tests/local-campaign-names.mjs <wedding-os-qa directory> [Playwright package root]
 import assert from "node:assert/strict";
+import { checkCampaignRecovery } from "./campaign-subscription-recovery.mjs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -36,7 +37,8 @@ const options = {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
 };
-const admin = createClient(API_URL, SERVICE_ROLE_KEY, options).auth.admin;
+const localService = createClient(API_URL, SERVICE_ROLE_KEY, options);
+const admin = localService.auth.admin;
 const owner = createClient(API_URL, ANON_KEY, options);
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
 const { chromium } = require("playwright");
@@ -251,6 +253,7 @@ async function checkFreshDraftClose(page) {
     await message.fill(text);
     await filter.selectOption("awaiting_only");
     await sender.check();
+    await checkCampaignRecovery(page, API_URL);
     // A browser reload cancelled by the user leaves the edited message in place.
     const browserWarning = page.waitForEvent("dialog", { timeout: 4000 });
     await page.evaluate(() => window.location.reload());
@@ -520,6 +523,43 @@ async function sharedNumber(browser, credentials, mobile, alias) {
   }
 }
 
+async function checkConfirmedExpiry(browser, credentials) {
+  const { page, writes } = await session(browser, credentials, true, saveDraft);
+  try {
+    const original = await rpc("get_workspace_rsvp_campaign_draft");
+    await openDraft(page);
+    const text = page.getByRole("textbox", { name: "נוסח ההודעה", exact: true });
+    const unsaved = "נוסח בדיקה מקומי $קישור";
+    await text.fill(unsaved);
+    // Expiry verified by the server must not be treated like a transient error.
+    checked(
+      await localService
+        .from("subscriptions")
+        .update({
+          trial_started_at: new Date(Date.now() - 30 * 86400000).toISOString(),
+          trial_expires_at: new Date(Date.now() - 86400000).toISOString(),
+        })
+        .eq("event_id", scope._event_id)
+        .eq("plan", "trial")
+        .select("id")
+        .single(),
+      "expire test trial",
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await page.getByText("הגישה לעריכה הסתיימה", { exact: true }).waitFor({ timeout: 7000 });
+    await page.getByText(/הטיוטה זמינה לצפייה/).waitFor({ timeout: 7000 });
+    assert.equal(await text.count(), 0);
+    assert.equal(await button(page, "בדיקה חוזרת של המנוי").count(), 0);
+    assert.equal(await button(page, "שמור טיוטה").count(), 0);
+    assert.equal(await page.getByText(unsaved, { exact: true }).count(), 0);
+    assert.deepEqual(await rpc("get_workspace_rsvp_campaign_draft"), original);
+    assert.deepEqual(writes, []);
+    console.log("PASS confirmed expiry leaves only the saved campaign readable");
+  } finally {
+    await page.context().close();
+  }
+}
+
 const browser = await chromium.launch();
 let userId;
 try {
@@ -553,6 +593,7 @@ try {
   await setOne(alias, alias.name);
   await sharedNumber(browser, credentials, true, alias);
   await sharedNumber(browser, credentials, false, alias);
+  await checkConfirmedExpiry(browser, credentials);
 } finally {
   try {
     await browser.close();

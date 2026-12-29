@@ -70,6 +70,14 @@ export default function Rsvp() {
   const canView = !!workspace.activeWorkspace && workspace.can("rsvp_view");
   const canEdit = canView && workspace.can("rsvp_edit") && subscription.canEdit;
   const readOnly = !canEdit;
+  // Keep the editor instance only while the role and last known plan still permit it.
+  const retryCampaignSubscription =
+    canView &&
+    workspace.can("rsvp_edit") &&
+    subscription.error &&
+    (subscription.isTrialActive || subscription.isPremiumActive)
+      ? subscription.refresh
+      : undefined;
   const expiredReason: UpgradeReason =
     subscription.status === "premium_expired" ? "premium_expired" : "trial_expired";
 
@@ -169,7 +177,8 @@ export default function Rsvp() {
               (showCampaignDraft ? (
                 <RsvpCampaignDraft
                   leaveGuard={campaignLeaveGuard}
-                  key={eventId + (canEdit ? "-edit" : "-view")}
+                  key={eventId + (canEdit || retryCampaignSubscription ? "-edit" : "-view")}
+                  onRetrySubscription={retryCampaignSubscription}
                   eventId={eventId}
                   initialAudience={filter === "unanswered" ? "awaiting_only" : "all"}
                   rows={rsvp.rows}

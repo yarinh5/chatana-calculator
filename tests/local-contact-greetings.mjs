@@ -1,6 +1,7 @@
 // Start tests/local-browser-qa.mjs first, then run:
 // node tests/local-contact-greetings.mjs <wedding-os-qa directory> [Playwright package root]
 import assert from "node:assert/strict";
+import { checkCampaignRecovery } from "./campaign-subscription-recovery.mjs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -456,6 +457,7 @@ async function checkImportedDraft(page, dialog, eventId, guests, hasSavedDraft =
     await message.fill(customTemplate.replace("$שם_פרטי", "$שם פרטי"));
     await dialog.locator("pre").filter({ hasText: "נשמח להיפגש!" }).waitFor();
     await couple.check();
+    await checkCampaignRecovery(page, API_URL);
     const prompts = [];
     const reject = async (prompt) => {
       prompts.push(prompt.type());

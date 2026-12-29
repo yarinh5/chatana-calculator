@@ -106,6 +106,7 @@ type ContactImportDialogProps = {
   leaveGuard: DraftLeaveGuard;
   scopeId: string;
   canPrepareCampaign: boolean;
+  onRetrySubscription?: () => Promise<void>;
   weddingDate: string | null;
   existingGuests: Guest[];
   readOnly: boolean;
@@ -295,6 +296,7 @@ export function ContactImportDialog({
   leaveGuard,
   scopeId,
   canPrepareCampaign,
+  onRetrySubscription,
   weddingDate,
   existingGuests,
   readOnly,
@@ -338,11 +340,13 @@ export function ContactImportDialog({
   const campaignTitle = useRef<HTMLHeadingElement>(null);
   const campaignTrigger = useRef<HTMLButtonElement>(null);
   const canPrepare = canPrepareCampaign && !readOnly && !!userId;
+  const keepCampaignOpen = canPrepare || !!onRetrySubscription;
+  const includeReceipts = canPrepareCampaign || !!onRetrySubscription;
   useEffect(() => {
     if (!preparing) return;
-    if (!canPrepare) setPreparing(false);
+    if (!keepCampaignOpen) setPreparing(false);
     else campaignTitle.current?.focus();
-  }, [preparing, canPrepare]);
+  }, [preparing, keepCampaignOpen]);
   const [replayed, setReplayed] = useState(false);
   const [notImported, setNotImported] = useState(0);
   const [attempted, setAttempted] = useState<number[]>([]);
@@ -439,7 +443,7 @@ export function ContactImportDialog({
       sides,
       requests: requests.current,
       saved: confirmedRef.current,
-      receipts: canPrepareCampaign ? currentReceipts.current : undefined,
+      receipts: includeReceipts ? currentReceipts.current : undefined,
     });
     if (snapshot.expiresAt <= now) {
       expireDeviceDraft();
@@ -472,7 +476,7 @@ export function ContactImportDialog({
     groupSizes,
     categoryIds,
     sides,
-    canPrepareCampaign,
+    includeReceipts,
     expireDeviceDraft,
   ]);
 
@@ -1223,7 +1227,7 @@ export function ContactImportDialog({
     </button>
   );
 
-  if (preparing && canPrepare)
+  if (preparing && keepCampaignOpen)
     return (
       <ContactDialogFrame>
         <div className="max-h-[94dvh] w-full max-w-2xl overflow-y-auto overscroll-contain rounded-t-2xl border border-border bg-card p-3 shadow-xl sm:rounded-2xl sm:p-5">
@@ -1243,6 +1247,7 @@ export function ContactImportDialog({
             }
           >
             <ImportedContactCampaign
+              onRetrySubscription={onRetrySubscription}
               leaveGuard={leaveGuard}
               importWarning={exitWarning || null}
               eventId={scopeId}
