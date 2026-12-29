@@ -46,6 +46,25 @@ test("a bad file rejects the batch with its position, without identifying contac
   await assert.rejects(readContactFiles([new File([""], "old.xls")]), /XLS/);
 });
 
+test("a broken card boundary never returns a partial phone export or leaks fields", async () => {
+  const complete = vcard("דנה", "0501234567");
+  const partial = "BEGIN:VCARD\r\nFN:private\r\nTEL:0501234568";
+  for (const contents of [
+    [complete, partial],
+    [partial, complete],
+    ["END:VCARD", complete],
+  ]) {
+    const file = new File([contents.join("\r\n")], "private.vcf");
+    await assert.rejects(
+      readContactFiles([first, file]),
+      (error) =>
+        /קובץ 2 מתוך 2/.test(error.message) &&
+        /VCF/.test(error.message) &&
+        !/private|דנה|050123456/.test(error.message),
+    );
+  }
+});
+
 test("a large file is never read, even after a valid card", async () => {
   let opened = false;
   const big = {

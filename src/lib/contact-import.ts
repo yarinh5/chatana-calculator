@@ -520,6 +520,7 @@ function unescapeVCard(value: string): string {
   );
 }
 
+const VCARD_BOUNDARY_ERROR = "קובץ ה־VCF לא שלם או שהמבנה שלו שגוי. ייצאו אותו מחדש ונסו שוב.";
 const VCARD_ENCODING_ERROR =
   "קידוד שם או טלפון בקובץ VCF אינו תקין. יש לייצא את הקובץ מחדש ב־UTF-8.";
 
@@ -542,18 +543,20 @@ export function parseVCardContacts(text: string): RawContact[] {
   for (let index = 0; index < lines.length; index += 1) {
     let line = lines[index];
     if (/^BEGIN:VCARD$/i.test(line)) {
+      if (card) throw new Error(VCARD_BOUNDARY_ERROR);
       card = { fullName: "", phones: [] };
       familyName = "";
       continue;
     }
-    if (!card) continue;
     if (/^END:VCARD$/i.test(line)) {
+      if (!card) throw new Error(VCARD_BOUNDARY_ERROR);
       card.fullName ||= [card.givenName, familyName].filter(Boolean).join(" ");
       contacts.push(card);
       card = null;
       continue;
     }
 
+    if (!card) continue;
     if (!line.includes(":") && /^[ \t]/.test(lines[index + 1])) {
       const header = [line];
       while (/^[ \t]/.test(lines[index + 1])) {
@@ -598,6 +601,7 @@ export function parseVCardContacts(text: string): RawContact[] {
     }
     if (key === "TEL") card.phones.push(value.replace(/^tel:/i, "").trim());
   }
+  if (card) throw new Error(VCARD_BOUNDARY_ERROR);
   return contacts;
 }
 
