@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { resolveTaskNoticeTarget } from "@/lib/notifications";
 import {
   CalendarDays,
   CheckCircle2,
@@ -75,7 +77,7 @@ export default function Tasks() {
     <div dir="rtl" className="min-h-screen bg-background text-foreground">
       <AppTopBar subscription={subscription} />
       <TaskPlanner
-        key={workspace.activeEventId}
+        key={`${user?.id}:${workspace.activeEventId}`}
         eventId={workspace.activeEventId!}
         weddingDate={workspace.activeWorkspace.wedding_date}
         eventName={workspace.activeWorkspace.event_name}
@@ -174,6 +176,18 @@ function TaskPlanner({
     !taskStore.saving &&
     !taskStore.refreshing;
   const [view, setView] = useState<View>("list");
+  const location = useLocation();
+  const target = resolveTaskNoticeTarget(location.state, eventId, tasks);
+  const targetCard = useRef<HTMLElement>(null);
+  const handledNotice = useRef<string | null>(null);
+  const ready = !taskStore.loading && !taskStore.loadError && !taskStore.refreshing;
+  useEffect(() => {
+    if (!ready || !target.taskId || !targetCard.current || handledNotice.current === location.key)
+      return;
+    handledNotice.current = location.key;
+    targetCard.current.focus({ preventScroll: true });
+    targetCard.current.scrollIntoView({ block: "center" });
+  }, [ready, target.taskId, location.key]);
   const [form, setForm] = useState(EMPTY_FORM);
   const [editingId, setEditingId] = useState<string | null>(null);
   const editingVersionRef = useRef<number | null>(null);
@@ -391,6 +405,7 @@ function TaskPlanner({
   const renderTaskCard = (task: WeddingTask) => (
     <TaskCard
       key={task.id}
+      noticeRef={ready && task.id === target.taskId ? targetCard : undefined}
       task={task}
       today={today}
       canEdit={canEdit}
@@ -423,6 +438,11 @@ function TaskPlanner({
       <div role="status" className="mb-5 rounded-2xl border border-gold/40 bg-gold/10 p-4 text-sm">
         המשימות נשמרות בסביבת העבודה ומשותפות לחבריה לפי הרשאותיהם.
       </div>
+      {ready && target.requested && !target.taskId && (
+        <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm">
+          המשימה מההתראה אינה זמינה באירוע הזה.
+        </p>
+      )}
       {(taskStore.loading || taskStore.refreshing) && (
         <p role="status" className="mb-4 text-sm text-muted-foreground">
           {taskStore.loading ? "טוענים משימות..." : "מרעננים משימות..."}
@@ -809,6 +829,7 @@ function TaskPlanner({
 
 function TaskCard({
   task,
+  noticeRef,
   today,
   canEdit,
   vendorName,
@@ -819,6 +840,7 @@ function TaskCard({
   onStatus,
 }: {
   task: WeddingTask;
+  noticeRef?: React.RefObject<HTMLElement | null>;
   today: string;
   canEdit: boolean;
   vendorName?: string;
@@ -830,9 +852,19 @@ function TaskCard({
 }) {
   const days = daysUntilDate(task.dueDate, today);
   return (
-    <article className="mb-2 rounded-2xl border border-border bg-card p-4">
+    <article
+      ref={noticeRef}
+      aria-current={noticeRef ? "true" : undefined}
+      tabIndex={noticeRef ? -1 : undefined}
+      className="mb-2 scroll-mt-24 rounded-2xl border border-border bg-card p-4 aria-current:border-gold aria-current:ring-2 aria-current:ring-gold/40"
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
+          {noticeRef && (
+            <span className="mb-1 inline-block rounded-full bg-gold/15 px-2 py-1 text-xs font-medium">
+              מההתראה
+            </span>
+          )}
           <h3 className="font-semibold">{task.title}</h3>
           <p className="mt-1 text-xs text-muted-foreground">
             {task.category} · {PRIORITY[task.priority]} ·{" "}

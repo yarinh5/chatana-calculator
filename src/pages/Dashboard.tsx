@@ -533,7 +533,7 @@ export default function Dashboard() {
                     )}
                   </section>
                 )}
-                <NoticeOverviewCard feed={feed} />
+                <NoticeOverviewCard feed={feed} eventId={eventId} />
                 {can("guests_view") && can("gifts_view") && (
                   <GiftChart
                     summary={overview.gifts.data}

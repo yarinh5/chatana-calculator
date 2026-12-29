@@ -8,7 +8,11 @@ import {
   DEFAULT_ENABLED_NOTICE_CATEGORIES,
   projectNoticesForDisplay,
   resolvePaymentNoticeTarget,
+  noticeLinkState,
+  resolveTaskNoticeTarget,
+  isUnansweredNotice,
 } from "../src/lib/notifications.ts";
+import { calculateRsvpStats, isUnansweredRsvp } from "../src/lib/rsvp.ts";
 
 test("budget notices compare saved commitments in agorot including one agora over and zero targets", () => {
   const notices = (planAmount, price) =>
@@ -275,4 +279,72 @@ test("active subscription expiry uses the Israeli day at the UTC date boundary",
     }),
     [],
   );
+});
+
+test("notice links only carry destination identifiers and cannot select a different event or stale task", () => {
+  const eventId = "88888888-7777-4444-9999-111111111111";
+  const taskId = "88888888-7777-4444-9999-222222222222";
+  const otherId = "88888888-7777-4444-9999-333333333333";
+  const notices = createNotices({
+    today: "2026-12-29",
+    weddingDate: "2027-01-05",
+    tasks: [{ id: taskId, dueDate: "2026-12-25", done: false, title: "פרטי משימה" }],
+    payments: [{ id: otherId, dueDate: "2026-12-30", dueAmount: 1, name: "ספק" }],
+    rsvp: { totalGroups: 5, unansweredGroups: 2 },
+  });
+  const link = (category) =>
+    noticeLinkState(
+      notices.find((n) => n.category === category),
+      eventId,
+    );
+  const tasks = [{ id: otherId }, { id: taskId }];
+  assert.deepEqual(link("task"), { taskNotice: { eventId, taskId } });
+  assert.deepEqual(resolveTaskNoticeTarget(link("task"), eventId, tasks), {
+    requested: true,
+    taskId,
+  });
+  const missing = { requested: true, taskId: null };
+  assert.deepEqual(resolveTaskNoticeTarget(link("task"), eventId, [{ id: otherId }]), missing);
+  assert.deepEqual(resolveTaskNoticeTarget(link("task"), otherId, tasks), missing);
+  assert.deepEqual(resolveTaskNoticeTarget({ taskNotice: null }, eventId, tasks), missing);
+  assert.deepEqual(
+    resolveTaskNoticeTarget({ taskNotice: { eventId, taskId: "bad" } }, eventId, [{ id: "bad" }]),
+    missing,
+  );
+  assert.deepEqual(resolveTaskNoticeTarget(link("payment"), eventId, tasks), {
+    requested: false,
+    taskId: null,
+  });
+  assert.deepEqual(resolvePaymentNoticeTarget(link("payment"), eventId, true), {
+    requested: true,
+    expenseId: otherId,
+  });
+  assert.equal(isUnansweredNotice(link("rsvp"), eventId), true);
+  assert.equal(isUnansweredNotice(link("rsvp"), null), false);
+  assert.equal(isUnansweredNotice(link("rsvp"), otherId), false);
+  assert.equal(isUnansweredNotice({ rsvpNotice: { eventId, filter: "all" } }, eventId), false);
+  assert.equal(isUnansweredNotice(link("task"), eventId), false);
+  assert.equal(link("wedding"), undefined);
+});
+test("unanswered filter matches the notice count across all response statuses, including partial replies", () => {
+  const inputs = [
+    "not_sent",
+    "sent",
+    "awaiting_response",
+    "confirmed",
+    "partially_confirmed",
+    "declined",
+  ].map((status) => ({
+    status,
+    group_size: 2,
+    confirmed_count: status === "confirmed" ? 2 : status === "partially_confirmed" ? 1 : 0,
+  }));
+  const { groups, respondedGroups, awaiting } = calculateRsvpStats(inputs);
+  const filtered = inputs.filter((row) => isUnansweredRsvp(row.status));
+  assert.deepEqual(
+    filtered.map((row) => row.status),
+    ["not_sent", "sent", "awaiting_response"],
+  );
+  assert.equal(filtered.length, groups - respondedGroups);
+  assert.equal(awaiting, 6);
 });

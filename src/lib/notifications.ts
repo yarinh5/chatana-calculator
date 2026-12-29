@@ -25,6 +25,7 @@ export type Notice = {
   detail: string;
   path: string;
   expenseId?: string;
+  taskId?: string;
 };
 
 /** Applies the user's display preferences without mutating source notices. */
@@ -46,31 +47,67 @@ export function projectNoticesForDisplay(
   };
 }
 
-/** Route state is only a navigation request. The destination checks its own access and data. */
+/** Pass only identifiers in history. Destinations still need access and matching workspace data. */
+export function noticeLinkState(notice: Notice, eventId: string) {
+  if (notice.category === "task" && notice.taskId)
+    return { taskNotice: { eventId, taskId: notice.taskId } };
+  if (notice.category === "payment" && notice.expenseId)
+    return { paymentNotice: { eventId, expenseId: notice.expenseId } };
+  if (notice.category === "rsvp") return { rsvpNotice: { eventId, filter: "unanswered" as const } };
+  return undefined;
+}
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+function noticeTarget(
+  state: unknown,
+  key: "paymentNotice" | "taskNotice" | "rsvpNotice",
+  eventId: string | null,
+) {
+  if (!state || typeof state !== "object" || !(key in state)) return undefined;
+  const target = (state as Record<string, unknown>)[key];
+  if (
+    !eventId ||
+    !uuid.test(eventId) ||
+    !target ||
+    typeof target !== "object" ||
+    !("eventId" in target) ||
+    target.eventId !== eventId
+  )
+    return null;
+  return target;
+}
+
 export function resolvePaymentNoticeTarget(
   state: unknown,
   activeEventId: string | null,
   canViewExpensePayments: boolean,
 ): { requested: boolean; expenseId: string | null } {
-  if (!state || typeof state !== "object" || !("paymentNotice" in state)) {
-    return { requested: false, expenseId: null };
-  }
-  const target = state.paymentNotice;
-  if (!target || typeof target !== "object") return { requested: true, expenseId: null };
-  const eventId = "eventId" in target ? target.eventId : null;
-  const expenseId = "expenseId" in target ? target.expenseId : null;
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-  if (
-    !canViewExpensePayments ||
-    typeof eventId !== "string" ||
-    eventId !== activeEventId ||
-    !uuid.test(eventId) ||
-    typeof expenseId !== "string" ||
-    !uuid.test(expenseId)
-  ) {
-    return { requested: true, expenseId: null };
-  }
-  return { requested: true, expenseId };
+  const target = noticeTarget(state, "paymentNotice", activeEventId);
+  const id = target && "expenseId" in target ? target.expenseId : null;
+  return {
+    requested: target !== undefined,
+    expenseId: canViewExpensePayments && typeof id === "string" && uuid.test(id) ? id : null,
+  };
+}
+
+export function resolveTaskNoticeTarget(
+  state: unknown,
+  eventId: string,
+  tasks: readonly { id: string }[],
+) {
+  const target = noticeTarget(state, "taskNotice", eventId);
+  const id = target && "taskId" in target ? target.taskId : null;
+  return {
+    requested: target !== undefined,
+    taskId:
+      typeof id === "string" && uuid.test(id) && tasks.some((task) => task.id === id) ? id : null,
+  };
+}
+
+export function isUnansweredNotice(state: unknown, eventId: string | null) {
+  const target = noticeTarget(state, "rsvpNotice", eventId);
+  return !!target && "filter" in target && target.filter === "unanswered";
 }
 
 export type NoticeInput = {
@@ -254,6 +291,7 @@ export function createNotices(input: NoticeInput): Notice[] {
       title: "משימה באיחור",
       detail: task.title,
       path: "/tasks",
+      taskId: task.id,
     });
   }
 

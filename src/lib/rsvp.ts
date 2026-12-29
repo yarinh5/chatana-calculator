@@ -65,13 +65,17 @@ export function getConfirmedCountForStatus(
   return null;
 }
 
+export function isUnansweredRsvp(status: RsvpStatus) {
+  return status === "not_sent" || status === "sent" || status === "awaiting_response";
+}
+
 export function validateConfirmedCount(
   status: RsvpStatus,
   groupSize: number,
   count: number | null,
 ) {
   if (status === "confirmed" || status === "declined") return null;
-  if (status === "not_sent" || status === "sent" || status === "awaiting_response") return null;
+  if (isUnansweredRsvp(status)) return null;
   if (!count || count <= 0 || count >= groupSize) {
     return `באישור חלקי יש לבחור מספר בין 1 ל-${Math.max(groupSize - 1, 1)}`;
   }
@@ -91,7 +95,7 @@ export function calculateRsvpStats(rows: readonly RsvpStatsInput[]) {
     return sum;
   }, 0);
   const awaiting = rows.reduce((sum, row) => {
-    if (["not_sent", "sent", "awaiting_response"].includes(row.status)) {
+    if (isUnansweredRsvp(row.status)) {
       return sum + row.group_size;
     }
     return sum;

@@ -7,7 +7,11 @@ import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { useIsraelToday } from "@/hooks/useIsraelToday";
 import { useEventNotices } from "@/hooks/useEventNotices";
-import { projectNoticesForDisplay, type NoticeCategory } from "@/lib/notifications";
+import {
+  noticeLinkState,
+  projectNoticesForDisplay,
+  type NoticeCategory,
+} from "@/lib/notifications";
 
 const CATEGORY_LABELS: Record<NoticeCategory, string> = {
   payment: "תשלומים",
@@ -21,6 +25,10 @@ const CATEGORY_LABELS: Record<NoticeCategory, string> = {
 };
 const destinationLabels: Partial<Record<NoticeCategory, string>> = {
   payment: "לתקציב ולתשלומים",
+  task: "למשימה",
+  rsvp: "לקבוצות שטרם השיבו",
+  subscription: "לפרטי המנוי",
+  wedding: "לסקירת האירוע",
   document: "למסמכים ולחוזים",
   budget: "לבדיקת התקציב",
   seating: "לסקיצת האולם",
@@ -289,7 +297,7 @@ function NotificationList({
           {visible.map((notice) => (
             <li key={notice.id} className="rounded-2xl border border-border bg-card p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
+                <div className="min-w-0 [overflow-wrap:anywhere]">
                   <p className="text-xs text-muted-foreground">
                     {CATEGORY_LABELS[notice.category]}
                   </p>
@@ -307,12 +315,8 @@ function NotificationList({
               <div className="mt-3 flex flex-wrap items-center gap-4 text-sm">
                 <Link
                   to={notice.path}
-                  state={
-                    notice.category === "payment" && notice.expenseId
-                      ? { paymentNotice: { eventId, expenseId: notice.expenseId } }
-                      : undefined
-                  }
-                  className="font-medium underline"
+                  state={noticeLinkState(notice, eventId)}
+                  className="inline-flex min-h-11 items-center font-medium underline underline-offset-4"
                 >
                   {destinationLabels[notice.category] ?? "מעבר למסך"}
                 </Link>

@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLocation } from "react-router-dom";
+import { isUnansweredNotice } from "@/lib/notifications";
 import {
   Check,
   Copy,
@@ -30,6 +32,7 @@ import {
   RSVP_STATUSES,
   buildWhatsappMessage,
   formatRsvpDate,
+  isUnansweredRsvp,
   normalizePhoneForWhatsapp,
   validateConfirmedCount,
   type RsvpRow,
@@ -37,6 +40,8 @@ import {
   type RsvpStatus,
 } from "@/lib/rsvp";
 import type { UpgradeReason } from "@/lib/subscription";
+
+type StatusFilter = RsvpStatus | "all" | "unanswered";
 
 type EditDraft = {
   status: RsvpStatus;
@@ -51,7 +56,11 @@ export default function Rsvp() {
   const subscription = useSubscription(eventId, { includeExpenseCount: false });
   const rsvp = useRsvp(eventId);
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<RsvpStatus | "all">("all");
+  const location = useLocation();
+  const fromNotice = isUnansweredNotice(location.state, eventId);
+  const [filter, setFilter] = useState<StatusFilter>(fromNotice ? "unanswered" : "all");
+  const statusFilter = useRef<HTMLSelectElement>(null);
+  const handledNotice = useRef<string | null>(null);
   const [editing, setEditing] = useState<RsvpRow | null>(null);
   const [linkGuest, setLinkGuest] = useState<RsvpRow | null>(null);
   const [showCampaignDraft, setShowCampaignDraft] = useState(false);
@@ -67,14 +76,21 @@ export default function Rsvp() {
     setEditing(null);
     setLinkGuest(null);
     setShowCampaignDraft(false);
-    setSearch("");
-    setFilter("all");
   }, [eventId]);
+
+  useEffect(() => {
+    setSearch("");
+    setFilter(fromNotice ? "unanswered" : "all");
+  }, [eventId, fromNotice, location.key]);
 
   const rows = useMemo(() => {
     const term = search.trim();
     return rsvp.rows
-      .filter((row) => (filter === "all" ? true : row.status === filter))
+      .filter(
+        (row) =>
+          filter === "all" ||
+          (filter === "unanswered" ? isUnansweredRsvp(row.status) : row.status === filter),
+      )
       .filter((row) =>
         term
           ? [row.guest_name, row.guest_phone, row.guest_email]
@@ -103,6 +119,15 @@ export default function Rsvp() {
       return <State title="לא הצלחנו לטעון את אישורי ההגעה" action={() => void rsvp.refresh()} />;
     return null;
   })();
+
+  const ready = !state;
+  useEffect(() => {
+    if (!ready || !fromNotice || !statusFilter.current || handledNotice.current === location.key)
+      return;
+    handledNotice.current = location.key;
+    statusFilter.current.focus({ preventScroll: true });
+    statusFilter.current.scrollIntoView({ block: "center" });
+  }, [ready, fromNotice, location.key]);
 
   return (
     <div className="min-h-screen bg-background" dir="rtl">
@@ -198,11 +223,14 @@ export default function Rsvp() {
                   />
                 </div>
                 <select
+                  ref={statusFilter}
+                  aria-label="סינון לפי סטטוס"
                   value={filter}
-                  onChange={(event) => setFilter(event.target.value as RsvpStatus | "all")}
+                  onChange={(event) => setFilter(event.target.value as StatusFilter)}
                   className="min-h-11 rounded-xl border border-input bg-background px-3 text-sm"
                 >
                   <option value="all">כל הסטטוסים</option>
+                  <option value="unanswered">טרם השיבו</option>
                   {RSVP_STATUSES.map((status) => (
                     <option key={status} value={status}>
                       {RSVP_STATUS_LABELS[status]}
@@ -213,7 +241,9 @@ export default function Rsvp() {
 
               {rows.length === 0 ? (
                 <div className="mt-4 rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-                  אין קבוצות להזמנה שתואמות לחיפוש.
+                  {filter === "unanswered" && !search.trim()
+                    ? "אין קבוצות שממתינות לתשובה."
+                    : "אין קבוצות להזמנה שתואמות לחיפוש."}
                 </div>
               ) : (
                 <>

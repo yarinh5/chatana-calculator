@@ -1,8 +1,14 @@
 import { Link } from "react-router-dom";
 import type { useEventNotices } from "@/hooks/useEventNotices";
-import { projectNoticesForDisplay } from "@/lib/notifications";
+import { noticeLinkState, projectNoticesForDisplay } from "@/lib/notifications";
 
-export function NoticeOverviewCard({ feed }: { feed: ReturnType<typeof useEventNotices> }) {
+export function NoticeOverviewCard({
+  feed,
+  eventId,
+}: {
+  feed: ReturnType<typeof useEventNotices>;
+  eventId: string;
+}) {
   const {
     notificationState,
     notices,
@@ -55,7 +61,18 @@ export function NoticeOverviewCard({ feed }: { feed: ReturnType<typeof useEventN
             <ul className="divide-y divide-border">
               {visible.slice(0, 3).map((notice) => (
                 <li key={notice.id} className="flex items-start justify-between gap-2 py-2">
-                  <span className="min-w-0 break-words">{notice.title}</span>
+                  {notice.category === "budget" || notice.category === "wedding" ? (
+                    <span className="min-w-0 break-words">{notice.title}</span>
+                  ) : (
+                    <Link
+                      to={notice.path}
+                      state={noticeLinkState(notice, eventId)}
+                      className="min-w-0 rounded leading-5 underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"
+                    >
+                      <span className="font-medium underline">{notice.title}</span>
+                      <span className="block text-muted-foreground">{notice.detail}</span>
+                    </Link>
+                  )}
                   <span className="shrink-0 text-muted-foreground">
                     {notice.severity === "urgent"
                       ? "דחוף"
