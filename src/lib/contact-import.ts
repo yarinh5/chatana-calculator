@@ -564,7 +564,9 @@ export function parseVCardContacts(text: string): RawContact[] {
       continue;
     }
 
-    if (!card) continue;
+    // A folded property needs a real first line. Never promote a detached
+    // continuation after an empty line to a new name or phone number.
+    if (!card || !line || /^[ \t]/.test(line)) continue;
     if (!line.includes(":") && /^[ \t]/.test(lines[index + 1])) {
       const header = [line];
       while (/^[ \t]/.test(lines[index + 1])) {

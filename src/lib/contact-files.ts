@@ -30,19 +30,85 @@ function readCsv(bytes: Uint8Array, confirmHebrew: () => boolean): RawContact[] 
   return parseContactCsv(text);
 }
 
-async function readFile(file: File, confirmHebrew: () => boolean): Promise<RawContact[]> {
-  if (file.size > MAX_EXCEL_FILE_BYTES) throw new Error("הקובץ גדול מדי. הגודל המרבי הוא 5MB.");
+// Keep the vCard parser's input bounded even when a phone embeds an entire photo
+// album. Keep the PHOTO header as a field boundary so the preceding name / number
+// cannot absorb a continuation. Only decode the retained UTF-8 bytes once complete.
+async function readVCard(file: File, isCurrent: () => boolean): Promise<RawContact[]> {
+  if (file.size <= MAX_EXCEL_FILE_BYTES) return parseVCardContacts(await file.text());
+  const bytes = new Uint8Array(MAX_EXCEL_FILE_BYTES);
+  const decoder = new TextDecoder();
+  const chunkSize = 256 * 1024;
+  let size = 0;
+  const CR = 13,
+    LF = 10,
+    SPACE = 32,
+    TAB = 9,
+    COLON = 58,
+    EQUALS = 61;
+  let headerStart = 0;
+  let lineStart = true;
+  let field: "header" | "value" | "quoted" | "photo" | "photo-fold" = "header";
+  let lastCR = false;
+  const append = (byte: number) => {
+    if (size === bytes.length)
+      throw new Error("נתוני ה־VCF ללא תמונות גדולים מ־5MB. פצלו את הרשימה לכמה קבצים.");
+    bytes[size++] = byte;
+  };
+  for (let start = 0; start < file.size; start += chunkSize) {
+    if (!isCurrent()) return [];
+    const chunk = await file.slice(start, start + chunkSize).arrayBuffer();
+    if (!isCurrent()) return [];
+    for (const byte of new Uint8Array(chunk)) {
+      const crlf = lastCR && byte === LF;
+      lastCR = byte === CR;
+      if (crlf) continue;
+      if (lastCR || byte === LF) {
+        if (field !== "photo-fold" || lineStart) append(LF);
+        if (lineStart) field = "value";
+        lineStart = true;
+        continue;
+      }
+      if (lineStart) {
+        lineStart = false;
+        // A soft break keeps the next line inside a quoted-printable value,
+        // even if it looks like a new PHOTO or TEL property.
+        const soft = field === "quoted" && bytes[size - 2] === EQUALS;
+        if (byte === SPACE || byte === TAB) {
+          if (field === "photo") field = "photo-fold";
+        } else if (!soft) {
+          field = "header";
+          headerStart = size;
+        }
+      }
+      if (field === "photo" || field === "photo-fold") continue;
+      append(byte);
+      if (field === "header" && byte === COLON) {
+        const property = decoder.decode(bytes.subarray(headerStart, size)).replace(/\n[ \t]/g, "");
+        if (/;ENCODING="?QUOTED-PRINTABLE"?[;:]/i.test(property)) field = "quoted";
+        else field = /^(?:[\w-]+\.)?PHOTO[;:]/i.test(property) ? "photo" : "value";
+      }
+    }
+  }
+  return parseVCardContacts(decoder.decode(bytes.subarray(0, size)));
+}
+
+async function readFile(
+  file: File,
+  confirmHebrew: () => boolean,
+  isCurrent: () => boolean,
+): Promise<RawContact[]> {
   const extension = file.name.match(/\.([^.]+)$/u)?.[1]?.toLowerCase();
-  if (extension === "xls")
-    throw new Error("קובצי XLS ישנים אינם נתמכים. שמרו את הקובץ כ־XLSX או CSV.");
-  if (extension === "xlsx") return readContactSpreadsheet(file);
-  if (extension === "csv") return readCsv(new Uint8Array(await file.arrayBuffer()), confirmHebrew);
   if (
     extension === "vcf" ||
     extension === "vcard" ||
     (!extension && /^text\/(?:x-)?vcard(?:;|$)/i.test(file.type))
   )
-    return parseVCardContacts(await file.text());
+    return readVCard(file, isCurrent);
+  if (file.size > MAX_EXCEL_FILE_BYTES) throw new Error("הקובץ גדול מדי. הגודל המרבי הוא 5MB.");
+  if (extension === "xls")
+    throw new Error("קובצי XLS ישנים אינם נתמכים. שמרו את הקובץ כ־XLSX או CSV.");
+  if (extension === "xlsx") return readContactSpreadsheet(file);
+  if (extension === "csv") return readCsv(new Uint8Array(await file.arrayBuffer()), confirmHebrew);
   throw new Error("יש לבחור קובץ VCF, CSV או XLSX.");
 }
 
@@ -50,14 +116,18 @@ async function readFile(file: File, confirmHebrew: () => boolean): Promise<RawCo
 export async function readContactFiles(
   files: readonly File[],
   confirmHebrew?: (fileNumber: number) => boolean,
+  isCurrent: () => boolean = () => true,
 ): Promise<RawContact[]> {
   const contacts: RawContact[] = [];
   for (const [index, file] of files.entries()) {
     try {
-      const parsed = await readFile(file, () => confirmHebrew?.(index + 1) ?? false);
+      if (!isCurrent()) return [];
+      const parsed = await readFile(file, () => confirmHebrew?.(index + 1) ?? false, isCurrent);
+      if (!isCurrent()) return [];
       if (!parsed.length) throw new Error("לא נמצאו אנשי קשר בקובץ.");
       for (const contact of parsed) contacts.push(contact);
     } catch (cause) {
+      if (!isCurrent()) return [];
       const message =
         cause instanceof Error && cause.name === "Error"
           ? cause.message

@@ -945,16 +945,21 @@ export function ContactImportDialog({
     const version = ++fileVersion.current;
     setError("");
     setReading(true);
+    const isCurrent = () =>
+      mounted.current && version === fileVersion.current && !readOnlyRef.current;
     try {
-      const contacts = await readContactFiles(files, (number) => {
-        if (!mounted.current || version !== fileVersion.current || readOnlyRef.current)
-          return false;
-        const source = files.length > 1 ? `קובץ ${number} מתוך ${files.length}` : "הקובץ";
-        return window.confirm(
-          `${source} עשוי להיות בקידוד עברי ישן (Windows-1255). לפתוח אותו לבדיקה? ודאו שהשמות מוצגים נכון לפני שמירת המוזמנים.`,
-        );
-      });
-      if (!mounted.current || version !== fileVersion.current || readOnlyRef.current) return;
+      const contacts = await readContactFiles(
+        files,
+        (number) => {
+          if (!isCurrent()) return false;
+          const source = files.length > 1 ? `קובץ ${number} מתוך ${files.length}` : "הקובץ";
+          return window.confirm(
+            `${source} עשוי להיות בקידוד עברי ישן (Windows-1255). לפתוח אותו לבדיקה? ודאו שהשמות מוצגים נכון לפני שמירת המוזמנים.`,
+          );
+        },
+        isCurrent,
+      );
+      if (!contacts.length || !isCurrent()) return;
       const source = files.length === 1 ? files[0].name : `${files.length} קבצים`;
       if (rows?.length && !replace) {
         appendContacts(contacts);
@@ -1399,7 +1404,8 @@ export function ContactImportDialog({
               {rows?.length ? "הוספת קובצי אנשי קשר לטיוטה" : "בחרו קובץ אחד או כמה קובצי אנשי קשר"}
             </span>
             <span className="mt-1 text-xs text-muted-foreground">
-              <bdi dir="ltr">VCF, CSV, XLSX</bdi> · עד 5MB לקובץ
+              <bdi dir="ltr">VCF, CSV, XLSX</bdi> · עד 5MB לקובץ. ב־VCF תמונות אישיות לא נספרות
+              בגודל הקובץ.
             </span>
             {fileInput(false)}
           </label>

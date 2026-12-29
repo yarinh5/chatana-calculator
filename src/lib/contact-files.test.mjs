@@ -137,15 +137,154 @@ test("a broken card boundary never returns a partial phone export or leaks field
   }
 });
 
-test("a large file is never read, even after a valid card", async () => {
-  let opened = false;
+const limit = 5 * 1024 * 1024;
+
+test("2,000 contacts with folded photos fit without reading the complete file into memory", async () => {
+  const photo = "item1.PHOTO;ENCODING=b;TYPE=JPEG:AAAA" + "\r\n AAAAAAAA".repeat(300);
+  const cards = Array.from({ length: 2_000 }, (_, index) =>
+    [
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      "N:לוי;ג׳ורג׳;;;",
+      photo,
+      " TEL:0501111111",
+      "TEL:050" + (2000000 + index),
+      "END:VCARD",
+    ].join("\r\n"),
+  );
+  const file = new File([cards.join("\r\n")], "photo.vcf");
+  assert.ok(file.size > limit);
+  let chunks = 0;
+  const rows = await readContactFiles([
+    {
+      name: file.name,
+      size: file.size,
+      slice(start, end) {
+        chunks++;
+        assert.ok(end - start <= 512 * 1024);
+        return file.slice(start, end);
+      },
+    },
+  ]);
+  assert.ok(chunks > 1);
+  assert.equal(rows.length, cards.length);
+  rows.forEach((row, index) => {
+    assert.deepEqual(row, {
+      fullName: "ג׳ורג׳ לוי",
+      givenName: "ג׳ורג׳",
+      phones: ["050" + (2000000 + index)],
+    });
+  });
+});
+
+test("oversized inline photos cannot merge properties, split UTF-8 or expose other fields", async () => {
+  for (const eol of ["\n", "\r\n", "\r"]) {
+    const contents = [
+      "BEGIN:VCARD",
+      "FN:ג׳",
+      " ני",
+      "PHOTO;VALUE=uri:data:image/jpeg;base64," + "A".repeat(limit + 97),
+      "\tTEL:0501111111",
+      "NOTE;ENCODING=QUOTED-PRINTABLE:private=",
+      "TEL:0502222222",
+      "TEL;TYPE=CELL:0503333333",
+      "END:VCARD",
+    ].join(eol);
+    const file = new File([contents], "contacts", { type: "text/vcard" });
+    assert.deepEqual(await readContactFiles([file]), [
+      { fullName: "ג׳ני", phones: ["0503333333"] },
+    ]);
+    const truncated = new File([contents.slice(0, -10)], "private.vcard");
+    await assert.rejects(
+      readContactFiles([first, truncated]),
+      (error) =>
+        /קובץ 2 מתוך 2.*VCF/.test(error.message) && !/private|050|ג׳ני/.test(error.message),
+    );
+  }
+});
+
+test("the 5MB data limit still rejects large text and spreadsheets without partial results", async () => {
+  for (const name of ["large.csv", "large.xlsx"]) {
+    let opened = false;
+    const big = {
+      name,
+      size: limit + 1,
+      arrayBuffer() {
+        opened = true;
+      },
+    };
+    await assert.rejects(readContactFiles([first, big]), /5MB/);
+    assert.equal(opened, false);
+  }
+  const large = new File([vcard("א".repeat(limit / 2), "0503333333")], "private.vcf");
+  await assert.rejects(readContactFiles([first, large]), /קובץ 2 מתוך 2.*5MB/);
+});
+
+test("an orphan continuation after a blank line cannot supply a name or phone", async () => {
+  for (const length of [20, limit]) {
+    const file = new File(
+      [
+        [
+          "BEGIN:VCARD",
+          "PHOTO;ENCODING=b:" + "A".repeat(length),
+          "",
+          " FN:private",
+          "",
+          "\tTEL:0501111111",
+          "FN:דנה",
+          "TEL:0502222222",
+          "END:VCARD",
+        ].join("\r\n"),
+      ],
+      "contacts.vcf",
+    );
+    assert.deepEqual(await readContactFiles([file]), [{ fullName: "דנה", phones: ["0502222222"] }]);
+  }
+});
+
+test("a quoted-printable note continuation beginning with PHOTO remains private", async () => {
+  const card = [
+    "BEGIN:VCARD",
+    "VERSION:2.1",
+    "FN:דנה",
+    "NOTE;ENCODING=QUOTED-PRINTABLE:private=",
+    "PHOTO:embedded=",
+    "TEL:0555555555",
+    "TEL:0501234567",
+    "PHOTO;ENCODING=b:" + "A".repeat(limit),
+    "END:VCARD",
+  ].join("\r\n");
+  assert.deepEqual(await readContactFiles([new File([card], "phone.vcf")]), [
+    { fullName: "דנה", phones: ["0501234567"] },
+  ]);
+});
+
+test("folded photo parameters cannot consume the remaining contact data budget", async () => {
+  const card = [
+    "BEGIN:VCARD",
+    "FN:דנה",
+    "PHOTO;ENCODING=b;",
+    " TYPE=JPEG:" + "A".repeat(limit),
+    "TEL:0501234567",
+    "END:VCARD",
+  ].join("\r\n");
+  assert.deepEqual(await readContactFiles([new File([card], "phone.vcf")]), [
+    { fullName: "דנה", phones: ["0501234567"] },
+  ]);
+});
+
+test("closing an import stops the large photo read and discards the entire batch", async () => {
+  let active = true;
+  let reads = 0;
   const big = {
-    name: "large.vcf",
-    size: 5 * 1024 * 1024 + 1,
-    text() {
-      opened = true;
+    name: "phone.vcf",
+    size: limit + 1,
+    slice() {
+      reads++;
+      active = false;
+      return new Blob(["BEGIN:VCARD\nPHOTO;ENCODING=b:AAA"]);
     },
   };
-  await assert.rejects(readContactFiles([first, big]), /5MB/);
-  assert.equal(opened, false);
+  assert.deepEqual(await readContactFiles([first, big], undefined, () => active), []);
+  assert.equal(reads, 1);
 });

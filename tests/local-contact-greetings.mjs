@@ -758,6 +758,40 @@ async function reviewPhoneFiles(page, email, password) {
   console.log(
     "PASS simulated HTTP phone fallback, multi-file Hebrew vCards, append, duplicate, undo, restore, incomplete file, confirmed replacement, cleanup and privacy",
   );
+
+  const photo = "PHOTO;ENCODING=b;TYPE=JPEG:AAAA" + "\r\n " + "A".repeat(3072);
+  const phoneBook = Array.from({ length: 2000 }, (_, index) =>
+    [
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      "FN:לוי ג׳ורג׳ " + index,
+      "N:לוי;ג׳ורג׳;;;",
+      photo,
+      "TEL:050" + (2000000 + index),
+      "END:VCARD",
+    ].join("\r\n"),
+  );
+  const book = {
+    name: "phone.vcf",
+    mimeType: "text/vcard",
+    buffer: Buffer.from(phoneBook.join("\r\n")),
+  };
+  assert.ok(book.buffer.length > 5 * 1024 * 1024);
+  page.once("dialog", (question) => question.accept());
+  await chooseFiles(replace, [book]);
+  await dialog.getByText("לוי ג׳ורג׳ 0", { exact: true }).waitFor({ timeout: 10000 });
+  await tab("סקירה ושמירה").tap();
+  await button(dialog, "סימון להזמנה (2000)").tap();
+  await button(dialog, "שמור 2000 מוזמנים שנבחרו").waitFor();
+  await search.fill("0502001999");
+  const last = dialog.getByLabel("החלטה עבור לוי ג׳ורג׳ 1999");
+  assert.equal(await last.inputValue(), "invite");
+  await checkWidth(dialog);
+  await button(dialog, "ביטול סימון מרוכז").tap();
+  assert.equal(await last.inputValue(), "");
+  assert.equal(writes.length, before, "Large phone preview must remain local");
+  assert.deepEqual(await deviceDrafts(page), []);
+  console.log("PASS mobile >5MB phone export, 2000 selected, final number found, undo, no writes");
 }
 
 async function reviewDesktopFile(page) {
