@@ -1912,6 +1912,10 @@ export type Database = {
           state: string;
         }[];
       };
+      begin_seating_background_upload: {
+        Args: { _event_id: string; _image_id: string };
+        Returns: boolean;
+      };
       complete_document_cleanup: {
         Args: { _object_path: string };
         Returns: boolean;
