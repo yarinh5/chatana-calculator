@@ -49,7 +49,6 @@ import {
   canCorrectContact,
   classifyContactSwipe,
   correctContactPreview,
-  fromPickedContacts,
   getPendingInvitedContactIndexes,
   getContactReviewWindow,
   inviteContactSelection,
@@ -65,10 +64,10 @@ import {
   type ContactPreview,
   type ContactPreviewStatus,
   type ContactReviewFilter,
-  type PickedContact,
   type RawContact,
 } from "@/lib/contact-import";
 import { readContactFiles } from "@/lib/contact-files";
+import { browserContactPicker, checkContactProperties } from "@/lib/browser-contacts";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ContactGreetingReview } from "./ContactGreetingReview";
 
@@ -134,20 +133,6 @@ const DECISION_LABELS: Record<ContactDecision, string> = {
 };
 const CATEGORY_COLORS = ["#e11d48", "#d97706", "#059669", "#2563eb", "#7c3aed"];
 const BULK_UNASSIGNED = "__unassigned__";
-
-type BrowserContacts = {
-  getProperties: () => Promise<string[]>;
-  select: (properties: string[], options: { multiple: boolean }) => Promise<PickedContact[]>;
-};
-
-function browserContacts(): BrowserContacts | null {
-  if (typeof window === "undefined" || !window.isSecureContext || window.top !== window.self)
-    return null;
-  const manager = (navigator as Navigator & { contacts?: BrowserContacts }).contacts;
-  return typeof manager?.getProperties === "function" && typeof manager.select === "function"
-    ? manager
-    : null;
-}
 
 function ContactAvatar({ photo, fullName }: { photo?: Blob; fullName: string }) {
   const [image, setImage] = useState<{ source: Blob; url: string } | null>(null);
@@ -354,10 +339,8 @@ export function ContactImportDialog({
   const [draftStatus, setDraftStatus] = useState<"off" | "saving" | "saved" | "error" | "expired">(
     "off",
   );
-  const [pickerSupported, setPickerSupported] = useState<boolean | null>(() =>
-    browserContacts() ? null : false,
-  );
-  const pickerHasIcon = useRef(false);
+  const [picker, setPicker] = useState(browserContactPicker);
+  const [includePhotos, setIncludePhotos] = useState(false);
   const [manualName, setManualName] = useState("");
   const [manualPhone, setManualPhone] = useState("");
   const fileVersion = useRef(0);
@@ -483,30 +466,15 @@ export function ContactImportDialog({
   }, [hasUnresolvedAttempt, draftEnabled, draftStatus]);
 
   useEffect(() => {
-    const manager = browserContacts();
-    if (!manager) {
-      pickerHasIcon.current = false;
-      setPickerSupported(false);
-      return;
-    }
+    if (picker.state !== "checking") return;
     let active = true;
-    async function detectPicker(contacts: BrowserContacts) {
-      try {
-        const properties = await contacts.getProperties();
-        if (!active) return;
-        pickerHasIcon.current = properties.includes("icon");
-        setPickerSupported(properties.includes("name") && properties.includes("tel"));
-      } catch {
-        if (!active) return;
-        pickerHasIcon.current = false;
-        setPickerSupported(false);
-      }
-    }
-    void detectPicker(manager);
+    void checkContactProperties(picker.manager).then((result) => {
+      if (active) setPicker(result);
+    });
     return () => {
       active = false;
     };
-  }, []);
+  }, [picker]);
 
   const restoreSavedDraft = () => {
     if (!availableDraft || saving || reading || !userId) return;
@@ -867,27 +835,23 @@ export function ContactImportDialog({
   };
 
   const pickContacts = async () => {
-    const manager = browserContacts();
-    if (!manager || !pickerSupported || saving || reading || readOnly) return;
+    if (picker.state !== "ready" || saving || reading || readOnly) return;
     const version = ++fileVersion.current;
     setReading(true);
     setError("");
+    setIncludePhotos(false);
     try {
-      // select() must be called directly from this click; permission is per use.
-      const selected = await manager.select(
-        pickerHasIcon.current ? ["name", "tel", "icon"] : ["name", "tel"],
-        { multiple: true },
-      );
+      const selected = await picker.pick(includePhotos);
       if (!mounted.current || version !== fileVersion.current || readOnlyRef.current) return;
-      if (selected.length) appendContacts(fromPickedContacts(selected));
+      if (selected.length) appendContacts(selected);
     } catch (cause) {
-      if (
-        mounted.current &&
-        version === fileVersion.current &&
-        !(cause instanceof DOMException && cause.name === "AbortError")
-      ) {
-        setError("בחירת אנשי הקשר לא זמינה כרגע. אפשר להשתמש בקובץ או בהזנה ידנית.");
-      }
+      if (!mounted.current || version !== fileVersion.current || readOnlyRef.current) return;
+      if (cause instanceof DOMException && cause.name === "AbortError") return;
+      setError(
+        cause instanceof DOMException && cause.name === "NotAllowedError"
+          ? "לא התקבל אישור לשיתוף אנשי קשר. אפשר לנסות שוב, לבחור קובץ או להקליד שם וטלפון."
+          : "בחירת אנשי הקשר לא זמינה כרגע. אפשר לנסות שוב, לבחור קובץ או להקליד שם וטלפון.",
+      );
     } finally {
       if (mounted.current && version === fileVersion.current) setReading(false);
     }
@@ -1286,15 +1250,44 @@ export function ContactImportDialog({
           </p>
         )}
         <TabsContent value="import" className="mt-4 space-y-3">
-          {pickerSupported === null ? (
+          {picker.state === "checking" ? (
             <p
               role="status"
               className="rounded-xl bg-secondary/50 p-3 text-xs text-muted-foreground"
             >
               בודקים אם אפשר לבחור אנשי קשר מהמכשיר…
             </p>
-          ) : pickerSupported ? (
-            <div className="space-y-1">
+          ) : picker.state === "failed" ? (
+            <div className="rounded-xl bg-secondary/50 px-3 py-2 text-sm">
+              <p role="status">
+                לא הצלחנו לבדוק אם המכשיר תומך בבחירת אנשי קשר. אפשר גם לבחור קובץ או להקליד פרטים.
+              </p>
+              <button
+                type="button"
+                className="min-h-11 font-medium text-primary-deep underline underline-offset-4 disabled:opacity-50"
+                disabled={saving || reading || readOnly}
+                onClick={() => setPicker(browserContactPicker())}
+              >
+                בדקו שוב את תמיכת המכשיר
+              </button>
+            </div>
+          ) : picker.state === "ready" ? (
+            <div className="space-y-2">
+              <p className="text-sm text-muted-foreground">
+                נבקש שם וטלפון רק של אנשי הקשר שתבחרו. תוכלו לעבור עליהם לפני הוספה לרשימת המוזמנים.
+              </p>
+              {picker.supportsPhotos && (
+                <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="size-5 shrink-0 accent-rose"
+                    checked={includePhotos}
+                    onChange={(event) => setIncludePhotos(event.target.checked)}
+                    disabled={saving || reading || readOnly}
+                  />
+                  לכלול תמונות בבחירה הזו לתצוגה בלבד
+                </label>
+              )}
               <button
                 type="button"
                 onClick={() => void pickContacts()}
@@ -1303,15 +1296,12 @@ export function ContactImportDialog({
               >
                 בחרו אנשי קשר מהמכשיר
               </button>
-              <p className="text-xs text-muted-foreground">
-                תמונות שתבחרו לשתף יוצגו רק בטיוטה ולא יישמרו עם המוזמנים.
-              </p>
             </div>
           ) : (
             <p className="rounded-xl bg-secondary/50 px-3 py-2 text-sm">
-              {typeof window !== "undefined" && !window.isSecureContext
+              {picker.state === "insecure"
                 ? "הקישור הזה נפתח ב־HTTP. בחירה ישירה מהטלפון דורשת HTTPS ודפדפן תומך."
-                : typeof window !== "undefined" && window.top !== window.self
+                : picker.state === "embedded"
                   ? "לבחירה ישירה מהמכשיר, פתחו את האתר בלשונית נפרדת בדפדפן תומך."
                   : "בחירת אנשי קשר מהמכשיר דורשת דפדפן תומך. בדפדפן הזה אפשר לבחור קבצים או להקליד שם וטלפון."}
             </p>

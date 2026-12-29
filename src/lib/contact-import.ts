@@ -24,18 +24,23 @@ export function normalizeRecipientFirstName(value: string | null): string | null
 }
 
 /** Keep only the fields the person explicitly shared through Contact Picker. */
-export function fromPickedContacts(contacts: readonly PickedContact[]): RawContact[] {
+export function fromPickedContacts(
+  contacts: readonly PickedContact[],
+  { includePhotos = false } = {},
+): RawContact[] {
   return contacts.map((contact) => {
-    const photo = contact.icon?.find(
-      (icon) =>
-        typeof Blob !== "undefined" &&
-        icon instanceof Blob &&
-        icon.size > 0 &&
-        icon.type.startsWith("image/") &&
-        icon.type !== "image/svg+xml",
-    );
+    const photo =
+      includePhotos &&
+      contact.icon?.find(
+        (icon) =>
+          typeof Blob !== "undefined" &&
+          icon instanceof Blob &&
+          icon.size > 0 &&
+          icon.type.startsWith("image/") &&
+          icon.type !== "image/svg+xml",
+      );
     return {
-      fullName: contact.name?.[0]?.trim() ?? "",
+      fullName: contact.name?.find((name) => name.trim())?.trim() ?? "",
       phones: (contact.tel ?? []).map((phone) => phone.trim()).filter(Boolean),
       ...(photo ? { photo } : {}),
     };

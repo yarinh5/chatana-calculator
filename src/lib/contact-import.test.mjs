@@ -494,13 +494,30 @@ test("maps only selected name and telephone data from the browser contact picker
   );
 });
 
+test("ignores unrequested photos and uses the first nonblank shared display name", () => {
+  const icon = [new Blob(["photo"], { type: "image/png" })];
+  assert.deepEqual(
+    fromPickedContacts([
+      { name: ["  ", " דנה כהן "], tel: ["0501234567"], icon },
+      { name: ["יובל"], tel: [], icon },
+    ]),
+    [
+      { fullName: "דנה כהן", phones: ["0501234567"] },
+      { fullName: "יובל", phones: [] },
+    ],
+  );
+});
+
 test("keeps a selected contact image only in the local preview, not in the guest draft", () => {
   const photo = new Blob(["image"], { type: "image/png" });
   const svg = new Blob(["<svg />"], { type: "image/svg+xml" });
-  const picked = fromPickedContacts([
-    { name: ["דנה"], tel: ["0501234567"], icon: [svg, photo] },
-    { name: ["אורי"], tel: ["0521234567"], icon: [svg] },
-  ]);
+  const picked = fromPickedContacts(
+    [
+      { name: ["דנה"], tel: ["0501234567"], icon: [svg, photo] },
+      { name: ["אורי"], tel: ["0521234567"], icon: [svg] },
+    ],
+    { includePhotos: true },
+  );
   assert.equal(picked[0].photo, photo);
   assert.equal("photo" in picked[1], false);
   const preview = prepareContactPreview(picked, []);

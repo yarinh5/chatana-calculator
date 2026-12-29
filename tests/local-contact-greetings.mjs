@@ -104,7 +104,7 @@ async function qaPage(browser, mobile, selection) {
     return route.continue();
   });
   await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
-  if (mobile)
+  if (mobile && selection !== null)
     await context.addInitScript(
       (picked) => {
         Object.defineProperty(navigator, "contacts", {
@@ -955,6 +955,96 @@ async function checkLargeImport(page, eventId) {
   );
 }
 
+async function checkPickerPrivacy(browser, email, password) {
+  const before = writes.length;
+  const page = await qaPage(browser, true, null);
+  try {
+    await signIn(page, email, password);
+    await page.goto(app + "/guests");
+    page.setDefaultTimeout(8000);
+    await page.evaluate(() => {
+      if (!window.isSecureContext || window.self !== window.top)
+        throw Error("Expected secure loopback page");
+      const taps = [];
+      window.pickerCalls = taps;
+      window.probeFailed = true;
+      Object.defineProperty(navigator, "contacts", {
+        value: {
+          async getProperties() {
+            if (window.probeFailed) throw Error("Temporary device failure");
+            return ["name", "tel", "icon", "address", "email"];
+          },
+          async select(fields, { multiple }) {
+            taps.push({ fields, multiple, active: navigator.userActivation.isActive });
+            if (taps.length === 2) throw new DOMException("Cancel", "AbortError");
+            if (taps.length === 3) throw new DOMException("Denied", "NotAllowedError");
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 1;
+            const image = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+            // Simulate a device returning extra fields even when not requested.
+            return [
+              {
+                name: [" ", taps.length === 1 ? "נויה" : "ירדן"],
+                tel: ["050000010" + taps.length],
+                icon: [image],
+              },
+            ];
+          },
+        },
+      });
+    });
+    const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
+    const tab = (name) => dialog.getByRole("tab", { name, exact: true });
+    const pick = button(dialog, "בחרו אנשי קשר מהמכשיר");
+    const photos = dialog.getByRole("checkbox", { name: /לכלול תמונות/ });
+    await button(page, "ייבוא אנשי קשר מהטלפון").tap();
+    const retry = button(dialog, "בדקו שוב את תמיכת המכשיר");
+    await retry.waitFor();
+    await dialog.getByLabel("בחירת קובצי אנשי קשר").waitFor({ state: "attached" });
+    await page.evaluate(() => {
+      window.probeFailed = false;
+    });
+    await retry.tap();
+    await pick.waitFor();
+    assert.deepEqual(await page.evaluate(() => window.pickerCalls), []);
+    assert.equal(await photos.isChecked(), false);
+    await pick.tap();
+    await dialog.getByRole("heading", { name: "נויה" }).waitFor();
+    assert.equal(await dialog.locator('img[src^="blob:"]').count(), 0);
+    await button(dialog, "להזמין").tap();
+    await tab("ייבוא").tap();
+    await photos.check();
+    await pick.tap();
+    assert.equal(await photos.isChecked(), false);
+    assert.equal(await dialog.getByRole("alert").count(), 0);
+    await pick.tap();
+    await dialog.getByRole("alert").filter({ hasText: "לא התקבל אישור" }).waitFor();
+    await photos.check();
+    await pick.tap();
+    await dialog.getByRole("heading", { name: "ירדן" }).waitFor();
+    await dialog.locator('img[src^="blob:"]').waitFor();
+    await checkWidth(dialog);
+    await tab("סקירה ושמירה").tap();
+    assert.equal(await dialog.getByLabel("החלטה עבור נויה").inputValue(), "invite");
+    assert.equal(await dialog.getByLabel("החלטה עבור ירדן").inputValue(), "");
+    assert.deepEqual(
+      await page.evaluate(() => window.pickerCalls),
+      [false, true, false, true].map((photo) => ({
+        fields: photo ? ["name", "tel", "icon"] : ["name", "tel"],
+        multiple: true,
+        active: true,
+      })),
+    );
+    assert.equal(writes.length, before);
+    assert.deepEqual(await deviceDrafts(page), []);
+    console.log(
+      "PASS picker retry, per-click photo consent, cancel, denial, recovery, local-only preview",
+    );
+  } finally {
+    await page.context().close();
+  }
+}
+
 async function checkIncompletePicker(browser, email, password, eventId) {
   const before = writes.length;
   const page = await qaPage(browser, true, [
@@ -1009,6 +1099,7 @@ try {
   userId = checked(await admin.createUser({ email, password, email_confirm: true })).user.id;
   checked(await owner.auth.signInWithPassword({ email, password }));
   const event = checked(await owner.from("events").select("id").eq("owner_id", userId).single());
+  await checkPickerPrivacy(browser, email, password);
   const fallback = await qaPage(browser, true);
   await reviewPhoneFiles(fallback, email, password);
   await fallback.context().close();
