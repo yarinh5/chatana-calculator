@@ -46,7 +46,9 @@ import {
   assignCategoryToPendingInvites,
   buildInvitedContactDraft,
   lastUndoableContactDecision,
+  canCorrectContact,
   classifyContactSwipe,
+  correctContactPreview,
   fromPickedContacts,
   getPendingInvitedContactIndexes,
   getContactReviewWindow,
@@ -206,6 +208,69 @@ function ContactDialogFrame({ children }: { children: ReactNode }) {
   );
 }
 
+function ContactCorrectionForm({
+  row,
+  disabled,
+  onApply,
+}: {
+  row: ContactPreview;
+  disabled: boolean;
+  onApply: (fullName: string, phone: string) => string;
+}) {
+  const [message, setMessage] = useState("");
+  return (
+    <form
+      autoComplete="off"
+      className="mt-2 flex flex-wrap items-end gap-2"
+      onInput={() => setMessage("")}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (disabled) return;
+        const data = new FormData(event.currentTarget);
+        setMessage(onApply(String(data.get("fullName") ?? ""), String(data.get("phone") ?? "")));
+      }}
+    >
+      {!row.fullName.trim() && (
+        <label className="min-w-0 flex-1 basis-36 text-xs">
+          השלמת שם מלא
+          <input
+            name="fullName"
+            aria-required="true"
+            className="mt-1 min-h-11 w-full rounded-lg border border-input bg-card px-2 text-base"
+            disabled={disabled}
+          />
+        </label>
+      )}
+      {!row.normalizedPhones.length && (
+        <label className="min-w-0 flex-1 basis-36 text-xs">
+          השלמת מספר טלפון
+          <input
+            name="phone"
+            type="tel"
+            dir="ltr"
+            aria-required="true"
+            defaultValue={row.phones[0] ?? ""}
+            className="mt-1 min-h-11 w-full rounded-lg border border-input bg-card px-2 text-base"
+            disabled={disabled}
+          />
+        </label>
+      )}
+      <button
+        type="submit"
+        disabled={disabled}
+        className="min-h-11 rounded-lg border border-border bg-card px-3 font-medium text-primary-deep hover:bg-secondary disabled:opacity-50"
+      >
+        עדכון בטיוטה
+      </button>
+      {message && (
+        <p role="alert" className="w-full text-xs text-destructive">
+          {message}
+        </p>
+      )}
+    </form>
+  );
+}
+
 export function ContactImportDialog({
   scopeId,
   canPrepareCampaign,
@@ -273,7 +338,9 @@ export function ContactImportDialog({
   const [reviewPage, setReviewPage] = useState(0);
   const [reviewSearch, setReviewSearch] = useState("");
   const [reviewFilter, setReviewFilter] = useState<ContactReviewFilter>("all");
+  const [correctedIndex, setCorrectedIndex] = useState<number | null>(null);
   function resetReview() {
+    setCorrectedIndex(null);
     setReviewSearch("");
     setReviewFilter("all");
     setReviewPage(0);
@@ -746,17 +813,45 @@ export function ContactImportDialog({
     }
   };
 
+  const correctRow = (index: number, fullName: string, phone: string) => {
+    if (
+      !rows ||
+      readOnlyRef.current ||
+      saving ||
+      reading ||
+      saveInFlight.current ||
+      confirmedRef.current.has(index) ||
+      requests.current.has(index)
+    )
+      return "לא ניתן לערוך את איש הקשר כרגע.";
+    const result = correctContactPreview(rows, index, { fullName, phone }, existingGuests);
+    if (!result.ok) {
+      switch (result.reason) {
+        case "missing_name":
+          return "הזינו שם מלא.";
+        case "invalid_phone":
+          return "הזינו מספר טלפון תקין.";
+        case "existing_guest":
+          return "המספר כבר שייך למוזמן באירוע.";
+        case "duplicate_import":
+          return "המספר כבר מופיע בייבוא. בדקו את איש הקשר האחר.";
+        case "locked":
+          return "לא ניתן לערוך את איש הקשר הזה.";
+      }
+    }
+    setRows(rows.map((row, i) => (i === index ? result.row : row)));
+    setCorrectedIndex(index);
+    return "";
+  };
+
   const appendContacts = (contacts: RawContact[]) => {
     resetReview();
-    setStep("choose");
-    setRows((previous) => {
-      const existingRows = previous ?? [];
-      const existingRaw = existingRows.map(({ fullName, phones }) => ({ fullName, phones }));
-      const additions = prepareContactPreview([...existingRaw, ...contacts], existingGuests).slice(
-        existingRows.length,
-      );
-      return [...existingRows, ...additions];
-    });
+    const previous = rows ?? [];
+    const additions = prepareContactPreview([...previous, ...contacts], existingGuests).slice(
+      previous.length,
+    );
+    setStep(additions.some((row) => row.status === "ready") ? "choose" : "review");
+    setRows([...previous, ...additions]);
     setError("");
   };
 
@@ -783,7 +878,7 @@ export function ContactImportDialog({
         pickerHasIcon.current ? ["name", "tel", "icon"] : ["name", "tel"],
         { multiple: true },
       );
-      if (!mounted.current || version !== fileVersion.current) return;
+      if (!mounted.current || version !== fileVersion.current || readOnlyRef.current) return;
       if (selected.length) appendContacts(fromPickedContacts(selected));
     } catch (cause) {
       if (
@@ -1810,6 +1905,9 @@ export function ContactImportDialog({
               <div className="flex flex-wrap items-center justify-between gap-x-2 text-xs">
                 <p role="status" className="text-muted-foreground">
                   {filtered && `נמצאו ${review.matches.length} מתוך ${rows.length}. `}
+                  {correctedIndex !== null &&
+                    !choices[correctedIndex] &&
+                    "הפרטים עודכנו בטיוטה. איש הקשר ממתין לבחירה. "}
                   {markedTogether === 1 && "איש קשר אחד סומן בטיוטה."}
                   {markedTogether > 1 && `${markedTogether} סומנו יחד בטיוטה.`}
                 </p>
@@ -1898,10 +1996,19 @@ export function ContactImportDialog({
                         </select>
                       ) : (
                         <span className="text-xs text-muted-foreground">
-                          {isSaved ? "מוזמן נשמר" : STATUS_LABEL[row.status]}
+                          {isSaved
+                            ? "מוזמן נשמר"
+                            : STATUS_LABEL[row.existingGuestId ? "existing_guest" : row.status]}
                         </span>
                       )}
                     </div>
+                    {canCorrectContact(row) && !isSaved && !isAttempted && !readOnly && (
+                      <ContactCorrectionForm
+                        row={row}
+                        disabled={saving || reading}
+                        onApply={(name, phone) => correctRow(index, name, phone)}
+                      />
+                    )}
                     {row.status === "ready" && choices[index] === "invite" && (
                       <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
                         {row.normalizedPhones.length > 1 && (

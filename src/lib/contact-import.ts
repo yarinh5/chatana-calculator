@@ -604,7 +604,7 @@ export function parseVCardContacts(text: string): RawContact[] {
 /** Classify local rows against one another and existing guests before any save. */
 export function prepareContactPreview(
   contacts: RawContact[],
-  existingGuests: ExistingGuestPhone[],
+  existingGuests: readonly ExistingGuestPhone[],
 ): ContactPreview[] {
   const existing = new Map<string, string>();
   for (const guest of existingGuests) {
@@ -639,4 +639,62 @@ export function prepareContactPreview(
       ...(existingGuestId ? { existingGuestId } : {}),
     };
   });
+}
+
+export function canCorrectContact(row: ContactPreview) {
+  return (
+    !row.existingGuestId &&
+    (row.status === "missing_name" ||
+      row.status === "missing_phone" ||
+      row.status === "invalid_phone")
+  );
+}
+
+type ContactCorrection =
+  | { ok: true; row: ContactPreview }
+  | {
+      ok: false;
+      reason: "locked" | "missing_name" | "invalid_phone" | "existing_guest" | "duplicate_import";
+    };
+
+/** Fill only missing fields. Earlier incomplete rows must not take priority over later decisions. */
+export function correctContactPreview(
+  rows: readonly ContactPreview[],
+  index: number,
+  input: { fullName: string; phone: string },
+  existingGuests: readonly ExistingGuestPhone[],
+): ContactCorrection {
+  const original = rows[index];
+  if (!original || !canCorrectContact(original)) return { ok: false, reason: "locked" };
+  const fullName = original.fullName.trim() || input.fullName.trim();
+  if (!fullName) return { ok: false, reason: "missing_name" };
+  const keepPhones = original.normalizedPhones.length > 0;
+  const [candidate] = prepareContactPreview(
+    [
+      {
+        fullName,
+        phones: keepPhones ? original.phones : [input.phone.trim()],
+        // Never carry a greeting to a different destination.
+        ...(keepPhones && original.givenName !== undefined
+          ? { givenName: original.givenName }
+          : {}),
+        ...(original.photo ? { photo: original.photo } : {}),
+      },
+    ],
+    existingGuests,
+  );
+  if (!candidate.selectedPhone) return { ok: false, reason: "invalid_phone" };
+  if (candidate.existingGuestId) return { ok: false, reason: "existing_guest" };
+
+  const numbers = new Set(candidate.normalizedPhones);
+  if (
+    rows.some(
+      (other, i) =>
+        i !== index &&
+        other.status !== "missing_name" &&
+        other.normalizedPhones.some((phone) => numbers.has(phone)),
+    )
+  )
+    return { ok: false, reason: "duplicate_import" };
+  return { ok: true, row: candidate };
 }

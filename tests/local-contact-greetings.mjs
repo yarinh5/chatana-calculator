@@ -65,7 +65,7 @@ async function checkWidth(locator) {
   assert.ok(await locator.evaluate((el) => el.scrollWidth <= el.clientWidth), "Mobile overflow");
 }
 
-async function qaPage(browser, mobile) {
+async function qaPage(browser, mobile, selection) {
   const context = await browser.newContext({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
     isMobile: mobile,
@@ -120,7 +120,7 @@ async function qaPage(browser, mobile) {
           },
         });
       },
-      contacts.map(({ name, phone }) => ({ name: [name], tel: [phone] })),
+      selection ?? contacts.map(({ name, phone }) => ({ name: [name], tel: [phone] })),
     );
   return context.newPage();
 }
@@ -439,6 +439,42 @@ async function reviewPhoneFiles(page, email, password) {
       ["BEGIN:VCARD", "VERSION:2.1", ...fields, "NOTE:omit-this-note", "END:VCARD"].join("\r\n"),
     ),
   });
+  await input.setInputFiles([
+    card("missing-name.vcf", "TEL:050-001-4311"),
+    card("missing-phone.vcf", "FN:שקד פרץ", "N:פרץ;שקד;;;", "TEL:050"),
+    card("reserved.vcf", "FN:רוני כהן", "TEL:050-001-4312"),
+  ]);
+  await tab("סקירה ושמירה").tap();
+  await dialog.getByText("2 לבדיקה").waitFor();
+  const nameInput = dialog.getByLabel("השלמת שם מלא");
+  assert.equal(await nameInput.count(), 1, "The unnamed contact needs an editable name in review");
+  await nameInput.fill("אור לוי");
+  await button(dialog, "עדכון בטיוטה").first().tap();
+  const firstChoice = dialog.getByLabel("החלטה עבור אור לוי");
+  assert.equal(await firstChoice.inputValue(), "");
+  await firstChoice.selectOption("maybe");
+
+  await dialog.getByLabel("סינון לפי החלטה").selectOption("blocked");
+  const phoneInput = dialog.getByLabel("השלמת מספר טלפון");
+  assert.equal(await phoneInput.inputValue(), "050");
+  await button(dialog, "עדכון בטיוטה").tap();
+  await dialog.getByRole("alert").filter({ hasText: "טלפון תקין" }).waitFor();
+  await phoneInput.fill("+972500014312");
+  await button(dialog, "עדכון בטיוטה").tap();
+  await dialog.getByRole("alert").filter({ hasText: "כבר מופיע בייבוא" }).waitFor();
+  await phoneInput.fill("050-001-4313");
+  await button(dialog, "עדכון בטיוטה").tap();
+  await dialog.getByText("0 לבדיקה").waitFor();
+  await dialog.getByText(/הפרטים עודכנו בטיוטה/).waitFor();
+  await button(dialog, "ניקוי חיפוש וסינון").tap();
+  assert.equal(await firstChoice.inputValue(), "maybe");
+  assert.equal(await dialog.getByLabel("החלטה עבור שקד פרץ").inputValue(), "");
+  await dialog.getByText("+972500014313", { exact: true }).waitFor();
+  await checkWidth(dialog);
+  assert.equal(writes.length, before);
+  await button(dialog, "סגור וזרוק בחירות שלא נשמרו").tap();
+  await button(page, "ייבוא אנשי קשר מהטלפון").tap();
+
   const first = card(
     "01.vcf",
     "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D7=9C=D7=95=D7=99;=D7=93=D7=A0=D7=94;;;",
@@ -788,6 +824,51 @@ async function checkLargeImport(page, eventId) {
   );
 }
 
+async function checkIncompletePicker(browser, email, password, eventId) {
+  const before = writes.length;
+  const page = await qaPage(browser, true, [
+    { name: ["תמר גפן"], tel: [] },
+    { name: [], tel: [invited[0].phone] },
+  ]);
+  await signIn(page, email, password);
+  await page.goto(app + "/guests");
+  await button(page, "ייבוא אנשי קשר מהטלפון").tap();
+  const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
+  await button(dialog, "בחרו אנשי קשר מהמכשיר").tap();
+  await dialog.getByRole("tab", { name: "סקירה ושמירה", selected: true }).waitFor();
+  await dialog.getByText("כבר ברשימת המוזמנים", { exact: true }).waitFor();
+  assert.equal(await dialog.getByLabel("השלמת שם מלא").count(), 0);
+  const field = dialog.getByLabel("השלמת מספר טלפון");
+  await field.fill("050-100-0102");
+  await button(dialog, "עדכון בטיוטה").tap();
+  await dialog.getByRole("alert").filter({ hasText: "כבר שייך למוזמן באירוע" }).waitFor();
+  assert.equal(await field.inputValue(), "050-100-0102");
+  await field.fill("050-001-4315");
+  await field.press("Enter");
+  const choice = dialog.getByLabel("החלטה עבור תמר גפן");
+  assert.equal(await choice.inputValue(), "");
+  assert.deepEqual(await deviceDrafts(page), []);
+  await button(dialog, "סימון להזמנה (1)").tap();
+  assert.equal(await choice.inputValue(), "invite");
+  await checkWidth(dialog);
+  assert.equal(writes.length, before);
+  await button(dialog, "שמור את המוזמן שנבחר").tap();
+  await dialog.getByText("מוזמן נשמר", { exact: true }).waitFor();
+  assert.deepEqual(writes.slice(before), [importRpc]);
+  const payload = requests.at(-1)._contacts;
+  assert.equal(payload.length, 1);
+  assert.equal(payload[0]._phone, "+972500014315");
+  assert.equal(payload[0]._first_name, null);
+  const guests = checked(await owner.rpc("list_workspace_guests", { _event_id: eventId }));
+  const added = guests.filter((row) => row.phone === "+972500014315");
+  assert.equal(added.length, 1);
+  assert.equal(added[0].full_name, "תמר גפן");
+  await page.context().close();
+  console.log(
+    "PASS incomplete mobile picker, saved guest collision, local correction, explicit one-row import",
+  );
+}
+
 const browser = await chromium.launch();
 let userId;
 try {
@@ -810,6 +891,8 @@ try {
   const bulk = await qaPage(browser, false);
   await signIn(bulk, email, password);
   await checkLargeImport(bulk, event.id);
+  await bulk.context().close();
+  await checkIncompletePicker(browser, email, password, event.id);
   console.log("PASS desktop CSV, keyboard selection, number change and local draft restore");
 } finally {
   try {
