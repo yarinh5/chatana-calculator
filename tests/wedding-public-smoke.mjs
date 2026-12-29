@@ -75,7 +75,23 @@ async function verify(browser, mobile) {
     for (const plan of ["ניסיון חינם", "Premium"])
       await page.getByText(plan, { exact: true }).first().waitFor();
     await fit("pricing");
-    for (const path of ["/dashboard", "/guests", "/rsvp", "/vendors", "/admin"]) {
+    const protectedPaths = [
+      "/dashboard",
+      "/guests",
+      "/workspace",
+      "/rsvp",
+      "/vendors",
+      "/seating",
+      "/tasks",
+      "/documents",
+      "/transport",
+      "/notifications",
+      "/market-prices",
+      "/scenarios",
+      "/admin/market-prices",
+      "/admin",
+    ];
+    for (const path of protectedPaths) {
       await page.goto(site + path);
       await loginReady();
       await fit("login");
@@ -99,6 +115,8 @@ async function verify(browser, mobile) {
     assert.deepEqual(forwarded, [], "Requests included a personal link in the Referer header");
     console.log(
       "PASS Wedding anonymous public read, navigation, invitation redirect, private links and RTL",
+      protectedPaths.length,
+      "protected routes",
       mobile ? "mobile" : "desktop",
     );
   } finally {
