@@ -32,7 +32,7 @@ import { groupGiftLedger } from "@/lib/gift-methods";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 import { estimateCommittedExpenses } from "@/lib/expense-pricing";
 import { receptionTables } from "@/lib/seating-wedding-day";
-import { receptionRsvpLabel } from "@/lib/wedding-day";
+import { receptionResponses } from "@/lib/wedding-day";
 import { usePlanningRsvp } from "@/hooks/usePlanningAudience";
 import type { ReceptionSeating } from "@/components/guests/ReceptionSeating";
 
@@ -85,8 +85,7 @@ export default function GuestList({
   const canViewGuests = adminView || workspace.can("guests_view");
   const canEditGuests = !adminView && workspace.can("guests_edit");
   const workspaceCanViewGifts = adminView || workspace.can("gifts_view");
-  const canViewAttendance = adminView || workspace.can("wedding_day_view");
-  const canEditAttendance = !adminView && workspace.can("wedding_day_edit");
+  const workspaceCanViewAttendance = adminView || workspace.can("wedding_day_view");
   const canViewBudget = adminView || workspace.can("budget_view");
   const canViewExpenses = adminView || workspace.can("expenses_view");
   const subscription = useSubscription(eventId, { includeExpenseCount: false });
@@ -111,8 +110,6 @@ export default function GuestList({
   // A failed refresh may pause an open Premium station. It never authorizes a write.
   const receptionPaused = !!subscription.error && subscription.isPremiumActive;
   const keepReceptionOpen = subscription.canUseAttendance || receptionPaused;
-  const attendanceLocked =
-    !effectiveReadOnly && (!canEditAttendance || !subscription.canUseAttendance);
   const expiredReason: UpgradeReason =
     subscription.status === "premium_expired" ? "premium_expired" : "trial_expired";
 
@@ -123,16 +120,6 @@ export default function GuestList({
   useEffect(() => {
     if (forceReadOnly && dayMode) setDayMode(false);
   }, [dayMode, forceReadOnly]);
-
-  useEffect(() => {
-    if (
-      dayMode &&
-      !subscription.loading &&
-      (!keepReceptionOpen || !canViewAttendance || !canEditAttendance)
-    ) {
-      setDayMode(false);
-    }
-  }, [dayMode, keepReceptionOpen, subscription.loading, canViewAttendance, canEditAttendance]);
 
   const loadEvent = useCallback(async () => {
     const requestId = ++loadSeq.current;
@@ -267,8 +254,19 @@ export default function GuestList({
     deleteGuest,
     importGuests,
   } = useGuests(guestEventId, effectiveReadOnly, memberSearchByGuestId);
-  // A masked RPC result can arrive before the next workspace permission refresh.
-  // A single denial makes the whole event's gift data and totals unsafe to display.
+  // A masked RPC result can arrive before the workspace permission refresh.
+  // A hidden count cannot be treated as a zero at reception or in an export.
+  const canViewAttendance =
+    workspaceCanViewAttendance && !allGuests.some((guest) => guest.can_view_attendance === false);
+  const canEditAttendance = canViewAttendance && !adminView && workspace.can("wedding_day_edit");
+  const attendanceLocked =
+    !effectiveReadOnly && (!canEditAttendance || !subscription.canUseAttendance);
+  useEffect(() => {
+    if (dayMode && !subscription.loading && (!keepReceptionOpen || !canEditAttendance)) {
+      setDayMode(false);
+    }
+  }, [dayMode, keepReceptionOpen, subscription.loading, canEditAttendance]);
+
   const canViewGifts =
     workspaceCanViewGifts && !allGuests.some((guest) => guest.can_view_gifts === false);
   const canEditGifts = canViewGifts && !adminView && workspace.can("gifts_edit");
@@ -307,17 +305,20 @@ export default function GuestList({
   const canViewResponses = inReception && workspace.can("rsvp_view");
   const seating = useActiveSeatingLayout(guestEventId, userId, canViewSeating);
   const responses = usePlanningRsvp(guestEventId, userId, canViewResponses);
-  const responseLabels = useMemo(() => {
+  const responsesLoading =
+    canViewResponses && (responses.isFetching || loading || refreshingGuests);
+  const receptionReport = useMemo(() => {
     if (!canViewResponses) return null;
-    const labels = new Map<string, string>();
-    if (responses.error || responses.isFetching || !responses.data || guestsError) return labels;
-    const answers = new Map(responses.data.rows.map((row) => [row.guest_id, row]));
-    for (const guest of allGuests) {
-      if (guest.event_id !== guestEventId) continue;
-      const label = receptionRsvpLabel(guest.group_size, answers.get(guest.id));
-      if (label) labels.set(guest.id, label);
+    if (
+      responses.error ||
+      responsesLoading ||
+      !responses.data ||
+      guestsError ||
+      allGuests.some((guest) => guest.event_id !== guestEventId)
+    ) {
+      return { labels: new Map<string, string>(), summary: null };
     }
-    return labels;
+    return receptionResponses(allGuests, responses.data.rows);
   }, [
     allGuests,
     guestEventId,
@@ -325,7 +326,7 @@ export default function GuestList({
     guestsError,
     responses.data,
     responses.error,
-    responses.isFetching,
+    responsesLoading,
   ]);
 
   const receptionSeating = useMemo<ReceptionSeating>(() => {
@@ -737,8 +738,8 @@ export default function GuestList({
             }
             memberNames={receptionMembers}
             memberError={!!guestMembers.error}
-            responseLabels={responseLabels}
-            responsesLoading={canViewResponses && responses.isFetching}
+            receptionReport={receptionReport}
+            responsesLoading={responsesLoading}
           />
         ) : (
           <div className="space-y-5">

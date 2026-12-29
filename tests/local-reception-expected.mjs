@@ -1,0 +1,237 @@
+// Run with tests/local-browser-qa.mjs on the isolated wedding-os-qa stack.
+// node tests/local-reception-expected.mjs <qa-directory> [Playwright package root]
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
+
+const { API_URL, ANON_KEY, app, account, checked, service, chromium, cleanupAccounts } =
+  localAuthFixture(false);
+const anonymous = createClient(API_URL, ANON_KEY, {
+  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
+});
+const button = (root, name) => root.getByRole("button", { name, exact: true });
+const family = "משפחת נרקיס";
+const declined = "משפחת תמר";
+const unanswered = "משפחת אורן";
+let stage = "setup";
+
+async function setup(user) {
+  const [{ event_id }] = await user.rpc("list_my_workspace_access");
+  const args = { _event_id: event_id };
+  checked(
+    await service
+      .from("subscriptions")
+      .update({
+        plan: "premium",
+        premium_started_at: new Date().toISOString(),
+        premium_expires_at: new Date(Date.now() + 86400000).toISOString(),
+      })
+      .eq("event_id", event_id)
+      .select("event_id")
+      .single(),
+    "activate local Premium",
+  );
+  async function group(name, size, status, arrived) {
+    const [{ id }] = await user.rpc("create_workspace_guest", {
+      ...args,
+      _full_name: name,
+      _group_size: size,
+    });
+    if (status) await user.rpc("set_guest_rsvp_state", { _guest_id: id, _status: status });
+    await user.rpc("update_workspace_guest_attendance", {
+      _guest_id: id,
+      _arrived: arrived > 0,
+      _arrived_count: arrived,
+    });
+    return id;
+  }
+  const guestId = await group(family, 4, null, 0);
+  await group("משפחת כוכב", 2, "confirmed", 2);
+  await group(declined, 2, "declined", 0);
+  // Their unexpected arrival cannot settle another family's outstanding headcount.
+  await group(unanswered, 2, null, 1);
+  const [{ token }] = await user.rpc("issue_guest_rsvp_link", { _guest_id: guestId });
+  async function reply(count) {
+    const [before] = checked(
+      await anonymous.rpc("get_public_rsvp", { _token: token }),
+      "public read",
+    );
+    assert.ok(before.can_submit && before.guest_name === family);
+    const [saved] = checked(
+      await anonymous.rpc("submit_public_rsvp", {
+        _token: token,
+        _confirmed_count: count,
+      }),
+      "public response",
+    );
+    assert.equal(saved.confirmed_count, count);
+  }
+  await reply(3);
+  const tableId = randomUUID();
+  await user.rpc("save_seating_layout", {
+    ...args,
+    _layout_id: randomUUID(),
+    _expected_version: null,
+    _name: "אולם המשחק",
+    _activate: true,
+    _plan: {
+      hall: { widthMeters: 20, lengthMeters: 13, unit: "m", shape: "rectangle" },
+      objects: [],
+      tables: [
+        {
+          id: tableId,
+          number: 3,
+          name: "הדר",
+          x: 250,
+          y: 300,
+          shape: "round",
+          capacity: 8,
+          rotation: 0,
+          locked: false,
+          notes: "",
+        },
+      ],
+      assignments: [
+        { id: randomUUID(), tableId, guestId, memberId: null, count: 3, seatNumber: null },
+      ],
+    },
+  });
+  const layouts = () => user.rpc("list_seating_layouts", args);
+  const original = await layouts();
+  assert.equal(original[0].plan.assignments[0].count, 3);
+  return {
+    reply,
+    async verify(expected) {
+      const guest = (await user.rpc("list_workspace_guests", args)).find((g) => g.id === guestId);
+      const response = (await user.rpc("list_workspace_rsvps", args)).find(
+        (r) => r.guest_id === guestId,
+      );
+      assert.equal(guest.arrived_count, 2);
+      assert.equal(response.confirmed_count, expected);
+      assert.deepEqual(await layouts(), original);
+    },
+  };
+}
+
+async function exercise(browser, mobile) {
+  stage = "local owner and invitation groups";
+  const user = await account();
+  const fixture = await setup(user);
+  const context = await browser.newContext({
+    viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
+    isMobile: mobile,
+    hasTouch: mobile,
+    reducedMotion: "reduce",
+    serviceWorkers: "block",
+  });
+  try {
+    await context.route("**/*", (route) =>
+      [app, API_URL].includes(new URL(route.request().url()).origin)
+        ? route.continue()
+        : route.abort(),
+    );
+    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+    const page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    stage = "reception sign-in";
+    await page.goto(app + "/login");
+    await page.locator('input[type="email"]').fill(user.email);
+    await page.locator('input[type="password"]').fill(user.password);
+    await button(page, "התחבר").click();
+    await page.waitForURL(app + "/dashboard");
+    await page.goto(app + "/guests");
+    await button(page, "מצב יום החתונה").click();
+    const region = page.getByRole("region", { name: "מעקב לפי אישורי הגעה", exact: true });
+    const count = (n) =>
+      region
+        .getByText("נותרו להגעה לפי האישורים", { exact: true })
+        .locator("..")
+        .getByText(String(n), { exact: true })
+        .waitFor();
+    const filter = button(page, "אישרו וטרם הגיעו");
+    const refresh = button(page, "רענון רשימת המוזמנים");
+    const cards = page.getByRole("article");
+    const card = (name) => cards.filter({ has: page.getByRole("heading", { name, exact: true }) });
+    const target = card(family);
+    stage = "confirmed gap across groups";
+    await count(3);
+    await page.getByText(/3 מתוך 10 מוזמנים סומנו כהגיעו/).waitFor();
+    await card(declined).waitFor();
+    await card(unanswered).waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+    stage = "pending-only filter and search";
+    await filter.click();
+    assert.equal(await filter.getAttribute("aria-pressed"), "true");
+    await card(declined).waitFor({ state: "hidden" });
+    assert.equal(await cards.count(), 1);
+    const search = page.getByRole("textbox", { name: /חיפוש מהיר/ });
+    await search.fill(unanswered);
+    await cards.first().waitFor({ state: "hidden" });
+    await search.fill("נרקיס");
+    await target.waitFor();
+    await search.fill("");
+
+    stage = "partial check-in";
+    await button(target, "הגעה חלקית / מתנה").click();
+    await target.getByLabel("מספר אנשים שהגיעו").fill("2");
+    await button(target, "שמור הגעה חלקית").click();
+    await target.getByText("2 מתוך 4 הגיעו").waitFor();
+    await count(1);
+    await fixture.verify(3);
+
+    stage = "unavailable RSVP must not show a false zero or stale count";
+    const endpoint = API_URL + "/rest/v1/rpc/list_workspace_rsvps*";
+    await page.route(endpoint, (route) =>
+      route.fulfill({ status: 403, json: { message: "TEST_DENIED" } }),
+    );
+    await refresh.click();
+    await page.getByText(/חלק מנתוני הקבלה לא התרעננו/).waitFor();
+    await region.getByText(/לא ניתן לחשב/).waitFor();
+    assert.doesNotMatch(await region.innerText(), /\d/);
+    await page.unroute(endpoint);
+    await refresh.click();
+    await count(1);
+    await page.getByText(/הרשימה עודכנה/).waitFor();
+
+    stage = "public reply reduces expected count without moving seats or changing arrivals";
+    if ((await filter.getAttribute("aria-pressed")) !== "true") await filter.click();
+    await fixture.reply(2);
+    await refresh.click();
+    await count(0);
+    assert.equal(await filter.getAttribute("aria-pressed"), "true");
+    assert.equal(await cards.count(), 0);
+    await filter.click();
+    await card(declined).waitFor();
+    await card(unanswered).waitFor();
+    await target.getByText("אישרו חלקית · 2 מתוך 4").waitFor();
+    await target.getByText("2 מתוך 4 הגיעו").waitFor();
+    await fixture.verify(2);
+    console.log(
+      "PASS reception confirmed gap 3 → 1 → 0, filter, outage and unchanged seats",
+      mobile ? "mobile" : "desktop",
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+const browser = await chromium.launch();
+try {
+  for (const mobile of [false, true]) {
+    try {
+      await exercise(browser, mobile);
+    } catch {
+      // Keep raw links, requests and credentials out of test logs.
+      throw Error("Reception QA failed at " + stage + (mobile ? " (mobile)" : " (desktop)"));
+    }
+  }
+} finally {
+  try {
+    await browser.close();
+  } finally {
+    await cleanupAccounts();
+  }
+}

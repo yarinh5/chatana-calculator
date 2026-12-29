@@ -13,7 +13,13 @@ import type { AssignReceptionPlaces } from "@/hooks/useActiveSeatingLayout";
 import type { ReceptionTarget } from "@/lib/reception-assignment";
 import { Check, Gift, Search, X } from "lucide-react";
 import { formatILS } from "@/lib/wedding-data";
-import { arrivalPatch, receptionSearchResult, receptionSummary } from "@/lib/wedding-day";
+import {
+  arrivalCount,
+  arrivalPatch,
+  receptionSearchResult,
+  receptionSummary,
+  type receptionResponses,
+} from "@/lib/wedding-day";
 import { PAYMENT_METHODS, type Guest, type PaymentMethod } from "@/hooks/useGuests";
 import { parseGiftDraft, storedGiftDraftAmount } from "@/lib/gifts";
 import {
@@ -25,11 +31,7 @@ import {
 
 type GiftDraft = { amount: string; method: string };
 
-function arrivalCount(guest: Guest) {
-  return guest.arrived
-    ? Math.max(0, Math.min(guest.group_size, guest.arrived_count ?? guest.group_size))
-    : 0;
-}
+const EMPTY_PENDING = new Map<string, number>();
 
 export function WeddingDayMode({
   guests,
@@ -50,7 +52,7 @@ export function WeddingDayMode({
   onRetryAssignmentAccess,
   memberNames,
   memberError,
-  responseLabels,
+  receptionReport,
   responsesLoading,
 }: {
   guests: Guest[];
@@ -71,10 +73,11 @@ export function WeddingDayMode({
   onRetryAssignmentAccess?: () => Promise<void>;
   memberNames: Readonly<Record<string, readonly string[]>>;
   memberError: boolean;
-  responseLabels: ReadonlyMap<string, string> | null;
+  receptionReport: ReturnType<typeof receptionResponses> | null;
   responsesLoading: boolean;
 }) {
   const [term, setTerm] = useState("");
+  const [onlyExpected, setOnlyExpected] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(40);
   const [mapSelection, setMapSelection] = useState<ReceptionMapSelection | null>(null);
   const mapTrigger = useRef<HTMLButtonElement | null>(null);
@@ -110,6 +113,14 @@ export function WeddingDayMode({
     if (!canViewGifts) setGiftDraft(null);
   }, [canViewGifts]);
 
+  const hasRsvp = receptionReport !== null;
+  useEffect(() => {
+    if (!hasRsvp) setOnlyExpected(false);
+  }, [hasRsvp]);
+  const expected = !refreshing && !receptionConflicts.size ? receptionReport?.summary : null;
+  const filteringExpected = hasRsvp && onlyExpected;
+  const pendingGroups = filteringExpected ? (expected?.pending ?? EMPTY_PENDING) : undefined;
+
   const tableSearch = useMemo(() => {
     if (seating.kind !== "ready") return null;
     const numbers: Record<string, number[]> = Object.create(null);
@@ -130,8 +141,9 @@ export function WeddingDayMode({
         memberNames,
         tableSearch?.names,
         openId,
+        pendingGroups,
       ),
-    [guests, term, visibleLimit, tableSearch, memberNames, openId],
+    [guests, term, visibleLimit, tableSearch, memberNames, openId, pendingGroups],
   );
   const results = search.rows;
   const normalizedTerm = term.trim().toLocaleLowerCase("he-IL");
@@ -346,8 +358,8 @@ export function WeddingDayMode({
       >
         {[
           ["הגיעו", arrivedCount],
-          ["חסרים", Math.max(0, invitedCount - arrivedCount)],
-          ["הגעה חלקית", calculated.partialGroups],
+          ["טרם הגיעו מכלל המוזמנים", calculated.missing],
+          ["קבוצות שהגיעו חלקית", calculated.partialGroups],
         ].map(([label, value]) => (
           <div
             key={label}
@@ -366,10 +378,53 @@ export function WeddingDayMode({
           </div>
         )}
       </div>
+      {receptionReport && (
+        <section
+          aria-label="מעקב לפי אישורי הגעה"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card p-3"
+        >
+          <div className="min-w-0 text-sm" aria-live="polite" aria-atomic="true">
+            {expected ? (
+              <>
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="font-medium">נותרו להגעה לפי האישורים</span>
+                  <strong className="font-display text-2xl tabular-nums">
+                    {expected.remaining}
+                  </strong>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {expected.confirmed
+                    ? `מתוך ${expected.confirmed} שאישרו, בחישוב לכל קבוצה בנפרד.`
+                    : "עדיין אין אורחים שאישרו הגעה."}
+                </p>
+              </>
+            ) : responsesLoading || refreshing ? (
+              "מעדכנים את אישורי ההגעה…"
+            ) : (
+              "לא ניתן לחשב כמה מהמאשרים טרם הגיעו. רעננו את רשימת המוזמנים."
+            )}
+          </div>
+          <button
+            type="button"
+            aria-pressed={filteringExpected}
+            disabled={!filteringExpected && !expected}
+            onClick={() => {
+              setOnlyExpected(!filteringExpected);
+              setVisibleLimit(40);
+            }}
+            className="inline-flex min-h-11 items-center gap-2 rounded-full border border-border px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+          >
+            {filteringExpected && <Check size={16} aria-hidden />}
+            אישרו וטרם הגיעו
+          </button>
+        </section>
+      )}
       <p className="text-xs text-muted-foreground">
-        {arrivedCount} מתוך {invitedCount} מוזמנים סומנו כהגיעו. כברירת מחדל מוצגות קבוצות שטרם
-        הגיעו או שהגיעו חלקית. אחרי סימון הגעה מלאה, הכרטיס יישאר פתוח עד לסגירת הפרטים או למעבר
-        לקבוצה אחרת.
+        {arrivedCount} מתוך {invitedCount} מוזמנים סומנו כהגיעו.{" "}
+        {filteringExpected
+          ? "הסינון מציג קבוצות שבהן הגיעו פחות אנשים ממספר המאשרים. לחצו שוב לביטול הסינון."
+          : "כברירת מחדל מוצגות קבוצות שטרם הגיעו או שהגיעו חלקית."}{" "}
+        כרטיס פתוח יישאר זמין עד לסגירת הפרטים או למעבר לקבוצה אחרת.
       </p>
       {memberError && (
         <p role="alert" className="text-xs text-destructive">
@@ -437,6 +492,7 @@ export function WeddingDayMode({
             className="min-h-11 font-medium text-primary-deep underline"
             onClick={() => {
               setTerm("");
+              setOnlyExpected(false);
               setVisibleLimit(40);
               requestAnimationFrame(() => {
                 openCard.current?.focus({ preventScroll: true });
@@ -476,6 +532,7 @@ export function WeddingDayMode({
               )
             : undefined;
           const currentCount = arrivalCount(guest);
+          const stillExpected = expected?.pending.get(guest.id);
           const complete = guest.arrived === true && currentCount === guest.group_size;
           return (
             <article
@@ -491,11 +548,16 @@ export function WeddingDayMode({
                     {currentCount} מתוך {guest.group_size} הגיעו
                     {guest.side ? ` · ${guest.side}` : ""}
                   </p>
-                  {responseLabels && (
+                  {receptionReport && (
                     <p className="mt-1 text-sm">
                       {responsesLoading
                         ? "טוענים אישור הגעה…"
-                        : (responseLabels.get(guest.id) ?? "אישור הגעה לא זמין")}
+                        : (receptionReport.labels.get(guest.id) ?? "אישור הגעה לא זמין")}
+                    </p>
+                  )}
+                  {stillExpected && (
+                    <p className="mt-1 text-xs font-medium text-primary-deep">
+                      נותרו להגעה בקבוצה לפי האישורים · {stillExpected}
                     </p>
                   )}
                   {!!matchingNames?.length && (
@@ -715,7 +777,11 @@ export function WeddingDayMode({
         })}
         {results.length === 0 && (
           <div className="rounded-2xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-            לא נמצאו קבוצות מוזמנים.
+            {filteringExpected && !expected
+              ? "הסינון ממתין לנתונים מעודכנים."
+              : filteringExpected && !expected?.remaining
+                ? "אין כרגע מאשרים נוספים שממתינים להגעתם."
+                : "לא נמצאו קבוצות מוזמנים."}
           </div>
         )}
         {search.total > results.length && (
