@@ -5,7 +5,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createHmac, randomUUID } from "node:crypto";
 import { localCampaignStack } from "./campaign-local-stack.mjs";
-import { createCampaignDispatcher } from "../supabase/functions/_shared/rsvp-campaign-dispatch.ts";
+import { runCampaignScheduler } from "../supabase/functions/_shared/rsvp-campaign-scheduler.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import { createClient } from "@supabase/supabase-js";
 import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
@@ -791,7 +791,7 @@ async function checkDraftFiltersAndSchedule() {
   const foreign = await account();
   await assert.rejects(quote(scope, people, { capacityId: capacity(foreign.eid, people.length) }));
   const changed = await quote(scope, people);
-  ok(
+  const [renamed] = ok(
     await c.rpc("update_workspace_guest_details", {
       _guest_id: d.guestId,
       _phone: d.phone,
@@ -801,6 +801,11 @@ async function checkDraftFiltersAndSchedule() {
     }),
   );
   await assert.rejects(confirm(changed, verify), "group identity changed before approval");
+  // Public links issued under the next approval show the updated invitation group.
+  assert.equal(renamed.id, d.guestId);
+  assert.equal(renamed.full_name, "משפחה אחרת");
+  assert.equal(renamed.group_size, 3);
+  d.fullName = renamed.full_name;
   assert.equal(remaining(capacityId), people.length);
   assert.equal(
     sql("select count(*) from private.rsvp_campaign_runs where event_id='" + eid + "'"),
@@ -838,20 +843,53 @@ async function checkDraftFiltersAndSchedule() {
   assert.equal(remaining(capacityId), 0);
   assert.ok(!(await store.pending()).some((row) => row.campaignId === id));
   const [extra] = await audience(owner, 1, { deferLinks: true, offset: 8 });
-  await wait(Math.max(0, future.reviewed.scheduledAtMs - Date.now() + 100));
-  const cursor = (await store.pending()).find((row) => row.campaignId === id);
-  assert.ok(cursor);
-  const result = await restart(cursor, verify);
-  assert.equal(result.messages.length, people.length);
-  assert.ok(result.messages.every((m) => m.guestId !== extra.guestId));
-  assert.equal(await restart(cursor, verify), null);
+  // Start before the scheduled minute. No cursor, approval or audience is passed to the worker.
+  const messages = [];
+  const scheduledAt = future.reviewed.scheduledAtMs;
+  const signal = AbortSignal.timeout(Math.max(1, scheduledAt - Date.now() + 15000));
+  let sawIdle = false;
+  for await (const report of runCampaignScheduler({
+    store,
+    eligibility: verify,
+    signal,
+    batchSize: 5,
+    pollIntervalMs: 1000,
+    transport: {
+      concurrency: 2,
+      timeoutMs: 4000,
+      async submit({ phone, body, senderId: actualSender }) {
+        const providerMessageId = "wamid." + randomUUID();
+        messages.push({ phone, body, actualSender, providerMessageId, at: Date.now() });
+        return { kind: "accepted", providerMessageId };
+      },
+    },
+  })) {
+    assert.ok(!report.expiryFailed && !report.discoveryFailed && !report.batchErrors);
+    if (!report.inspected) {
+      sawIdle = true;
+      continue;
+    }
+    assert.equal(report.accepted, people.length);
+    break;
+  }
+  assert.ok(sawIdle);
+  assert.equal(messages.length, people.length);
+  const messageFor = (person) => messages.find((m) => m.phone === person.consentedPhone);
+  assert.ok(!messageFor(extra), "A guest added after approval must not receive an invitation");
+  for (const person of people) {
+    const message = messageFor(person);
+    assert.ok(message.at >= scheduledAt && message.actualSender === senderId);
+    assert.ok(message.body.startsWith("שלום " + person.firstName + " " + origin + "/rsvp/"));
+    await verifyPublicLink(message.body.split("/").at(-1), person);
+  }
+  assert.ok(!(await store.pending()).some((row) => row.campaignId === id));
   assert.equal(linkCount(id), people.length);
   const status = await store.draftStatus(future.scope, future.approval.quoteId);
   assert.equal(status.claimed, true);
   assert.equal(status.counts.queued, people.length);
   assert.equal(status.counts.delivered, 0);
   console.log(
-    "PASS service expiry cleanup, Israeli wall time, restart and frozen audience after approval",
+    "PASS automatic dispatch at Israeli wall time, personal links and frozen audience after approval",
   );
 
   // New drafts must account for prior campaigns even when no manual contact was recorded.
@@ -864,15 +902,14 @@ async function checkDraftFiltersAndSchedule() {
   const unsent = await save("not_sent");
   const before = await quote(unsent, [extra], terms);
   // Both a and e fail. Only a also has a manual contact mark. Group d was sent.
-  const keyFor = (person) => result.messages.find((m) => m.guestId === person.guestId).key;
-  for (const person of [a, e])
-    assert.equal(await store.submission(eid, id, keyFor(person), { kind: "rejected" }), true);
-  const providerMessageId = "wamid." + randomUUID();
   assert.equal(
-    await store.submission(eid, id, keyFor(d), { kind: "accepted", providerMessageId }),
-    true,
+    await signedStatusCallback(senderId)([
+      [messageFor(a).providerMessageId, "failed"],
+      [messageFor(e).providerMessageId, "failed"],
+      [messageFor(d).providerMessageId, "sent"],
+    ]),
+    200,
   );
-  assert.equal(await signedStatusCallback(senderId)([[providerMessageId, "sent"]]), 200);
   await assert.rejects(
     confirm(before, policyFor(consentEvidence([extra]))),
     /Campaign storage failed: read_campaign_draft_inputs/,
@@ -883,7 +920,7 @@ async function checkDraftFiltersAndSchedule() {
   // A definitive failure is eligible but never grants permission to rotate its link.
   await assert.rejects(confirm(fresh, consented), /Campaign eligibility verification failed/);
   assert.equal(remaining(terms.capacityId), people.length + 1);
-  const priorMessage = result.messages.find((m) => m.guestId === e.guestId);
+  const priorMessage = messageFor(e);
   const firstInvitations = await confirm(fresh, {
     ...consented,
     async resolveLink({ eventId, guestId }) {
@@ -1454,7 +1491,21 @@ try {
   console.log("PASS actor cancellation and worker claim have mutually exclusive outcomes");
   const large = await audience(other, 100);
   const bulk = await scenario(other, large);
+  // An older approval for another workspace is still due, but its draft has changed.
+  // Give both the same due time and put the stale quote first across one-row pages.
+  const obsolete = await scenario(owner, people);
+  obsolete.quote.scheduledAtMs = bulk.quote.scheduledAtMs;
+  [obsolete.quote.quoteId, bulk.quote.quoteId] = [
+    obsolete.quote.quoteId,
+    bulk.quote.quoteId,
+  ].sort();
+  const blocked = await reserve(owner, obsolete);
+  await scenario(owner, people);
   const scheduled = await reserve(other, bulk);
+  assert.deepEqual(
+    (await store.pending()).map((r) => r.quoteId),
+    [blocked.quoteId, scheduled.quoteId],
+  );
   const policy = {
     ...policyFor(consentEvidence(large)),
     resolveLink: async ({ eventId, guestId }) =>
@@ -1463,7 +1514,7 @@ try {
   const messages = [];
   let recipientReads = 0,
     transitions = 0;
-  const resumeBatch = () => {
+  const resumeBatch = async () => {
     // Count reads by the worker that actually sends. Competing workers may
     // legitimately reload the winning claim as they lose the commit race.
     let submitting = false;
@@ -1497,11 +1548,25 @@ try {
         return { kind: "accepted", providerMessageId };
       },
     };
-    return createCampaignDispatcher(batchStore, transport).resumePending(
-      scheduled,
-      policy,
-      Date.now(),
-    );
+    const totals = { accepted: 0, rejected: 0, unresolved: 0 };
+    const scans = [];
+    for await (const report of runCampaignScheduler({
+      store: batchStore,
+      transport,
+      eligibility: policy,
+      batchSize: 1,
+      pollIntervalMs: 1000,
+      signal: AbortSignal.timeout(30000),
+    })) {
+      assert.ok(!report.discoveryFailed && !report.expiryFailed);
+      scans.push(report);
+      assert.ok(scans.length <= 3);
+      if (!report.inspected) break;
+      for (const key of Object.keys(totals)) totals[key] += report[key];
+    }
+    assert.equal(scans[0].batchErrors, 1);
+    assert.equal(scans.at(-1).inspected, 0);
+    return totals;
   };
   const reports = await race(3, resumeBatch);
   assert.deepEqual(
@@ -1516,6 +1581,10 @@ try {
   assert.equal(new Set(messages.map((m) => m.key)).size, 100);
   assert.equal(new Set(messages.map((m) => m.phone)).size, 100);
   assert.equal(remaining(scheduled.capacityId), 0);
+  assert.equal((await store.history(mine))[0].blockedBy, "draft");
+  assert.ok((await store.load(eid, blocked.campaignId)).jobs.every((job) => !job.claimed));
+  assert.ok(await store.cancel(eid, blocked.campaignId));
+  assert.equal(remaining(blocked.capacityId), people.length);
   const bound = (await store.load(other.eid, bulk.quote.campaignId)).jobs;
   assert.equal(bound.length, 100);
   for (const job of bound) {
@@ -1523,7 +1592,7 @@ try {
     assert.equal(job.providerMessageId, messages.find((m) => m.key === job.key)?.providerMessageId);
   }
   console.log(
-    "PASS 100 personalized scheduled submissions, 3 workers, one handoff per guest, no provider calls",
+    "PASS 3 schedulers skip stale first page, 100 personalized handoffs once each, no external calls",
   );
   await checkBulkReceipts(other, bulk.quote, messages, q.senderId);
   await checkDeferredLinks(other);
