@@ -1,1 +1,5 @@
 project_id = "ehafotldengktjwzjkch"
+
+# Server scheduler with a dedicated secret. admin-actions keeps its user JWT gate.
+[functions.document-cleanup]
+verify_jwt = false

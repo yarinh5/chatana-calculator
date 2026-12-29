@@ -5,6 +5,7 @@
 // Uses SUPABASE_SERVICE_ROLE_KEY internally — never exposed to client.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { cleanDocumentBlobs } from "../_shared/document-cleanup.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -21,44 +22,6 @@ function json(body: unknown, status = 200) {
     status,
     headers: { ...CORS, "content-type": "application/json" },
   });
-}
-
-// Storage deletion cannot share the Auth/DB transaction. The database queues
-// private paths during document cascades, and this worker can be run again.
-// Never return object paths to the browser or write them to logs.
-async function cleanDocumentBlobs(admin: ReturnType<typeof createClient>) {
-  const { data: jobs, error: listError } = await admin.rpc("list_pending_document_cleanup", {
-    _limit: 100,
-  });
-  if (listError) throw listError;
-  let cleaned = 0;
-  let failed = 0;
-  for (const job of (jobs ?? []) as { object_path: string }[]) {
-    const path = job.object_path;
-    try {
-      const { error: removeError } = await admin.storage.from("wedding-documents").remove([path]);
-      if (removeError) throw removeError;
-      const { data: complete, error: completeError } = await admin.rpc(
-        "complete_document_cleanup",
-        {
-          _object_path: path,
-        },
-      );
-      if (completeError || complete !== true)
-        throw completeError ?? new Error("Cleanup incomplete");
-      cleaned += 1;
-    } catch {
-      failed += 1;
-      // Best effort accounting. The job remains queued even if this call fails.
-      await admin.rpc("record_document_cleanup_failure", { _object_path: path });
-    }
-  }
-  const { data: remaining, error: remainingError } = await admin.rpc(
-    "list_pending_document_cleanup",
-    { _limit: 1 },
-  );
-  if (remainingError) throw remainingError;
-  return { cleaned, failed, hasMore: (remaining ?? []).length > 0 };
 }
 
 async function requireAdmin(authHeader: string | null): Promise<{ userId: string } | Response> {
