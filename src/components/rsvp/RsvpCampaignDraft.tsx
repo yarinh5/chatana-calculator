@@ -1356,8 +1356,11 @@ export function RsvpCampaignDraft({
                   {result.preflight.filter((row) => row.problems.includes("invalid_phone")).length}
                   {" · "}מספרים כפולים:{" "}
                   {
-                    result.preflight.filter((row) => row.problems.includes("duplicate_phone"))
-                      .length
+                    new Set(
+                      result.preflight
+                        .filter((row) => row.problems.includes("duplicate_phone"))
+                        .map((row) => row.normalizedPhone),
+                    ).size
                   }
                   {" · "}שמות חסרים:{" "}
                   {result.preflight.filter((row) => row.problems.includes("missing_name")).length}
@@ -1373,8 +1376,8 @@ export function RsvpCampaignDraft({
                   mode="review"
                   candidates={candidates}
                   preflight={result.preflight}
-                  disabled={savingDraft || !selectionSourceReady}
-                  onSelectEligible={(ids) => {
+                  disabled={savingDraft || savingNames || !!issuingGuestId || !selectionSourceReady}
+                  onSelectGroups={(ids) => {
                     setManualIds(new Set(ids));
                     setSelectionKind("manual");
                     toast.info(

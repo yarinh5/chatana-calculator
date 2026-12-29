@@ -7,6 +7,7 @@ import {
   campaignVariableOptions,
   campaignNameForPhone,
   campaignRecipientReview,
+  keepCampaignGroupForPhone,
   campaignEmptySelectionMessage,
   plannedCampaignInstant,
   matchesCurrentRsvpLink,
@@ -198,6 +199,14 @@ test("recipient review searches only the checked audience without changing dupli
     ["dup1"],
   );
   assert.deepEqual(review("לוי").rows[0].problems, ["duplicate_phone"]);
+  assert.deepEqual(
+    review("", "duplicate").rows.map((row) => row.guestId),
+    ["dup1", "dup2"],
+  );
+  assert.deepEqual(
+    review("מור", "duplicate").rows.map((row) => row.guestId),
+    ["dup1"],
+  );
   assert.deepEqual(review("כהן").rows[0].problems, ["invalid_phone", "missing_name"]);
   assert.deepEqual(
     review("123").rows.map((r) => r.guestId),
@@ -578,6 +587,50 @@ test("draft campaign preflight still blocks duplicate or invalid phone numbers",
     rows.map((row) => row.message),
     [null, null, null],
   );
+});
+
+test("a shared number is resolved only for one chosen group across the entire draft", () => {
+  const guests = [
+    candidate({ guestId: "one" }),
+    ...Array.from({ length: 27 }, (_, i) =>
+      candidate({ guestId: "solo" + i, phone: "05410000" + String(i).padStart(2, "0") }),
+    ),
+    candidate({ guestId: "other1", phone: "0527654321" }),
+    candidate({ guestId: "other2", phone: "+972527654321" }),
+    candidate({ guestId: "invalid", phone: null }),
+    candidate({ guestId: "two", phone: "00972501234567" }),
+    candidate({ guestId: "keep", phone: "+972-50-123-4567", firstName: null }),
+    candidate({ guestId: "outside", side: "חתן" }),
+  ];
+  const prepare = (selection) =>
+    prepareCampaignPreview(guests, selection, "היי $שם_פרטי $קישור", variables, {
+      linkMode: "placeholder",
+    });
+  const rows = prepare({ kind: "side", value: "כלה" });
+  for (const id of ["outside", "invalid", "solo1", "missing"]) {
+    assert.equal(keepCampaignGroupForPhone(rows, id), null);
+  }
+  const choice = keepCampaignGroupForPhone(rows, "keep");
+  assert.deepEqual(
+    choice.removed.map((row) => row.guestId),
+    ["one", "two"],
+  );
+  assert.equal(choice.chosen.normalizedPhone, "+972501234567");
+  assert.deepEqual(choice.ids, [
+    ...Array.from({ length: 27 }, (_, i) => "solo" + i),
+    "other1",
+    "other2",
+    "invalid",
+    "keep",
+  ]);
+  const after = prepare({ kind: "manual", guestIds: new Set(choice.ids) });
+  assert.equal(after.filter((r) => r.message).length, 27);
+  assert.deepEqual(
+    after.slice(-4).map((r) => r.problems),
+    [["duplicate_phone"], ["duplicate_phone"], ["invalid_phone"], ["missing_name"]],
+  );
+  assert.equal(keepCampaignGroupForPhone(after, "keep"), null);
+  assert.equal(rows.filter((r) => r.problems.includes("duplicate_phone")).length, 5);
 });
 
 test("checks duplicate numbers only among the selected recipients", () => {

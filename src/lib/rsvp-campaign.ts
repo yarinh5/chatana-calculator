@@ -143,7 +143,24 @@ export function campaignNameChanges(
   return { changes, conflicts, invalid };
 }
 
-export type CampaignReviewFilter = "all" | "blocked" | "eligible";
+export type CampaignReviewFilter = "all" | "blocked" | "eligible" | "duplicate";
+
+/** Use the entire selected audience, including rows hidden by a search or pagination. */
+export function keepCampaignGroupForPhone(preflight: readonly RecipientPreview[], guestId: string) {
+  const chosen = preflight.find((row) => row.guestId === guestId);
+  if (!chosen?.normalizedPhone || !chosen.problems.includes("duplicate_phone")) return null;
+
+  const ids: string[] = [];
+  const removed: RecipientPreview[] = [];
+  for (const row of preflight) {
+    if (row.guestId !== guestId && row.normalizedPhone === chosen.normalizedPhone) {
+      removed.push(row);
+    } else {
+      ids.push(row.guestId);
+    }
+  }
+  return removed.length ? { chosen, removed, ids } : null;
+}
 
 export const CAMPAIGN_PROBLEM_LABELS = {
   invalid_phone: "מספר טלפון חסר או לא תקין",
@@ -175,6 +192,7 @@ export function campaignRecipientReview(
     const eligible = problems?.length === 0;
     if (filter === "eligible" && !eligible) continue;
     if (filter === "blocked" && !problems?.length) continue;
+    if (filter === "duplicate" && !problems?.includes("duplicate_phone")) continue;
     if (!include(fullName, phone ? [phone] : [], firstName)) continue;
     rows.push({ guestId, fullName, phone, problems });
     if (eligible) eligibleIds.push(guestId);

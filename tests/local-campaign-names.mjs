@@ -429,6 +429,74 @@ async function dynamicAudience(browser, credentials, mobile) {
   await page.context().close();
 }
 
+async function sharedNumber(browser, credentials, mobile, alias) {
+  const { page, writes } = await session(browser, credentials, mobile, saveDraft);
+  try {
+    // Earlier scenarios intentionally marked invitations sent and recorded responses.
+    const snapshot = async () => {
+      const rows = await rpc("list_workspace_rsvps");
+      const names = await rpc("list_workspace_guest_recipient_names");
+      return people.map(({ id }) => ({
+        row: rows.find((item) => item.guest_id === id),
+        name: names.find((item) => item.guest_id === id),
+      }));
+    };
+    const before = await snapshot();
+    assert.ok(before.some(({ row }) => row.sent_at));
+    assert.ok(before.every(({ row }) => !row.link_active && !row.link_expires_at));
+    const [kept, removed] = mobile ? [alias, first] : [first, alias];
+    const expected = [kept, second, existing];
+    const audience = page.getByLabel("בחרו נמענים");
+    const picker = page.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
+    await openDraft(page);
+    await audience.selectOption("all");
+    await button(page, "נוסח עם שם פרטי").click();
+    const review = page.getByRole("group", { name: "בדיקת פרטים לפי קבוצת הזמנה" });
+    await page.getByText(/מספרים כפולים: 1\D/).waitFor();
+    await review.getByLabel("סינון לפי תקינות הפרטים").selectOption("duplicate");
+    await review.getByText("נמצאו 2 מתוך 4 קבוצות").waitFor();
+    await review.getByLabel("חיפוש בנמעני הטיוטה").fill(kept.group);
+    await review.getByText("נמצאו 1 מתוך 4 קבוצות").waitFor();
+    const choose = review.getByRole("button", { name: /לבחור בקבוצה זו למספר המשותף/ });
+    assert.ok(await review.evaluate((el) => el.scrollWidth <= el.clientWidth));
+    for (const accept of [false, true]) {
+      const prompt = page.waitForEvent("dialog");
+      const click = choose.click();
+      const dialog = await prompt;
+      const message = dialog.message();
+      if (accept) await dialog.accept();
+      else await dialog.dismiss();
+      await click;
+      assert.ok(message.includes(first.phone) && message.includes(kept.group));
+      assert.ok(message.includes(removed.group) && !message.includes(second.group));
+      if (!accept) {
+        assert.equal(await audience.inputValue(), "all");
+        await review.getByText("נמצאו 1 מתוך 4 קבוצות").waitFor();
+      }
+    }
+    assert.equal(await audience.inputValue(), "manual");
+    await preview(page, picker, expected);
+    assert.deepEqual(writes, [], "Resolving a duplicate only edits the local draft");
+    await button(page, "שמור טיוטה").click();
+    await page.getByText("כל שינויי התכנון נשמרו.", { exact: true }).waitFor();
+    const [saved] = await rpc("get_workspace_rsvp_campaign_draft");
+    assert.equal(saved.draft.selectionKind, "manual");
+    assert.deepEqual(saved.draft.manualGuestIds, expected.map((person) => person.id).sort());
+    await page.reload();
+    await openDraft(page);
+    assert.equal(await audience.inputValue(), "manual");
+    await preview(page, picker, expected);
+    assert.deepEqual(writes, [saveDraft]);
+    assert.deepEqual(await snapshot(), before, "No group, recipient name, RSVP or link changed");
+    console.log(
+      "PASS shared number, cancel, filter, save and reload",
+      mobile ? "mobile" : "desktop",
+    );
+  } finally {
+    await page.context().close();
+  }
+}
+
 const browser = await chromium.launch();
 let userId;
 try {
@@ -450,6 +518,18 @@ try {
   await setOne(second, second.name);
   await dynamicAudience(browser, credentials, true);
   await dynamicAudience(browser, credentials, false);
+
+  const alias = { group: "משפחת רימון", phone: "050-100-0311", name: "רון" };
+  const [guest] = await rpc("create_workspace_guest", {
+    _full_name: alias.group,
+    _phone: alias.phone,
+    _group_size: 2,
+  });
+  alias.id = guest.id;
+  people.push(alias);
+  await setOne(alias, alias.name);
+  await sharedNumber(browser, credentials, true, alias);
+  await sharedNumber(browser, credentials, false, alias);
 } finally {
   try {
     await browser.close();

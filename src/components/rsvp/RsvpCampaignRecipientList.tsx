@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import {
   CAMPAIGN_PROBLEM_LABELS,
   campaignRecipientReview,
+  keepCampaignGroupForPhone,
   type CampaignCandidate,
   type CampaignReviewFilter,
   type RecipientPreview,
@@ -21,7 +22,7 @@ type Props = {
   | {
       mode: "review";
       preflight: readonly RecipientPreview[];
-      onSelectEligible: (ids: readonly string[]) => void;
+      onSelectGroups: (ids: readonly string[]) => void;
     }
 );
 
@@ -38,6 +39,33 @@ export function RsvpCampaignRecipientList(props: Props) {
   const currentPage = Math.min(page, Math.max(0, pages - 1));
   const offset = currentPage * PAGE_SIZE;
   const total = preflight?.length ?? props.candidates.length;
+
+  function keepGroup(guestId: string) {
+    if (props.mode !== "review" || props.disabled) return;
+    const choice = keepCampaignGroupForPhone(props.preflight, guestId);
+    if (!choice) return;
+    const { chosen, removed, ids } = choice;
+    const excluded = removed
+      .slice(0, 3)
+      .map((row) => row.fullName || "ללא שם")
+      .join(", ");
+    const extra = removed.length > 3 ? ` ועוד ${removed.length - 3}` : "";
+    if (
+      !window.confirm(
+        [
+          `להשאיר למספר \u2066${chosen.normalizedPhone}\u2069 רק את הקבוצה ״${chosen.fullName || "ללא שם"}״?`,
+          `הסרה מהטיוטה בלבד — ${excluded}${extra}.`,
+          `הקהל יישמר כבחירה ידנית. מספר הקבוצות בטיוטה יהיה ${ids.length}. כל שאר המספרים יישארו בבחירה.`,
+          "רשימת המוזמנים תישאר ללא שינוי. לא יישלחו הודעות.",
+        ].join("\n"),
+      )
+    )
+      return;
+    props.onSelectGroups(ids);
+    setQuery("");
+    setPage(0);
+    setFilter("all");
+  }
 
   return (
     <fieldset className="min-w-0 space-y-3 rounded-xl border border-border bg-card p-3 text-sm">
@@ -70,6 +98,7 @@ export function RsvpCampaignRecipientList(props: Props) {
           >
             <option value="all">כל הנמענים שנבחרו</option>
             <option value="blocked">דרוש תיקון</option>
+            <option value="duplicate">מספרים כפולים</option>
             <option value="eligible">פרטים תקינים</option>
           </select>
         )}
@@ -118,6 +147,17 @@ export function RsvpCampaignRecipientList(props: Props) {
                     ) : (
                       <span className="text-xs text-success">פרטים תקינים לטיוטה</span>
                     )}
+                    {row.problems?.includes("duplicate_phone") && (
+                      <button
+                        type="button"
+                        disabled={props.disabled}
+                        aria-label={`לבחור בקבוצה זו למספר המשותף · ${row.fullName || "ללא שם"}`}
+                        className="min-h-11 rounded-lg border border-border px-3 text-xs font-medium hover:bg-secondary disabled:opacity-50"
+                        onClick={() => keepGroup(row.guestId)}
+                      >
+                        לבחור בקבוצה זו למספר המשותף
+                      </button>
+                    )}
                   </div>
                 )}
               </li>
@@ -165,7 +205,7 @@ export function RsvpCampaignRecipientList(props: Props) {
                 )
               )
                 return;
-              props.onSelectEligible(eligibleIds);
+              props.onSelectGroups(eligibleIds);
               setFilter("all");
               setQuery("");
               setPage(0);
