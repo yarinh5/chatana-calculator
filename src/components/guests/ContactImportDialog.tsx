@@ -8,7 +8,9 @@ import {
   useRef,
   useState,
 } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { DraftExitGuard, type DraftLeaveGuard } from "@/components/DraftExitGuard";
 import {
   ArrowLeft,
   Check,
@@ -101,6 +103,7 @@ const REDUCED_CARD_VARIANTS = {
 type ContactReceipt = ImportedContact & { index?: number };
 
 type ContactImportDialogProps = {
+  leaveGuard: DraftLeaveGuard;
   scopeId: string;
   canPrepareCampaign: boolean;
   weddingDate: string | null;
@@ -179,26 +182,55 @@ function ContactAvatar({ photo, fullName }: { photo?: Blob; fullName: string }) 
   );
 }
 
-function ContactDialogFrame({ children }: { children: ReactNode }) {
+function ContactDialogFrame({
+  children,
+  onEscape,
+}: {
+  children: ReactNode;
+  onEscape?: () => void;
+}) {
+  const trigger = useRef<HTMLElement | null>(null);
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="ייבוא אנשי קשר להזמנה"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4"
-      dir="rtl"
-    >
-      {children}
-    </div>
+    <Dialog.Root open>
+      <Dialog.Portal>
+        <Dialog.Content
+          aria-modal="true"
+          aria-describedby={undefined}
+          onOpenAutoFocus={() => {
+            trigger.current =
+              document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            trigger.current?.focus();
+          }}
+          onEscapeKeyDown={(event) => {
+            event.preventDefault();
+            onEscape?.();
+          }}
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4"
+        >
+          <Dialog.Title className="sr-only">ייבוא אנשי קשר להזמנה</Dialog.Title>
+          {children}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 
+type ContactCorrection = { fullName: string; phone: string };
+
 function ContactCorrectionForm({
   row,
+  correction,
+  onEdit,
   disabled,
   onApply,
 }: {
   row: ContactPreview;
+  correction?: ContactCorrection;
+  onEdit: (patch: Partial<ContactCorrection>) => void;
   disabled: boolean;
   onApply: (fullName: string, phone: string) => string;
 }) {
@@ -220,6 +252,8 @@ function ContactCorrectionForm({
           השלמת שם מלא
           <input
             name="fullName"
+            value={correction?.fullName ?? ""}
+            onChange={(event) => onEdit({ fullName: event.target.value })}
             aria-required="true"
             className="mt-1 min-h-11 w-full rounded-lg border border-input bg-card px-2 text-base"
             disabled={disabled}
@@ -234,7 +268,8 @@ function ContactCorrectionForm({
             type="tel"
             dir="ltr"
             aria-required="true"
-            defaultValue={row.phones[0] ?? ""}
+            value={correction?.phone ?? row.phones[0] ?? ""}
+            onChange={(event) => onEdit({ phone: event.target.value })}
             className="mt-1 min-h-11 w-full rounded-lg border border-input bg-card px-2 text-base"
             disabled={disabled}
           />
@@ -257,6 +292,7 @@ function ContactCorrectionForm({
 }
 
 export function ContactImportDialog({
+  leaveGuard,
   scopeId,
   canPrepareCampaign,
   weddingDate,
@@ -324,6 +360,20 @@ export function ContactImportDialog({
   const [reviewSearch, setReviewSearch] = useState("");
   const [reviewFilter, setReviewFilter] = useState<ContactReviewFilter>("all");
   const [correctedIndex, setCorrectedIndex] = useState<number | null>(null);
+  // Keep unapplied edits in this dialog only. They are never part of a device or server draft.
+  const [corrections, setCorrections] = useState<Record<number, ContactCorrection>>({});
+  const [editingNames, setEditingNames] = useState(false);
+  function editCorrection(index: number, row: ContactPreview, patch: Partial<ContactCorrection>) {
+    setCorrections((previous) => {
+      const baseline = { fullName: "", phone: row.phones[0] ?? "" };
+      const changed = { ...(previous[index] ?? baseline), ...patch };
+      const next = { ...previous };
+      if (changed.fullName === baseline.fullName && changed.phone === baseline.phone)
+        delete next[index];
+      else next[index] = changed;
+      return next;
+    });
+  }
   function resetReview() {
     setCorrectedIndex(null);
     setReviewSearch("");
@@ -455,15 +505,34 @@ export function ContactImportDialog({
     };
   }, []);
 
-  useEffect(() => {
-    if (!(draftEnabled ? draftStatus !== "saved" : hasUnresolvedAttempt)) return;
-    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", warnBeforeUnload);
-    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
-  }, [hasUnresolvedAttempt, draftEnabled, draftStatus]);
+  const hasPendingContacts = useMemo(
+    () => rows?.some((row, index) => row.status === "ready" && !saved.has(index)),
+    [rows, saved],
+  );
+  const manualWarning =
+    manualName.trim() || manualPhone.trim()
+      ? "פרטי איש הקשר שהקלדתם עדיין לא נוספו לייבוא ויאבדו בסגירה."
+      : null;
+  const importWarning = saving
+    ? "שמירת המוזמנים עדיין מתבצעת. בדקו את רשימת המוזמנים לפני ייבוא חוזר."
+    : hasUnresolvedAttempt && !(draftEnabled && draftStatus === "saved")
+      ? "יש שמירה שטרם אומתה. סגירה תאבד את מזהה הבקשה הבטוח לחזרה. בדקו את רשימת המוזמנים לפני ייבוא חוזר, כדי לא ליצור כפילות."
+      : draftEnabled && draftStatus !== "saved"
+        ? "שמירת טיוטת הייבוא במכשיר טרם אושרה. בחירות שלא נשמרו יאבדו."
+        : !draftEnabled && hasPendingContacts
+          ? "בחירות ופרטים שלא נשמרו בייבוא אנשי הקשר יאבדו. מוזמנים שכבר נשמרו באירוע יישארו ברשימה."
+          : null;
+  const unappliedWarning = [
+    manualWarning,
+    Object.keys(corrections).length > 0 && "תיקונים לפרטי אנשי קשר שעדיין לא החלתם יאבדו.",
+    editingNames && "שינויים בשמות לפנייה שעדיין לא החלתם יאבדו.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const exitWarning = [importWarning, unappliedWarning].filter(Boolean).join("\n");
+  const exitGuard = exitWarning && (
+    <DraftExitGuard message={exitWarning + "\nלצאת בכל זאת?"} leaveGuard={leaveGuard} />
+  );
 
   useEffect(() => {
     if (picker.state !== "checking") return;
@@ -515,6 +584,7 @@ export function ContactImportDialog({
       }
     });
     resetReview();
+    setCorrections({});
     setRows(restoredRows);
     setStep(
       restoredRows.some((row, i) => row.status === "ready" && !nextChoices[i])
@@ -808,6 +878,11 @@ export function ContactImportDialog({
       }
     }
     setRows(rows.map((row, i) => (i === index ? result.row : row)));
+    setCorrections((previous) => {
+      const next = { ...previous };
+      delete next[index];
+      return next;
+    });
     setCorrectedIndex(index);
     return "";
   };
@@ -890,6 +965,7 @@ export function ContactImportDialog({
         )
       )
         return;
+      setCorrections({});
       setRows(nextRows);
       setStep(nextRows.some((row) => row.status === "ready") ? "choose" : "review");
       swipeStart.current = null;
@@ -1104,6 +1180,9 @@ export function ContactImportDialog({
 
   const discard = async () => {
     if (saving) return;
+    // Only applied changes can be flushed to an opted-in device draft.
+    const warning = draftEnabled ? unappliedWarning : exitWarning;
+    if (warning && !window.confirm(warning + "\nלסגור בכל זאת?")) return;
     if (draftEnabled) {
       try {
         await persistDraft();
@@ -1113,13 +1192,6 @@ export function ContactImportDialog({
       }
       return;
     }
-    if (
-      hasUnresolvedAttempt &&
-      !window.confirm(
-        "יש שמירה שטרם אומתה. סגירה תאבד את מזהה הבקשה הבטוח לחזרה. בדקו את רשימת המוזמנים לפני ייבוא חוזר, כדי לא ליצור כפילות. לסגור בכל זאת?",
-      )
-    )
-      return;
     onClose();
   };
 
@@ -1162,8 +1234,17 @@ export function ContactImportDialog({
           >
             מהייבוא הנוכחי · {receipts.length === 1 ? "קבוצה אחת" : `${receipts.length} קבוצות`}
           </h2>
-          <Suspense fallback={<p role="status">טוענים את טיוטת ההודעה…</p>}>
+          <Suspense
+            fallback={
+              <>
+                {exitGuard}
+                <p role="status">טוענים את טיוטת ההודעה…</p>
+              </>
+            }
+          >
             <ImportedContactCampaign
+              leaveGuard={leaveGuard}
+              importWarning={exitWarning || null}
               eventId={scopeId}
               imported={receipts}
               weddingDate={weddingDate}
@@ -1178,7 +1259,8 @@ export function ContactImportDialog({
     );
 
   return (
-    <ContactDialogFrame>
+    <ContactDialogFrame onEscape={() => void discard()}>
+      {exitGuard}
       <Tabs
         dir="rtl"
         ref={pane}
@@ -2023,6 +2105,8 @@ export function ContactImportDialog({
                     {canCorrectContact(row) && !isSaved && !isAttempted && !readOnly && (
                       <ContactCorrectionForm
                         row={row}
+                        correction={corrections[index]}
+                        onEdit={(patch) => editCorrection(index, row, patch)}
                         disabled={saving || reading}
                         onApply={(name, phone) => correctRow(index, name, phone)}
                       />
@@ -2166,6 +2250,7 @@ export function ContactImportDialog({
             )}
 
             <ContactGreetingReview
+              onEditingChange={setEditingNames}
               rows={rows}
               indexes={reviewable}
               phones={phones}

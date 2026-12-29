@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import type { DraftLeaveGuard } from "@/components/DraftExitGuard";
 import { RsvpCampaignDraft } from "@/components/rsvp/RsvpCampaignDraft";
 import { useRsvp } from "@/hooks/useRsvp";
 import { matchImportedRecipients, type ImportedContact } from "@/lib/contact-import-request";
@@ -6,11 +7,15 @@ import { matchImportedRecipients, type ImportedContact } from "@/lib/contact-imp
 export default function ImportedContactCampaign({
   eventId,
   imported,
+  leaveGuard,
+  importWarning,
   weddingDate,
   onClose,
 }: {
   eventId: string;
   imported: readonly ImportedContact[];
+  leaveGuard: DraftLeaveGuard;
+  importWarning: string | null;
   weddingDate: string | null;
   onClose: () => void;
 }) {
@@ -25,6 +30,8 @@ export default function ImportedContactCampaign({
   // the initial selection to work around a missing group or changed number.
   return (
     <RsvpCampaignDraft
+      leaveGuard={leaveGuard}
+      importWarning={importWarning}
       eventId={eventId}
       initialAudience="all"
       importedGuestIds={ids}

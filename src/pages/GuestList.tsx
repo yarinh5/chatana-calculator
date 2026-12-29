@@ -78,6 +78,7 @@ export default function GuestList({
   const [showAdd, setShowAdd] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [showContacts, setShowContacts] = useState(false);
+  const contactLeaveGuard = useRef<(() => boolean) | null>(null);
   const [selectedGuestId, setSelectedGuestId] = useState<string | null>(null);
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
   const adminView = !!eventIdOverride || forceReadOnly;
@@ -584,7 +585,9 @@ export default function GuestList({
         <AppTopBar
           subscription={subscription}
           sticky={!inReception}
-          beforeLeave={inReception ? canLeaveReception : undefined}
+          beforeLeave={
+            inReception ? canLeaveReception : () => contactLeaveGuard.current?.() ?? true
+          }
         />
       )}
       {banner}
@@ -1020,6 +1023,7 @@ export default function GuestList({
       />
       {showContacts && (
         <ContactImportDialog
+          leaveGuard={contactLeaveGuard}
           key={`contacts:${userId}:${workspace.activeEventId ?? eventId}`}
           scopeId={workspace.activeEventId ?? eventId}
           canPrepareCampaign={

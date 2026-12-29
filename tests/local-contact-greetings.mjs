@@ -125,8 +125,72 @@ async function qaPage(browser, mobile, selection) {
   return context.newPage();
 }
 
+async function navigateToGuests(page) {
+  await button(page, "תפריט").tap();
+  await page.getByRole("menuitem", { name: "מוזמנים", exact: true }).tap();
+  await page.waitForURL(app + "/guests");
+}
+
+async function stayInImport(page, action, type, pattern) {
+  const wait = page.waitForEvent("dialog", { timeout: 4000 });
+  const attempt = action();
+  const prompt = await wait.catch(() => null);
+  assert.ok(prompt, "Missing " + type + " at " + new URL(page.url()).pathname);
+  await prompt.dismiss();
+  await attempt;
+  assert.equal(prompt.type(), type);
+  if (pattern) assert.match(prompt.message(), pattern);
+  for (const person of contacts) assert.ok(!prompt.message().includes(person.name));
+  await page.waitForURL(app + "/guests", { timeout: 4000 });
+}
+
+async function incompleteDraft(browser, email, password) {
+  const page = await qaPage(browser, true, [{ name: ["תמר גפן"], tel: [] }]);
+  try {
+    page.setDefaultTimeout(8000);
+    await signIn(page, email, password);
+    await navigateToGuests(page);
+    const trigger = button(page, "ייבוא אנשי קשר מהטלפון");
+    await trigger.tap();
+    const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
+    await button(dialog, "בחרו אנשי קשר מהמכשיר").tap();
+    const field = dialog.getByLabel("השלמת מספר טלפון");
+    await field.fill("050-001-4315");
+    const search = dialog.getByLabel("חיפוש אנשי קשר לפי שם או טלפון");
+    await search.fill("אחר");
+    await field.waitFor({ state: "hidden" });
+    await search.fill("");
+    assert.equal(await field.inputValue(), "050-001-4315", "Filtering cannot drop a correction");
+    await stayInImport(page, () => page.evaluate(() => history.back()), "confirm", /תיקונ|תיקון/);
+    await stayInImport(
+      page,
+      () => button(dialog, "סגור וזרוק בחירות שלא נשמרו").tap(),
+      "confirm",
+      /תיקונ|תיקון/,
+    );
+    assert.equal(await field.inputValue(), "050-001-4315");
+    await button(dialog, "סגור וזרוק בחירות שלא נשמרו").focus();
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(
+      await dialog.evaluate((el) => el.contains(document.activeElement)),
+      "Tab reached the background page",
+    );
+    assert.deepEqual(await deviceDrafts(page), []);
+    assert.deepEqual(writes, []);
+    page.once("dialog", (d) => d.accept());
+    await button(dialog, "סגור וזרוק בחירות שלא נשמרו").tap();
+    await dialog.waitFor({ state: "hidden" });
+    await trigger.tap();
+    assert.equal(await dialog.getByLabel("השלמת מספר טלפון").count(), 0);
+    await button(dialog, "סגור וזרוק בחירות שלא נשמרו").tap();
+    await dialog.waitFor({ state: "hidden" });
+  } finally {
+    await page.context().close();
+  }
+}
+
 async function importContacts(page, eventId) {
-  await page.goto(app + "/guests");
+  await navigateToGuests(page);
   await button(page, "ייבוא אנשי קשר מהטלפון").click();
   const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
   await button(dialog, "בחרו אנשי קשר מהמכשיר").click();
@@ -166,6 +230,22 @@ async function importContacts(page, eventId) {
   assert.equal(await decision(2).inputValue(), "invite");
   await button(dialog, "ביטול סימון מרוכז").tap();
   assert.equal(await decision(2).inputValue(), "");
+  await stayInImport(page, () => page.evaluate(() => history.back()), "confirm", /בחיר|ייבוא/);
+  await stayInImport(page, () => page.close({ runBeforeUnload: true }), "beforeunload");
+  await stayInImport(
+    page,
+    () => button(dialog, "סגור וזרוק בחירות שלא נשמרו").tap(),
+    "confirm",
+    /בחיר|ייבוא/,
+  );
+  assert.equal(await decision(0).inputValue(), "invite");
+  assert.equal(await decision(1).inputValue(), "decline");
+  assert.equal(await decision(2).inputValue(), "");
+  assert.deepEqual(
+    await deviceDrafts(page),
+    [],
+    "Cancelled navigation cannot opt into contact storage",
+  );
   assert.equal(requests.length, 0, "Picker and bulk actions must not post contacts");
   await decision(1).selectOption("invite");
   await decision(2).selectOption("decline");
@@ -195,6 +275,13 @@ async function importContacts(page, eventId) {
   await button(dialog, "שמור את הטיוטה במכשיר הזה").click();
   await dialog.getByText("הטיוטה שמורה במכשיר").waitFor();
   await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
+  await button(dialog, "בדיקת שמות לפנייה").click();
+  await fields[0].fill("הילה");
+  await stayInImport(page, () => page.evaluate(() => history.back()), "confirm", /שמות/);
+  assert.equal(await fields[0].inputValue(), "הילה");
+  assert.ok(!JSON.stringify(await deviceDrafts(page)).includes("הילה"));
+  await button(review, "ביטול").click();
+  await review.waitFor({ state: "hidden" });
   assert.deepEqual(writes, [], "Reviewing names must never save guest or recipient data");
   const save = button(dialog, "שמור 2 מוזמנים שנבחרו");
   await save.click();
@@ -246,6 +333,12 @@ async function importContacts(page, eventId) {
   await page.reload();
   for (const person of invited)
     await page.getByText(person.name, { exact: true }).filter({ visible: true }).waitFor();
+  // The reload starts a new document. Open guests again through the actual app menu.
+  await button(page, "תפריט").tap();
+  await page.getByRole("menuitem", { name: "סקירה ותקציב", exact: true }).tap();
+  await page.waitForURL(app + "/dashboard");
+  await page.getByRole("region", { name: "סקירת האירוע", exact: true }).waitFor({ timeout: 7000 });
+  await navigateToGuests(page);
   await button(page, "ייבוא אנשי קשר מהטלפון").click();
   await button(dialog, "המשך טיוטה שמורה במכשיר").click();
   await dialog.getByRole("tab", { name: "סקירה ושמירה", selected: true }).waitFor();
@@ -375,6 +468,7 @@ async function checkImportedDraft(page, dialog, eventId, guests, hasSavedDraft =
       page.off("dialog", reject);
     }
     assert.deepEqual(prompts, ["confirm"]);
+    await stayInImport(page, () => page.evaluate(() => history.back()), "confirm", /טיוטה|הודעה/);
     assert.equal(await message.inputValue(), customTemplate.replace("$שם_פרטי", "$שם פרטי"));
     assert.ok(await couple.isChecked());
     assert.deepEqual(
@@ -527,7 +621,9 @@ async function reviewPhoneFiles(page, email, password) {
   await checkWidth(dialog);
   console.log("PASS Hebrew CSV approval, cancel and retry preserve choices and avoid writes");
   assert.equal(writes.length, before);
+  page.once("dialog", (d) => d.accept());
   await button(dialog, "סגור וזרוק בחירות שלא נשמרו").tap();
+  await dialog.waitFor({ state: "hidden" });
   await button(page, "ייבוא אנשי קשר מהטלפון").tap();
 
   const first = card(
@@ -1099,6 +1195,7 @@ try {
   userId = checked(await admin.createUser({ email, password, email_confirm: true })).user.id;
   checked(await owner.auth.signInWithPassword({ email, password }));
   const event = checked(await owner.from("events").select("id").eq("owner_id", userId).single());
+  await incompleteDraft(browser, email, password);
   await checkPickerPrivacy(browser, email, password);
   const fallback = await qaPage(browser, true);
   await reviewPhoneFiles(fallback, email, password);

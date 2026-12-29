@@ -64,6 +64,7 @@ export default function Rsvp() {
   const [editing, setEditing] = useState<RsvpRow | null>(null);
   const [linkGuest, setLinkGuest] = useState<RsvpRow | null>(null);
   const [showCampaignDraft, setShowCampaignDraft] = useState(false);
+  const campaignLeaveGuard = useRef<(() => boolean) | null>(null);
   const [linkMutationVersion, setLinkMutationVersion] = useState(0);
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
   const canView = !!workspace.activeWorkspace && workspace.can("rsvp_view");
@@ -131,7 +132,10 @@ export default function Rsvp() {
 
   return (
     <div className="min-h-screen bg-background" dir="rtl">
-      <AppTopBar subscription={subscription} />
+      <AppTopBar
+        subscription={subscription}
+        beforeLeave={() => campaignLeaveGuard.current?.() ?? true}
+      />
       <main className="mx-auto max-w-6xl px-3 py-5 sm:px-4 md:px-6">
         {state ?? (
           <div className="space-y-5">
@@ -164,6 +168,7 @@ export default function Rsvp() {
               eventId &&
               (showCampaignDraft ? (
                 <RsvpCampaignDraft
+                  leaveGuard={campaignLeaveGuard}
                   key={eventId + (canEdit ? "-edit" : "-view")}
                   eventId={eventId}
                   initialAudience={filter === "unanswered" ? "awaiting_only" : "all"}

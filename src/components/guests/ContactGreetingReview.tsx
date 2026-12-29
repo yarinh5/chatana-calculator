@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { UserRoundPen } from "lucide-react";
 import {
   Dialog,
@@ -20,15 +20,28 @@ type Props = {
   phones: Readonly<Record<number, string>>;
   disabled: boolean;
   onApply: (names: ReadonlyMap<number, string>) => void;
+  onEditingChange: (editing: boolean) => void;
 };
 
 const PAGE_SIZE = 50;
 
-export function ContactGreetingReview({ rows, indexes, phones, disabled, onApply }: Props) {
+export function ContactGreetingReview({
+  rows,
+  indexes,
+  phones,
+  disabled,
+  onApply,
+  onEditingChange,
+}: Props) {
   const title = useRef<HTMLHeadingElement>(null);
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState(0);
   const [names, setNames] = useState<Record<number, string>>({});
+  const changed =
+    open && indexes.some((index) => names[index] !== contactGreetingSuggestion(rows[index]));
+  useEffect(() => {
+    onEditingChange(changed);
+  }, [changed, onEditingChange]);
   if (!indexes.length) return null;
   const savedCount = indexes.filter((index) =>
     normalizeRecipientFirstName(rows[index].givenName ?? null),
@@ -72,7 +85,18 @@ export function ContactGreetingReview({ rows, indexes, phones, disabled, onApply
           שם.
         </p>
       </div>
-      <Dialog open={open} onOpenChange={toggle}>
+      <Dialog
+        open={open}
+        onOpenChange={(show) => {
+          if (
+            !show &&
+            changed &&
+            !window.confirm("השינויים בשמות לפנייה לא הוחלו על הטיוטה. לסגור בכל זאת?")
+          )
+            return;
+          toggle(show);
+        }}
+      >
         <DialogTrigger asChild>
           <button
             type="button"

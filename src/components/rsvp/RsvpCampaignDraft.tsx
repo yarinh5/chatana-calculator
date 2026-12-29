@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { DraftExitGuard, type DraftLeaveGuard } from "@/components/DraftExitGuard";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
@@ -101,6 +102,8 @@ function serializeCampaignDraft(draft: PersistedCampaignDraft): string {
 }
 
 export function RsvpCampaignDraft({
+  leaveGuard,
+  importWarning,
   eventId,
   initialAudience,
   importedGuestIds,
@@ -117,6 +120,8 @@ export function RsvpCampaignDraft({
 }: {
   eventId: string;
   initialAudience: "all" | "awaiting_only";
+  leaveGuard: DraftLeaveGuard;
+  importWarning?: string | null;
   importedGuestIds?: readonly string[];
   rowsWarning?: string;
   rows: RsvpRow[];
@@ -402,23 +407,21 @@ export function RsvpCampaignDraft({
     currentDraftJson !== savedDraftJson;
   const hasUnsavedEdits = canEdit && (hasPlanEdits || hasNameEdits);
 
-  useEffect(() => {
-    if (!hasUnsavedEdits) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [hasUnsavedEdits]);
+  const draftWarning =
+    savingDraft || savingNames
+      ? "השמירה עדיין מתבצעת. ייתכן שהשינויים יישמרו גם לאחר היציאה."
+      : hasUnsavedEdits
+        ? "השינויים שלא שמרתם בטיוטה או בשמות הפנייה יאבדו."
+        : null;
+  // Leaving the page closes both editors. Closing the campaign returns to the import.
+  const exitWarning = [draftWarning, importWarning].filter(Boolean).join("\n");
+  const exitGuard = exitWarning && (
+    <DraftExitGuard message={exitWarning + "\nלצאת בכל זאת?"} leaveGuard={leaveGuard} />
+  );
 
   const closeDraft = () => {
     if (draftSaveInFlight.current || nameSaveInFlight.current) return;
-    if (
-      hasUnsavedEdits &&
-      !window.confirm("השינויים שלא שמרתם בטיוטה או בשמות הפנייה יאבדו. לסגור בכל זאת?")
-    )
-      return;
+    if (draftWarning && !window.confirm(draftWarning + " לסגור בכל זאת?")) return;
     onClose();
   };
 
@@ -807,6 +810,7 @@ export function RsvpCampaignDraft({
   if (draftLoading || draftLoadError) {
     return (
       <section dir="rtl" className="rounded-2xl border border-gold/40 bg-card p-5 text-sm">
+        {exitGuard}
         <h2 className="font-display text-xl">טיוטת הודעה לאישורי הגעה</h2>
         <p role={draftLoadError ? "alert" : "status"} className="my-3">
           {draftLoadError
@@ -939,6 +943,7 @@ export function RsvpCampaignDraft({
 
   return (
     <section dir="rtl" className="space-y-5 rounded-2xl border border-gold/40 bg-card p-4 sm:p-5">
+      {exitGuard}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="font-display text-xl">טיוטת הודעה לאישורי הגעה</h2>

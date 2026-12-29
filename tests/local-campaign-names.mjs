@@ -144,7 +144,16 @@ async function session(browser, credentials, mobile, allowedRpc = batch) {
   } catch {
     throw Error("Local browser login failed");
   }
-  await page.goto(app + "/rsvp");
+  if (mobile) {
+    await button(page, "תפריט").tap();
+    await page.getByRole("menuitem", { name: "אישורי הגעה", exact: true }).tap();
+  } else {
+    await page
+      .getByRole("navigation", { name: "ניווט באירוע" })
+      .getByRole("link", { name: "אישורי הגעה", exact: true })
+      .click();
+  }
+  await page.waitForURL(app + "/rsvp");
   return { page, writes };
 }
 
@@ -246,10 +255,15 @@ async function checkFreshDraftClose(page) {
     const browserWarning = page.waitForEvent("dialog", { timeout: 4000 });
     await page.evaluate(() => window.location.reload());
     assert.equal((await browserWarning).type(), "beforeunload");
+    const back = page.waitForEvent("dialog", { timeout: 4000 });
+    await page.evaluate(() => history.back());
+    assert.equal((await back).type(), "confirm");
+    await page.waitForURL(app + "/rsvp", { timeout: 4000 });
+    await page.getByRole("link", { name: "Wedding Budget IL" }).tap();
     await close.click();
     assert.deepEqual(
       prompts,
-      ["beforeunload", "confirm"],
+      ["beforeunload", "confirm", "confirm", "confirm"],
       "Discarding unsaved campaign changes requires confirmation",
     );
     assert.equal(await message.inputValue(), text);
@@ -286,6 +300,15 @@ async function desktopConflict(session) {
   const { page, writes } = session;
   const ui = await openNames(page);
   await filteredEdits(ui, "אביב", "ליאור");
+  const warning = page.waitForEvent("dialog", { timeout: 4000 });
+  page.once("dialog", (d) => d.dismiss());
+  await page
+    .getByRole("navigation", { name: "ניווט באירוע" })
+    .getByRole("link", { name: "מוזמנים", exact: true })
+    .click();
+  assert.match((await warning).message(), /שמות הפנייה/);
+  assert.equal(await ui.input(second).inputValue(), "ליאור");
+  assert.deepEqual(writes, []);
   // Another signed-in client changes only one name after both edits are in progress.
   await setOne(second, "שחר");
   await submit(session, ui, true);
