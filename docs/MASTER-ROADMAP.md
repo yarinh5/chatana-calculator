@@ -36,3 +36,5 @@
 | 17   | AI Budget Advisor     | אין מודול                                           | NOT_STARTED                       |
 
 סטטוסים מפורטים, ראיות ובדיקות מתעדכנים ב־[PRODUCT-STATUS.md](PRODUCT-STATUS.md). מפת תלויות DB נמצאת ב־[DB-INTEGRATION-PENDING.md](DB-INTEGRATION-PENDING.md).
+
+במודול 11 תוכנן מסלול עתידי לזיהוי קבוצת הזמנה בקוד QR. [החלטה D-11](DECISIONS.md) מפרטת את האישור הידני ומניעת ספירה כפולה. המסלול אינו פעיל.
