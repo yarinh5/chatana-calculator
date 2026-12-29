@@ -1,5 +1,5 @@
 // Start tests/local-browser-qa.mjs first, then run:
-// node tests/local-public-rsvp.mjs <wedding-os-qa directory> [Playwright package root]
+// node tests/local-public-rsvp.mjs <wedding-os-qa directory> [Playwright package root] [--webkit]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 
-const [, , directory, packageRoot] = process.argv;
+const [, , directory, packageRoot] = process.argv.filter((arg) => arg !== "--webkit");
 if (
   !directory ||
   !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
@@ -39,7 +39,8 @@ const options = {
 const admin = createClient(API_URL, SERVICE_ROLE_KEY, options).auth.admin;
 const owner = createClient(API_URL, ANON_KEY, options);
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
+const engine = process.argv.includes("--webkit") ? "webkit" : "chromium";
+const browserType = require("playwright")[engine];
 
 function checked({ error, data }, action) {
   if (error)
@@ -298,7 +299,8 @@ const credentials = {
   email: "qa-public-rsvp-" + randomUUID() + "@example.test",
   password: randomUUID() + randomUUID(),
 };
-const browser = await chromium.launch();
+const browser = await browserType.launch();
+console.log("Local QA", engine, browser.version());
 let userId;
 try {
   userId = checked(await admin.createUser({ ...credentials, email_confirm: true }), "create user")

@@ -1,5 +1,5 @@
 // Start tests/local-browser-qa.mjs first, then run:
-// node tests/local-contact-greetings.mjs <wedding-os-qa directory> [Playwright package root]
+// node tests/local-contact-greetings.mjs <wedding-os-qa directory> [Playwright package root] [--webkit]
 import assert from "node:assert/strict";
 import { checkCampaignRecovery } from "./campaign-subscription-recovery.mjs";
 import { execFileSync } from "node:child_process";
@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 
-const [, , directory, packageRoot] = process.argv;
+const [, , directory, packageRoot] = process.argv.filter((arg) => arg !== "--webkit");
 if (
   !directory ||
   !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
@@ -40,7 +40,8 @@ const options = {
 const admin = createClient(API_URL, SERVICE_ROLE_KEY, options).auth.admin;
 const owner = createClient(API_URL, ANON_KEY, options);
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
+const engine = process.argv.includes("--webkit") ? "webkit" : "chromium";
+const browserType = require("playwright")[engine];
 const contacts = [
   { name: "ג׳ני כהן", phone: "+972501000101", greeting: "ג׳ני" },
   { name: "משפחת לוי", phone: "+972501000102", greeting: "ג׳ורג׳" },
@@ -530,15 +531,60 @@ async function signIn(page, email, password) {
 async function reviewPhoneFiles(page, email, password) {
   const before = writes.length;
   await signIn(page, email, password);
-  // Chromium trusts loopback. Simulate a LAN page with no secure-context APIs.
+  // Exercise the real fallback on secure loopback before simulating a LAN page.
+  await navigateToGuests(page);
+  const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
+  const tab = (name) => dialog.getByRole("tab", { name, exact: true });
+  await button(page, "ייבוא אנשי קשר מהטלפון").tap();
+  assert.equal(await page.evaluate(() => window.isSecureContext), true);
+  if (!(await page.evaluate(() => "contacts" in navigator))) {
+    await dialog.getByText(/בדפדפן הזה אפשר לבחור קבצים/).waitFor();
+    assert.equal(await button(dialog, "בחרו אנשי קשר מהמכשיר").count(), 0);
+  }
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser", { timeout: 5000 }),
+    dialog.getByText("בחרו קובץ אחד או כמה קובצי אנשי קשר", { exact: true }).tap(),
+  ]);
+  assert.ok(chooser.isMultiple());
+  await chooser.setFiles({
+    name: "contacts.vcf",
+    mimeType: "text/vcard",
+    buffer: Buffer.from(
+      [
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        "N:לוי\\\\;דנה;;;",
+        "FN:משפחת לוי",
+        "item1.TEL;type=CELL;type=VOICE;type=pref:050-001-4300",
+        "item1.X-ABLabel:private-label",
+        "END:VCARD",
+      ].join("\r\n"),
+    ),
+  });
+  await dialog.getByRole("heading", { name: "משפחת לוי", exact: true }).waitFor();
+  await button(dialog, "להזמין").tap();
+  await tab("סקירה ושמירה").tap();
+  await button(dialog, "בדיקת שמות לפנייה").tap();
+  const nameReview = page.getByRole("dialog", { name: "שמות לפנייה אישית" });
+  assert.equal(await nameReview.getByLabel("שם לפנייה עבור משפחת לוי").inputValue(), "דנה");
+  await button(nameReview, "ביטול").tap();
+  await nameReview.waitFor({ state: "hidden" });
+  page.once("dialog", (d) => d.accept());
+  await button(dialog, "סגור וזרוק בחירות שלא נשמרו").tap();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(writes.length, before);
+  assert.deepEqual(await deviceDrafts(page), []);
+  console.log(
+    "PASS unmodified browser, file chooser, grouped phone, structured Hebrew greeting, discard",
+  );
+
+  // Loopback is trusted. Simulate an HTTP LAN page with no secure-context APIs.
   await page.addInitScript(() => {
     Object.defineProperty(window, "isSecureContext", { value: false });
   });
   await page.goto(app + "/guests");
   assert.equal(await page.evaluate(() => window.isSecureContext), false);
   await button(page, "ייבוא אנשי קשר מהטלפון").tap();
-  const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
-  const tab = (name) => dialog.getByRole("tab", { name, exact: true });
   await dialog.getByText(/הקישור הזה נפתח ב־HTTP/).waitFor();
   assert.equal(await button(dialog, "בחרו אנשי קשר מהמכשיר").count(), 0);
   await dialog.getByText("איך שומרים אנשי קשר מהטלפון בקובץ?").tap();
@@ -1376,7 +1422,8 @@ async function checkIncompletePicker(browser, email, password, eventId) {
   );
 }
 
-const browser = await chromium.launch();
+const browser = await browserType.launch();
+console.log("Local QA", engine, browser.version());
 let userId;
 try {
   const page = await qaPage(browser, true);
@@ -1387,7 +1434,7 @@ try {
   const event = checked(await owner.from("events").select("id").eq("owner_id", userId).single());
   await incompleteDraft(browser, email, password);
   await checkPickerPrivacy(browser, email, password);
-  const fallback = await qaPage(browser, true);
+  const fallback = await qaPage(browser, true, null);
   await reviewPhoneFiles(fallback, email, password);
   await fallback.context().close();
   await signIn(page, email, password);
