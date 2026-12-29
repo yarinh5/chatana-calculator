@@ -41,8 +41,6 @@ import {
   getContactReviewWindow,
   normalizeDraftCategoryName,
   normalizePhone,
-  parseContactCsv,
-  parseVCardContacts,
   prepareContactPreview,
   rewindContactDecision,
   summarizeContactDecisions,
@@ -54,7 +52,7 @@ import {
   type PickedContact,
   type RawContact,
 } from "@/lib/contact-import";
-import { readContactSpreadsheet } from "@/lib/excel-files";
+import { readContactFiles } from "@/lib/contact-files";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ContactGreetingReview } from "./ContactGreetingReview";
 
@@ -100,7 +98,7 @@ type ContactImportDialogProps = {
 
 const STATUS_LABEL: Record<ContactPreviewStatus, string> = {
   ready: "מוכן לבחירה",
-  duplicate_import: "כבר מופיע בקובץ",
+  duplicate_import: "מספר כפול בייבוא",
   existing_guest: "כבר ברשימת המוזמנים",
   import_unavailable: "הבקשה פגה או שהקבוצה אינה זמינה. לא נוצרה קבוצה חדשה.",
   missing_name: "חסר שם",
@@ -108,7 +106,6 @@ const STATUS_LABEL: Record<ContactPreviewStatus, string> = {
   invalid_phone: "מספר טלפון לא תקין",
 };
 
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const REVIEW_PAGE_SIZE = 50;
 const DECISION_LABELS: Record<ContactDecision, string> = {
   invite: "מוזמן",
@@ -128,7 +125,9 @@ function browserContacts(): BrowserContacts | null {
   if (typeof window === "undefined" || !window.isSecureContext || window.top !== window.self)
     return null;
   const manager = (navigator as Navigator & { contacts?: BrowserContacts }).contacts;
-  return manager ?? null;
+  return typeof manager?.getProperties === "function" && typeof manager.select === "function"
+    ? manager
+    : null;
 }
 
 function ContactAvatar({ photo, fullName }: { photo?: Blob; fullName: string }) {
@@ -358,20 +357,19 @@ export function ContactImportDialog({
       return;
     }
     let active = true;
-    void manager.getProperties().then(
-      (properties) => {
-        if (active) {
-          pickerHasIcon.current = properties.includes("icon");
-          setPickerSupported(properties.includes("name") && properties.includes("tel"));
-        }
-      },
-      () => {
-        if (active) {
-          pickerHasIcon.current = false;
-          setPickerSupported(false);
-        }
-      },
-    );
+    async function detectPicker(contacts: BrowserContacts) {
+      try {
+        const properties = await contacts.getProperties();
+        if (!active) return;
+        pickerHasIcon.current = properties.includes("icon");
+        setPickerSupported(properties.includes("name") && properties.includes("tel"));
+      } catch {
+        if (!active) return;
+        pickerHasIcon.current = false;
+        setPickerSupported(false);
+      }
+    }
+    void detectPicker(manager);
     return () => {
       active = false;
     };
@@ -701,8 +699,8 @@ export function ContactImportDialog({
     }
   };
 
-  const readFile = async (file: File) => {
-    if (saving || saveInFlight.current) return;
+  const readFiles = async (files: File[]) => {
+    if (!files.length || reading || saving || saveInFlight.current || readOnlyRef.current) return;
     if ([...requests.current.keys()].some((index) => !confirmedRef.current.has(index))) {
       setError("יש מוזמן שניסיון שמירתו טרם אומת. נסו שוב את אותה שורה לפני טעינת קובץ אחר.");
       return;
@@ -711,25 +709,13 @@ export function ContactImportDialog({
     setError("");
     setReading(true);
     try {
-      const extension = file.name.toLowerCase().split(".").pop();
-      if (extension === "xls")
-        throw new Error("קובצי XLS ישנים אינם נתמכים. שמרו את הקובץ כ־XLSX או CSV.");
-      if (extension !== "csv" && extension !== "vcf" && extension !== "xlsx")
-        throw new Error("יש לבחור קובץ XLSX, CSV או VCF.");
-      if (file.size > MAX_FILE_BYTES) throw new Error("הקובץ גדול מדי. הגודל המרבי הוא 5MB.");
-      const contacts =
-        extension === "xlsx"
-          ? await readContactSpreadsheet(file)
-          : extension === "vcf"
-            ? parseVCardContacts(await file.text())
-            : parseContactCsv(await file.text());
-      if (!mounted.current || version !== fileVersion.current) return;
-      if (!contacts.length) throw new Error("לא נמצאו אנשי קשר בקובץ.");
+      const contacts = await readContactFiles(files);
+      if (!mounted.current || version !== fileVersion.current || readOnlyRef.current) return;
       const nextRows = prepareContactPreview(contacts, existingGuests);
       if (
         rows?.some((row, index) => row.status === "ready" && !confirmedRef.current.has(index)) &&
         !window.confirm(
-          "טעינת הקובץ תחליף את אנשי הקשר ואת הבחירות שטרם נשמרו באירוע. להחליף את הטיוטה?",
+          "הייבוא החדש יחליף את אנשי הקשר ואת הבחירות שטרם נשמרו באירוע. להחליף את הטיוטה?",
         )
       )
         return;
@@ -755,7 +741,7 @@ export function ContactImportDialog({
       setReplayed(false);
       setNotImported(0);
       setReviewPage(0);
-      setFileName(file.name);
+      setFileName(files.length === 1 ? files[0].name : `${files.length} קבצים`);
     } catch (cause) {
       if (mounted.current && version === fileVersion.current) {
         setError(cause instanceof Error ? cause.message : "לא הצלחנו לקרוא את הקובץ.");
@@ -1097,32 +1083,57 @@ export function ContactImportDialog({
               </p>
             </div>
           ) : (
-            <p className="rounded-xl bg-secondary/50 p-3 text-xs text-muted-foreground">
-              בחירת אנשי קשר מהמכשיר דורשת דפדפן תומך וחיבור מאובטח (HTTPS). בכתובת מקומית ב־HTTP
-              אפשר לייבא קובץ VCF, CSV או Excel, או להזין אנשי קשר ידנית.
+            <p className="rounded-xl bg-secondary/50 px-3 py-2 text-sm">
+              {typeof window !== "undefined" && !window.isSecureContext
+                ? "הקישור הזה נפתח ב־HTTP. בחירה ישירה מהטלפון דורשת HTTPS ודפדפן תומך."
+                : typeof window !== "undefined" && window.top !== window.self
+                  ? "לבחירה ישירה מהמכשיר, פתחו את האתר בלשונית נפרדת בדפדפן תומך."
+                  : "בחירת אנשי קשר מהמכשיר דורשת דפדפן תומך. בדפדפן הזה אפשר לבחור קבצים או להקליד שם וטלפון."}
             </p>
           )}
-          <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-border p-4 text-center hover:bg-secondary/40">
-            <Upload className="mb-2 text-rose" size={20} />
-            <span className="text-sm font-medium">בחרו קובץ אנשי קשר XLSX, CSV או VCF</span>
+          <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-border p-4 text-center hover:bg-secondary/40 focus-within:ring-2 focus-within:ring-rose">
+            <Upload aria-hidden="true" className="mb-2 text-rose" size={20} />
+            <span className="text-sm font-medium">בחרו קובץ אחד או כמה קובצי אנשי קשר</span>
             <span className="mt-1 text-xs text-muted-foreground">
-              הקובץ נקרא בדפדפן בלבד · עד 5MB · ב־XLSX נקרא הגיליון הראשון, עד 2,000 שורות
-            </span>
-            <span className="text-xs text-muted-foreground">
-              ב־Excel יש לשמור מספרי טלפון כטקסט כדי לשמר אפס מוביל.
+              <bdi dir="ltr">VCF, CSV, XLSX</bdi> · עד 5MB לקובץ
             </span>
             <input
               type="file"
-              accept=".xlsx,.xls,.csv,.vcf,text/csv,text/vcard"
+              multiple
+              aria-label="בחירת קובצי אנשי קשר"
+              accept=".xlsx,.csv,.vcf,.vcard,text/csv,text/vcard,text/x-vcard,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               disabled={saving || reading || readOnly}
               className="sr-only"
               onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file) void readFile(file);
-                event.target.value = "";
+                const files = Array.from(event.currentTarget.files ?? []);
+                event.currentTarget.value = "";
+                void readFiles(files);
               }}
             />
           </label>
+          <details className="rounded-xl bg-secondary/40 px-3 text-sm">
+            <summary className="cursor-pointer py-3 font-medium text-primary-deep">
+              איך שומרים אנשי קשר מהטלפון בקובץ?
+            </summary>
+            <div className="space-y-2 pb-3 leading-relaxed text-foreground">
+              <p>
+                <strong>באייפון</strong> פתחו את ״אנשי קשר״ ובחרו ״רשימות״. לחצו לחיצה ממושכת על
+                הרשימה הרצויה ובחרו ״ייצוא״. סמנו שם וטלפון ושמרו בקבצים.
+              </p>
+              <p>
+                <strong>באנדרואיד</strong> באפליקציית אנשי הקשר של Google חפשו ״ייצוא לקובץ״ בתפריט
+                הניהול ושמרו קובץ VCF.
+              </p>
+              <p>
+                חזרו לכאן ובחרו את הקבצים ששמרתם. תוכלו לעבור על השמות ולהחליט את מי להזמין. הקבצים
+                עצמם נשארים במכשיר.
+              </p>
+            </div>
+          </details>
+          <p className="text-xs text-muted-foreground">
+            ב־Excel שמרו מספרי טלפון כטקסט כדי לשמור על האפס הראשון. נקרא רק הגיליון הראשון, עד
+            2,000 שורות.
+          </p>
           <div className="grid gap-2 rounded-xl border border-border p-3 sm:col-span-2 sm:grid-cols-[1fr_1fr_auto]">
             <input
               value={manualName}
@@ -1151,7 +1162,11 @@ export function ContactImportDialog({
               הוסף לבדיקה
             </button>
           </div>
-          {fileName && <p className="mt-2 text-xs text-muted-foreground">קובץ: {fileName}</p>}
+          {fileName && (
+            <p role="status" className="mt-2 break-words text-xs text-muted-foreground">
+              מקור הייבוא · <bdi>{fileName}</bdi>
+            </p>
+          )}
           {reading && (
             <p className="mt-3 flex items-center gap-2 text-sm">
               <Loader2 size={16} className="animate-spin" /> קוראים אנשי קשר…
@@ -1235,7 +1250,8 @@ export function ContactImportDialog({
             <div className="space-y-1 text-xs text-muted-foreground">
               <div className="flex justify-between gap-2">
                 <span>
-                  {rows.length} אנשי קשר · {summary.invited} להזמנה
+                  {rows.length === 1 ? "איש קשר אחד" : `${rows.length} אנשי קשר`} ·{" "}
+                  {summary.invited} להזמנה
                 </span>
                 <span>
                   {summary.decided} מתוך {summary.eligible} · {summary.percent}%
@@ -1543,7 +1559,9 @@ export function ContactImportDialog({
             )}
             {summary.blocked > 0 && (
               <p className="text-xs text-muted-foreground">
-                {summary.blocked} אנשי קשר דורשים בדיקה בלשונית הסקירה.
+                {summary.blocked === 1
+                  ? "איש קשר אחד דורש בדיקה בלשונית הסקירה."
+                  : `${summary.blocked} אנשי קשר דורשים בדיקה בלשונית הסקירה.`}
               </p>
             )}
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1635,9 +1653,7 @@ export function ContactImportDialog({
               </span>
               <span className="rounded-full bg-secondary px-3 py-1">{summary.maybe} אולי</span>
               <span className="rounded-full bg-secondary px-3 py-1">{summary.skipped} דולגו</span>
-              <span className="rounded-full bg-secondary px-3 py-1">
-                {summary.blocked} דורשים בדיקה
-              </span>
+              <span className="rounded-full bg-secondary px-3 py-1">{summary.blocked} לבדיקה</span>
               <span className="rounded-full bg-secondary px-3 py-1">{summary.saved} נשמרו</span>
               <span className="rounded-full bg-secondary px-3 py-1">
                 {summary.undecided} טרם נבדקו
@@ -1938,7 +1954,11 @@ export function ContactImportDialog({
                     className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-rose px-4 text-sm font-medium text-white disabled:opacity-50"
                   >
                     {saving && <Loader2 size={16} className="animate-spin" />}
-                    {saving ? "שמירת המוזמנים…" : `שמור ${pending.length} מוזמנים שנבחרו`}
+                    {saving
+                      ? "שמירת המוזמנים…"
+                      : pending.length === 1
+                        ? "שמור את המוזמן שנבחר"
+                        : `שמור ${pending.length} מוזמנים שנבחרו`}
                   </button>
                 )}
               </div>

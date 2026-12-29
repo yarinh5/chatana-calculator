@@ -389,6 +389,70 @@ async function signIn(page, email, password) {
   }
 }
 
+async function reviewPhoneFiles(page, email, password) {
+  const before = writes.length;
+  await signIn(page, email, password);
+  // Chromium trusts loopback. Simulate a LAN page with no secure-context APIs.
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "isSecureContext", { value: false });
+  });
+  await page.goto(app + "/guests");
+  assert.equal(await page.evaluate(() => window.isSecureContext), false);
+  await button(page, "ייבוא אנשי קשר מהטלפון").tap();
+  const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
+  const tab = (name) => dialog.getByRole("tab", { name, exact: true });
+  await dialog.getByText(/הקישור הזה נפתח ב־HTTP/).waitFor();
+  assert.equal(await button(dialog, "בחרו אנשי קשר מהמכשיר").count(), 0);
+  await dialog.getByText("איך שומרים אנשי קשר מהטלפון בקובץ?").tap();
+  await dialog.getByText("באייפון", { exact: true }).waitFor();
+  await dialog.getByText("באנדרואיד", { exact: true }).waitFor();
+  await checkWidth(dialog);
+  const input = dialog.getByLabel("בחירת קובצי אנשי קשר");
+  const card = (name, ...fields) => ({
+    name,
+    mimeType: "text/x-vcard",
+    buffer: Buffer.from(
+      ["BEGIN:VCARD", "VERSION:2.1", ...fields, "NOTE:omit-this-note", "END:VCARD"].join("\r\n"),
+    ),
+  });
+  const first = card(
+    "01.vcf",
+    "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D7=9C=D7=95=D7=99;=D7=93=D7=A0=D7=94;;;",
+    "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D7=93=D7=A0=",
+    "=D7=94 =D7=9C=D7=95=D7=99",
+    "TEL;CELL:0500013401",
+  );
+  const second = card("02.VCARD", "N:הלוי;נועם;;;", "TEL:0500013402");
+  const duplicate = card("03.vcf", "FN:מספר נוסף", "TEL:+972500013401");
+  await input.setInputFiles([first, second, duplicate]);
+  await dialog.getByText("דנה לוי", { exact: true }).waitFor();
+  await dialog.getByText("3 אנשי קשר · 0 להזמנה").waitFor();
+  await dialog.getByText("איש קשר אחד דורש בדיקה בלשונית הסקירה.").waitFor();
+  await button(dialog, "להזמין").tap();
+  await dialog.getByText("נועם הלוי", { exact: true }).waitFor();
+  await tab("סקירה ושמירה").tap();
+  await dialog.getByText("מספר כפול בייבוא").waitFor();
+  await button(dialog, "שמור את המוזמן שנבחר").waitFor();
+  await dialog.getByText("1 מתוך 1 עם שם לפנייה בטיוטה").waitFor();
+  assert.ok(!(await dialog.innerText()).includes("omit-this-note"));
+  await tab("ייבוא").tap();
+  await input.setInputFiles([second, card("private.vcf", "FN;ENCODING=QUOTED-PRINTABLE:=GG")]);
+  const alert = dialog.getByRole("alert").filter({ hasText: "קובץ 2 מתוך 2" });
+  await alert.waitFor();
+  assert.doesNotMatch(await alert.innerText(), /private|omit-this-note/);
+  await dialog.getByText("3 קבצים", { exact: true }).waitFor();
+  await tab("סקירה ושמירה").tap();
+  assert.equal(await dialog.getByLabel("החלטה עבור דנה לוי").inputValue(), "invite");
+  await button(dialog, "בדיקת שמות לפנייה").tap();
+  const review = page.getByRole("dialog", { name: "שמות לפנייה אישית" });
+  assert.equal(await review.getByLabel("שם לפנייה עבור דנה לוי").inputValue(), "דנה");
+  await checkWidth(review);
+  assert.equal(writes.length, before, "Selecting and reviewing files must not save any contacts");
+  console.log(
+    "PASS simulated HTTP phone fallback, multi-file vCard, Hebrew, cross-file duplicate, invalid replacement and privacy",
+  );
+}
+
 async function reviewDesktopFile(page) {
   const before = writes.length;
   await page.goto(app + "/guests");
@@ -566,6 +630,9 @@ try {
   userId = checked(await admin.createUser({ email, password, email_confirm: true })).user.id;
   checked(await owner.auth.signInWithPassword({ email, password }));
   const event = checked(await owner.from("events").select("id").eq("owner_id", userId).single());
+  const fallback = await qaPage(browser, true);
+  await reviewPhoneFiles(fallback, email, password);
+  await fallback.context().close();
   await signIn(page, email, password);
   const guests = await importContacts(page, event.id);
   await preview(page, guests);
