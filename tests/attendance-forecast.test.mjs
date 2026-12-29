@@ -31,6 +31,7 @@ test("57% of 150 invites means 86 contributors and 90 charged seats across finan
     kind: "ready",
     plannedAgorot: 3000000,
     committedAgorot: 3150700,
+    invitedFromList: 150,
     overrunAgorot: 150700,
   });
   assert.deepEqual(simulateScenario(event), {

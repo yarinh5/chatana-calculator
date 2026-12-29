@@ -137,7 +137,10 @@ function budgetSignal(source: Evidence<BudgetRows>, guestCounts?: Evidence<Guest
   return {
     value: { plannedAmount, projectedAmount },
     detail: available(
-      `מסגרת ₪${formatMoney(plannedAmount)} · התחייבות צפויה ₪${formatMoney(projectedAmount)}`,
+      `מסגרת ₪${formatMoney(plannedAmount)} · התחייבות צפויה ₪${formatMoney(projectedAmount)}` +
+        (comparison.invitedFromList === null
+          ? ""
+          : ` · לפי רשימת המוזמנים (${comparison.invitedFromList.toLocaleString("he-IL")})`),
     ),
   };
 }

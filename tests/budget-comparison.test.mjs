@@ -23,6 +23,7 @@ test("a zero plan makes the full commitment an overrun while a missing plan cann
     kind: "ready",
     plannedAgorot: 0,
     committedAgorot: 5507,
+    invitedFromList: null,
     overrunAgorot: 5507,
   });
   const view = health(source);
@@ -57,6 +58,7 @@ test("meal pricing uses complete guest evidence and the same saved attendance ru
     kind: "ready",
     plannedAgorot: 21049,
     committedAgorot: 21050,
+    invitedFromList: 10,
     overrunAgorot: 1,
   });
   assert.equal(compareBudget(budget(0, rows, settings), guests).overrunAgorot, 21050);

@@ -212,7 +212,11 @@ export function createNotices(input: NoticeInput): Notice[] {
       category: "budget",
       severity: "urgent",
       title: "חריגה ממסגרת התקציב",
-      detail: `סכום ההתחייבויות הצפוי גבוה ממסגרת התקציב השמורה ב־₪${amount}.`,
+      detail:
+        `סכום ההתחייבויות הצפוי גבוה ממסגרת התקציב השמורה ב־₪${amount}.` +
+        (budget.invitedFromList === null
+          ? ""
+          : ` החישוב לפי רשימת המוזמנים (${budget.invitedFromList.toLocaleString("he-IL")}).`),
       path: "/dashboard",
     });
   }

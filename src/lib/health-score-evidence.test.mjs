@@ -464,6 +464,7 @@ test("saved fixed expenses can score against a positive event plan without guest
   assert.equal(view.result.areas.budget.score, 60);
   assert.equal(view.result.coverage.weightedPercent, 20);
   assert.match(view.details.budget.summary, /1,000.*1,200/);
+  assert.doesNotMatch(view.details.budget.summary, /רשימת המוזמנים/);
 });
 
 test("meal expenses use complete invitation group sizes plus saved attendance and reserve", () => {
@@ -485,6 +486,7 @@ test("meal expenses use complete invitation group sizes plus saved attendance an
   });
   assert.equal(view.result.areas.budget.score, 60);
   assert.match(view.details.budget.summary, /1,200/);
+  assert.match(view.details.budget.summary, /רשימת המוזמנים \(10\)/);
 });
 
 test("missing meal guest source, empty costs, zero plan and pagination failure never claim budget coverage", () => {

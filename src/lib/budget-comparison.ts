@@ -9,7 +9,13 @@ export type BudgetRows = {
   settings: { attendance_rate: number; reserve: number } | null;
 };
 export type BudgetComparison =
-  | { kind: "ready"; plannedAgorot: number; committedAgorot: number; overrunAgorot: number }
+  | {
+      kind: "ready";
+      plannedAgorot: number;
+      committedAgorot: number;
+      overrunAgorot: number;
+      invitedFromList: number | null;
+    }
   | { kind: "unavailable"; reason: string };
 
 const unavailable = (reason: string): BudgetComparison => ({ kind: "unavailable", reason });
@@ -27,6 +33,7 @@ export function compareBudget(
   if (expenses.length === 0) return unavailable("אין הוצאות שמורות להשוואה למסגרת התקציב");
 
   let pricing = { total_invited: 0, attendance_rate: 0, reserve: 0 };
+  let invitedFromList: number | null = null;
   if (expenses.some((expense) => expense.meal_price !== null)) {
     if (!guestCounts || guestCounts.status === "unavailable") {
       return unavailable(
@@ -55,11 +62,13 @@ export function compareBudget(
       return unavailable("שיעור ההגעה או הרזרבה השמורים חסרים או אינם תקינים");
     }
     pricing = { ...settings, total_invited: invited };
+    invitedFromList = invited;
   }
   try {
     const committedAgorot = estimateCommittedAgorot(expenses, pricing);
     return {
       kind: "ready",
+      invitedFromList,
       plannedAgorot,
       committedAgorot,
       overrunAgorot: Math.max(0, committedAgorot - plannedAgorot),

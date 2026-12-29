@@ -30,12 +30,30 @@ test("budget notices compare saved commitments in agorot including one agora ove
   assert.equal(one.path, "/dashboard");
   assert.match(one.id, /^budget:overrun:/);
   assert.match(one.detail, /₪0\.01/);
+  assert.doesNotMatch(one.detail, /רשימת המוזמנים/);
   assert.match(notices(0, 1250.5)[0].detail, /₪1,250\.50/);
   assert.notEqual(one.id, notices(500, 501)[0].id);
   assert.equal(
     projectNoticesForDisplay([one], new Set(["payment"]), new Set(), "all", true).visible.length,
     0,
   );
+});
+
+test("guest-priced overrun names the shared list used for the projection", () => {
+  const budget = compareBudget(
+    {
+      status: "ready",
+      data: {
+        planAmount: 800,
+        expenses: [{ id: "meal", price: 0, meal_price: 100 }],
+        settings: { attendance_rate: 75, reserve: 5 },
+      },
+    },
+    { status: "ready", data: { groups: 1, invited: 5 } },
+  );
+  const [notice] = createNotices({ today: "2026-12-29", budget });
+  assert.match(notice.detail, /₪100\.00/);
+  assert.match(notice.detail, /רשימת המוזמנים \(5\)/);
 });
 
 test("seating notices distinguish unassigned confirmations from capacity and cancellation conflicts", () => {
