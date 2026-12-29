@@ -751,17 +751,18 @@ try {
     await owner.client
       .from("vendors")
       .insert({ event_id: owner.eventId, business_name: "QA Venue", category: "venue" })
-      .select("id,event_id,business_name")
+      .select("id,event_id,business_name,is_required")
       .single(),
     "owner creates vendor",
   );
   assert.equal(vendor.event_id, owner.eventId);
+  assert.equal(vendor.is_required, false);
   const vendorId = vendor.id;
   assert.equal(
     expectSuccess(
       await owner.client
         .from("vendors")
-        .update({ business_name: "QA Venue Updated" })
+        .update({ business_name: "QA Venue Updated", is_required: true })
         .eq("id", vendorId)
         .select("business_name")
         .single(),
@@ -770,13 +771,13 @@ try {
     "QA Venue Updated",
   );
   expectBlocked(
-    await stranger.client.from("vendors").select("id").eq("id", vendorId),
+    await stranger.client.from("vendors").select("id,is_required").eq("id", vendorId),
     "nonmember cannot read vendor",
   );
   expectBlocked(
     await stranger.client
       .from("vendors")
-      .update({ business_name: "cross tenant" })
+      .update({ is_required: false })
       .eq("id", vendorId)
       .select("id"),
     "nonmember cannot update vendor",
@@ -929,10 +930,10 @@ try {
   );
   assert.equal(
     expectSuccess(
-      await stranger.client.from("vendors").select("id").eq("event_id", owner.eventId),
+      await stranger.client.from("vendors").select("is_required").eq("id", vendorId).single(),
       "viewer vendor read",
-    ).length,
-    1,
+    ).is_required,
+    true,
   );
   expectBlocked(
     await stranger.client
@@ -945,7 +946,7 @@ try {
   expectBlocked(
     await stranger.client
       .from("vendors")
-      .update({ business_name: "viewer edit" })
+      .update({ is_required: false })
       .eq("id", vendorId)
       .select("id"),
     "viewer cannot update vendor",
@@ -1065,12 +1066,26 @@ try {
   expectSuccess(
     await stranger.client
       .from("vendors")
-      .update({ business_name: "QA Managed Venue" })
+      .update({ is_required: false })
       .eq("id", vendorId)
       .select("id")
       .single(),
     "event manager updates vendor",
   );
+  const audit = expectSuccess(
+    await admin
+      .from("vendor_events")
+      .select("details")
+      .eq("vendor_id", vendorId)
+      .eq("action", "vendor_updated"),
+    "local vendor audit",
+  );
+  assert.equal(audit.length, 2);
+  assert.ok(audit.some(({ details }) => details.is_required === true));
+  assert.deepEqual(audit.find(({ details }) => details.is_required === false)?.details, {
+    changed_fields: ["is_required"],
+    is_required: false,
+  });
   expectBlocked(
     await stranger.client
       .from("expenses")
@@ -1101,6 +1116,14 @@ try {
       "deleted vendor unlinks expense",
     ).vendor_id,
     null,
+  );
+  const remainingVendor = expectSuccess(
+    await owner.client
+      .from("vendors")
+      .insert({ event_id: owner.eventId, business_name: "QA Required", category: "venue" })
+      .select("id")
+      .single(),
+    "prepare remaining vendor",
   );
   assert.equal(
     expectSuccess(
@@ -1373,6 +1396,14 @@ try {
       })
       .eq("event_id", owner.eventId),
     "local expired setup",
+  );
+  expectBlocked(
+    await owner.client
+      .from("vendors")
+      .update({ is_required: true })
+      .eq("id", remainingVendor.id)
+      .select("id"),
+    "expired owner cannot change vendor readiness",
   );
   const expiredRevision = (await currentGuest()).updated_at;
   for (const patch of [arrival, giftPatch]) {

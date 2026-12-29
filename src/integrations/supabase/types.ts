@@ -1625,6 +1625,7 @@ export type Database = {
           id: string;
           initial_quote: number | null;
           instagram: string | null;
+          is_required: boolean;
           notes: string | null;
           phone: string | null;
           status: Database["public"]["Enums"]["vendor_status"];
@@ -1643,6 +1644,7 @@ export type Database = {
           id?: string;
           initial_quote?: number | null;
           instagram?: string | null;
+          is_required?: boolean;
           notes?: string | null;
           phone?: string | null;
           status?: Database["public"]["Enums"]["vendor_status"];
@@ -1660,6 +1662,7 @@ export type Database = {
           id?: string;
           initial_quote?: number | null;
           instagram?: string | null;
+          is_required?: boolean;
           notes?: string | null;
           phone?: string | null;
           status?: Database["public"]["Enums"]["vendor_status"];
