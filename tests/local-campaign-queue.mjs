@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createHmac, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { localCampaignStack } from "./campaign-local-stack.mjs";
+import { createCampaignDispatcher } from "../supabase/functions/_shared/rsvp-campaign-dispatch.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import { createClient } from "@supabase/supabase-js";
 import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
@@ -14,24 +14,10 @@ import { checkSavedAudience } from "./campaign-draft-scenarios.mjs";
 import { plannedCampaignInstant } from "../src/lib/rsvp-campaign.ts";
 import { summarizeCampaignQueue } from "../supabase/functions/_shared/rsvp-campaign-queue.ts";
 
-const dir = process.argv[2];
-if (
-  !dir ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
-    readFileSync(resolve(dir, "supabase/config.toml"), "utf8"),
-  )
-)
-  throw Error("Select the wedding-os-qa workspace");
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = JSON.parse(
-  execFileSync("supabase", ["status", "--workdir", dir, "-o", "json"], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-  }),
-);
-if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
-  throw Error("Local keys required");
+const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, db } = localCampaignStack(process.argv[2]);
 const options = {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
 };
 const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
 const anon = createClient(API_URL, ANON_KEY, options);
@@ -45,7 +31,7 @@ function sql(statement) {
     [
       "exec",
       "-i",
-      "supabase_db_wedding-os-qa",
+      db,
       "psql",
       "-X",
       "-qAt",
@@ -134,23 +120,11 @@ function signedStatusCallback(senderId) {
 
 async function checkBulkReceipts(owner, quote, messages, otherSenderId) {
   const { eid } = owner;
-  const ids = messages.map(() => "wamid." + randomUUID());
+  const ids = messages.map((message) => message.providerMessageId);
   const callback = signedStatusCallback(quote.senderId);
   const count = async () => summarizeCampaignQueue(await store.load(eid, quote.campaignId)).counts;
   const previous = () => store.previousInvitations({ eventId: eid, actorId: owner.actor });
   const updates = ids.map((id, i) => [id, ["sent", "delivered", "read", "failed"][i % 4]]);
-  // Exercise provider-ID binding the same way as the outbound adapter.
-  for (let offset = 0; offset < messages.length; offset += 10) {
-    const submissions = await Promise.all(
-      messages.slice(offset, offset + 10).map((message, i) =>
-        store.submission(eid, quote.campaignId, message.key, {
-          kind: "accepted",
-          providerMessageId: ids[offset + i],
-        }),
-      ),
-    );
-    assert.ok(submissions.every(Boolean));
-  }
   assert.equal(await callback(updates, false), 401);
   assert.equal(await signedStatusCallback(otherSenderId)(updates), 200);
   assert.equal((await count()).queued, 100);
@@ -1123,7 +1097,7 @@ try {
     [
       "exec",
       "-i",
-      "supabase_db_wedding-os-qa",
+      db,
       "psql",
       "-X",
       "-qAt",
@@ -1455,28 +1429,76 @@ try {
   console.log("PASS actor cancellation and worker claim have mutually exclusive outcomes");
   const large = await audience(other, 100);
   const bulk = await scenario(other, large);
-  const allocation = capacity(other.eid, large.length);
-  const booking = await plan(other, allocation, bulk, bulk.quote.scheduledAtMs - 1);
-  assert.equal(booking.messages.length, 0);
-  const won = await race(3, () => plan(other, allocation, bulk));
-  assert.equal(won.filter((r) => r.messages.length > 0).length, 1);
-  const messages = won.flatMap((r) => r.messages);
+  const scheduled = await reserve(other, bulk);
+  const policy = {
+    ...policyFor(consentEvidence(large)),
+    resolveLink: async ({ eventId, guestId }) =>
+      eventId === other.eid ? large.find((r) => r.guestId === guestId)?.rsvpLink.url : null,
+  };
+  const messages = [];
+  let recipientReads = 0,
+    transitions = 0;
+  const resumeBatch = () => {
+    // Count reads by the worker that actually sends. Competing workers may
+    // legitimately reload the winning claim as they lose the commit race.
+    let submitting = false;
+    const batchStore = createCampaignStore(
+      {
+        rpc(name, args) {
+          if (submitting && name === "read_campaign_queue") recipientReads++;
+          if (name === "transition_campaign_attempt") transitions++;
+          return service.rpc(name, args);
+        },
+      },
+      origin,
+    );
+    const transport = {
+      concurrency: 8,
+      timeoutMs: 4000,
+      async submit({ attemptKey: key, senderId, senderSource, quoteId, phone, body }) {
+        submitting = true;
+        const r = large.find((recipient) => recipient.consentedPhone === phone);
+        if (
+          !r ||
+          senderSource !== "central" ||
+          senderId !== bulk.quote.senderId ||
+          quoteId !== bulk.quote.quoteId ||
+          key !== JSON.stringify([other.eid, bulk.quote.campaignId, r.guestId, 1]) ||
+          body !== "שלום " + r.firstName + " " + r.rsvpLink.url
+        )
+          throw Error("Incorrect synthetic recipient");
+        const providerMessageId = "wamid." + randomUUID();
+        messages.push({ key, guestId: r.guestId, phone, providerMessageId });
+        return { kind: "accepted", providerMessageId };
+      },
+    };
+    return createCampaignDispatcher(batchStore, transport).resumePending(
+      scheduled,
+      policy,
+      Date.now(),
+    );
+  };
+  const reports = await race(3, resumeBatch);
+  assert.deepEqual(
+    reports.map((r) => r.accepted).sort((a, b) => a - b),
+    [0, 0, 100],
+  );
+  assert.ok(reports.every((r) => r.rejected === 0 && r.unresolved === 0));
+  assert.deepEqual(await resumeBatch(), { accepted: 0, rejected: 0, unresolved: 0 });
+  assert.equal(recipientReads, 0, "Recording each recipient must not reload the full queue");
+  assert.equal(transitions, 100);
   assert.equal(messages.length, 100);
   assert.equal(new Set(messages.map((m) => m.key)).size, 100);
   assert.equal(new Set(messages.map((m) => m.phone)).size, 100);
-  for (const m of messages) {
-    const r = large.find((person) => person.guestId === m.guestId);
-    assert.ok(
-      m.senderId === bulk.quote.senderId &&
-        m.phone === r.consentedPhone &&
-        m.body === "שלום " + r.firstName + " " + r.rsvpLink.url,
-      "Only that group's own name, number and link",
-    );
+  assert.equal(remaining(scheduled.capacityId), 0);
+  const bound = (await store.load(other.eid, bulk.quote.campaignId)).jobs;
+  assert.equal(bound.length, 100);
+  for (const job of bound) {
+    assert.equal(job.status, "queued");
+    assert.equal(job.providerMessageId, messages.find((m) => m.key === job.key)?.providerMessageId);
   }
-  assert.equal(remaining(allocation), 0);
-  assert.equal((await store.load(other.eid, bulk.quote.campaignId)).jobs.length, 100);
   console.log(
-    "PASS 100 personal messages with distinct destinations and active links, no provider calls",
+    "PASS 100 personalized scheduled submissions, 3 workers, one handoff per guest, no provider calls",
   );
   await checkBulkReceipts(other, bulk.quote, messages, q.senderId);
   await checkDeferredLinks(other);

@@ -13,6 +13,7 @@ const project =
   )?.[1];
 const port = new Map([
   ["wedding-os-qa", 54321],
+  ["wedding-os-qa-campaign", 46321],
   ["wedding-os-qa-sync", 45321],
   ["wedding-os-qa-auth", 45321],
 ]).get(project);

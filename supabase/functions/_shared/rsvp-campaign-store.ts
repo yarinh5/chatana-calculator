@@ -13,6 +13,7 @@ import {
   planCampaignDispatch,
   recordCampaignSubmission,
   summarizeCampaignQueue,
+  validProviderMessageId,
   type CampaignChecks,
   type CampaignConfirmation,
   type CampaignJob,
@@ -835,6 +836,28 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     },
     cancel(eventId: string, campaignId: string) {
       return write("cancel_campaign_queue", scope(eventId, campaignId));
+    },
+    // The winning worker already holds the exact claim. The RPC locks this
+    // attempt and checks the transition without reloading the entire campaign.
+    async recordClaim(
+      eventId: string,
+      campaignId: string,
+      claim: Pick<CampaignJob, "guestId" | "attempt">,
+      result: { kind: "accepted"; providerMessageId: string } | { kind: "rejected" },
+    ) {
+      if (!Number.isSafeInteger(claim.attempt) || claim.attempt < 1) return false;
+      if (
+        result.kind !== "rejected" &&
+        (result.kind !== "accepted" || !validProviderMessageId(result.providerMessageId))
+      )
+        return false;
+      return write("transition_campaign_attempt", {
+        ...scope(eventId, campaignId),
+        _guest_id: internalId(claim.guestId),
+        _attempt: claim.attempt,
+        _status: result.kind === "accepted" ? "queued" : "failed",
+        _provider_id: result.kind === "accepted" ? result.providerMessageId : null,
+      });
     },
     submission(
       eventId: string,

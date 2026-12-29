@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { validReviewId } from "../../../src/lib/campaign-review.ts";
+import { validProviderMessageId } from "./rsvp-campaign-queue.ts";
 import type { createCampaignStore, VerifiedCampaignStatus } from "./rsvp-campaign-store.ts";
 
 type Services = {
@@ -124,8 +125,7 @@ function statusGroups(value: unknown, now: number, options: Services) {
         if (status !== "sent" && status !== "delivered" && status !== "read" && status !== "failed")
           continue;
         if (
-          typeof id !== "string" ||
-          !/^[^\s\p{Cc}]{1,512}$/u.test(id) ||
+          !validProviderMessageId(id) ||
           typeof timestamp !== "string" ||
           !/^\d{1,12}$/.test(timestamp)
         )

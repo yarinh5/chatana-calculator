@@ -50,7 +50,7 @@ function request(data, headers = {}) {
     body: JSON.stringify(data),
   });
 }
-function fixture(overrides = {}) {
+function fixture({ store = {}, ...overrides } = {}) {
   const calls = [];
   const handler = createCampaignReviewHandler({
     allowedOrigin: origin,
@@ -67,17 +67,52 @@ function fixture(overrides = {}) {
       },
       async confirmDraft(scope, ack) {
         calls.push(["confirm", scope, ack]);
-        return { messages: [{ body: "server-only-link" }] };
+        const campaignId = randomUUID(),
+          senderId = randomUUID();
+        const claims = Array.from({ length: ack.recipientCount }, () => {
+          const guestId = randomUUID();
+          return {
+            guestId,
+            key: JSON.stringify([eventId, campaignId, guestId, 1]),
+            attempt: 1,
+            quoteId: ack.quoteId,
+            expiresAtMs: offer.expiresAtMs,
+            claimed: true,
+            status: "queued",
+            providerMessageId: null,
+          };
+        });
+        return {
+          queue: { eventId, campaignId, senderId, senderSource: "central", cancelled: false },
+          claims,
+          messages: claims.map(({ key, guestId }) => ({
+            key,
+            guestId,
+            senderId,
+            body: "server-only-link",
+            phone: "+972500000000",
+          })),
+        };
       },
       async draftStatus(scope, id) {
         calls.push(["status", scope, id]);
         return status;
       },
+      async recordClaim(_event, _campaign, claim, result) {
+        calls.push(["record", claim.key, result.kind]);
+        return true;
+      },
+      ...store,
     },
     pricing: { quote: async () => {} },
     eligibility: { verify: async () => {} },
-    async acceptMessages(messages) {
-      calls.push(["accept", messages.length]);
+    transport: {
+      concurrency: 1,
+      timeoutMs: 1000,
+      async submit(message) {
+        calls.push(["accept", message.attemptKey]);
+        return { kind: "accepted", providerMessageId: randomUUID() };
+      },
     },
     ...overrides,
   });
@@ -169,7 +204,7 @@ test("browser receives status only and looking it up cannot repeat a confirmatio
     assert.deepEqual(await (await handler(request(body))).json(), { status });
   assert.deepEqual(
     calls.map((c) => c[0]),
-    ["confirm", "accept", "status", "status", "status"],
+    ["confirm", "accept", "record", "accept", "record", "status", "status", "status"],
   );
   assert.deepEqual(calls[0][2], approval);
 });
@@ -308,15 +343,19 @@ test("cancel requires an exact reference, successful write and verified unclaime
 });
 
 test("no default provider, no exception details or unexpected fields in review responses", async () => {
-  const closed = fixture({ acceptMessages: undefined });
+  const closed = fixture({ transport: undefined });
   for (const body of [quote, confirm])
     assert.equal((await closed.handler(request(body))).status, 503);
   assert.deepEqual(closed.calls, []);
   for (const [override, body] of [
     [
       {
-        acceptMessages() {
-          throw Error("secret");
+        transport: {
+          concurrency: 1,
+          timeoutMs: 1000,
+          async submit() {
+            throw Error("secret");
+          },
         },
       },
       confirm,

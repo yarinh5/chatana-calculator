@@ -14,8 +14,8 @@ import type {
   CampaignWorkerPolicy,
 } from "./rsvp-campaign-store.ts";
 
+import { createCampaignDispatcher, type CampaignTransport } from "./rsvp-campaign-dispatch.ts";
 type Store = ReturnType<typeof createCampaignStore>;
-type Prepared = Awaited<ReturnType<Store["confirmDraft"]>>;
 type ReviewServices = {
   allowedOrigin: string;
   auth: {
@@ -25,6 +25,8 @@ type ReviewServices = {
     Store,
     | "quoteDraft"
     | "confirmDraft"
+    | "recordClaim"
+    | "resumePending"
     | "draftStatus"
     | "history"
     | "previousInvitations"
@@ -32,14 +34,14 @@ type ReviewServices = {
   >;
   pricing: CampaignPricingPolicy;
   eligibility: CampaignWorkerPolicy;
-  // Only a server-side delivery adapter may receive the one-time personal URLs.
-  acceptMessages: (messages: Prepared["messages"]) => Promise<void>;
+  transport?: CampaignTransport;
 };
 
 // Deliberately no deployed endpoint or default provider. Authenticate the caller
 // with Supabase Auth before dispatch, keeping service-role queries server-side.
 export function createCampaignReviewHandler(services: ReviewServices) {
-  const { allowedOrigin, auth, store, pricing, eligibility, acceptMessages } = services;
+  const { allowedOrigin, auth, store, pricing, eligibility, transport } = services;
+  const dispatcher = transport ? createCampaignDispatcher(store, transport) : null;
   const origin = new URL(allowedOrigin);
   if (
     origin.origin !== allowedOrigin ||
@@ -112,8 +114,7 @@ export function createCampaignReviewHandler(services: ReviewServices) {
       if (action === "quote") {
         if (typeof body.previewDigest !== "string" || !/^[0-9a-f]{64}$/.test(body.previewDigest))
           return fail(400);
-        if (!pricing?.quote || !eligibility?.verify || typeof acceptMessages !== "function")
-          return fail(503);
+        if (!pricing?.quote || !eligibility?.verify || !dispatcher) return fail(503);
         const offer = await store.quoteDraft(scope, pricing, body.previewDigest);
         if (!validCampaignOffer(offer) || offer.draftVersion !== scope.draftVersion)
           return fail(502);
@@ -122,10 +123,10 @@ export function createCampaignReviewHandler(services: ReviewServices) {
       let quoteId: string;
       if (action === "confirm") {
         if (!validApproval(body.approval)) return fail(400);
-        if (!eligibility?.verify || typeof acceptMessages !== "function") return fail(503);
+        if (!eligibility?.verify || !dispatcher) return fail(503);
         quoteId = body.approval.quoteId;
-        const { messages } = await store.confirmDraft(scope, body.approval, eligibility);
-        if (messages.length) await acceptMessages(messages);
+        const report = await dispatcher.confirmDraft(scope, body.approval, eligibility);
+        if (report.unresolved) return fail(502);
       } else {
         if (!validReviewId(body.quoteId)) return fail(400);
         quoteId = body.quoteId;

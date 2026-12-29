@@ -4,4 +4,4 @@ export const campaignReviewQA =
   import.meta.env.DEV &&
   import.meta.env.MODE === "qa" &&
   import.meta.env.VITE_CAMPAIGN_REVIEW_QA === "true" &&
-  import.meta.env.VITE_SUPABASE_URL === "http://127.0.0.1:54321";
+  ["http://127.0.0.1:54321", "http://127.0.0.1:46321"].includes(import.meta.env.VITE_SUPABASE_URL);

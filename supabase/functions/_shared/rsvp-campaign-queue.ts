@@ -284,6 +284,10 @@ export function cancelCampaign(queue: CampaignQueue): CampaignQueue {
   return { ...queue, jobs, cancelled: true };
 }
 
+export function validProviderMessageId(value: unknown): value is string {
+  return typeof value === "string" && /^[^\s\p{Cc}]{1,512}$/u.test(value);
+}
+
 /** Provider acceptance only binds an ID. Delivery progress comes from verified receipts. */
 export function recordCampaignSubmission(
   queue: CampaignQueue,
@@ -295,7 +299,7 @@ export function recordCampaignSubmission(
   if (result.kind !== "accepted" && result.kind !== "rejected") return queue;
   if (
     result.kind === "accepted" &&
-    (!result.providerMessageId.trim() ||
+    (!validProviderMessageId(result.providerMessageId) ||
       queue.jobs.some((row) => row.providerMessageId === result.providerMessageId))
   )
     throw new Error("Missing or reused provider message ID");

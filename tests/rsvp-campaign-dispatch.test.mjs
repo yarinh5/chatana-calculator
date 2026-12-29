@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
+import { test } from "node:test";
+import { createCampaignDispatcher } from "../supabase/functions/_shared/rsvp-campaign-dispatch.ts";
+
+function claimBatch(size) {
+  const eventId = randomUUID(),
+    campaignId = randomUUID(),
+    senderId = randomUUID(),
+    quoteId = randomUUID();
+  const claims = Array.from({ length: size }, (_, i) => {
+    const guestId = randomUUID(),
+      attempt = i === 0 ? 2 : 1;
+    return {
+      guestId,
+      attempt,
+      quoteId,
+      key: JSON.stringify([eventId, campaignId, guestId, attempt]),
+      expiresAtMs: Date.now() + 60000,
+      claimed: true,
+      status: "queued",
+      providerMessageId: null,
+    };
+  });
+  const messages = claims.map(({ key, guestId }, index) => ({
+    key,
+    guestId,
+    senderId,
+    phone: "+97250000000" + index,
+    body: "Private synthetic " + index,
+  }));
+  return {
+    queue: {
+      eventId,
+      campaignId,
+      senderId,
+      senderSource: "couple",
+      cancelled: false,
+      jobs: claims,
+    },
+    claims,
+    messages,
+  };
+}
+
+function fixture(batch, submit, record = () => true, settings = {}) {
+  const submissions = [],
+    writes = [];
+  const dispatcher = createCampaignDispatcher(
+    {
+      confirmDraft: async () => batch,
+      resumePending: async () => batch,
+      async recordClaim(event, campaign, job, value) {
+        writes.push({ event, campaign, job, value });
+        return record(job, value);
+      },
+    },
+    {
+      concurrency: 2,
+      timeoutMs: 1000,
+      ...settings,
+      async submit(message, signal) {
+        submissions.push(message.attemptKey);
+        return submit(message, signal);
+      },
+    },
+  );
+  return { dispatcher, submissions, writes };
+}
+
+test("immediate handoff binds out-of-order replies to the correct attempt and sender", async () => {
+  const batch = claimBatch(5);
+  const { eventId, campaignId, senderId } = batch.queue;
+  const claims = [...batch.claims];
+  batch.claims.reverse();
+  let busy = 0,
+    peak = 0;
+  const { dispatcher, submissions, writes } = fixture(batch, async (message) => {
+    busy++;
+    peak = Math.max(busy, peak);
+    const index = claims.findIndex((c) => c.key === message.attemptKey);
+    assert.equal(message.quoteId, claims[index].quoteId);
+    assert.equal(message.senderSource, "couple");
+    assert.equal(message.senderId, senderId);
+    assert.equal(message.phone, batch.messages[index].phone);
+    assert.equal(message.body, batch.messages[index].body);
+    await wait(index === 0 ? 25 : 1);
+    busy--;
+    return index === 1
+      ? { kind: "rejected" }
+      : { kind: "accepted", providerMessageId: "provider-" + index };
+  });
+  assert.deepEqual(await dispatcher.confirmDraft(), { accepted: 4, rejected: 1, unresolved: 0 });
+  assert.equal(submissions.length, 5);
+  assert.equal(new Set(submissions).size, 5);
+  assert.equal(peak, 2);
+  assert.equal(writes.length, 5);
+  for (const { event, campaign, job, value } of writes) {
+    assert.equal(event, eventId);
+    assert.equal(campaign, campaignId);
+    const index = claims.indexOf(job);
+    assert.notEqual(index, -1);
+    assert.deepEqual(
+      value,
+      index === 1
+        ? { kind: "rejected" }
+        : { kind: "accepted", providerMessageId: "provider-" + index },
+    );
+  }
+});
+
+test("ambiguous replies never become failures or retries and do not block other recipients", async () => {
+  const batch = claimBatch(8);
+  const replies = [
+    null,
+    { kind: "timeout" },
+    { kind: "accepted", providerMessageId: "" },
+    { kind: "accepted", providerMessageId: "bad id" },
+    { kind: "accepted", providerMessageId: "bad\0id" },
+    { kind: "accepted", providerMessageId: "a".repeat(513) },
+    { kind: "rejected", providerMessageId: "ambiguous" },
+    { kind: "accepted", providerMessageId: "wamid.ok" },
+  ];
+  const { dispatcher, writes, submissions } = fixture(batch, ({ body }) => {
+    const reply = replies[Number(body.at(-1))];
+    if (!reply) throw Error("secret transport response");
+    return reply;
+  });
+  assert.deepEqual(await dispatcher.resumePending(), { accepted: 1, rejected: 0, unresolved: 7 });
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].job.key, batch.messages[7].key);
+  assert.equal(submissions.length, 8);
+});
+
+test("a late reply after abort cannot be bound or trigger another submission", async () => {
+  let aborted = false;
+  const { dispatcher, writes, submissions } = fixture(
+    claimBatch(2),
+    async ({ body }, signal) => {
+      if (body.endsWith("0")) {
+        signal.addEventListener("abort", () => {
+          aborted = true;
+        });
+        await wait(40);
+      }
+      return { kind: "accepted", providerMessageId: "provider-" + body.at(-1) };
+    },
+    undefined,
+    { timeoutMs: 10, concurrency: 1 },
+  );
+  assert.deepEqual(await dispatcher.resumePending(), { accepted: 1, rejected: 0, unresolved: 1 });
+  await wait(60);
+  assert.equal(aborted, true);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].value.providerMessageId, "provider-1");
+  assert.equal(submissions.length, 2);
+});
+
+test("an unconfirmed database binding is not an acceptance or a reason to resend", async () => {
+  const { dispatcher, writes, submissions } = fixture(
+    claimBatch(3),
+    () => ({
+      kind: "accepted",
+      providerMessageId: "duplicate",
+    }),
+    () => {
+      if (writes.length === 1) return true;
+      if (writes.length === 2) return false;
+      throw Error("unknown storage outcome");
+    },
+  );
+  assert.deepEqual(await dispatcher.confirmDraft(), { accepted: 1, rejected: 0, unresolved: 2 });
+  assert.equal(writes.length, 3);
+  assert.equal(submissions.length, 3);
+});
+
+test("empty, cancelled and inconsistent claims do not release personal data", async () => {
+  for (const mutate of [
+    (p) => {
+      p.queue.cancelled = true;
+    },
+    (p) => {
+      p.messages[1].senderId = randomUUID();
+    },
+    (p) => {
+      p.messages[1].guestId = p.messages[0].guestId;
+    },
+    (p) => {
+      p.messages[1] = p.messages[0];
+    },
+    (p) => {
+      p.claims[1].claimed = false;
+    },
+    (p) => {
+      p.claims[1].providerMessageId = "bound";
+    },
+    (p) => {
+      p.claims[1].attempt++;
+    },
+    (p) => {
+      p.messages.pop();
+    },
+  ]) {
+    const batch = claimBatch(2);
+    mutate(batch);
+    const { dispatcher, submissions } = fixture(batch, () => {});
+    await assert.rejects(dispatcher.confirmDraft(), /Invalid campaign handoff/);
+    assert.deepEqual(submissions, []);
+  }
+  for (const result of [null, { ...claimBatch(2), claims: [], messages: [] }]) {
+    const { dispatcher, submissions } = fixture(result, () => {});
+    assert.deepEqual(await dispatcher.resumePending(), { accepted: 0, rejected: 0, unresolved: 0 });
+    assert.deepEqual(submissions, []);
+  }
+});
+
+test("a batch cannot start another submission once its quote has expired", async () => {
+  const batch = claimBatch(2);
+  batch.claims[1].expiresAtMs = Date.now() - 1;
+  const { dispatcher, writes, submissions } = fixture(batch, () => ({
+    kind: "accepted",
+    providerMessageId: "ok",
+  }));
+  assert.deepEqual(await dispatcher.resumePending(), { accepted: 1, rejected: 1, unresolved: 0 });
+  assert.deepEqual(submissions, [batch.claims[0].key]);
+  assert.deepEqual(writes.find((w) => w.job === batch.claims[1]).value, { kind: "rejected" });
+});

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { localCampaignStack } from "./campaign-local-stack.mjs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
@@ -14,28 +14,7 @@ import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign
 
 const [, , directory, packageRoot] = process.argv;
 const withoutProvider = process.argv.includes("--without-provider");
-if (
-  !directory ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
-    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )
-)
-  throw Error("Select the isolated wedding-os-qa workspace");
-
-function localKeys() {
-  try {
-    const status = execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    return JSON.parse(status);
-  } catch {
-    throw Error("Unable to read local Supabase status");
-  }
-}
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
-if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
-  throw Error("Local keys required");
+const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, db } = localCampaignStack(directory);
 const app = "http://127.0.0.1:8097";
 const options = {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
@@ -60,7 +39,7 @@ function sql(statement) {
     [
       "exec",
       "-i",
-      "supabase_db_wedding-os-qa",
+      db,
       "psql",
       "-X",
       "-qAt",
@@ -172,7 +151,7 @@ function reviewFixture(
   const scheduled = scheduledAtMs !== null;
   const senderId = randomUUID();
   const calls = [];
-  const accepted = [];
+  const accepted = new Map();
   const offers = new Map();
   let approvedQuoteId;
   let cancelled = false;
@@ -225,13 +204,18 @@ function reviewFixture(
         };
       },
     },
-    async acceptMessages(messages) {
-      // Validate only synthetic groups. Never transmit or log the personal links.
-      const seen = new Set();
-      const tokens = new Set();
-      for (const m of messages) {
-        const person = people.find((p) => p.guestId === m.guestId);
-        if (!person || m.senderId !== senderId || m.phone !== person.phone)
+    transport: {
+      concurrency: 2,
+      timeoutMs: 8000,
+      async submit(m) {
+        const person = people.find((p) => p.phone === m.phone);
+        if (
+          !person ||
+          m.senderId !== senderId ||
+          m.senderSource !== "couple" ||
+          !offers.has(m.quoteId) ||
+          m.attemptKey !== JSON.stringify([eventId, JSON.parse(m.attemptKey)[1], person.guestId, 1])
+        )
           throw Error("Wrong destination");
         const prefix = (mobile ? changed : original)
           .replace("$שם_פרטי", person.name)
@@ -244,13 +228,14 @@ function reviewFixture(
           error ||
           data?.length !== 1 ||
           data[0].link_status !== "active" ||
-          data[0].guest_name !== person.fullName
+          data[0].guest_name !== person.fullName ||
+          accepted.has(person.guestId)
         )
-          throw Error("Misrouted public link");
-        seen.add(m.guestId);
-        tokens.add(token);
-      }
-      accepted.push(messages.length === 2 && seen.size === 2 && tokens.size === 2);
+          throw Error("Misrouted or repeated public link");
+        const providerMessageId = "qa-provider-" + randomUUID();
+        accepted.set(person.guestId, providerMessageId);
+        return { kind: "accepted", providerMessageId };
+      },
     },
   });
 
@@ -258,6 +243,7 @@ function reviewFixture(
     SERVICE_ROLE_KEY,
     capacityId,
     senderId,
+    "qa-provider-",
     "/rsvp/",
     "$קישור",
     ...people.flatMap((p) => [p.guestId, p.phone, p.fullName, p.name]),
@@ -454,7 +440,13 @@ function reviewFixture(
     if (!confirmed) assert.equal(counts, "2|0|0|0");
     else if (scheduled) assert.equal(counts, cancelled ? "2|1|0|2" : "0|1|0|2");
     else assert.equal(counts, "0|1|2|2");
-    assert.deepEqual(accepted, confirmed && !scheduled ? [true] : []);
+    const bound = Number(
+      sql(
+        `select count(*) from private.rsvp_campaign_attempts a join private.rsvp_campaign_runs r on r.id=a.campaign_id where r.event_id='${eventId}' and a.provider_id is not null`,
+      ),
+    );
+    assert.equal(accepted.size, confirmed && !scheduled ? people.length : 0);
+    assert.equal(bound, accepted.size);
   }
   async function editDraft() {
     checked(
@@ -472,8 +464,15 @@ function reviewFixture(
     );
     const queue = await store.load(eventId, campaignId);
     const first = queue.jobs.find((job) => job.guestId === people[0].guestId);
+    assert.equal(first.providerMessageId, accepted.get(first.guestId));
     assert.equal(
-      await store.submission(eventId, campaignId, first.key, { kind: "rejected" }),
+      await store.receiveStatuses([
+        {
+          senderId,
+          providerMessageId: first.providerMessageId,
+          status: "failed",
+        },
+      ]),
       true,
     );
   }
@@ -714,7 +713,9 @@ async function run(browser, mobile, scheduled = false) {
       const url = new URL(route.request().url());
       return url.origin === app || url.origin === API_URL ? route.continue() : route.abort();
     });
-    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321|46321)\/)/, (ws) =>
+      ws.close(),
+    );
     const page = await context.newPage();
     const failedRoute = Promise.withResolvers();
     await page.route(endpoint, async (route) => {
