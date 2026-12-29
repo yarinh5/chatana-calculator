@@ -45,6 +45,7 @@ export type VendorFormValues = {
   instagram: string;
   initial_quote: string;
   status: VendorStatus;
+  is_required: boolean;
   notes: string;
 };
 
@@ -59,6 +60,7 @@ export const EMPTY_VENDOR_FORM: VendorFormValues = {
   instagram: "",
   initial_quote: "",
   status: DEFAULT_VENDOR_STATUS,
+  is_required: false,
   notes: "",
 };
 
@@ -87,6 +89,7 @@ export function vendorToForm(vendor: VendorRow | null): VendorFormValues {
     instagram: vendor.instagram ?? "",
     initial_quote: vendor.initial_quote == null ? "" : String(vendor.initial_quote),
     status: vendor.status,
+    is_required: vendor.is_required,
     notes: vendor.notes ?? "",
   };
 }
@@ -130,6 +133,7 @@ export function normalizeVendorForm(values: VendorFormValues): {
     instagram: nullableTrim(values.instagram, LENGTH_LIMITS.instagram),
     initial_quote: quote,
     status: values.status,
+    is_required: values.is_required,
     notes: nullableTrim(values.notes, LENGTH_LIMITS.notes),
   };
 

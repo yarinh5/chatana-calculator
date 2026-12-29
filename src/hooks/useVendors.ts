@@ -18,6 +18,8 @@ type VendorLifecycleContext = {
 };
 
 const EMPTY_VENDORS: VendorRow[] = [];
+const VENDOR_SELECT =
+  "id,event_id,business_name,contact_name,category,phone,whatsapp_phone,email,website,instagram,initial_quote,status,is_required,notes,created_at,updated_at";
 
 export const vendorsQueryKey = (
   userId: string | null | undefined,
@@ -94,10 +96,7 @@ export function useVendors(
       const data = await allOverviewRows<VendorRow>((from, to) =>
         supabase
           .from("vendors")
-          .select(
-            "id,event_id,business_name,contact_name,category,phone,whatsapp_phone,email,website,instagram,initial_quote,status,notes,created_at,updated_at",
-            { count: "exact" },
-          )
+          .select(VENDOR_SELECT, { count: "exact" })
           .eq("event_id", eventId)
           .order("business_name", { ascending: true })
           .order("id", { ascending: true })
@@ -113,7 +112,12 @@ export function useVendors(
 
   const refresh = useCallback(async () => {
     if (!userId || !eventId || !canView) return;
-    await queryClient.invalidateQueries({ queryKey: vendorsQueryKey(userId, eventId) });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: vendorsQueryKey(userId, eventId) }),
+      queryClient.invalidateQueries({
+        queryKey: ["dashboard-overview", userId, eventId, "vendors"],
+      }),
+    ]);
   }, [canView, eventId, queryClient, userId]);
 
   const guardedMutation = useCallback(
@@ -148,9 +152,7 @@ export function useVendors(
         const { data, error } = await supabase
           .from("vendors")
           .insert({ ...payload, event_id: requestEventId })
-          .select(
-            "id,event_id,business_name,contact_name,category,phone,whatsapp_phone,email,website,instagram,initial_quote,status,notes,created_at,updated_at",
-          )
+          .select(VENDOR_SELECT)
           .single();
         if (!isLifecycleActive(requestContext)) return false;
         if (error || !data) {
@@ -203,9 +205,7 @@ export function useVendors(
           .update(patch)
           .eq("id", id)
           .eq("event_id", requestEventId)
-          .select(
-            "id,event_id,business_name,contact_name,category,phone,whatsapp_phone,email,website,instagram,initial_quote,status,notes,created_at,updated_at",
-          )
+          .select(VENDOR_SELECT)
           .single();
         if (!isLifecycleActive(requestContext)) return false;
         if (error || !data) {

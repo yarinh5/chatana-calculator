@@ -249,7 +249,18 @@ export default function Vendors() {
             toast.error(error);
             return false;
           }
-          const ok = await vendors.updateVendor(editing.id, payload);
+          // Preserve other edits made while this dialog was open, including cancellations.
+          const original = vendorToForm(editing);
+          const changes = Object.fromEntries(
+            (Object.keys(original) as (keyof VendorFormValues)[])
+              .filter((key) => values[key] !== original[key] && payload[key] !== editing[key])
+              .map((key) => [key, payload[key]]),
+          );
+          if (!Object.keys(changes).length) {
+            setEditing(null);
+            return true;
+          }
+          const ok = await vendors.updateVendor(editing.id, changes);
           if (ok) setEditing(null);
           return ok;
         }}
@@ -263,7 +274,11 @@ export default function Vendors() {
       {deleteTarget && (
         <ConfirmDialog
           title={`למחוק את ${deleteTarget.business_name}?`}
-          message="מחיקת הספק תנתק אותו מההוצאות המקושרות. ההוצאות והתשלומים יישמרו."
+          message={
+            deleteTarget.is_required
+              ? "הספק יוסר גם ממדד המוכנות. ההוצאות והתשלומים יישמרו ללא קישור לספק."
+              : "מחיקת הספק תנתק אותו מההוצאות המקושרות. ההוצאות והתשלומים יישמרו."
+          }
           confirmLabel="מחק ספק"
           busy={vendors.isPending(`delete:${deleteTarget.id}`)}
           onConfirm={async () => {
@@ -303,6 +318,7 @@ function VendorTableRow({
         <button type="button" onClick={onView} className="text-right font-semibold text-foreground">
           {vendor.business_name}
         </button>
+        {vendor.is_required && <RequiredVendorLabel />}
         <ContactLinks vendor={vendor} />
       </td>
       <td>{vendor.category}</td>
@@ -355,6 +371,7 @@ function VendorCard(props: {
           <div className="mt-1 text-xs text-muted-foreground">
             {vendor.category} · {vendor.contact_name || "אין איש קשר"}
           </div>
+          {vendor.is_required && <RequiredVendorLabel />}
         </div>
         <StatusBadge status={vendor.status} />
       </div>
@@ -388,6 +405,14 @@ function VendorCard(props: {
   );
 }
 
+function RequiredVendorLabel() {
+  return (
+    <span className="mt-1 block w-fit rounded-full bg-secondary px-2 py-1 text-xs font-medium">
+      נדרש לחתונה
+    </span>
+  );
+}
+
 function VendorFormDialog({
   open,
   title,
@@ -410,7 +435,7 @@ function VendorFormDialog({
     setDraft(vendorToForm(vendor ?? null));
   }, [open, vendor]);
 
-  const update = (key: keyof VendorFormValues, value: string) => {
+  const update = <Key extends keyof VendorFormValues>(key: Key, value: VendorFormValues[Key]) => {
     setDraft((current) => ({ ...current, [key]: value }));
   };
 
@@ -514,7 +539,7 @@ function VendorFormDialog({
           <Field label="סטטוס">
             <select
               value={draft.status}
-              onChange={(event) => update("status", event.target.value)}
+              onChange={(event) => update("status", event.target.value as VendorStatus)}
               className="min-h-11 w-full rounded-xl border border-input bg-background px-3"
             >
               {VENDOR_STATUSES.map((status) => (
@@ -524,6 +549,28 @@ function VendorFormDialog({
               ))}
             </select>
           </Field>
+          <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-secondary/40 p-3 text-sm sm:col-span-2">
+            <input
+              type="checkbox"
+              className="mt-1 size-4 shrink-0 accent-primary"
+              aria-label="ספק נדרש לחתונה"
+              checked={draft.is_required}
+              disabled={saving}
+              onChange={(event) => update("is_required", event.target.checked)}
+            />
+            <span>
+              <span className="block font-medium">ספק נדרש לחתונה</span>
+              <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+                רק ספקים שסימנתם נכללים במדד המוכנות. סמנו ״נסגר״ כשההזמנה סופית. השאירו חלופות ללא
+                סימון.
+              </span>
+              {draft.is_required && draft.status === "cancelled" && (
+                <span className="mt-1 block text-xs font-medium">
+                  ספק שבוטל עדיין ייחשב חסר עד להסרת הסימון.
+                </span>
+              )}
+            </span>
+          </label>
           <div className="sm:col-span-2">
             <Field label="הערות">
               <textarea
@@ -601,6 +648,7 @@ function VendorDetailsDialog({
           <div className="grid gap-3 text-sm sm:grid-cols-2">
             <Info label="קטגוריה" value={vendor.category} />
             <Info label="סטטוס" value={VENDOR_STATUS_LABELS[vendor.status]} />
+            <Info label="נדרש לחתונה" value={vendor.is_required ? "כן, נכלל במדד המוכנות" : "לא"} />
             <Info label="איש קשר" value={vendor.contact_name} />
             <Info label="טלפון" value={vendor.phone} />
             <Info label="WhatsApp" value={vendor.whatsapp_phone} />

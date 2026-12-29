@@ -9,7 +9,13 @@ import { compareBudget, type BudgetRows, type GuestCounts } from "./budget-compa
 
 export type Evidence<T> = { status: "ready"; data: T } | { status: "unavailable"; reason: string };
 type RsvpCounts = { groups: number; respondedGroups: number };
-type VendorCounts = { total: number; booked: number; cancelled: number };
+type VendorCounts = {
+  total: number;
+  booked: number;
+  cancelled: number;
+  requiredCount?: number;
+  confirmedCount?: number;
+};
 type PaymentRows = { expenses: ExpensePaymentNoticeSource[]; payments: Payment[] };
 type TaskRows = readonly { id: string; status: WeddingTask["status"]; due_date: string | null }[];
 
@@ -262,9 +268,32 @@ export function buildHealthScoreEvidence(input: {
       cancelled >= 0 &&
       booked + cancelled <= total
     ) {
-      details.vendors = unavailable(
-        `${booked} מתוך ${total - cancelled} ספקים ברשימה סומנו כסגורים; אין סימון ספקים נדרשים לשקלול מוכנות`,
-      );
+      const { requiredCount, confirmedCount } = input.vendors.data;
+      if (
+        (requiredCount === 0 && confirmedCount === 0) ||
+        (requiredCount === undefined && confirmedCount === undefined)
+      ) {
+        details.vendors = informational(
+          `${booked} מתוך ${total - cancelled} ספקים פעילים סגורים. אין סימון ספקים נדרשים. אפשר לסמן אותם בעריכת ספק.`,
+        );
+      } else if (
+        requiredCount !== undefined &&
+        confirmedCount !== undefined &&
+        Number.isSafeInteger(requiredCount) &&
+        Number.isSafeInteger(confirmedCount) &&
+        requiredCount > 0 &&
+        requiredCount <= total &&
+        confirmedCount >= 0 &&
+        confirmedCount <= Math.min(requiredCount, booked) &&
+        requiredCount - confirmedCount <= total - booked
+      ) {
+        scoreInput.vendors = { requiredCount, confirmedCount };
+        details.vendors = available(
+          `ספקים נדרשים שנסגרו · ${confirmedCount} מתוך ${requiredCount}`,
+        );
+      } else {
+        details.vendors = unavailable("נתוני הספקים הנדרשים אינם תקינים");
+      }
     } else {
       details.vendors = unavailable("אין ספקים תקינים למדידת מוכנות");
     }

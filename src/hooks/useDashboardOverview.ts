@@ -1,6 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { summarizeVendorCounts } from "@/lib/dashboard-overview";
+import {
+  allOverviewRows,
+  summarizeVendorReadiness,
+  type VendorOverviewRow,
+} from "@/lib/dashboard-overview";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import { summarizeGifts } from "@/lib/gifts";
 
@@ -19,21 +23,18 @@ export function useDashboardOverview(
     enabled: !!eventId && !!userId && permissions.vendors,
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!eventId) throw new Error("Missing event");
-      const counts = await Promise.all(
-        ([null, "booked", "cancelled"] as const).map(async (status) => {
-          let query = supabase
-            .from("vendors")
-            .select("id", { count: "exact", head: true })
-            .eq("event_id", eventId);
-          if (status !== null) query = query.eq("status", status);
-          const { count, error } = await query;
-          if (error || count === null) throw error ?? new Error("Vendor count unavailable");
-          return count;
-        }),
+      const rows = await allOverviewRows<VendorOverviewRow>((from, to) =>
+        supabase
+          .from("vendors")
+          .select("id,event_id,status,is_required", { count: "exact" })
+          .eq("event_id", eventId)
+          .order("id")
+          .range(from, to)
+          .abortSignal(signal),
       );
-      return summarizeVendorCounts(counts[0], counts[1], counts[2]);
+      return summarizeVendorReadiness(eventId, rows);
     },
   });
 

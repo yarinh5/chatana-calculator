@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildHealthScoreEvidence } from "./health-score-evidence.ts";
 import { loadCompleteFinanceRows } from "./finance-pagination.ts";
+import { summarizeVendorReadiness } from "./dashboard-overview.ts";
 
 const ready = (data) => ({ status: "ready", data });
 const missing = (reason = "אין הרשאה") => ({ status: "unavailable", reason });
@@ -34,6 +35,41 @@ test("uses persisted RSVP and payment signals without treating vendor alternativ
   assert.match(view.details.rsvp.summary, /7 מתוך 10/);
   assert.match(view.details.payments.summary, /1 באיחור/);
   assert.equal(view.result.areas.tasks, null);
+});
+
+test("only explicitly required vendors affect readiness, including cancellations", () => {
+  const row = (id, status, is_required) => ({ id, event_id: "event", status, is_required });
+  const rows = [row("a", "booked", true), row("b", "cancelled", true), row("c", "booked", false)];
+  const view = (data, daysUntilWedding = 5) =>
+    buildHealthScoreEvidence({
+      daysUntilWedding,
+      today: "2026-11-29",
+      rsvp: missing(),
+      payments: missing(),
+      vendors: ready(data),
+    });
+  const data = summarizeVendorReadiness("event", rows);
+  assert.deepEqual(data, {
+    total: 3,
+    booked: 2,
+    cancelled: 1,
+    inProgress: 0,
+    requiredCount: 2,
+    confirmedCount: 1,
+  });
+  const near = view(data);
+  assert.equal(near.result.areas.vendors.score, 50);
+  assert.equal(near.result.coverage.weightedPercent, 15);
+  assert.match(near.details.vendors.summary, /1 מתוך 2/);
+  assert.equal(view(data, 180).result.areas.vendors.score, 80);
+  assert.equal(view(data, null).result.areas.vendors, null);
+  assert.equal(view({ ...data, confirmedCount: 3 }).result.areas.vendors, null);
+  const noRequired = view(summarizeVendorReadiness("event", [rows[2]]));
+  assert.equal(noRequired.result.areas.vendors, null);
+  assert.match(noRequired.details.vendors.missingReason, /אין סימון ספקים נדרשים/);
+  assert.throws(() => summarizeVendorReadiness("event", [rows[0], rows[0]]));
+  assert.throws(() => summarizeVendorReadiness("elsewhere", rows));
+  assert.throws(() => summarizeVendorReadiness("event", [row("missing", "booked", null)]));
 });
 
 test("linked contracts for booked vendors determine document readiness at the wedding's urgency", () => {

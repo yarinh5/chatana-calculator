@@ -1,3 +1,5 @@
+import type { VendorRow } from "./vendors.ts";
+
 export type InvitationGroupCount = { group_size: number | null };
 export type OverviewPage<T> = {
   data: T[] | null;
@@ -61,6 +63,30 @@ export function summarizeVendorCounts(total: number, booked: number, cancelled: 
     throw new Error("Invalid vendor counts");
   }
   return { total, booked, inProgress: total - booked - cancelled, cancelled };
+}
+
+export type VendorOverviewRow = Pick<VendorRow, "id" | "event_id" | "status" | "is_required">;
+
+export function summarizeVendorReadiness(eventId: string, rows: readonly VendorOverviewRow[]) {
+  checkEventRows(eventId, rows);
+  let booked = 0,
+    cancelled = 0,
+    requiredCount = 0,
+    confirmedCount = 0;
+  for (const row of rows) {
+    if (typeof row.is_required !== "boolean") throw Error("Missing vendor requirement");
+    if (row.status === "booked") booked++;
+    if (row.status === "cancelled") cancelled++;
+    if (row.is_required) {
+      requiredCount++;
+      if (row.status === "booked") confirmedCount++;
+    }
+  }
+  return {
+    ...summarizeVendorCounts(rows.length, booked, cancelled),
+    requiredCount,
+    confirmedCount,
+  };
 }
 
 const dateValue = (value: string): number | null => {
