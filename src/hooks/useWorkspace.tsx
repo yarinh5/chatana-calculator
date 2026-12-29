@@ -47,6 +47,17 @@ const EMPTY_WORKSPACES: WorkspaceAccess[] = [];
 const queryKey = (userId: string | null | undefined) => ["workspace-access", userId] as const;
 const storageKey = (userId: string) => `wb-active-workspace:${userId}`;
 
+async function fetchWorkspaceAccess(): Promise<WorkspaceAccess[]> {
+  const { data, error } = await supabase.rpc("list_my_workspace_access");
+  if (error) throw error;
+  return (data ?? []).map((workspace) => ({
+    ...workspace,
+    wedding_date: workspace.wedding_date ?? null,
+    workspace_role: workspace.workspace_role ?? null,
+    effective_capabilities: workspace.effective_capabilities ?? [],
+  }));
+}
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const userId = user?.id ?? null;
@@ -59,16 +70,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     enabled: !!userId,
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
-    queryFn: async () => {
-      const { data, error } = await supabase.rpc("list_my_workspace_access");
-      if (error) throw error;
-      return ((data ?? []) as WorkspaceAccess[]).map((workspace) => ({
-        ...workspace,
-        wedding_date: workspace.wedding_date ?? null,
-        workspace_role: workspace.workspace_role ?? null,
-        effective_capabilities: workspace.effective_capabilities ?? [],
-      }));
-    },
+    queryFn: fetchWorkspaceAccess,
   });
 
   const workspaces = query.data ?? EMPTY_WORKSPACES;
@@ -129,18 +131,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const refreshAndSelectWorkspace = useCallback(
     async (eventId: string) => {
       if (!userId) return false;
+      // A list request started at sign-in can predate acceptance. Don't reuse its result.
+      const key = queryKey(userId);
+      await queryClient.cancelQueries({ queryKey: key, exact: true });
       const latest = await queryClient.fetchQuery({
-        queryKey: queryKey(userId),
-        queryFn: async () => {
-          const { data, error } = await supabase.rpc("list_my_workspace_access");
-          if (error) throw error;
-          return ((data ?? []) as WorkspaceAccess[]).map((workspace) => ({
-            ...workspace,
-            wedding_date: workspace.wedding_date ?? null,
-            workspace_role: workspace.workspace_role ?? null,
-            effective_capabilities: workspace.effective_capabilities ?? [],
-          }));
-        },
+        queryKey: key,
+        queryFn: fetchWorkspaceAccess,
       });
       const exists = latest.some((workspace) => workspace.event_id === eventId);
       if (!exists) return false;
