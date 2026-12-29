@@ -32,6 +32,8 @@ export type Payment = {
   note: string | null;
 };
 
+export type PaymentMovement = Omit<Payment, "paymentMethod" | "note">;
+
 export type DepositInfo = {
   requiresDeposit: boolean;
   depositPercent: number;
@@ -62,6 +64,20 @@ export type ExpenseFinance = {
 
 export function todayISO(now = new Date()) {
   return israelToday(now);
+}
+
+export function isPaymentDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+/** The cash ledger includes the entire payment day in Israel. */
+export function isFuturePayment(paymentDate: string, today: string): boolean {
+  if (!isPaymentDate(paymentDate) || !isPaymentDate(today)) {
+    throw new RangeError("Invalid payment or cutoff date");
+  }
+  return paymentDate > today;
 }
 
 export function daysBetween(fromISO: string, toISO: string) {
@@ -95,12 +111,13 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export function computeFinance(
   price: number,
-  payments: Payment[],
+  payments: readonly PaymentMovement[],
   deposit: DepositInfo,
   today: string = todayISO(),
 ): ExpenseFinance {
   const total = Math.max(0, Number(price) || 0);
-  const totalPaid = round2(payments.reduce((s, p) => s + (Number(p.amount) || 0), 0));
+  const recorded = payments.filter((p) => !isFuturePayment(p.paymentDate, today));
+  const totalPaid = round2(recorded.reduce((s, p) => s + (Number(p.amount) || 0), 0));
   const remaining = round2(Math.max(0, total - totalPaid));
   const overpaid = round2(Math.max(0, totalPaid - total));
   const percentPaid =
@@ -119,7 +136,7 @@ export function computeFinance(
 
   const sumOf = (type: string) =>
     round2(
-      payments
+      recorded
         .filter((p) => p.paymentType === type)
         .reduce((s, p) => s + (Number(p.amount) || 0), 0),
     );

@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { computeFinance } from "./payments.ts";
-import { buildPaymentTimeline, sumOpenDueWithinDays } from "./payment-timeline.ts";
+import {
+  buildPaymentTimeline as projectTimeline,
+  sumOpenDueWithinDays,
+} from "./payment-timeline.ts";
+
+const asOf = "2026-11-29";
+const buildPaymentTimeline = (expenses, rows) => projectTimeline(expenses, rows, asOf);
 
 const payment = (id, expenseId, amount, paymentDate, paymentType = "מקדמה") => ({
   id,
@@ -22,7 +28,7 @@ function expense(id, price, rows, options = {}) {
   };
   return {
     id,
-    finance: computeFinance(price, rows, deposit, "2026-11-29"),
+    finance: computeFinance(price, rows, deposit, asOf),
     depositDate: deposit.depositDate,
     balanceDate: deposit.balanceDate,
   };
@@ -41,9 +47,33 @@ test("groups actual payments and capped open deposit/balance by calendar month",
     rows,
   );
   assert.deepEqual(timeline.months, [
-    { month: "2026-10", paid: 100, paidCount: 1, openDue: 0, openDueCount: 0 },
-    { month: "2026-11", paid: 0, paidCount: 0, openDue: 200, openDueCount: 1 },
-    { month: "2026-12", paid: 0, paidCount: 0, openDue: 700, openDueCount: 1 },
+    {
+      month: "2026-10",
+      paid: 100,
+      paidCount: 1,
+      future: 0,
+      futureCount: 0,
+      openDue: 0,
+      openDueCount: 0,
+    },
+    {
+      month: "2026-11",
+      paid: 0,
+      paidCount: 0,
+      future: 0,
+      futureCount: 0,
+      openDue: 200,
+      openDueCount: 1,
+    },
+    {
+      month: "2026-12",
+      paid: 0,
+      paidCount: 0,
+      future: 0,
+      futureCount: 0,
+      openDue: 700,
+      openDueCount: 1,
+    },
   ]);
   assert.deepEqual(
     timeline.dueItems.map(({ part, amount }) => [part, amount]),
@@ -107,7 +137,15 @@ test("same-date parts share one month without doubling the actual remaining", ()
   const second = expense("e2", 40, [], { balanceDate: "2026-12-15" });
   const timeline = buildPaymentTimeline([first, second], []);
   assert.deepEqual(timeline.months, [
-    { month: "2026-12", paid: 0, paidCount: 0, openDue: 140, openDueCount: 3 },
+    {
+      month: "2026-12",
+      paid: 0,
+      paidCount: 0,
+      future: 0,
+      futureCount: 0,
+      openDue: 140,
+      openDueCount: 3,
+    },
   ]);
   assert.equal(timeline.totalScheduled, 140);
   assert.equal(timeline.totalRemaining, 140);

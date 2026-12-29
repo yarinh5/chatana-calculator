@@ -1,7 +1,7 @@
 import { calculateHealthScore, type HealthArea, type HealthScoreInput } from "./health-score.ts";
 import { wholeAgorot } from "./agorot.ts";
 import { derivePaymentDueItems, type ExpensePaymentNoticeSource } from "./payment-notices.ts";
-import type { Payment } from "./payments.ts";
+import { isFuturePayment, type PaymentMovement } from "./payments.ts";
 import type { SeatingOverview } from "./seating-overview.ts";
 import { summarizeTasks, type WeddingTask } from "./task-domain.ts";
 import type { DocumentRequirementSummary } from "./document-requirements.ts";
@@ -16,7 +16,7 @@ type VendorCounts = {
   requiredCount?: number;
   confirmedCount?: number;
 };
-type PaymentRows = { expenses: ExpensePaymentNoticeSource[]; payments: Payment[] };
+type PaymentRows = { expenses: ExpensePaymentNoticeSource[]; payments: PaymentMovement[] };
 type TaskRows = readonly { id: string; status: WeddingTask["status"]; due_date: string | null }[];
 
 export type HealthAreaEvidence = {
@@ -76,7 +76,10 @@ function paymentSignal(source: Evidence<PaymentRows>, today: string) {
     for (const expense of expenses) {
       const amount = wholeAgorot(Number(expense.price));
       const recorded = payments
-        .filter((payment) => payment.expenseId === expense.id)
+        .filter(
+          (payment) =>
+            payment.expenseId === expense.id && !isFuturePayment(payment.paymentDate, today),
+        )
         .reduce<number | null>((sum, payment) => {
           const paymentAmount = wholeAgorot(payment.amount);
           if (sum === null || paymentAmount === null) return null;

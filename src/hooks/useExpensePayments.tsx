@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import type { Payment } from "@/lib/payments";
+import { isPaymentDate, type Payment } from "@/lib/payments";
 import { loadCompleteFinanceRows, orderPaymentRows } from "@/lib/finance-pagination";
 
 type Row = {
@@ -22,15 +22,18 @@ type Snapshot = {
   error: string | null;
 };
 
-const toPayment = (r: Row): Payment => ({
-  id: r.id,
-  expenseId: r.expense_id,
-  amount: Number(r.amount ?? 0),
-  paymentDate: r.payment_date,
-  paymentType: r.payment_type,
-  paymentMethod: r.payment_method,
-  note: r.note,
-});
+function toPayment(r: Row): Payment {
+  if (!isPaymentDate(r.payment_date)) throw new Error("Invalid payment date");
+  return {
+    id: r.id,
+    expenseId: r.expense_id,
+    amount: Number(r.amount ?? 0),
+    paymentDate: r.payment_date,
+    paymentType: r.payment_type,
+    paymentMethod: r.payment_method,
+    note: r.note,
+  };
+}
 
 const emptySnapshot = (version: number, loaded = false): Snapshot => ({
   version,

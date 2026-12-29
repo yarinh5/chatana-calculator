@@ -8,7 +8,7 @@ import {
   parseOptionalPlanTarget,
   type PlanPreviewExpense,
 } from "@/lib/financial-plan-preview";
-import type { Payment } from "@/lib/payments";
+import { isFuturePayment, type Payment } from "@/lib/payments";
 import type { VendorRow } from "@/lib/vendors";
 import { FinancialBreakdown } from "./FinancialBreakdown";
 import { AdvisorComposer } from "@/components/advisor/AdvisorComposer";
@@ -16,6 +16,7 @@ import type { AdvisorContext } from "@/lib/advisor-analysis";
 
 type Props = {
   eventId: string;
+  today: string;
   canEditPlan: boolean;
   expenses: readonly (PlanPreviewExpense & { name: string })[];
   guestCount: number;
@@ -31,6 +32,7 @@ function currentText(target: SavedPlanTarget | null) {
 
 export function FinancialPlanPreview({
   eventId,
+  today,
   canEditPlan,
   expenses,
   guestCount,
@@ -100,19 +102,21 @@ export function FinancialPlanPreview({
   const targets = new Map<string, number | null>();
   for (const expense of expenses)
     targets.set(expense.id, plan.expenses.get(expense.id)?.amount ?? null);
-  const amountsByExpense =
-    paymentsByExpense === null
-      ? null
-      : new Map(
-          [...paymentsByExpense].map(([id, payments]) => [
-            id,
-            payments.map((payment) => payment.amount),
-          ]),
-        );
   let snapshot = null;
   let sourceError = false;
   if (!loading && !error) {
     try {
+      const amountsByExpense =
+        paymentsByExpense === null
+          ? null
+          : new Map(
+              [...paymentsByExpense].map(([id, payments]) => [
+                id,
+                payments
+                  .filter((payment) => !isFuturePayment(payment.paymentDate, today))
+                  .map((payment) => payment.amount),
+              ]),
+            );
       snapshot = buildPlanPreviewSnapshot(
         expenses,
         guestCount,

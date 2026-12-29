@@ -62,8 +62,8 @@ export function PaymentTimeline({
     >
       <h3 className="font-display text-lg text-foreground">ציר זמן תשלומים</h3>
       <p className="mt-1 text-xs text-muted-foreground">
-        תשלומים שנרשמו מוצגים לפי יום התשלום. חיובים פתוחים מוצגים לפי מועדי המקדמה והיתרה השמורים,
-        עד לגובה היתרה בפועל לכל הוצאה. זהו פירוט לקריאה בלבד.
+        רישום עתידי יקטין את היתרה רק ביום התשלום לפי שעון ישראל. החיובים הפתוחים מוצגים לפי מועדי
+        המקדמה והיתרה, עד גובה החוב לכל הוצאה.
       </p>
 
       {loading ? (
@@ -76,10 +76,14 @@ export function PaymentTimeline({
         </p>
       ) : (
         <>
-          <dl className="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+          <dl className="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
             <div>
               <dt className="text-muted-foreground">שולם בפועל</dt>
               <dd className="font-semibold tabular-nums">{formatILS(timeline.totalPaid)}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">רישומים עתידיים</dt>
+              <dd className="font-semibold tabular-nums">{formatILS(timeline.totalFuture)}</dd>
             </div>
             <div>
               <dt className="text-muted-foreground">חיובים עם מועד</dt>
@@ -98,7 +102,7 @@ export function PaymentTimeline({
           ) : (
             <ul className="mt-4 grid min-w-0 gap-3 sm:grid-cols-2">
               {timeline.months.map((row) => {
-                const max = Math.max(1, row.paid, row.openDue);
+                const max = Math.max(1, row.paid, row.openDue, row.future);
                 return (
                   <li key={row.month} className="min-w-0 rounded-xl border border-border p-3">
                     <h4 className="font-semibold">{monthLabel(row.month)}</h4>
@@ -109,6 +113,14 @@ export function PaymentTimeline({
                         max={max}
                         color="bg-emerald-500"
                       />
+                      {row.futureCount > 0 && (
+                        <AmountBar
+                          label={`רישומים עתידיים · ${row.futureCount}`}
+                          value={row.future}
+                          max={max}
+                          color="bg-primary"
+                        />
+                      )}
                       <AmountBar
                         label={`פתוח לתשלום · ${row.openDueCount} ${row.openDueCount === 1 ? "חיוב" : "חיובים"}`}
                         value={row.openDue}

@@ -1,4 +1,10 @@
-import type { ExpenseFinance, Payment } from "./payments.ts";
+import {
+  isFuturePayment,
+  isPaymentDate,
+  todayISO,
+  type ExpenseFinance,
+  type PaymentMovement,
+} from "./payments.ts";
 import { wholeAgorot } from "./agorot.ts";
 
 export type PaymentTimelineExpense = {
@@ -17,6 +23,8 @@ export type OpenPaymentDue = {
 
 export type PaymentTimelineMonth = {
   month: string;
+  future: number;
+  futureCount: number;
   paid: number;
   paidCount: number;
   openDue: number;
@@ -27,6 +35,7 @@ export type PaymentTimeline = {
   months: PaymentTimelineMonth[];
   dueItems: OpenPaymentDue[];
   totalPaid: number;
+  totalFuture: number;
   totalRemaining: number;
   totalScheduled: number;
   undatedRemaining: number;
@@ -74,27 +83,17 @@ function add(a: number, b: number): number {
   return sum;
 }
 
-function validDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
-
 function checkDate(value: string | null, label: string): void {
-  if (value !== null && !validDate(value)) throw new RangeError(`${label} is not a valid date`);
+  if (value !== null && !isPaymentDate(value)) throw new RangeError(`${label} is not a valid date`);
 }
 
-type MonthCents = {
-  paid: number;
-  paidCount: number;
-  openDue: number;
-  openDueCount: number;
-};
+type MonthCents = Omit<PaymentTimelineMonth, "month">;
 
 /** A read-only projection from loaded payments and the calculator's effective expense finance. */
 export function buildPaymentTimeline(
   expenses: readonly PaymentTimelineExpense[],
-  payments: readonly Payment[],
+  payments: readonly PaymentMovement[],
+  today: string = todayISO(),
 ): PaymentTimeline {
   const expenseIds = new Set<string>();
   const paymentIds = new Set<string>();
@@ -102,6 +101,7 @@ export function buildPaymentTimeline(
   const monthCents = new Map<string, MonthCents>();
   const dueItems: OpenPaymentDue[] = [];
   let totalPaid = 0;
+  let totalFuture = 0;
   let totalRemaining = 0;
   let totalScheduled = 0;
   let totalOverpaid = 0;
@@ -109,7 +109,14 @@ export function buildPaymentTimeline(
   const month = (key: string): MonthCents => {
     const existing = monthCents.get(key);
     if (existing) return existing;
-    const created = { paid: 0, paidCount: 0, openDue: 0, openDueCount: 0 };
+    const created = {
+      paid: 0,
+      paidCount: 0,
+      future: 0,
+      futureCount: 0,
+      openDue: 0,
+      openDueCount: 0,
+    };
     monthCents.set(key, created);
     return created;
   };
@@ -125,12 +132,18 @@ export function buildPaymentTimeline(
     if (!payment.id || paymentIds.has(payment.id)) throw new Error("Duplicate or empty payment ID");
     paymentIds.add(payment.id);
     if (!expenseIds.has(payment.expenseId)) throw new Error("Payment has no matching expense");
-    checkDate(payment.paymentDate, `payment date ${payment.id}`);
+    const future = isFuturePayment(payment.paymentDate, today);
     const paid = cents(payment.amount, `payment ${payment.id}`, true);
     if (paid === 0) throw new RangeError(`payment ${payment.id} must be positive`);
+    const bucket = month(payment.paymentDate.slice(0, 7));
+    if (future) {
+      totalFuture = add(totalFuture, paid);
+      bucket.future = add(bucket.future, paid);
+      bucket.futureCount += 1;
+      continue;
+    }
     paidByExpense.set(payment.expenseId, add(paidByExpense.get(payment.expenseId) ?? 0, paid));
     totalPaid = add(totalPaid, paid);
-    const bucket = month(payment.paymentDate.slice(0, 7));
     bucket.paid = add(bucket.paid, paid);
     bucket.paidCount += 1;
   }
@@ -202,6 +215,8 @@ export function buildPaymentTimeline(
       month: key,
       paid: bucket.paid / 100,
       paidCount: bucket.paidCount,
+      future: bucket.future / 100,
+      futureCount: bucket.futureCount,
       openDue: bucket.openDue / 100,
       openDueCount: bucket.openDueCount,
     }));
@@ -209,6 +224,7 @@ export function buildPaymentTimeline(
     months,
     dueItems,
     totalPaid: totalPaid / 100,
+    totalFuture: totalFuture / 100,
     totalRemaining: totalRemaining / 100,
     totalScheduled: totalScheduled / 100,
     undatedRemaining: (totalRemaining - totalScheduled) / 100,

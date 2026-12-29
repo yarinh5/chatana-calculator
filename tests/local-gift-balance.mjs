@@ -148,7 +148,7 @@ async function seed(userId, credentials, premium) {
     }),
     "record future payment",
   );
-  return async (amount) => {
+  const updatePaid = async (amount) => {
     checked(
       await owner
         .from("expense_payments")
@@ -160,10 +160,13 @@ async function seed(userId, credentials, premium) {
       "change current payment",
     );
   };
+  return { eventId, today, future, updatePaid };
 }
 
 const button = (root, name) => root.getByRole("button", { name, exact: true });
 const endpoint = API_URL + "/rest/v1/rpc/get_event_gift_balance";
+const isPaymentRequest = (request) =>
+  request.url().split("?")[0] === API_URL + "/rest/v1/expense_payments";
 const netLabels = ["רווח על בסיס מזומן", "איזון על בסיס מזומן", "הפסד על בסיס מזומן"];
 const paidLabel = "שולם לספקים עד היום";
 const futureLabel = "תשלומים למועד עתידי";
@@ -326,6 +329,83 @@ async function verifySummary(region, balance = null) {
   );
 }
 
+async function checkDashboardPayments(page, mobile, fixture) {
+  const timeline = page.getByRole("region", { name: "ציר זמן תשלומים", exact: true });
+  const snapshot = page
+    .getByRole("heading", { name: "תמונת מצב כספית", exact: true })
+    .locator("..");
+  const history = page.getByRole("heading", { name: "היסטוריית תשלומים", exact: true });
+  await snapshot.waitFor();
+  if (!fixture) {
+    assert.equal(await timeline.count(), 0);
+    assert.equal(await history.count(), 0);
+    return;
+  }
+
+  const moneyIn = async (scope, label, amount) => {
+    await scope
+      .getByText(label, { exact: true })
+      .locator("..")
+      .getByText(money(amount), { exact: true })
+      .waitFor();
+  };
+  const totals = async (paid, remaining, future) => {
+    await moneyIn(timeline, "שולם בפועל", paid);
+    await moneyIn(timeline, "יתרה פתוחה כוללת", remaining);
+    await moneyIn(timeline, "רישומים עתידיים", future);
+    await moneyIn(snapshot, "התחייבות", 5000);
+    await moneyIn(snapshot, "שולם", paid);
+    await moneyIn(snapshot, "נותר", remaining);
+  };
+  await totals(1000.14, 3999.86, 600.17);
+  const open = mobile
+    ? button(page, "ניהול תשלומים")
+    : page.getByTitle("ניהול תשלומים", { exact: true });
+  await open.click();
+  await history.waitFor();
+  const dialog = history.locator("xpath=ancestor::div[.//button[@aria-label='סגור']][1]");
+  // Identify the record by its distinct amount, even after both dates become today.
+  const row = dialog
+    .getByRole("listitem")
+    .filter({ has: page.getByText(money(600.17), { exact: true }) });
+  const badge = row.getByText(/תשלום עתידי/);
+  const checkDialog = async (paid, remaining, isFuture) => {
+    await moneyIn(dialog, "שולם", paid);
+    await moneyIn(dialog, "נותר", remaining);
+    assert.equal(await dialog.getByRole("listitem").count(), 2);
+    assert.equal(await badge.count(), isFuture ? 1 : 0);
+  };
+  const changeDate = async (from, to) => {
+    await button(row, "ערוך תשלום").click();
+    const date = dialog.locator('input[type="date"]');
+    const submit = button(dialog, "עדכן תשלום");
+    const warning = submit.locator("../..").getByText(/תשלום עתידי/);
+    assert.equal(await date.inputValue(), from);
+    assert.equal(await warning.count(), from === fixture.future ? 1 : 0);
+    await date.fill(to);
+    assert.equal(await warning.count(), to === fixture.future ? 1 : 0);
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (r) => isPaymentRequest(r.request()) && r.request().method() === "PATCH",
+      ),
+      submit.click(),
+    ]);
+    assert.ok(response.ok(), "Payment update failed");
+    const saved = await response.json();
+    assert.ok(saved.payment_date === to && saved.amount === 600.17, "Wrong payment update");
+    await submit.waitFor({ state: "hidden" });
+  };
+  await checkDialog(1000.14, 3999.86, true);
+  await changeDate(fixture.future, fixture.today);
+  await checkDialog(1600.31, 3399.69, false);
+  await totals(1600.31, 3399.69, 0);
+  await changeDate(fixture.today, fixture.future);
+  await checkDialog(1000.14, 3999.86, true);
+  await totals(1000.14, 3999.86, 600.17);
+  await button(dialog, "סגור").click();
+  await history.waitFor({ state: "hidden" });
+}
+
 async function exercise(page, updatePaid) {
   const region = page.getByRole("region", { name: "תוצאה כספית בפועל", exact: true });
   const initial = updatePaid ? { paid: 1000.14, label: netLabels[0], amount: 500.01 } : null;
@@ -405,6 +485,57 @@ async function exercise(page, updatePaid) {
   }
 }
 
+async function checkHistoricalAccess(page, mobile, eventId) {
+  const day = (offset) => new Date(Date.now() + offset * 86400000).toISOString();
+  const timeline = page.getByRole("region", { name: "ציר זמן תשלומים", exact: true });
+  const history = page.getByRole("heading", { name: "היסטוריית תשלומים", exact: true });
+  for (const status of ["premium_expired", "trial_expired", "trial_active"]) {
+    const premium = status === "premium_expired";
+    checked(
+      await service
+        .from("subscriptions")
+        .update({
+          plan: premium ? "premium" : "trial",
+          trial_started_at: day(-30),
+          trial_expires_at: status === "trial_active" ? day(1) : day(-9),
+          premium_started_at: premium ? day(-7) : null,
+          premium_expires_at: premium ? day(-1) : null,
+        })
+        .eq("event_id", eventId)
+        .select("event_id")
+        .single(),
+      "change local history access",
+    );
+    let requests = 0;
+    const count = (request) => {
+      if (isPaymentRequest(request)) requests++;
+    };
+    page.on("request", count);
+    try {
+      await page.goto(app + "/dashboard");
+      if (status === "trial_active") {
+        await checkDashboardPayments(page, mobile, null);
+        assert.equal(requests, 0, "Reset Trial fetched historical payments");
+        continue;
+      }
+      await timeline.getByText(money(1555.2), { exact: true }).first().waitFor();
+      const open = mobile
+        ? button(page, "ניהול תשלומים")
+        : page.getByTitle("ניהול תשלומים", { exact: true });
+      await open.click();
+      await history.waitFor();
+      const dialog = history.locator("xpath=ancestor::div[.//button[@aria-label='סגור']][1]");
+      await dialog.getByText("תשלום עתידי", { exact: true }).waitFor();
+      assert.equal(await dialog.getByRole("listitem").count(), 2);
+      for (const action of ["תשלום חדש", "מחק תשלום", "ערוך תשלום", "שמור פרטי מקדמה"])
+        assert.equal(await button(dialog, action).count(), 0);
+      await button(dialog, "סגור").click();
+    } finally {
+      page.off("request", count);
+    }
+  }
+}
+
 async function run(browser, mobile, premium) {
   const credentials = {
     email: "qa-gift-balance-" + randomUUID() + "@example.test",
@@ -416,7 +547,7 @@ async function run(browser, mobile, premium) {
   );
   let context;
   try {
-    const updatePaid = await seed(user.id, credentials, premium);
+    const fixture = await seed(user.id, credentials, premium);
     context = await browser.newContext({
       viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
       isMobile: mobile,
@@ -430,6 +561,11 @@ async function run(browser, mobile, premium) {
     });
     await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
     const page = await context.newPage();
+    let paymentRequests = 0;
+    const countPaymentRequests = (request) => {
+      if (isPaymentRequest(request)) paymentRequests++;
+    };
+    page.on("request", countPaymentRequests);
     const verifyDashboard = await watchDashboardLedger(page, mobile && !premium);
     try {
       await page.goto(app + "/login");
@@ -441,7 +577,11 @@ async function run(browser, mobile, premium) {
       throw Error("Local browser login failed");
     }
     await verifyDashboard();
-    await exercise(page, updatePaid);
+    await checkDashboardPayments(page, mobile, fixture);
+    page.off("request", countPaymentRequests);
+    if (!premium) assert.equal(paymentRequests, 0, "Trial requested private payment records");
+    await exercise(page, fixture?.updatePaid);
+    if (fixture) await checkHistoricalAccess(page, mobile, fixture.eventId);
   } finally {
     try {
       await context?.close();
@@ -459,5 +599,5 @@ try {
   await browser.close();
 }
 console.log(
-  "PASS Trial and Premium gift methods and balance on mobile and desktop, dashboard projection, check dates, future payments, RPC recovery, profit, break-even and loss",
+  "PASS Trial and Premium gift methods and balance on mobile and desktop, dashboard projection, check dates, future payment edits, expired read-only history, Trial reset, RPC recovery, profit, break-even and loss",
 );

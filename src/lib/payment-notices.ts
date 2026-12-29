@@ -1,4 +1,4 @@
-import { computeFinance, type Payment } from "./payments.ts";
+import { computeFinance, type PaymentMovement } from "./payments.ts";
 import { buildPaymentTimeline, type PaymentTimelineExpense } from "./payment-timeline.ts";
 
 export type ExpensePaymentNoticeSource = {
@@ -23,10 +23,10 @@ export type PaymentDueItem = {
 /** Use the calculator's finance contract; per-person prices need guest settings and are excluded. */
 export function derivePaymentDueItems(
   expenses: readonly ExpensePaymentNoticeSource[],
-  payments: readonly Payment[],
+  payments: readonly PaymentMovement[],
   today: string,
 ): { items: PaymentDueItem[]; excludedVariableCount: number; invalidExpenseCount: number } {
-  const byExpense = new Map<string, Payment[]>();
+  const byExpense = new Map<string, PaymentMovement[]>();
   for (const payment of payments) {
     if (!Number.isFinite(payment.amount) || payment.amount < 0) {
       throw new Error("Invalid recorded payment amount");
@@ -79,6 +79,7 @@ export function derivePaymentDueItems(
   const dueItems = buildPaymentTimeline(
     timelineExpenses,
     payments.filter((payment) => includedIds.has(payment.expenseId)),
+    today,
   ).dueItems;
   const items: PaymentDueItem[] = dueItems.map((item) => ({
     id: item.expenseId,

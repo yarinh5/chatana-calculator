@@ -246,8 +246,13 @@ export function WeddingCalculator({
   const effectiveReadOnly =
     readOnly || subscriptionBlocked || (subscription ? !subscription.canEdit : false);
   const canOpenPayments =
+    canViewExpenses &&
     canViewPayments &&
-    (subscription ? subscription.canUsePayments || subscription.isExpired : true);
+    (subscription
+      ? !subscriptionBlocked &&
+        !!subscription.subscription &&
+        (subscription.canUsePayments || subscription.isExpired)
+      : readOnly);
   const canManagePayments = canOpenPayments && canEditPayments && !effectiveReadOnly;
   const canEditVendorLink =
     canViewVendors && canEditVendors && canEditExpenses && !effectiveReadOnly;
@@ -427,7 +432,7 @@ export function WeddingCalculator({
     addPayment,
     updatePayment,
     deletePayment,
-  } = useExpensePayments(canViewPayments ? eventId : null);
+  } = useExpensePayments(canOpenPayments ? eventId : null);
   const [openExpenseId, setOpenExpenseId] = useState<string | null>(null);
   const [paymentNoticeUnavailable, setPaymentNoticeUnavailable] = useState(false);
   const handledPaymentNoticeRef = useRef<string | null>(null);
@@ -455,13 +460,13 @@ export function WeddingCalculator({
     ) {
       if (!expensesLoadError) return;
     }
-    if (paymentsLoading || (!paymentsLoaded && !paymentsError)) return;
+    if (canOpenPayments && (paymentsLoading || (!paymentsLoaded && !paymentsError))) return;
     handledPaymentNoticeRef.current = paymentNoticeTarget.requestKey;
     if (
       !canViewExpenses ||
       !canViewPayments ||
       expensesLoadError ||
-      !paymentsLoaded ||
+      (canOpenPayments && !paymentsLoaded) ||
       !expenses.some((expense) => expense.id === paymentNoticeTarget.expenseId)
     ) {
       setPaymentNoticeUnavailable(true);
@@ -556,6 +561,7 @@ export function WeddingCalculator({
             };
           }),
           payments,
+          today,
         ),
         error: false,
       };
@@ -573,6 +579,7 @@ export function WeddingCalculator({
     payments,
     paymentsError,
     paymentsLoaded,
+    today,
   ]);
   const next30Due = useMemo(
     () =>
@@ -1080,6 +1087,7 @@ export function WeddingCalculator({
           expensesDataEventId === eventId && (
             <FinancialPlanPreview
               key={eventId}
+              today={today}
               eventId={eventId}
               canEditPlan={canEditBudget && !effectiveReadOnly}
               advisor={
@@ -1233,6 +1241,7 @@ export function WeddingCalculator({
 
       {openExpense && paymentsLoaded && canOpenPayments && (
         <ExpensePaymentDialog
+          today={today}
           expense={{
             id: openExpense.id,
             name: openExpense.name,
@@ -1243,12 +1252,17 @@ export function WeddingCalculator({
           }}
           finance={
             financeById.get(openExpense.id) ??
-            computeFinance(getEffectivePrice(openExpense, totalGuestsForCost), [], {
-              requiresDeposit: openExpense.requiresDeposit,
-              depositPercent: openExpense.depositPercent,
-              depositDate: openExpense.depositDate,
-              balanceDate: openExpense.balanceDate,
-            })
+            computeFinance(
+              getEffectivePrice(openExpense, totalGuestsForCost),
+              [],
+              {
+                requiresDeposit: openExpense.requiresDeposit,
+                depositPercent: openExpense.depositPercent,
+                depositDate: openExpense.depositDate,
+                balanceDate: openExpense.balanceDate,
+              },
+              today,
+            )
           }
           payments={byExpense.get(openExpense.id) ?? []}
           readOnly={effectiveReadOnly || !canEditPayments}

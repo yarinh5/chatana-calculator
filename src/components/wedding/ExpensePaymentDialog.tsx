@@ -9,7 +9,8 @@ import {
   parseDepositPercent,
   parsePaymentAmount,
   statusTone,
-  todayISO,
+  isFuturePayment,
+  isPaymentDate,
   type ExpenseFinance,
   type Payment,
   type PaymentStatus,
@@ -71,15 +72,16 @@ const depositDraftFromExpense = (expense: DialogExpense): DepositDraft => ({
   balanceDate: expense.balanceDate ?? "",
 });
 
-const emptyForm = (): FormState => ({
+const emptyForm = (today: string): FormState => ({
   amount: "",
-  paymentDate: todayISO(),
+  paymentDate: today,
   paymentType: PAYMENT_TYPES[0],
   paymentMethod: PAYMENT_METHODS[0],
   note: "",
 });
 
 export function ExpensePaymentDialog({
+  today,
   expense,
   finance,
   payments,
@@ -90,6 +92,7 @@ export function ExpensePaymentDialog({
   onUpdatePayment,
   onDeletePayment,
 }: {
+  today: string;
   expense: DialogExpense;
   finance: ExpenseFinance;
   payments: Payment[];
@@ -103,7 +106,7 @@ export function ExpensePaymentDialog({
   ) => Promise<boolean>;
   onDeletePayment: (id: string) => Promise<boolean>;
 }) {
-  const [form, setForm] = useState<FormState>(emptyForm());
+  const [form, setForm] = useState<FormState>(emptyForm(today));
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -215,6 +218,10 @@ export function ExpensePaymentDialog({
 
   async function submit() {
     if (readOnly || busyRef.current) return;
+    if (!isPaymentDate(form.paymentDate)) {
+      setFormError("בחרו תאריך תשלום תקין.");
+      return;
+    }
     const amount = parsePaymentAmount(form.amount);
     if (amount === null) {
       setFormError("יש להזין סכום תשלום חיובי באגורות שלמות (עד שתי ספרות אחרי הנקודה).");
@@ -235,7 +242,7 @@ export function ExpensePaymentDialog({
       "שמירת התשלום נכשלה. הפרטים שהזנת נשמרו בטופס.",
     );
     if (!success || !mountedRef.current) return;
-    setForm(emptyForm());
+    setForm(emptyForm(today));
     setEditingId(null);
     setShowForm(false);
   }
@@ -418,7 +425,7 @@ export function ExpensePaymentDialog({
                 onClick={() => {
                   setFormError(null);
                   setEditingId(null);
-                  setForm(emptyForm());
+                  setForm(emptyForm(today));
                   setShowForm((s) => !s);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-full bg-gold/15 px-3 py-1.5 text-sm font-semibold ring-1 ring-gold/40 hover:bg-gold/25"
@@ -441,6 +448,9 @@ export function ExpensePaymentDialog({
                   <p className="font-semibold tabular-nums text-foreground">
                     {formatILS(p.amount)}
                   </p>
+                  {isFuturePayment(p.paymentDate, today) && (
+                    <span className="text-xs font-medium text-primary">תשלום עתידי</span>
+                  )}
                   <p className="truncate text-xs text-muted-foreground">
                     {p.paymentType} · {p.paymentMethod} · {formatDate(p.paymentDate)}
                     {p.note ? ` · ${p.note}` : ""}
@@ -493,6 +503,11 @@ export function ExpensePaymentDialog({
                   onChange={(e) => setForm({ ...form, paymentDate: e.target.value })}
                   className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm"
                 />
+                {isPaymentDate(form.paymentDate) && isFuturePayment(form.paymentDate, today) && (
+                  <span className="mt-1 block text-xs text-muted-foreground" role="status">
+                    תשלום עתידי יקטין את היתרה רק בתאריך שבחרתם.
+                  </span>
+                )}
               </Field>
               <Field label="סוג תשלום">
                 <select
@@ -547,7 +562,7 @@ export function ExpensePaymentDialog({
                     setFormError(null);
                     setShowForm(false);
                     setEditingId(null);
-                    setForm(emptyForm());
+                    setForm(emptyForm(today));
                   }}
                   className="rounded-full px-4 py-2 text-sm font-semibold text-muted-foreground hover:bg-secondary"
                 >
