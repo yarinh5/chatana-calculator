@@ -59,6 +59,7 @@ import {
   prepareContactPreview,
   reviewContactSelection,
   rewindContactDecision,
+  sharedContactPhones,
   summarizeContactDecisions,
   summarizeInvitedByCategory,
   type ContactDecision,
@@ -564,6 +565,7 @@ export function ContactImportDialog({
       availableDraft.rows.map((row) => ({
         fullName: row.fullName,
         phones: row.phones,
+        sharedPhoneIndexes: row.sharedPhoneIndexes,
         ...(row.givenName !== undefined ? { givenName: row.givenName } : {}),
       })),
       existingGuests,
@@ -739,6 +741,18 @@ export function ContactImportDialog({
     [categoryIds, categories, choices, rows, saved, uncertain],
   );
   const current = currentIndex >= 0 ? rows?.[currentIndex] : null;
+  const sharedPhones = useMemo(() => sharedContactPhones(rows ?? []), [rows]);
+  const currentPhone = phones[currentIndex] ?? current?.selectedPhone;
+  const sharedDestination = !!currentPhone && sharedPhones.has(currentPhone);
+  const existingByPhone = useMemo(() => {
+    const matches = new Map<string, Guest | null>();
+    for (const guest of existingGuests) {
+      if (guest.event_id !== scopeId || !guest.phone) continue;
+      const phone = normalizePhone(guest.phone);
+      if (phone) matches.set(phone, matches.has(phone) ? null : guest);
+    }
+    return matches;
+  }, [existingGuests, scopeId]);
   const locked = useMemo(() => {
     const indexes = new Set([...saved, ...uncertain]);
     rows?.forEach((row, index) => {
@@ -749,11 +763,10 @@ export function ContactImportDialog({
   const review = useMemo(
     () =>
       rows && step === "review"
-        ? reviewContactSelection(rows, choices, locked, reviewSearch, reviewFilter)
+        ? reviewContactSelection(rows, choices, locked, reviewSearch, reviewFilter, sharedPhones)
         : { matches: [], eligible: [] },
-    [rows, step, choices, locked, reviewSearch, reviewFilter],
+    [rows, step, choices, locked, reviewSearch, reviewFilter, sharedPhones],
   );
-  const eligibleIndexes = useMemo(() => new Set(review.eligible), [review.eligible]);
   const reviewWindow = getContactReviewWindow(review.matches.length, reviewPage, REVIEW_PAGE_SIZE);
   const filtered = !!reviewSearch.trim() || reviewFilter !== "all";
   const lastChoice = history[lastUndoableContactDecision(history, locked)];
@@ -1602,7 +1615,7 @@ export function ContactImportDialog({
                 role="group"
                 aria-label={
                   current
-                    ? `${current.fullName}, ${phones[currentIndex] ?? current.selectedPhone}. החלקה ימינה להזמנה או שמאלה ללא הזמנה. חצים מאפשרים גם אולי ודילוג`
+                    ? `${current.fullName}, ${currentPhone}. ${sharedDestination ? "מספר משותף לכמה אנשי קשר. " : ""}החלקה ימינה להזמנה או שמאלה ללא הזמנה. חצים מאפשרים גם אולי ודילוג`
                     : "הבחירה הסתיימה"
                 }
                 onKeyDown={(event) => {
@@ -1765,6 +1778,11 @@ export function ContactImportDialog({
                               ))}
                             </select>
                           </label>
+                        )}
+                        {sharedDestination && (
+                          <p className="mt-3 rounded-xl bg-secondary p-3 text-sm" role="status">
+                            המספר הזה הופיע אצל כמה אנשי קשר. בדקו למי מיועדת ההזמנה לפני הבחירה.
+                          </p>
                         )}
                         <div className="mt-4 grid gap-2 sm:grid-cols-2">
                           <label className="text-sm">
@@ -2063,26 +2081,43 @@ export function ContactImportDialog({
                 const row = rows[index];
                 const isSaved = saved.has(index);
                 const isAttempted = uncertain.has(index);
-                const needsManualChoice =
-                  row.status === "ready" &&
-                  !choices[index] &&
-                  !isAttempted &&
-                  !eligibleIndexes.has(index);
+                const blocked = row.status !== "ready";
+                const displayedPhone =
+                  (blocked && row.matchedPhone) || phones[index] || row.selectedPhone;
+                const existing =
+                  blocked && row.existingGuestId && displayedPhone
+                    ? existingByPhone.get(displayedPhone)
+                    : undefined;
+                const shared = !!displayedPhone && sharedPhones.has(displayedPhone);
+                const undecided = !choices[index] && !isAttempted;
                 return (
                   <div key={`${index}-${row.fullName}`} className="rounded-lg bg-secondary/50 p-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
                         <p className="break-words font-medium">{row.fullName || "ללא שם"}</p>
-                        {needsManualChoice && (
-                          <p className="text-xs text-muted-foreground">
-                            {row.normalizedPhones.length > 1 ? "כמה מספרים" : "מספר משותף"} · נדרשת
-                            בחירה ידנית
+                        {!blocked &&
+                          !isSaved &&
+                          (shared || (undecided && row.normalizedPhones.length > 1)) && (
+                            <p className="text-xs text-muted-foreground">
+                              {shared ? "מספר משותף" : "כמה מספרים"}
+                              {undecided ? " · נדרשת בחירה ידנית" : " · בדקו למי מיועדת ההזמנה"}
+                            </p>
+                          )}
+                        {displayedPhone && (
+                          <bdi dir="ltr" className="text-xs tabular-nums text-muted-foreground">
+                            {displayedPhone}
+                          </bdi>
+                        )}
+                        {existing && existing.id === row.existingGuestId && (
+                          <p className="break-words text-xs text-muted-foreground">
+                            המספר משויך לקבוצה {existing.full_name} ·{" "}
+                            {existing.group_category || "ללא קטגוריה"}
                           </p>
                         )}
-                        {row.selectedPhone && (
-                          <bdi dir="ltr" className="text-xs tabular-nums text-muted-foreground">
-                            {phones[index] ?? row.selectedPhone}
-                          </bdi>
+                        {existing === null && (
+                          <p className="text-xs text-muted-foreground">
+                            המספר משויך לכמה קבוצות באירוע.
+                          </p>
                         )}
                       </div>
                       {row.status === "ready" && !isSaved ? (

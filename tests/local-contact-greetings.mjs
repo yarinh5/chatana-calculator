@@ -767,6 +767,8 @@ async function reviewPhoneFiles(page, email, password) {
   await tab("סקירה ושמירה").tap();
   assert.equal(await dialog.getByLabel("החלטה עבור דנה לוי").inputValue(), "invite");
   assert.equal(await dialog.getByLabel("החלטה עבור מיכל סלע").inputValue(), "maybe");
+  assert.equal(await dialog.getByLabel("החלטה עבור נועם הלוי").inputValue(), "");
+  assert.ok(await button(dialog, "סימון להזמנה (0)").isDisabled());
   await tab("ייבוא").tap();
   await checkWidth(dialog);
   const replace = "החלפת הטיוטה בקבצים אחרים";
@@ -789,6 +791,7 @@ async function reviewPhoneFiles(page, email, password) {
   await tab("סקירה ושמירה").tap();
   assert.equal(await dialog.getByLabel("החלטה עבור נועם הלוי").inputValue(), "");
   assert.equal(await dialog.getByLabel("החלטה עבור דנה לוי").count(), 0);
+  assert.ok(await button(dialog, "סימון להזמנה (1)").isEnabled());
   assert.ok(await button(dialog, "בטל בחירה אחרונה").isDisabled());
   await tab("ייבוא").tap();
   await dialog.getByText("הטיוטה שמורה במכשיר").waitFor();
