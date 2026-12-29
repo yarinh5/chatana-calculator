@@ -81,6 +81,7 @@ import {
   firstSeatingLayout,
   layoutIsDirty,
   loadedSeatingLayouts,
+  matchesLayoutWrite,
   mergeSeatingLayouts,
   type LayoutState,
   type SeatingHistory,
@@ -476,7 +477,12 @@ function Studio({
   }, [hasUnsavedLayouts]);
   async function reloadLayouts() {
     if (layoutOperationRef.current || layoutLoading) return;
-    if (hasUnsavedLayouts && !window.confirm("רענון הסקיצות יחליף עריכות שטרם נשמרו. להמשיך?"))
+    const recovering = !!layoutError;
+    if (
+      !recovering &&
+      hasUnsavedLayouts &&
+      !window.confirm("רענון הסקיצות יחליף עריכות שטרם נשמרו. להמשיך?")
+    )
       return;
     const version = ++layoutLoadVersionRef.current;
     setLayoutLoading(true);
@@ -485,7 +491,13 @@ function Studio({
     try {
       const rows = await fetchSavedLayouts(eventId);
       if (!layoutMountedRef.current || layoutLoadVersionRef.current !== version) return;
-      setLayoutState(loadedSeatingLayouts(rows, EMPTY_PLAN));
+      setLayoutState((current) =>
+        recovering
+          ? mergeSeatingLayouts(current, rows, EMPTY_PLAN)
+          : loadedSeatingLayouts(rows, EMPTY_PLAN),
+      );
+      if (recovering && hasUnsavedLayouts)
+        setLayoutNotice("החלופות נטענו מחדש. הטיוטות המקומיות נשארו בעריכה.");
       setLayoutLoading(false);
       clearSelection();
     } catch {
@@ -1426,7 +1438,7 @@ function Studio({
       setLayoutNotice("שם הסקיצה חייב להכיל 1 עד 120 תווים.");
       return;
     }
-    const shouldActivate = activate || layoutState.activeId === draft.id || !layoutState.activeId;
+    if (draft.conflict) return;
     const loadVersion = layoutLoadVersionRef.current;
     layoutOperationRef.current = true;
     setLayoutSaving(true);
@@ -1441,100 +1453,99 @@ function Studio({
         return;
       }
       if (!active()) return;
-      const { data, error: saveError } = await supabase.rpc("save_seating_layout", {
-        _event_id: eventId,
-        _layout_id: draft.id,
-        // SQL accepts NULL for a new client-generated layout; generated RPC types omit that nullability.
-        _expected_version: draft.version as number,
-        _name: name,
-        _plan: JSON.parse(
-          JSON.stringify({
-            ...draft.history.present,
-            background: draft.history.present.background ?? null,
-          }),
-        ) as Json,
-        _activate: shouldActivate,
-      });
-      if (saveError) throw saveError;
-      const saved = parseSeatingSave(data);
-      if (saved.id !== draft.id) throw new Error("Layout id mismatch");
-      if (!layoutMountedRef.current || layoutLoadVersionRef.current !== loadVersion) return;
-      let refreshed: SavedSeatingLayout[] | null = null;
+      // The server elects the first layout under its event lock. A browser that
+      // loaded an empty event must never deactivate a newer plan during a plain save.
+      const nextVersion = (draft.version ?? 0) + 1;
+      let acknowledged = false;
+      let failure: unknown;
       try {
-        const rows = await fetchSavedLayouts(eventId);
-        const reloaded = rows.find((row) => row.id === saved.id);
-        if (reloaded && (!shouldActivate || reloaded.isActive)) refreshed = rows;
-      } catch {
-        // The successful save is authoritative; require refresh before another write.
+        const { data, error: saveError } = await supabase.rpc("save_seating_layout", {
+          _event_id: eventId,
+          _layout_id: draft.id,
+          // SQL accepts NULL for a new client-generated layout; generated RPC types omit that nullability.
+          _expected_version: draft.version as number,
+          _name: name,
+          _plan: JSON.parse(
+            JSON.stringify({
+              ...draft.history.present,
+              background: draft.history.present.background ?? null,
+            }),
+          ) as Json,
+          _activate: activate,
+        });
+        if (saveError) throw saveError;
+        const saved = parseSeatingSave(data);
+        acknowledged = saved.id === draft.id && saved.version === nextVersion;
+      } catch (cause) {
+        failure = cause;
       }
-      if (!layoutMountedRef.current || layoutLoadVersionRef.current !== loadVersion) return;
+      if (!active()) return;
+      const rejected = seatingWriteMessage(
+        failure,
+        "שמירת הסקיצה לא אומתה. הטיוטה נשארה כאן. נסו שוב או רעננו את החלופות.",
+      );
+      if (isSeatingKnownRejection(failure) && !isSeatingVersionConflict(failure)) {
+        setLayoutNotice(rejected);
+        return;
+      }
+
+      let rows: SavedSeatingLayout[] | null = null;
+      try {
+        rows = await fetchSavedLayouts(eventId);
+      } catch {
+        // Do not replay writes. Keep an unacknowledged draft on its original revision.
+      }
+      if (!active()) return;
+      if (!rows && !acknowledged) {
+        setLayoutNotice(rejected);
+        return;
+      }
+
+      const savedRow = rows?.find((row) => row.id === draft.id);
+      if (rows && (!savedRow || !matchesLayoutWrite(savedRow, eventId, draft, activate))) {
+        if (!acknowledged && (savedRow?.version ?? null) === draft.version) {
+          setLayoutNotice(rejected);
+          return;
+        }
+        // A different editor may have written between our commit and this read.
+        // Never turn their version into permission to overwrite the newer content.
+        setLayoutState((current) =>
+          mergeSeatingLayouts(
+            {
+              ...current,
+              drafts: current.drafts.map((row) =>
+                row.id === draft.id ? { ...row, conflict: true } : row,
+              ),
+            },
+            rows,
+            EMPTY_PLAN,
+          ),
+        );
+        return;
+      }
+
+      const savedSnapshot = snapshotSeatingLayout(name, draft.history.present);
       setLayoutState((current) => {
         const updated: LayoutState = {
           ...current,
-          activeId: shouldActivate ? saved.id : current.activeId,
+          activeId: rows ? current.activeId : null,
           drafts: current.drafts.map((row) =>
-            row.id === draft.id
-              ? {
-                  ...row,
-                  name,
-                  version: saved.version,
-                  savedSnapshot: snapshotSeatingLayout(name, draft.history.present),
-                }
-              : row,
+            row.id === draft.id ? { ...row, name, version: nextVersion, savedSnapshot } : row,
           ),
         };
-        return refreshed ? mergeSeatingLayouts(updated, refreshed, EMPTY_PLAN) : updated;
+        return rows ? mergeSeatingLayouts(updated, rows, EMPTY_PLAN) : updated;
       });
-      if (!refreshed) {
+      if (!rows) {
         setLayoutError("הסקיצה נשמרה, אך מצב החלופות לא אומת מחדש. רעננו לפני עריכה נוספת.");
-        setLayoutNotice("השמירה הצליחה; אימות רשימת החלופות נכשל.");
-      } else
+      } else if (!acknowledged) {
+        setLayoutNotice("השמירה אומתה מול הסקיצה בשרת לאחר אובדן התשובה.");
+      } else {
         setLayoutNotice(
           backdrop.localFile
             ? "הסקיצה נשמרה. התמונה שבתצוגה המקדימה נשארה במכשיר בלבד."
             : "הסקיצה נשמרה בסביבת העבודה.",
         );
-    } catch (cause) {
-      if (!layoutMountedRef.current || layoutLoadVersionRef.current !== loadVersion) return;
-      if (draft.version === null) {
-        try {
-          const rows = await fetchSavedLayouts(eventId);
-          if (!layoutMountedRef.current || layoutLoadVersionRef.current !== loadVersion) return;
-          const existing = rows.find((row) => row.id === draft.id);
-          if (existing) {
-            const serverSnapshot = snapshotSeatingLayout(existing.name, existing.plan);
-            const localSnapshot = snapshotSeatingLayout(name, draft.history.present);
-            setLayoutState((current) =>
-              mergeSeatingLayouts(
-                {
-                  ...current,
-                  drafts: current.drafts.map((row) =>
-                    row.id === draft.id
-                      ? { ...row, version: existing.version, savedSnapshot: serverSnapshot }
-                      : row,
-                  ),
-                },
-                rows,
-                EMPTY_PLAN,
-              ),
-            );
-            setLayoutNotice(
-              serverSnapshot === localSnapshot
-                ? "הסקיצה נמצאה שמורה בשרת לאחר איבוד התשובה. לא נוצרה חלופה כפולה."
-                : "נמצאה סקיצה שמורה עם מזהה זה, אך העריכות הנוכחיות עדיין לא אומתו. בדקו ושמרו שוב.",
-            );
-            return;
-          }
-        } catch {
-          // Keep the same client-generated id so a later attempt cannot create a second layout.
-        }
       }
-      setLayoutNotice(
-        seatingWriteMessage(
-          cause,
-          "שמירת הסקיצה לא אומתה. הטיוטה נשארה כאן; נסו שוב או רעננו את החלופות.",
-        ),
-      );
     } finally {
       layoutOperationRef.current = false;
       if (layoutMountedRef.current) setLayoutSaving(false);
@@ -1542,7 +1553,13 @@ function Studio({
   }
 
   async function activateCurrentLayout() {
-    if (!canEdit || layoutOperationRef.current || layoutState.activeId === currentDraft.id) return;
+    if (
+      !canEdit ||
+      currentDraft.conflict ||
+      layoutOperationRef.current ||
+      layoutState.activeId === currentDraft.id
+    )
+      return;
     const expectedVersion = currentDraft.version;
     if (expectedVersion === null || layoutIsDirty(currentDraft)) {
       await saveCurrentLayout(true);
@@ -1579,7 +1596,13 @@ function Studio({
   }
 
   async function deleteCurrentLayout() {
-    if (!canEdit || layoutOperationRef.current || layoutState.drafts.length <= 1) return;
+    if (
+      !canEdit ||
+      currentDraft.conflict ||
+      layoutOperationRef.current ||
+      layoutState.drafts.length <= 1
+    )
+      return;
     const draft = currentDraft;
     if (!window.confirm(`למחוק את החלופה ״${draft.name}״? המחיקה קבועה ולא ניתן לשחזר אותה.`))
       return;
@@ -1954,9 +1977,11 @@ function Studio({
       >
         {layoutLoading
           ? "טוענים חלופות הושבה שמורות מהאירוע. העריכה תיפתח כשהטעינה תסתיים."
-          : hasUnsavedLayouts || currentDraft.version === null
-            ? "יש שינויים שטרם נשמרו בסביבת העבודה. לחצו ״שמור סקיצה״ לפני עזיבת העמוד."
-            : "הסקיצה נטענה מהאירוע. שינויים חדשים יישמרו רק לאחר לחיצה על ״שמור סקיצה״."}
+          : currentDraft.conflict
+            ? "מוצגת טיוטה מקומית. בדקו את החלופה הפעילה לפני הכוונת אורחים."
+            : hasUnsavedLayouts || currentDraft.version === null
+              ? "יש שינויים שטרם נשמרו בסביבת העבודה. לחצו ״שמור סקיצה״ לפני עזיבת העמוד."
+              : "הסקיצה נטענה מהאירוע. שינויים חדשים יישמרו רק לאחר לחיצה על ״שמור סקיצה״."}
       </div>
       {layoutError && (
         <div
@@ -1979,6 +2004,15 @@ function Studio({
           className="mb-4 rounded-xl border border-gold/40 bg-gold/10 p-3 text-sm print:hidden"
         >
           {layoutNotice}
+        </p>
+      )}
+      {currentDraft.conflict && (
+        <p
+          role="alert"
+          className="mb-4 rounded-xl border border-destructive/40 p-3 text-sm text-destructive print:hidden"
+        >
+          הסקיצה בשרת השתנתה. הטיוטה המקומית נשארה כאן. שכפלו אותה כחלופה חדשה כדי לשמור את העריכות
+          שלכם, או רעננו את החלופות כדי לטעון את הגרסה מהשרת.
         </p>
       )}
       {canViewGuests && (guestSource.refreshing || memberSource.loading) && (
@@ -2021,7 +2055,11 @@ function Studio({
             {layoutState.drafts.map((draft) => (
               <option key={draft.id} value={draft.id}>
                 {draft.name}
-                {draft.id === layoutState.activeId ? " · פעילה" : ""}
+                {draft.conflict
+                  ? " · טיוטה מקומית"
+                  : !layoutError && !layoutLoading && draft.id === layoutState.activeId
+                    ? " · פעילה"
+                    : ""}
               </option>
             ))}
           </select>
@@ -2068,7 +2106,11 @@ function Studio({
         </button>
         <button
           type="button"
-          disabled={!canEdit || (currentDraft.version !== null && !layoutIsDirty(currentDraft))}
+          disabled={
+            !canEdit ||
+            currentDraft.conflict ||
+            (currentDraft.version !== null && !layoutIsDirty(currentDraft))
+          }
           onClick={() => void saveCurrentLayout()}
           className="rounded-lg bg-rose px-3 py-2 text-sm text-white disabled:opacity-40"
         >
@@ -2076,7 +2118,9 @@ function Studio({
         </button>
         <button
           type="button"
-          disabled={!canEdit || layoutState.activeId === layoutState.selectedId}
+          disabled={
+            !canEdit || currentDraft.conflict || layoutState.activeId === layoutState.selectedId
+          }
           onClick={() => void activateCurrentLayout()}
           className="rounded-lg border border-gold/50 bg-gold/10 px-3 py-2 text-sm disabled:opacity-40"
         >
@@ -2084,7 +2128,7 @@ function Studio({
         </button>
         <button
           type="button"
-          disabled={!canEdit || layoutState.drafts.length <= 1}
+          disabled={!canEdit || currentDraft.conflict || layoutState.drafts.length <= 1}
           onClick={() => void deleteCurrentLayout()}
           className="rounded-lg border border-destructive/40 px-3 py-2 text-sm text-destructive disabled:opacity-40"
         >

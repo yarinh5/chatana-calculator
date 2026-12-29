@@ -219,9 +219,17 @@ export function parseSeatingSave(value: unknown): { id: string; version: number 
 }
 
 export function snapshotSeatingLayout(name: string, plan: SeatingPlan): string {
-  // PostgreSQL jsonb returns object keys in a different order from the local draft.
-  // Key order is not part of the plan; a reordered readback must not clear undo history.
-  return JSON.stringify({ name, plan }, (_key, value: unknown) =>
+  // list_seating_layouts returns tables by number and other records by ID.
+  // Compare that order without rearranging the canvas or its undo history.
+  const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
+  const ordered = {
+    ...plan,
+    background: plan.background ?? undefined,
+    tables: [...plan.tables].sort((a, b) => a.number - b.number || byId(a, b)),
+    objects: [...plan.objects].sort(byId),
+    assignments: [...plan.assignments].sort(byId),
+  };
+  return JSON.stringify({ name, plan: ordered }, (_key, value: unknown) =>
     value && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(
           Object.entries(value).sort(([left], [right]) => left.localeCompare(right)),

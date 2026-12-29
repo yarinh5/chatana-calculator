@@ -8,6 +8,7 @@ export type LayoutDraft = {
   name: string;
   version: number | null;
   savedSnapshot: string | null;
+  conflict?: boolean;
   history: SeatingHistory;
 };
 export type LayoutState = { drafts: LayoutDraft[]; selectedId: string; activeId: string | null };
@@ -31,8 +32,26 @@ export function firstSeatingLayout(emptyPlan: SeatingPlan): LayoutState {
 
 export function layoutIsDirty(draft: LayoutDraft): boolean {
   return (
+    !!draft.conflict ||
     draft.savedSnapshot === null ||
     draft.savedSnapshot !== snapshotSeatingLayout(draft.name, draft.history.present)
+  );
+}
+
+/** Content and revision must both match, even when the RPC response was lost. */
+export function matchesLayoutWrite(
+  row: SavedSeatingLayout,
+  eventId: string,
+  draft: LayoutDraft,
+  activate: boolean,
+): boolean {
+  return (
+    row.eventId === eventId &&
+    row.id === draft.id &&
+    row.version === (draft.version ?? 0) + 1 &&
+    (!activate || row.isActive) &&
+    snapshotSeatingLayout(row.name, row.plan) ===
+      snapshotSeatingLayout(draft.name.trim(), draft.history.present)
   );
 }
 
@@ -63,13 +82,26 @@ export function mergeSeatingLayouts(
 ): LayoutState {
   const remote = new Map(rows.map((row) => [row.id, row]));
   const drafts = current.drafts.flatMap((draft) => {
-    if (draft.version === null)
-      return draft.savedSnapshot !== null && !layoutIsDirty(draft) && rows.length ? [] : [draft];
     const row = remote.get(draft.id);
-    if (!row) return layoutIsDirty(draft) ? [draft] : [];
+    if (draft.version === null) {
+      if (row) {
+        // An unconfirmed insert and the remote layout must not share two UI entries.
+        remote.delete(draft.id);
+        return [{ ...draft, conflict: true }];
+      }
+      return !layoutIsDirty(draft) && rows.length ? [] : [draft];
+    }
+    if (!row) return layoutIsDirty(draft) ? [{ ...draft, conflict: true }] : [];
     remote.delete(draft.id);
-    if (layoutIsDirty(draft)) return [draft];
     const serverSnapshot = snapshotSeatingLayout(row.name, row.plan);
+    if (layoutIsDirty(draft)) {
+      // Activating an alternative advances the formerly active plan's version.
+      // Keep edits and undo, and advance only if the saved base is unchanged.
+      if (draft.savedSnapshot !== serverSnapshot) return [{ ...draft, conflict: true }];
+      return row.version > draft.version && !draft.conflict
+        ? [{ ...draft, version: row.version }]
+        : [draft];
+    }
     return [
       draft.savedSnapshot === serverSnapshot
         ? { ...draft, name: row.name, version: row.version, savedSnapshot: serverSnapshot }
