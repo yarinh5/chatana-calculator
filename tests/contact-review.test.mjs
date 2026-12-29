@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  inviteContactSelection,
+  prepareContactPreview,
+  reviewContactSelection,
+  rewindContactDecision,
+} from "../src/lib/contact-import.ts";
+
+function sample() {
+  const rows = prepareContactPreview(
+    [
+      { fullName: "דנה לוי", phones: ["050-123-4567"] },
+      { fullName: "Lee   Green", phones: ["+972 52 222 2222", "+1 415 555 2671"] },
+      { fullName: "דנה   כהן", phones: ["+972501234567"] },
+      { fullName: "יעל", phones: ["0531111111"] },
+      { fullName: "", phones: ["0541111111"] },
+      { fullName: "אורי", phones: [] },
+      { fullName: "יובל", phones: ["1234"] },
+      { fullName: "דן כהן", phones: ["0581111111", "+972581111111"] },
+      { fullName: "שחר", phones: ["0509999999"] },
+      { fullName: "רון", phones: ["0541234567"] },
+    ],
+    [{ id: "existing", phone: "+972531111111" }],
+  );
+  rows[9].status = "import_unavailable";
+  rows[9].notes = "Private notes";
+  return rows;
+}
+
+test("search preserves original indexes and excludes ambiguous destinations from bulk invites", () => {
+  const rows = sample();
+  const before = structuredClone(rows);
+  const search = (value, filter = "all") =>
+    reviewContactSelection(rows, {}, new Set(), value, filter);
+  assert.deepEqual(search("  leE gREEN "), { matches: [1], eligible: [] });
+  assert.deepEqual(search("דנה  כהן"), { matches: [2], eligible: [] });
+  assert.deepEqual(search("כהן"), { matches: [2, 7], eligible: [7] });
+  assert.deepEqual(search("כהן", "undecided"), { matches: [7], eligible: [7] });
+  assert.deepEqual(search("כהן", "blocked"), { matches: [2], eligible: [] });
+  assert.deepEqual(search("+1 415-555-2671"), { matches: [1], eligible: [] });
+  assert.deepEqual(search("052-222 2222"), { matches: [1], eligible: [] });
+  assert.deepEqual(search("+972 50 123-4567"), { matches: [0, 2], eligible: [] });
+  assert.deepEqual(search("private"), { matches: [], eligible: [] });
+  assert.deepEqual(search("  "), { matches: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], eligible: [7, 8] });
+  assert.deepEqual(rows, before);
+});
+
+test("a filtered-out duplicate still requires a manual decision for the first row", () => {
+  const rows = prepareContactPreview(
+    [
+      { fullName: "נועה", phones: ["050-111-2222"] },
+      { fullName: "נועה שנייה", phones: ["0521112222", "+972 52 111 2222"] },
+      { fullName: "מיכל", phones: ["0541112222", "+972 50 111 2222"] },
+    ],
+    [],
+  );
+  const result = reviewContactSelection(rows, {}, new Set(), "נועה", "undecided");
+  assert.deepEqual(result.matches, [0, 1]);
+  assert.deepEqual(result.eligible, [1]);
+  assert.deepEqual(inviteContactSelection({}, [], result.eligible).choices, { 1: "invite" });
+});
+
+test("status filters separate unresolved choices from duplicates, existing guests and locked rows", () => {
+  const rows = sample();
+  const choices = Object.freeze({ 0: "invite", 7: "skip" });
+  const locked = new Set([8]);
+  const filter = (status) => reviewContactSelection(rows, choices, locked, "", status);
+  assert.deepEqual(filter("undecided"), { matches: [1], eligible: [] });
+  assert.deepEqual(filter("blocked"), { matches: [2, 3, 4, 5, 6, 9], eligible: [] });
+  assert.deepEqual(filter("invite"), { matches: [0], eligible: [] });
+  assert.deepEqual(filter("skip"), { matches: [7], eligible: [] });
+  assert.deepEqual(filter("all").eligible, []);
+  assert.deepEqual(locked, new Set([8]));
+  for (const decision of ["decline", "maybe"]) {
+    assert.deepEqual(reviewContactSelection(rows, { 7: decision }, locked, "כהן", decision), {
+      matches: [7],
+      eligible: [],
+    });
+  }
+});
+
+test("an empty search result cannot add choices or consume the preceding undo", () => {
+  const choices = { 0: "maybe" };
+  const history = [{ index: 0, previous: "decline" }];
+  const result = reviewContactSelection(sample(), choices, new Set(), "אין התאמה", "all");
+  assert.deepEqual(result, { matches: [], eligible: [] });
+  const next = inviteContactSelection(choices, history, result.eligible);
+  assert.deepEqual(next.choices, choices);
+  assert.deepEqual(rewindContactDecision(next.choices, next.history, new Set()).choices, {
+    0: "decline",
+  });
+});
+
+test("bulk invites preserve intervening decisions and undo as one step between single edits", () => {
+  // The list was reviewed before several rows received explicit decisions.
+  const eligible = Object.freeze([0, 1, 2, 3, 4, 5]);
+  const choices = Object.freeze({ 0: "invite", 2: "decline", 3: "skip", 5: "maybe" });
+  const history = Object.freeze([{ index: 5, previous: "decline" }]);
+  const batch = inviteContactSelection(choices, history, eligible);
+  assert.deepEqual(batch.choices, { ...choices, 1: "invite", 4: "invite" });
+  const repeated = inviteContactSelection(batch.choices, batch.history, eligible);
+  assert.deepEqual(repeated.choices, batch.choices);
+  assert.deepEqual(
+    rewindContactDecision(repeated.choices, repeated.history, new Set()).choices,
+    choices,
+  );
+  const single = rewindContactDecision(
+    { ...batch.choices, 4: "maybe" },
+    [...batch.history, { index: 4, previous: "invite" }],
+    new Set(),
+  );
+  assert.deepEqual(single.choices, batch.choices);
+  const previous = rewindContactDecision(single.choices, single.history, new Set());
+  assert.deepEqual(previous.choices, choices);
+  assert.deepEqual(rewindContactDecision(previous.choices, previous.history, new Set()).choices, {
+    ...choices,
+    5: "decline",
+  });
+});
+
+test("undo never changes contacts saved or pending verification since the batch", () => {
+  const batch = inviteContactSelection(
+    { 0: "maybe" },
+    [{ index: 0, previous: undefined }],
+    [1, 4, 6],
+  );
+  const locked = new Set([1, 6]);
+  const partial = rewindContactDecision(batch.choices, batch.history, locked);
+  assert.deepEqual(partial.choices, { 0: "maybe", 1: "invite", 6: "invite" });
+  assert.deepEqual(rewindContactDecision(partial.choices, partial.history, locked).choices, {
+    1: "invite",
+    6: "invite",
+  });
+  const allLocked = rewindContactDecision(batch.choices, batch.history, new Set([1, 4, 6]));
+  assert.deepEqual(allLocked.choices, { 1: "invite", 4: "invite", 6: "invite" });
+});
+
+test("one bulk decision covers all matching pages, preserving nonmatches and independent batches", () => {
+  const rows = prepareContactPreview(
+    Array.from({ length: 4000 }, (_, index) => ({
+      fullName: index % 2 ? "צד אחד" : "צד שני",
+      phones: ["050" + String(index).padStart(7, "0")],
+    })),
+    [],
+  );
+  const locked = new Set([999, 2501]);
+  const choices = { 99: "decline", 100: "maybe" };
+  const selected = reviewContactSelection(rows, choices, locked, "צד אחד", "undecided");
+  const expected = Array.from({ length: 2000 }, (_, i) => 2 * i + 1).filter(
+    (index) => ![99, 999, 2501].includes(index),
+  );
+  assert.deepEqual(selected.matches, expected);
+  assert.deepEqual(selected.eligible, expected);
+  const first = inviteContactSelection(choices, [], selected.eligible);
+  assert.deepEqual(first.choices, {
+    ...choices,
+    ...Object.fromEntries(expected.map((index) => [index, "invite"])),
+  });
+  const other = reviewContactSelection(rows, first.choices, locked, "צד שני", "undecided");
+  const second = inviteContactSelection(first.choices, first.history, other.eligible);
+  assert.equal(Object.keys(second.choices).length, rows.length - locked.size);
+  const previous = rewindContactDecision(second.choices, second.history, locked);
+  assert.deepEqual(previous.choices, first.choices);
+  assert.deepEqual(
+    rewindContactDecision(previous.choices, previous.history, locked).choices,
+    choices,
+  );
+});

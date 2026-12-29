@@ -160,6 +160,13 @@ async function importContacts(page, eventId) {
   assert.equal(await decision(0).inputValue(), "invite");
   assert.equal(await decision(1).inputValue(), "decline");
   assert.equal(await decision(2).inputValue(), "");
+  await button(dialog, "סימון להזמנה (1)").tap();
+  assert.equal(await decision(0).inputValue(), "invite");
+  assert.equal(await decision(1).inputValue(), "decline");
+  assert.equal(await decision(2).inputValue(), "invite");
+  await button(dialog, "ביטול סימון מרוכז").tap();
+  assert.equal(await decision(2).inputValue(), "");
+  assert.equal(requests.length, 0, "Picker and bulk actions must not post contacts");
   await decision(1).selectOption("invite");
   await decision(2).selectOption("decline");
   const review = page.getByRole("dialog", { name: "שמות לפנייה אישית" });
@@ -193,6 +200,16 @@ async function importContacts(page, eventId) {
   await save.click();
   await dialog.getByRole("alert").first().waitFor();
   assert.ok(firstCommitted, "The first batch must succeed on the local server");
+  await dialog.getByText(/2 ממתינות לאימות/).waitFor();
+  const category = dialog.getByLabel("קטגוריה לשיוך קבוצתי");
+  assert.equal(await category.count(), 0);
+  await decision(2).selectOption("invite");
+  await category.selectOption({ label: "ללא קטגוריה (הסרת שיוך)" });
+  await button(dialog, "החל על קבוצה אחת").click();
+  await dialog.getByText("השינוי הוחל על קבוצה אחת", { exact: false }).waitFor();
+  await button(dialog, "בטל בחירה אחרונה").click();
+  assert.equal(await decision(2).inputValue(), "decline");
+  assert.equal(await category.count(), 0);
   assert.equal(
     await dialog.getByRole("button", { name: prepareMessage, disabled: false }).count(),
     0,
@@ -233,6 +250,8 @@ async function importContacts(page, eventId) {
   await button(dialog, "המשך טיוטה שמורה במכשיר").click();
   await dialog.getByRole("tab", { name: "סקירה ושמירה", selected: true }).waitFor();
   await save.waitFor();
+  await dialog.getByText(/2 ממתינות לאימות/).waitFor();
+  assert.equal(await category.count(), 0);
   assert.deepEqual(writes, [importRpc], "Restoring the draft must not auto-submit it");
   await save.click();
   await dialog.getByText("2 מוזמנים כבר נשמרו במערכת").waitFor();
@@ -428,6 +447,25 @@ async function reviewPhoneFiles(page, email, password) {
   await dialog.getByText("דנה לוי", { exact: true }).waitFor();
   await dialog.getByText("3 אנשי קשר · 0 להזמנה").waitFor();
   await dialog.getByText("איש קשר אחד דורש בדיקה בלשונית הסקירה.").waitFor();
+  await button(dialog, "חיפוש ובחירה מרוכזת").tap();
+  const search = dialog.getByRole("searchbox", { name: "חיפוש אנשי קשר לפי שם או טלפון" });
+  const filter = dialog.getByLabel("סינון לפי החלטה");
+  await checkWidth(dialog);
+  await search.fill("דנה");
+  await dialog.getByText("מספר משותף", { exact: false }).waitFor();
+  assert.ok(await button(dialog, "סימון להזמנה (0)").isDisabled());
+  await search.fill("050-001 3402");
+  await button(dialog, "סימון להזמנה (1)").tap();
+  assert.equal(await dialog.getByLabel("החלטה עבור נועם הלוי").inputValue(), "invite");
+  await filter.selectOption("undecided");
+  await dialog.getByText("אין אנשי קשר שמתאימים לחיפוש ולסינון.").waitFor();
+  await dialog.getByText(/השמירה כוללת את כל מי שסימנתם/).waitFor();
+  await button(dialog, "ניקוי חיפוש וסינון").tap();
+  assert.equal(await dialog.getByLabel("החלטה עבור דנה לוי").inputValue(), "");
+  await button(dialog, "ביטול סימון מרוכז").tap();
+  assert.equal(await dialog.getByLabel("החלטה עבור נועם הלוי").inputValue(), "");
+  assert.equal(writes.length, before, "Filtering or marking must not create a guest or a message");
+  await tab("בוחרים את המוזמנים").tap();
   await button(dialog, "להזמין").tap();
   await dialog.getByText("נועם הלוי", { exact: true }).waitFor();
   await tab("סקירה ושמירה").tap();
@@ -468,6 +506,13 @@ async function reviewDesktopFile(page) {
     ),
   };
   await dialog.locator("input[type=file]").setInputFiles(file);
+  await button(dialog, "חיפוש ובחירה מרוכזת").click();
+  await dialog.getByText("כמה מספרים", { exact: false }).waitFor();
+  await button(dialog, "סימון להזמנה (1)").click();
+  assert.equal(await dialog.getByLabel("החלטה עבור שירה בר").inputValue(), "");
+  assert.equal(await dialog.getByLabel("החלטה עבור גל אור").inputValue(), "invite");
+  await button(dialog, "ביטול סימון מרוכז").click();
+  await tab("בוחרים את המוזמנים").click();
   const card = dialog.locator('[aria-label^="שירה בר,"]');
   await card.press("ArrowRight");
   await dialog.getByText("גל אור", { exact: true }).waitFor();
@@ -524,11 +569,42 @@ async function checkLargeImport(page, eventId) {
   });
   await dialog.getByText(people[0].name, { exact: true }).waitFor();
   await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
-  for (const [i, person] of people.entries()) {
-    if (i > 0 && i % 50 === 0)
-      await button(dialog.getByRole("navigation", { name: "עמודי סקירת אנשי קשר" }), "הבא").click();
-    await dialog.getByLabel("החלטה עבור " + person.name, { exact: true }).selectOption("invite");
-  }
+  const decision = (i) => dialog.getByLabel("החלטה עבור " + people[i].name, { exact: true });
+  const next = button(dialog.getByRole("navigation", { name: "עמודי סקירת אנשי קשר" }), "הבא");
+  const search = dialog.getByRole("searchbox", { name: "חיפוש אנשי קשר לפי שם או טלפון" });
+  const filter = dialog.getByLabel("סינון לפי החלטה");
+  await decision(2).selectOption("maybe");
+  await decision(3).selectOption("skip");
+  await decision(4).selectOption("decline");
+  await next.click();
+  await next.click();
+  await decision(101).waitFor();
+  await search.fill("בדיקה 10");
+  await button(dialog, "סימון להזמנה (3)").press("Enter");
+  for (const i of [10, 100, 101]) assert.equal(await decision(i).inputValue(), "invite");
+  await search.fill("");
+  await button(dialog, "סימון להזמנה (96)").click();
+  for (const [i, value] of [
+    [2, "maybe"],
+    [3, "skip"],
+    [4, "decline"],
+  ])
+    assert.equal(await decision(i).inputValue(), value);
+  await filter.selectOption("invite");
+  await dialog.getByText(/נמצאו 99 מתוך 102/).waitFor();
+  await next.click();
+  assert.equal(await decision(101).inputValue(), "invite");
+  await button(dialog, "ביטול סימון מרוכז").click();
+  await dialog.getByText(/נמצאו 3 מתוך 102/).waitFor();
+  for (const i of [10, 100, 101]) assert.equal(await decision(i).inputValue(), "invite");
+  await button(dialog, "ביטול סימון מרוכז").click();
+  await dialog.getByText("אין אנשי קשר שמתאימים לחיפוש ולסינון.").waitFor();
+  await button(dialog, "ניקוי חיפוש וסינון").click();
+  for (let i = 0; i < 3; i++) await button(dialog, "בטל בחירה אחרונה").click();
+  await button(dialog, "סימון להזמנה (102)").click();
+  await button(dialog, "שמור 102 מוזמנים שנבחרו").waitFor();
+  assert.equal(requests.length, before, "Bulk selection is only a local draft");
+  await checkWidth(dialog);
   // A concurrent manual addition appeared after preview.
   const [manual] = checked(
     await owner.rpc("create_workspace_guest", {
@@ -549,6 +625,8 @@ async function checkLargeImport(page, eventId) {
     requests.slice(before).map((q) => q._contacts.length),
     [100, 2],
   );
+  assert.ok(await button(dialog, "בטל בחירה אחרונה").isDisabled());
+  assert.ok(await button(dialog, "סימון להזמנה (0)").isDisabled());
   await button(dialog, "שמור 2 מוזמנים שנבחרו").click();
   await dialog.getByText("101 מוזמנים כבר נשמרו במערכת").waitFor();
   assert.equal(requests.length, before + 3);
@@ -618,7 +696,9 @@ async function checkLargeImport(page, eventId) {
   console.log(
     "PASS manual campaign draft for exactly 101 new groups, preserved message and sender",
   );
-  console.log("PASS 102 selections, normalized duplicate skipped, only unconfirmed tail retried");
+  console.log(
+    "PASS filtered bulk selection and undo, 102 marked at once, normalized duplicate skipped, only unconfirmed tail retried",
+  );
 }
 
 const browser = await chromium.launch();

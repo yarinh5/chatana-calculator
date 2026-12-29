@@ -9,7 +9,16 @@ import {
   useState,
 } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { ArrowLeft, Check, Loader2, MessageSquareText, RotateCcw, Upload, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  ListChecks,
+  Loader2,
+  MessageSquareText,
+  RotateCcw,
+  Upload,
+  X,
+} from "lucide-react";
 import { type Guest, type GuestSide } from "@/hooks/useGuests";
 import { useAuth } from "@/hooks/use-auth";
 import type { GuestCategory } from "@/hooks/useGuestCategories";
@@ -35,13 +44,16 @@ import {
 import {
   assignCategoryToPendingInvites,
   buildInvitedContactDraft,
+  lastUndoableContactDecision,
   classifyContactSwipe,
   fromPickedContacts,
   getPendingInvitedContactIndexes,
   getContactReviewWindow,
+  inviteContactSelection,
   normalizeDraftCategoryName,
   normalizePhone,
   prepareContactPreview,
+  reviewContactSelection,
   rewindContactDecision,
   summarizeContactDecisions,
   summarizeInvitedByCategory,
@@ -49,6 +61,7 @@ import {
   type ContactDecisionHistoryEntry,
   type ContactPreview,
   type ContactPreviewStatus,
+  type ContactReviewFilter,
   type PickedContact,
   type RawContact,
 } from "@/lib/contact-import";
@@ -233,13 +246,24 @@ export function ContactImportDialog({
   const [replayed, setReplayed] = useState(false);
   const [notImported, setNotImported] = useState(0);
   const [attempted, setAttempted] = useState<number[]>([]);
-  const hasUnresolvedAttempt = attempted.some((index) => !saved.has(index));
+  const uncertain = useMemo(
+    () => new Set(attempted.filter((index) => !saved.has(index))),
+    [attempted, saved],
+  );
+  const hasUnresolvedAttempt = uncertain.size > 0;
   const [step, setStep] = useState("import");
   const pane = useRef<HTMLDivElement>(null);
   useEffect(() => {
     pane.current?.scrollTo({ top: 0 });
   }, [step]);
   const [reviewPage, setReviewPage] = useState(0);
+  const [reviewSearch, setReviewSearch] = useState("");
+  const [reviewFilter, setReviewFilter] = useState<ContactReviewFilter>("all");
+  function resetReview() {
+    setReviewSearch("");
+    setReviewFilter("all");
+    setReviewPage(0);
+  }
   const [fileName, setFileName] = useState("");
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
@@ -409,6 +433,7 @@ export function ContactImportDialog({
         restoredRows[index].status = "ready";
       }
     });
+    resetReview();
     setRows(restoredRows);
     setStep(
       restoredRows.some((row, i) => row.status === "ready" && !nextChoices[i])
@@ -514,8 +539,8 @@ export function ContactImportDialog({
       campaignTrigger.current?.scrollIntoView({ block: "nearest" });
   }, [showCampaignAction, step, preparing]);
   const reviewable = useMemo(
-    () => getPendingInvitedContactIndexes(rows ?? [], choices, saved, new Set(attempted)),
-    [attempted, choices, rows, saved],
+    () => getPendingInvitedContactIndexes(rows ?? [], choices, saved, uncertain),
+    [uncertain, choices, rows, saved],
   );
 
   const applyGreetings = (names: ReadonlyMap<number, string>) => {
@@ -554,11 +579,42 @@ export function ContactImportDialog({
     [choices, rows, saved],
   );
   const invitedByCategory = useMemo(
-    () => summarizeInvitedByCategory(rows ?? [], choices, categoryIds, categories, saved),
-    [categoryIds, categories, choices, rows, saved],
+    () =>
+      summarizeInvitedByCategory(rows ?? [], choices, categoryIds, categories, saved, uncertain),
+    [categoryIds, categories, choices, rows, saved, uncertain],
   );
   const current = currentIndex >= 0 ? rows?.[currentIndex] : null;
-  const reviewWindow = getContactReviewWindow(rows?.length ?? 0, reviewPage, REVIEW_PAGE_SIZE);
+  const locked = useMemo(() => {
+    const indexes = new Set([...saved, ...uncertain]);
+    rows?.forEach((row, index) => {
+      if (row.status !== "ready") indexes.add(index);
+    });
+    return indexes;
+  }, [rows, saved, uncertain]);
+  const review = useMemo(
+    () =>
+      rows && step === "review"
+        ? reviewContactSelection(rows, choices, locked, reviewSearch, reviewFilter)
+        : { matches: [], eligible: [] },
+    [rows, step, choices, locked, reviewSearch, reviewFilter],
+  );
+  const eligibleIndexes = useMemo(() => new Set(review.eligible), [review.eligible]);
+  const reviewWindow = getContactReviewWindow(review.matches.length, reviewPage, REVIEW_PAGE_SIZE);
+  const filtered = !!reviewSearch.trim() || reviewFilter !== "all";
+  const lastChoice = history[lastUndoableContactDecision(history, locked)];
+  const markedTogether =
+    lastChoice && "invited" in lastChoice
+      ? lastChoice.invited.filter((index) => !locked.has(index)).length
+      : 0;
+
+  function inviteMatches() {
+    if (!review.eligible.length || readOnlyRef.current || saving || reading || saveInFlight.current)
+      return;
+    const result = inviteContactSelection(choices, history, review.eligible);
+    setHistory(result.history);
+    setChoices(result.choices);
+    setBulkMessage("");
+  }
 
   const choose = (index: number, choice: ContactDecision) => {
     if (
@@ -581,12 +637,8 @@ export function ContactImportDialog({
   };
 
   const undo = () => {
-    if (saving || !history.length) return;
-    const result = rewindContactDecision(
-      choices,
-      history,
-      new Set([...confirmedRef.current, ...requests.current.keys()]),
-    );
+    if (saving || reading || readOnlyRef.current || saveInFlight.current || !history.length) return;
+    const result = rewindContactDecision(choices, history, locked);
     if (!result) return;
     swipeStart.current = null;
     setDragX(0);
@@ -641,7 +693,7 @@ export function ContactImportDialog({
       }
       setCategoryIds(result.assignments);
       setBulkMessage(
-        `השינוי הוחל על ${result.count} קבוצות בטיוטה. הוא יישמר רק לאחר שמירת המוזמנים.`,
+        `השינוי הוחל על ${result.count === 1 ? "קבוצה אחת" : `${result.count} קבוצות`} בטיוטה. הוא יישמר רק לאחר שמירת המוזמנים.`,
       );
     } catch {
       setBulkMessage("הקטגוריה שנבחרה אינה זמינה. בחרו קטגוריה אחרת.");
@@ -649,6 +701,7 @@ export function ContactImportDialog({
   };
 
   const appendContacts = (contacts: RawContact[]) => {
+    resetReview();
     setStep("choose");
     setRows((previous) => {
       const existingRows = previous ?? [];
@@ -740,7 +793,7 @@ export function ContactImportDialog({
       setAttempted([]);
       setReplayed(false);
       setNotImported(0);
-      setReviewPage(0);
+      resetReview();
       setFileName(files.length === 1 ? files[0].name : `${files.length} קבצים`);
     } catch (cause) {
       if (mounted.current && version === fileVersion.current) {
@@ -956,14 +1009,11 @@ export function ContactImportDialog({
     <button
       type="button"
       onClick={undo}
-      disabled={
-        saving ||
-        readOnly ||
-        !history.some((entry) => !saved.has(entry.index) && !attempted.includes(entry.index))
-      }
+      disabled={saving || reading || readOnly || !lastChoice}
       className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-border px-3 text-sm disabled:opacity-50"
     >
-      <RotateCcw size={15} /> בטל בחירה אחרונה
+      <RotateCcw size={15} aria-hidden="true" />{" "}
+      {markedTogether ? "ביטול סימון מרוכז" : "בטל בחירה אחרונה"}
     </button>
   );
 
@@ -1248,6 +1298,19 @@ export function ContactImportDialog({
         {rows && (
           <TabsContent value="choose" className="mt-4 space-y-3">
             <div className="space-y-1 text-xs text-muted-foreground">
+              {summary.undecided > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetReview();
+                    setStep("review");
+                  }}
+                  className="inline-flex min-h-11 items-center gap-1.5 font-semibold text-primary-deep underline underline-offset-4"
+                >
+                  <ListChecks size={16} aria-hidden="true" />
+                  חיפוש ובחירה מרוכזת
+                </button>
+              )}
               <div className="flex justify-between gap-2">
                 <span>
                   {rows.length === 1 ? "איש קשר אחד" : `${rows.length} אנשי קשר`} ·{" "}
@@ -1644,7 +1707,7 @@ export function ContactImportDialog({
         {rows && (
           <TabsContent value="review" className="mt-4 space-y-4">
             <div className="flex flex-wrap gap-2 text-xs">
-              <span className="rounded-full bg-secondary px-3 py-1">{rows.length} בתצוגה</span>
+              <span className="rounded-full bg-secondary px-3 py-1">{rows.length} בייבוא</span>
               <span className="rounded-full bg-secondary px-3 py-1">
                 {summary.invited} קבוצות להזמנה
               </span>
@@ -1659,20 +1722,101 @@ export function ContactImportDialog({
                 {summary.undecided} טרם נבדקו
               </span>
             </div>
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-2 text-sm">
+                <input
+                  type="search"
+                  aria-label="חיפוש אנשי קשר לפי שם או טלפון"
+                  placeholder="חיפוש לפי שם או טלפון"
+                  autoComplete="off"
+                  value={reviewSearch}
+                  onChange={(event) => {
+                    setReviewSearch(event.target.value);
+                    setReviewPage(0);
+                  }}
+                  className="min-h-11 min-w-0 flex-1 basis-40 rounded-xl border border-input bg-background px-3"
+                />
+                <select
+                  aria-label="סינון לפי החלטה"
+                  value={reviewFilter}
+                  onChange={(event) => {
+                    setReviewFilter(event.target.value as ContactReviewFilter);
+                    setReviewPage(0);
+                  }}
+                  className="min-h-11 rounded-xl border border-input bg-background px-2"
+                >
+                  <option value="all">כל אנשי הקשר</option>
+                  <option value="undecided">טרם נבדקו</option>
+                  <option value="invite">להזמנה</option>
+                  <option value="decline">לא להזמין</option>
+                  <option value="maybe">אולי</option>
+                  <option value="skip">דולגו</option>
+                  <option value="blocked">לבדיקה</option>
+                </select>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-x-2 text-xs">
+                <p role="status" className="text-muted-foreground">
+                  {filtered && `נמצאו ${review.matches.length} מתוך ${rows.length}. `}
+                  {markedTogether === 1 && "איש קשר אחד סומן בטיוטה."}
+                  {markedTogether > 1 && `${markedTogether} סומנו יחד בטיוטה.`}
+                </p>
+                {filtered && (
+                  <button
+                    type="button"
+                    onClick={resetReview}
+                    className="min-h-11 font-semibold underline underline-offset-4"
+                  >
+                    ניקוי חיפוש וסינון
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <button
+                  type="button"
+                  disabled={!review.eligible.length || saving || reading || readOnly}
+                  onClick={inviteMatches}
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-primary-deep px-3 font-medium text-white hover:brightness-95 disabled:cursor-not-allowed disabled:bg-secondary disabled:text-muted-foreground"
+                >
+                  <ListChecks size={16} aria-hidden="true" />
+                  סימון להזמנה ({review.eligible.length})
+                </button>
+                {undoButton}
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                הסימון כולל את כל עמודי התוצאות. ייבחרו רק אנשי קשר שטרם נבדקו עם מספר יחיד שאינו
+                משותף. רק שמירה תוסיף אותם לאירוע. לא יישלחו הודעות.
+              </p>
+            </div>
             <div
-              key={reviewWindow.page}
+              key={`${reviewWindow.page}:${reviewFilter}:${reviewSearch}`}
               className="max-h-80 space-y-2 overflow-y-auto rounded-xl border border-border p-2 text-sm"
               aria-label="סקירת החלטות אנשי קשר"
             >
-              {rows.slice(reviewWindow.start, reviewWindow.end).map((row, offset) => {
-                const index = reviewWindow.start + offset;
+              {!review.matches.length && (
+                <p className="p-4 text-center text-muted-foreground">
+                  אין אנשי קשר שמתאימים לחיפוש ולסינון.
+                </p>
+              )}
+              {review.matches.slice(reviewWindow.start, reviewWindow.end).map((index) => {
+                const row = rows[index];
                 const isSaved = saved.has(index);
-                const isAttempted = attempted.includes(index);
+                const isAttempted = uncertain.has(index);
+                const needsManualChoice =
+                  row.status === "ready" &&
+                  !choices[index] &&
+                  !isAttempted &&
+                  !eligibleIndexes.has(index);
                 return (
                   <div key={`${index}-${row.fullName}`} className="rounded-lg bg-secondary/50 p-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
                         <p className="break-words font-medium">{row.fullName || "ללא שם"}</p>
+                        {needsManualChoice && (
+                          <p className="text-xs text-muted-foreground">
+                            {row.normalizedPhones.length > 1 ? "כמה מספרים" : "מספר משותף"} · נדרשת
+                            בחירה ידנית
+                          </p>
+                        )}
                         {row.selectedPhone && (
                           <bdi dir="ltr" className="text-xs tabular-nums text-muted-foreground">
                             {phones[index] ?? row.selectedPhone}
@@ -1799,7 +1943,7 @@ export function ContactImportDialog({
               >
                 <button
                   type="button"
-                  onClick={() => setReviewPage((page) => Math.max(0, page - 1))}
+                  onClick={() => setReviewPage(reviewWindow.page - 1)}
                   disabled={reviewWindow.page === 0}
                   className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-40"
                 >
@@ -1834,9 +1978,7 @@ export function ContactImportDialog({
                 </label>
                 <button
                   type="button"
-                  onClick={() =>
-                    setReviewPage((page) => Math.min(reviewWindow.pages - 1, page + 1))
-                  }
+                  onClick={() => setReviewPage(reviewWindow.page + 1)}
                   disabled={reviewWindow.page === reviewWindow.pages - 1}
                   className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-40"
                 >
@@ -1868,21 +2010,22 @@ export function ContactImportDialog({
                       <span>
                         {category.count} קבוצות · {category.saved} נשמרו · {category.pending}{" "}
                         ממתינות לשמירה
+                        {category.uncertain > 0 && ` · ${category.uncertain} ממתינות לאימות`}
                       </span>
                     </li>
                   ))}
                 </ul>
               </div>
             )}
-            {pending.length > 0 && (
+            {reviewable.length > 0 && (
               <section
                 className="rounded-xl border border-border bg-background p-3 text-sm"
                 aria-label="שיוך קטגוריה למספר קבוצות"
               >
                 <h3 className="font-medium">שיוך קטגוריה לקבוצות שנבחרו</h3>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  השיוך יחול רק על {pending.length} קבוצות שנבחרו להזמנה ועדיין לא נשמרו. הוא לא
-                  ישנה מוזמנים שכבר נשמרו.
+                  השיוך יחול על כל הקבוצות שסומנו להזמנה וזמינות לעריכה בטיוטה
+                  {filtered ? ", גם מחוץ לתוצאות החיפוש והסינון." : "."}
                 </p>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <select
@@ -1909,7 +2052,9 @@ export function ContactImportDialog({
                     disabled={saving || readOnly || !bulkCategoryId}
                     className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
                   >
-                    החל על {pending.length} קבוצות
+                    {reviewable.length === 1
+                      ? "החל על קבוצה אחת"
+                      : `החל על ${reviewable.length} קבוצות`}
                   </button>
                 </div>
                 {!bulkCategoryId && (
@@ -1925,8 +2070,19 @@ export function ContactImportDialog({
                 )}
               </section>
             )}
-            <footer className="flex flex-wrap items-center justify-between gap-2">
-              {undoButton}
+            {filtered && pending.length > 0 && (
+              <p className="rounded-xl bg-secondary/50 px-3 py-2 text-sm">
+                השמירה כוללת את כל מי שסימנתם להזמנה, גם מחוץ לתוצאות החיפוש והסינון.
+                <button
+                  type="button"
+                  onClick={resetReview}
+                  className="ms-2 min-h-11 font-semibold underline underline-offset-4"
+                >
+                  הצגת הרשימה המלאה
+                </button>
+              </p>
+            )}
+            <footer className="flex flex-wrap items-center justify-end gap-2">
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -2010,7 +2166,7 @@ export function ContactImportDialog({
                 המספר קיים או שהבקשה אינה זמינה. בדקו את הסימון ליד כל קבוצה.
               </p>
             )}
-            {attempted.some((index) => !saved.has(index)) && (
+            {hasUnresolvedAttempt && (
               <p role="status" className="text-sm text-muted-foreground">
                 ניסיון שמירה שלא אומת יישלח שוב עם אותו מזהה בקשה. פרטי השורה נעולים כדי למנוע שינוי
                 בבקשה החוזרת.{" "}

@@ -1,4 +1,4 @@
-import { normalizePhone, normalizeRecipientFirstName } from "./contact-import.ts";
+import { contactSearch, normalizePhone, normalizeRecipientFirstName } from "./contact-import.ts";
 
 export type CampaignSelection =
   | { kind: "all" | "awaiting_only" | "unanswered" }
@@ -162,8 +162,7 @@ export function campaignRecipientReview(
 ) {
   // null is the manual picker, where all event groups are visible and none auto-selected.
   const checks = preflight && new Map(preflight.map((row) => [row.guestId, row.problems]));
-  const text = query.trim().toLowerCase();
-  const digits = /^[+\d\s().-]+$/.test(text) ? text.replace(/\D/g, "").replace(/^00/, "") : "";
+  const include = contactSearch(query);
   const rows: Array<
     Pick<CampaignCandidate, "guestId" | "fullName" | "phone"> & {
       problems: RecipientPreview["problems"] | undefined;
@@ -176,21 +175,7 @@ export function campaignRecipientReview(
     const eligible = problems?.length === 0;
     if (filter === "eligible" && !eligible) continue;
     if (filter === "blocked" && !problems?.length) continue;
-    if (
-      text &&
-      !fullName.toLowerCase().includes(text) &&
-      !firstName?.toLowerCase().includes(text)
-    ) {
-      if (!digits || !phone) continue;
-      const normalized = normalizePhone(phone) ?? "";
-      const domestic = normalized.startsWith("+972") ? "0" + normalized.slice(4) : "";
-      if (
-        !phone.replace(/\D/g, "").includes(digits) &&
-        !normalized.includes(digits) &&
-        !domestic.includes(digits)
-      )
-        continue;
-    }
+    if (!include(fullName, phone ? [phone] : [], firstName)) continue;
     rows.push({ guestId, fullName, phone, problems });
     if (eligible) eligibleIds.push(guestId);
   }

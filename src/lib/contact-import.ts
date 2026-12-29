@@ -75,10 +75,100 @@ export function contactGreetingSuggestion(row: ContactPreview): string {
 }
 
 export type ContactDecision = "invite" | "decline" | "maybe" | "skip";
-export type ContactDecisionHistoryEntry = {
-  index: number;
-  previous: ContactDecision | undefined;
-};
+export type ContactDecisionHistoryEntry =
+  { index: number; previous: ContactDecision | undefined } | { invited: readonly number[] };
+
+export type ContactReviewFilter = "all" | "undecided" | "blocked" | ContactDecision;
+
+function searchText(value: string) {
+  return value.normalize("NFC").trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
+/** Match imported numbers and saved RSVP destinations with the same phone conventions. */
+export function contactSearch(query: string) {
+  const text = searchText(query);
+  const digits = /^[+\d\s().-]+$/.test(text) ? text.replace(/\D/g, "").replace(/^00/, "") : "";
+  return (fullName: string, phones: readonly string[], firstName?: string | null) => {
+    if (
+      !text ||
+      searchText(fullName).includes(text) ||
+      (firstName && searchText(firstName).includes(text))
+    )
+      return true;
+    if (!digits) return false;
+    return phones.some((phone) => {
+      const normalized = normalizePhone(phone) ?? "";
+      const domestic = normalized.startsWith("+972") ? "0" + normalized.slice(4) : "";
+      return (
+        phone.replace(/\D/g, "").includes(digits) ||
+        normalized.includes(digits) ||
+        domestic.includes(digits)
+      );
+    });
+  };
+}
+
+/** Keep original indexes so filtering cannot change the destination of a saved or pending edit. */
+export function reviewContactSelection(
+  rows: readonly ContactPreview[],
+  choices: Readonly<Record<number, ContactDecision>>,
+  locked: ReadonlySet<number>,
+  search: string,
+  filter: ContactReviewFilter,
+) {
+  const matches: number[] = [];
+  const eligible: number[] = [];
+  const include = contactSearch(search);
+  // The first row of a duplicate pair can still be chosen manually. Inspect
+  // the entire import before allowing it into an automatic batch.
+  const occurrences = new Map<string, number>();
+  for (const row of rows) {
+    for (const phone of row.normalizedPhones)
+      occurrences.set(phone, (occurrences.get(phone) ?? 0) + 1);
+  }
+  rows.forEach((row, index) => {
+    const ready = row.status === "ready";
+    const undecided = ready && !choices[index] && !locked.has(index);
+    const status = ready ? (choices[index] ?? (undecided ? "undecided" : null)) : "blocked";
+    if (filter !== "all" && filter !== status) return;
+    if (!include(row.fullName, row.phones)) return;
+    matches.push(index);
+    if (
+      undecided &&
+      row.normalizedPhones.length === 1 &&
+      occurrences.get(row.normalizedPhones[0]) === 1
+    )
+      eligible.push(index);
+  });
+  return { matches, eligible };
+}
+
+export function inviteContactSelection(
+  choices: Readonly<Record<number, ContactDecision>>,
+  history: readonly ContactDecisionHistoryEntry[],
+  eligible: readonly number[],
+) {
+  const next = { ...choices };
+  const invited: number[] = [];
+  for (const index of eligible) {
+    if (next[index]) continue;
+    next[index] = "invite";
+    invited.push(index);
+  }
+  return { choices: next, history: invited.length ? [...history, { invited }] : [...history] };
+}
+
+export function lastUndoableContactDecision(
+  history: readonly ContactDecisionHistoryEntry[],
+  locked: ReadonlySet<number>,
+) {
+  for (let position = history.length - 1; position >= 0; position--) {
+    const entry = history[position];
+    if ("invited" in entry ? entry.invited.some((i) => !locked.has(i)) : !locked.has(entry.index))
+      return position;
+  }
+  return -1;
+}
 
 export function getContactReviewWindow(total: number, requestedPage: number, pageSize: number) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
@@ -90,14 +180,17 @@ export function getContactReviewWindow(total: number, requestedPage: number, pag
 export function rewindContactDecision(
   choices: Readonly<Record<number, ContactDecision>>,
   history: readonly ContactDecisionHistoryEntry[],
-  saved: ReadonlySet<number>,
+  locked: ReadonlySet<number>,
 ): { choices: Record<number, ContactDecision>; history: ContactDecisionHistoryEntry[] } | null {
-  let position = history.length - 1;
-  while (position >= 0 && saved.has(history[position].index)) position -= 1;
+  const position = lastUndoableContactDecision(history, locked);
   if (position < 0) return null;
   const previousChoice = history[position];
   const nextChoices = { ...choices };
-  if (previousChoice.previous) nextChoices[previousChoice.index] = previousChoice.previous;
+  if ("invited" in previousChoice) {
+    for (const index of previousChoice.invited) {
+      if (!locked.has(index)) delete nextChoices[index];
+    }
+  } else if (previousChoice.previous) nextChoices[previousChoice.index] = previousChoice.previous;
   else delete nextChoices[previousChoice.index];
   return {
     choices: nextChoices,
