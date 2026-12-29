@@ -17,5 +17,9 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
+    // Keep the data router cacheable across changes to the app entry.
+    rollupOptions: {
+      output: { manualChunks: { router: ["react-router-dom"] } },
+    },
   },
 });

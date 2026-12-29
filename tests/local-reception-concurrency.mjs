@@ -204,6 +204,21 @@ async function expectDiscardPrompt(page, action, accept = false) {
   assert.doesNotMatch(prompts[0], /75|מזומן|580|העברה/);
 }
 
+async function browserExit(page, action, expected, accept = false) {
+  const prompt = page.waitForEvent("dialog", { timeout: 4000 });
+  const attempted = action();
+  const dialog = await prompt.catch(() => null);
+  assert.ok(dialog, "Missing " + expected + " at " + new URL(page.url()).pathname);
+  if (accept) await dialog.accept();
+  else await dialog.dismiss();
+  await attempted;
+  assert.equal(dialog.type(), expected);
+  if (expected === "confirm") {
+    assert.ok(dialog.message().includes(group));
+    assert.doesNotMatch(dialog.message(), /75|מזומן/);
+  }
+}
+
 async function quickArrival(page, card, verify, mobile) {
   const all = button(card, "סמן את כל קבוצת " + group + " כהגיעה");
   const none = button(card, "סמן את קבוצת " + group + " כלא הגיעה");
@@ -275,6 +290,14 @@ async function quickArrival(page, card, verify, mobile) {
     assert.equal(await switcher.inputValue(), current);
     assert.equal(await amount.inputValue(), "75");
   }
+  await browserExit(page, () => page.close({ runBeforeUnload: true }), "beforeunload");
+  assert.ok(!page.isClosed());
+  assert.equal(await amount.inputValue(), "75");
+  await browserExit(page, () => page.evaluate(() => history.back()), "confirm");
+  await page.waitForURL(app + "/guests", { timeout: 4000 });
+  assert.equal(await amount.inputValue(), "75");
+  assert.equal(await method.inputValue(), "מזומן");
+  await verify(4);
   assert.equal(writes.length, 2, "Cancel cannot retry a failed gift save");
   await submit(gift);
   await page.getByText("75 ₪", { exact: true }).waitFor({ timeout: 5000 });
@@ -333,7 +356,17 @@ async function station(browser, account, sharedEventId, verify) {
     throw Error("Local browser login failed");
   }
   if (sharedEventId) await page.getByLabel("בחירת Workspace").selectOption(sharedEventId);
-  await page.goto(app + "/guests");
+  // Keep the dashboard and reception in the same document, like the real navigation menu.
+  if (mobile) {
+    await button(page, "תפריט").tap();
+    await page.getByRole("menuitem", { name: "מוזמנים", exact: true }).tap();
+  } else {
+    await page
+      .getByRole("navigation", { name: "ניווט באירוע" })
+      .getByRole("link", { name: "מוזמנים", exact: true })
+      .click();
+  }
+  await page.waitForURL(app + "/guests");
   await button(page, "מצב יום החתונה").click();
   const card = page
     .getByRole("article")
@@ -345,6 +378,18 @@ async function station(browser, account, sharedEventId, verify) {
   const refresh = button(page, "רענון רשימת המוזמנים");
   const open = button(card, "הגעה חלקית / מתנה");
   await quickArrival(page, card, verify, mobile);
+  await open.click();
+  await count.fill("2");
+  await browserExit(page, () => page.evaluate(() => history.back()), "confirm", true);
+  await page.waitForURL(app + "/dashboard", { timeout: 4000 });
+  await page.getByRole("region", { name: "סקירת האירוע", exact: true }).waitFor({ timeout: 6500 });
+  await verify(0);
+  await page.evaluate(() => history.forward());
+  await page.waitForURL(app + "/guests", { timeout: 4000 });
+  const enter = button(page, "מצב יום החתונה");
+  const search = page.getByRole("textbox", { name: /חיפוש מהיר/ });
+  await enter.or(search).first().waitFor({ timeout: 6500 });
+  if (await enter.isVisible()) await enter.click();
   await open.click();
   assert.equal(await count.inputValue(), "0");
   // Check the confirmed value after the write completes.

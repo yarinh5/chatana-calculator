@@ -1,5 +1,13 @@
 import { lazy, Suspense } from "react";
-import { Routes, Route, Navigate, Link, Outlet } from "react-router-dom";
+import {
+  createBrowserRouter,
+  createRoutesFromElements,
+  RouterProvider,
+  Route,
+  Navigate,
+  Link,
+  Outlet,
+} from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 
@@ -62,9 +70,9 @@ function NotFound() {
   );
 }
 
-export default function App() {
-  return (
-    <Routes>
+const router = createBrowserRouter(
+  createRoutesFromElements(
+    <>
       <Route
         path="/rsvp/:token"
         element={
@@ -111,6 +119,10 @@ export default function App() {
         </Route>
         <Route path="*" element={<NotFound />} />
       </Route>
-    </Routes>
-  );
+    </>,
+  ),
+);
+
+export default function App() {
+  return <RouterProvider router={router} />;
 }

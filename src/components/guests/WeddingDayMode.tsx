@@ -1,5 +1,13 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
-import { Link } from "react-router-dom";
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
+import { Link, useBlocker } from "react-router-dom";
 import { ReceptionAssignmentDialog } from "./ReceptionAssignmentDialog";
 import type { AssignReceptionPlaces } from "@/hooks/useActiveSeatingLayout";
 import type { ReceptionTarget } from "@/lib/reception-assignment";
@@ -139,7 +147,7 @@ export function WeddingDayMode({
       giftDraft.method !== (openGuest.payment_method ?? ""));
   const hasChanges = arrivalChanged || giftChanged;
 
-  function confirmLeave() {
+  const confirmLeave = useCallback(() => {
     if (pendingRef.current) return window.confirm("השמירה עדיין מתבצעת. לצאת לפני קבלת אישור?");
     return (
       !hasChanges ||
@@ -147,10 +155,20 @@ export function WeddingDayMode({
         `יש שינויים שעדיין לא נשמרו בקבוצה ״${openGuest?.full_name}״. להמשיך ולוותר עליהם?`,
       )
     );
-  }
+  }, [hasChanges, openGuest?.full_name]);
 
   // The parent can ask before navigation without holding any gift details.
-  useImperativeHandle(leaveGuard, () => confirmLeave);
+  useImperativeHandle(leaveGuard, () => confirmLeave, [confirmLeave]);
+
+  // Back and Forward bypass link handlers without unloading the document.
+  const blocker = useBlocker(
+    ({ historyAction }) => historyAction === "POP" && (hasChanges || pendingRef.current),
+  );
+  useEffect(() => {
+    if (blocker.state !== "blocked") return;
+    if (confirmLeave()) blocker.proceed();
+    else blocker.reset();
+  }, [blocker, confirmLeave]);
 
   useEffect(() => {
     if (!hasChanges && !pendingId) return;
