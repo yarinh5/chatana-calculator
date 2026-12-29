@@ -1,5 +1,5 @@
 import { newSecureUuid } from "./secure-uuid.ts";
-import { normalizeRecipientFirstName } from "./contact-import.ts";
+import { normalizePhone, normalizeRecipientFirstName } from "./contact-import.ts";
 import type { Database } from "../integrations/supabase/types.ts";
 
 export type ContactRequest =
@@ -22,7 +22,9 @@ export function contactImportPayload(request: ContactRequest, givenName: string 
   };
 }
 
-type ImportOutcome = "created" | "replayed" | "duplicate" | "expired" | "unavailable";
+type ImportOutcome =
+  | { outcome: "created" | "replayed"; guestId: string }
+  | { outcome: "duplicate" | "expired" | "unavailable"; guestId: null };
 
 export function verifiedContactOutcomes(
   data:
@@ -36,16 +38,42 @@ export function verifiedContactOutcomes(
     if (!row || row.input_index !== result.length) return null;
     if (row.outcome === "created" || row.outcome === "replayed") {
       const id = row.imported_guest_id;
-      if (typeof id !== "string" || !id || seen.has(id)) return null;
+      if (typeof id !== "string" || !id.trim() || seen.has(id)) return null;
       seen.add(id);
-    } else if (
-      row.imported_guest_id !== null ||
-      !["duplicate", "expired", "unavailable"].includes(row.outcome)
-    )
-      return null;
-    result.push(row.outcome);
+      result.push({ outcome: row.outcome, guestId: id });
+    } else {
+      if (
+        row.imported_guest_id !== null ||
+        (row.outcome !== "duplicate" && row.outcome !== "expired" && row.outcome !== "unavailable")
+      )
+        return null;
+      result.push({ outcome: row.outcome, guestId: null });
+    }
   }
   return result;
+}
+
+// Session only. Never use a phone number to find a replacement for a deleted group.
+export type ImportedContact = { guestId: string; phone: string };
+
+export function matchImportedRecipients(
+  imported: readonly ImportedContact[],
+  rows: readonly { guest_id: string; guest_phone: string | null }[],
+): string[] | null {
+  if (!imported.length) return null;
+  const phones = new Map(rows.map((row) => [row.guest_id, row.guest_phone]));
+  const ids = new Set<string>();
+  for (const { guestId, phone } of imported) {
+    const destination = normalizePhone(phone);
+    if (
+      !destination ||
+      ids.has(guestId) ||
+      normalizePhone(phones.get(guestId) ?? "") !== destination
+    )
+      return null;
+    ids.add(guestId);
+  }
+  return [...ids];
 }
 
 export function newContactImportRequestId(

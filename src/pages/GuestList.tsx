@@ -1003,8 +1003,17 @@ export default function GuestList({
       />
       {showContacts && (
         <ContactImportDialog
-          key={`contacts:${workspace.activeEventId ?? eventId}`}
+          key={`contacts:${userId}:${workspace.activeEventId ?? eventId}`}
           scopeId={workspace.activeEventId ?? eventId}
+          canPrepareCampaign={
+            !!userId &&
+            canViewGuests &&
+            workspace.can("rsvp_view") &&
+            workspace.can("rsvp_edit") &&
+            subscription.canEdit &&
+            !adminView
+          }
+          weddingDate={workspace.activeWorkspace?.wedding_date ?? null}
           existingGuests={allGuests}
           readOnly={effectiveReadOnly || !!guestsError}
           categories={guestCategories.categories}

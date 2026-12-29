@@ -1,6 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { ArrowLeft, Check, Loader2, RotateCcw, Upload, X } from "lucide-react";
+import { ArrowLeft, Check, Loader2, MessageSquareText, RotateCcw, Upload, X } from "lucide-react";
 import { type Guest, type GuestSide } from "@/hooks/useGuests";
 import { useAuth } from "@/hooks/use-auth";
 import type { GuestCategory } from "@/hooks/useGuestCategories";
@@ -12,6 +21,7 @@ import {
   contactImportPayload,
   verifiedContactOutcomes,
   type ContactRequest,
+  type ImportedContact,
 } from "@/lib/contact-import-request";
 import {
   clearAllContactDrafts,
@@ -48,6 +58,8 @@ import { readContactSpreadsheet } from "@/lib/excel-files";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ContactGreetingReview } from "./ContactGreetingReview";
 
+const ImportedContactCampaign = lazy(() => import("./ImportedContactCampaign"));
+
 type CardTransition = ContactDecision | "undo";
 
 const CARD_VARIANTS = {
@@ -74,6 +86,8 @@ const REDUCED_CARD_VARIANTS = {
 
 type ContactImportDialogProps = {
   scopeId: string;
+  canPrepareCampaign: boolean;
+  weddingDate: string | null;
   existingGuests: Guest[];
   readOnly: boolean;
   categories: readonly GuestCategory[];
@@ -162,8 +176,24 @@ function ContactAvatar({ photo, fullName }: { photo?: Blob; fullName: string }) 
   );
 }
 
+function ContactDialogFrame({ children }: { children: ReactNode }) {
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="ייבוא אנשי קשר להזמנה"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4"
+      dir="rtl"
+    >
+      {children}
+    </div>
+  );
+}
+
 export function ContactImportDialog({
   scopeId,
+  canPrepareCampaign,
+  weddingDate,
   existingGuests,
   readOnly,
   categories,
@@ -190,11 +220,21 @@ export function ContactImportDialog({
   const [cardTransition, setCardTransition] = useState<CardTransition>("undo");
   const [dragX, setDragX] = useState(0);
   const [dragging, setDragging] = useState(false);
-  const [saved, setSaved] = useState<number[]>([]);
+  const [receipts, setReceipts] = useState<(ImportedContact & { index: number })[]>([]);
+  const saved = useMemo(() => new Set(receipts.map((row) => row.index)), [receipts]);
+  const [preparing, setPreparing] = useState(false);
+  const campaignTitle = useRef<HTMLHeadingElement>(null);
+  const campaignTrigger = useRef<HTMLButtonElement>(null);
+  const canPrepare = canPrepareCampaign && !readOnly && !!userId;
+  useEffect(() => {
+    if (!preparing) return;
+    if (!canPrepare) setPreparing(false);
+    else campaignTitle.current?.focus();
+  }, [preparing, canPrepare]);
   const [replayed, setReplayed] = useState(false);
   const [notImported, setNotImported] = useState(0);
   const [attempted, setAttempted] = useState<number[]>([]);
-  const hasUnresolvedAttempt = attempted.some((index) => !saved.includes(index));
+  const hasUnresolvedAttempt = attempted.some((index) => !saved.has(index));
   const [step, setStep] = useState("import");
   const pane = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -384,7 +424,7 @@ export function ContactImportDialog({
     setSides(nextSides);
     requests.current = nextRequests;
     confirmedRef.current.clear();
-    setSaved([]);
+    setReceipts([]);
     setAttempted([...nextRequests.keys()]);
     setReplayed(false);
     setNotImported(0);
@@ -466,11 +506,17 @@ export function ContactImportDialog({
     [choices, rows],
   );
   const pending = useMemo(
-    () => getPendingInvitedContactIndexes(rows ?? [], choices, new Set(saved)),
+    () => getPendingInvitedContactIndexes(rows ?? [], choices, saved),
     [choices, rows, saved],
   );
+  const showCampaignAction =
+    canPrepare && saved.size > 0 && !hasUnresolvedAttempt && !pending.length && !saving;
+  useEffect(() => {
+    if (showCampaignAction && step === "review" && !preparing)
+      campaignTrigger.current?.scrollIntoView({ block: "nearest" });
+  }, [showCampaignAction, step, preparing]);
   const reviewable = useMemo(
-    () => getPendingInvitedContactIndexes(rows ?? [], choices, new Set(saved), new Set(attempted)),
+    () => getPendingInvitedContactIndexes(rows ?? [], choices, saved, new Set(attempted)),
     [attempted, choices, rows, saved],
   );
 
@@ -506,11 +552,11 @@ export function ContactImportDialog({
   };
 
   const summary = useMemo(
-    () => summarizeContactDecisions(rows ?? [], choices, new Set(saved)),
+    () => summarizeContactDecisions(rows ?? [], choices, saved),
     [choices, rows, saved],
   );
   const invitedByCategory = useMemo(
-    () => summarizeInvitedByCategory(rows ?? [], choices, categoryIds, categories, new Set(saved)),
+    () => summarizeInvitedByCategory(rows ?? [], choices, categoryIds, categories, saved),
     [categoryIds, categories, choices, rows, saved],
   );
   const current = currentIndex >= 0 ? rows?.[currentIndex] : null;
@@ -704,7 +750,7 @@ export function ContactImportDialog({
       setHistory([]);
       confirmedRef.current.clear();
       requests.current.clear();
-      setSaved([]);
+      setReceipts([]);
       setAttempted([]);
       setReplayed(false);
       setNotImported(0);
@@ -835,20 +881,20 @@ export function ContactImportDialog({
         if (!outcomes) throw new Error("Unverified contact import");
         refreshNeeded = true;
 
-        const confirmed: number[] = [];
+        const confirmed: (ImportedContact & { index: number })[] = [];
         const omitted = new Map<number, ContactPreviewStatus>();
-        outcomes.forEach((outcome, i) => {
+        outcomes.forEach(({ outcome, guestId }, i) => {
           const index = indexes[i];
           confirmedRef.current.add(index);
           requests.current.delete(index);
-          if (outcome === "created" || outcome === "replayed") confirmed.push(index);
+          if (guestId !== null) confirmed.push({ index, guestId, phone: batch[i]._phone ?? "" });
           else
             omitted.set(index, outcome === "duplicate" ? "existing_guest" : "import_unavailable");
         });
         confirmedThisAttempt += confirmed.length;
         setAttempted([...requests.current.keys()]);
-        setSaved((previous) => [...previous, ...confirmed]);
-        if (outcomes.includes("replayed")) setReplayed(true);
+        setReceipts((previous) => [...previous, ...confirmed]);
+        if (outcomes.some((row) => row.outcome === "replayed")) setReplayed(true);
         if (omitted.size) {
           setRows(
             (previous) =>
@@ -927,7 +973,7 @@ export function ContactImportDialog({
       disabled={
         saving ||
         readOnly ||
-        !history.some((entry) => !saved.includes(entry.index) && !attempted.includes(entry.index))
+        !history.some((entry) => !saved.has(entry.index) && !attempted.includes(entry.index))
       }
       className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-border px-3 text-sm disabled:opacity-50"
     >
@@ -935,14 +981,34 @@ export function ContactImportDialog({
     </button>
   );
 
+  if (preparing && canPrepare)
+    return (
+      <ContactDialogFrame>
+        <div className="max-h-[94dvh] w-full max-w-2xl overflow-y-auto overscroll-contain rounded-t-2xl border border-border bg-card p-3 shadow-xl sm:rounded-2xl sm:p-5">
+          <h2
+            tabIndex={-1}
+            ref={campaignTitle}
+            className="mb-3 text-sm font-semibold text-primary-deep"
+          >
+            מהייבוא הנוכחי · {saved.size === 1 ? "קבוצה אחת" : `${saved.size} קבוצות`}
+          </h2>
+          <Suspense fallback={<p role="status">טוענים את טיוטת ההודעה…</p>}>
+            <ImportedContactCampaign
+              eventId={scopeId}
+              imported={receipts}
+              weddingDate={weddingDate}
+              onClose={() => {
+                setPreparing(false);
+                requestAnimationFrame(() => campaignTrigger.current?.focus());
+              }}
+            />
+          </Suspense>
+        </div>
+      </ContactDialogFrame>
+    );
+
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="ייבוא אנשי קשר להזמנה"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4"
-      dir="rtl"
-    >
+    <ContactDialogFrame>
       <Tabs
         dir="rtl"
         ref={pane}
@@ -1584,7 +1650,7 @@ export function ContactImportDialog({
             >
               {rows.slice(reviewWindow.start, reviewWindow.end).map((row, offset) => {
                 const index = reviewWindow.start + offset;
-                const isSaved = saved.includes(index);
+                const isSaved = saved.has(index);
                 const isAttempted = attempted.includes(index);
                 return (
                   <div key={`${index}-${row.fullName}`} className="rounded-lg bg-secondary/50 p-2">
@@ -1792,20 +1858,16 @@ export function ContactImportDialog({
                 </ul>
               </div>
             )}
-            <section
-              className="rounded-xl border border-border bg-background p-3 text-sm"
-              aria-label="שיוך קטגוריה למספר קבוצות"
-            >
-              <h3 className="font-medium">שיוך קטגוריה לקבוצות שנבחרו</h3>
-              <p className="mt-1 text-xs text-muted-foreground">
-                השיוך יחול רק על {pending.length} קבוצות שנבחרו להזמנה ועדיין לא נשמרו. הוא לא ישנה
-                מוזמנים שכבר נשמרו.
-              </p>
-              {pending.length === 0 ? (
-                <p className="mt-2 text-xs text-muted-foreground">
-                  אין קבוצות מוזמנים ממתינות לשיוך.
+            {pending.length > 0 && (
+              <section
+                className="rounded-xl border border-border bg-background p-3 text-sm"
+                aria-label="שיוך קטגוריה למספר קבוצות"
+              >
+                <h3 className="font-medium">שיוך קטגוריה לקבוצות שנבחרו</h3>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  השיוך יחול רק על {pending.length} קבוצות שנבחרו להזמנה ועדיין לא נשמרו. הוא לא
+                  ישנה מוזמנים שכבר נשמרו.
                 </p>
-              ) : (
                 <div className="mt-3 flex flex-wrap gap-2">
                   <select
                     value={bulkCategoryId}
@@ -1834,19 +1896,19 @@ export function ContactImportDialog({
                     החל על {pending.length} קבוצות
                   </button>
                 </div>
-              )}
-              {pending.length > 0 && !bulkCategoryId && (
-                <p className="mt-2 text-xs text-muted-foreground">
-                  בחרו קטגוריה כדי לשייך אותה לכל הקבוצות הממתינות, או בחרו ״ללא קטגוריה״ להסרת
-                  שיוך.
-                </p>
-              )}
-              {bulkMessage && (
-                <p role="status" className="mt-2 text-xs text-foreground">
-                  {bulkMessage}
-                </p>
-              )}
-            </section>
+                {!bulkCategoryId && (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    בחרו קטגוריה כדי לשייך אותה לכל הקבוצות הממתינות, או בחרו ״ללא קטגוריה״ להסרת
+                    שיוך.
+                  </p>
+                )}
+                {bulkMessage && (
+                  <p role="status" className="mt-2 text-xs text-foreground">
+                    {bulkMessage}
+                  </p>
+                )}
+              </section>
+            )}
             <footer className="flex flex-wrap items-center justify-between gap-2">
               {undoButton}
               <div className="flex flex-wrap gap-2">
@@ -1858,27 +1920,49 @@ export function ContactImportDialog({
                 >
                   {draftEnabled ? "סגור ושמור טיוטה" : "סגור והשלך טיוטה"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void saveInvited()}
-                  disabled={
-                    saving ||
-                    reading ||
-                    readOnly ||
-                    categorySaving ||
-                    (!categoriesAvailable &&
-                      pending.some(
-                        (index) => !!categoryIds[index] && !requests.current.has(index),
-                      )) ||
-                    !pending.length
-                  }
-                  className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-rose px-4 text-sm font-medium text-white disabled:opacity-50"
-                >
-                  {saving && <Loader2 size={16} className="animate-spin" />}
-                  שמור {pending.length} מוזמנים שנבחרו
-                </button>
+                {(pending.length > 0 || saving) && (
+                  <button
+                    type="button"
+                    onClick={() => void saveInvited()}
+                    disabled={
+                      saving ||
+                      reading ||
+                      readOnly ||
+                      categorySaving ||
+                      (!categoriesAvailable &&
+                        pending.some(
+                          (index) => !!categoryIds[index] && !requests.current.has(index),
+                        )) ||
+                      !pending.length
+                    }
+                    className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-rose px-4 text-sm font-medium text-white disabled:opacity-50"
+                  >
+                    {saving && <Loader2 size={16} className="animate-spin" />}
+                    {saving ? "שמירת המוזמנים…" : `שמור ${pending.length} מוזמנים שנבחרו`}
+                  </button>
+                )}
               </div>
             </footer>
+            {showCampaignAction && (
+              <section className="rounded-xl bg-secondary/50 p-3">
+                <h3 className="text-sm font-semibold">אישורי הגעה ב־WhatsApp</h3>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {saved.size === 1
+                    ? "הקבוצה שנשמרה בייבוא הזה תיבחר"
+                    : `${saved.size} הקבוצות שנשמרו בייבוא הזה ייבחרו`}{" "}
+                  לטיוטה. תוכלו לבדוק את הפנייה האישית לכל קבוצה. שום הודעה לא תישלח.
+                </p>
+                <button
+                  type="button"
+                  ref={campaignTrigger}
+                  disabled={reading || categorySaving}
+                  onClick={() => setPreparing(true)}
+                  className="mt-3 inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
+                >
+                  <MessageSquareText size={16} aria-hidden="true" /> הכנת הודעה לקבוצות שנשמרו
+                </button>
+              </section>
+            )}
             {summary.undecided > 0 && pending.length > 0 && (
               <p className="text-xs text-muted-foreground">
                 אפשר לשמור את המוזמנים שנבחרו ולהמשיך לבדוק את השאר בחלון הזה. בחירות שלא נשמרו
@@ -1887,9 +1971,9 @@ export function ContactImportDialog({
                   : " יימחקו אם תסגרו אותו."}
               </p>
             )}
-            {saved.length > 0 && (
+            {saved.size > 0 && (
               <p className="text-xs text-muted-foreground">
-                {saved.length} מוזמנים כבר נשמרו במערכת ויישארו גם לאחר סגירה. יתר הבחירות
+                {saved.size} מוזמנים כבר נשמרו במערכת ויישארו גם לאחר סגירה. יתר הבחירות
                 {draftEnabled ? " יישמרו בטיוטה המקומית." : " יימחקו."}
                 הקטגוריות שנוצרו באירוע יישארו זמינות.
               </p>
@@ -1906,7 +1990,7 @@ export function ContactImportDialog({
                 המספר קיים או שהבקשה אינה זמינה. בדקו את הסימון ליד כל קבוצה.
               </p>
             )}
-            {attempted.some((index) => !saved.includes(index)) && (
+            {attempted.some((index) => !saved.has(index)) && (
               <p role="status" className="text-sm text-muted-foreground">
                 ניסיון שמירה שלא אומת יישלח שוב עם אותו מזהה בקשה. פרטי השורה נעולים כדי למנוע שינוי
                 בבקשה החוזרת.{" "}
@@ -1923,6 +2007,6 @@ export function ContactImportDialog({
           </TabsContent>
         )}
       </Tabs>
-    </div>
+    </ContactDialogFrame>
   );
 }

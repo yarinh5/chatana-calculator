@@ -201,6 +201,9 @@ export function useRsvp(eventId: string | null | undefined) {
         (rowsQuery.isFetching && hasRowsData) || (settingsQuery.isFetching && hasSettingsData),
       error: fatalError,
       rowsRefreshError: rowsQuery.error,
+      // A cached list can predate an import. The editor must see this mount's full response.
+      rowsVerified:
+        rowsQuery.isFetchedAfterMount && rowsQuery.isSuccess && rowsQuery.fetchStatus === "idle",
       refresh,
       setState,
       markContact,
@@ -223,6 +226,9 @@ export function useRsvp(eventId: string | null | undefined) {
       rows,
       rowsQuery.isFetching,
       rowsQuery.isLoading,
+      rowsQuery.isFetchedAfterMount,
+      rowsQuery.isSuccess,
+      rowsQuery.fetchStatus,
       rowsQuery.error,
       setState,
       settingsQuery.data,

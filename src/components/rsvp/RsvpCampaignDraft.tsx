@@ -98,6 +98,8 @@ function serializeCampaignDraft(draft: PersistedCampaignDraft): string {
 export function RsvpCampaignDraft({
   eventId,
   initialAudience,
+  importedGuestIds,
+  rowsWarning,
   rows,
   rowsSourceReady,
   onRetryRows,
@@ -110,6 +112,8 @@ export function RsvpCampaignDraft({
 }: {
   eventId: string;
   initialAudience: "all" | "awaiting_only";
+  importedGuestIds?: readonly string[];
+  rowsWarning?: string;
   rows: RsvpRow[];
   rowsSourceReady: boolean;
   onRetryRows: () => void;
@@ -123,6 +127,9 @@ export function RsvpCampaignDraft({
   const { user } = useAuth();
   // A table filter may preselect a new draft, never overwrite saved or unsaved work.
   const defaultAudience = useRef(initialAudience);
+  // Apply a contact selection once, even if the first draft fetch needs a retry.
+  // Reloading the saved version explicitly must restore its own recipients.
+  const importSelection = useRef(importedGuestIds);
   const [selectionKind, setSelectionKind] = useState<SelectionKind>(defaultAudience.current);
   const [category, setCategory] = useState("");
   const [side, setSide] = useState<"חתן" | "כלה" | "משותף">("משותף");
@@ -270,6 +277,7 @@ export function RsvpCampaignDraft({
     const lifecycle = lifecycleRef.current;
     setDraftLoading(true);
     setDraftLoadError(false);
+    const imported = importSelection.current;
     void (async () => {
       const { data, error } = await supabase.rpc("get_workspace_rsvp_campaign_draft", {
         _event_id: eventId,
@@ -288,10 +296,10 @@ export function RsvpCampaignDraft({
       }
       if (saved) {
         const draft = saved.draft as PersistedCampaignDraft;
-        setSelectionKind(draft.selectionKind);
+        setSelectionKind(imported ? "manual" : draft.selectionKind);
         setCategory(draft.category);
         setSide(draft.side);
-        setManualIds(new Set(draft.manualGuestIds));
+        setManualIds(new Set(imported ?? draft.manualGuestIds));
         setTemplate(draft.template);
         setSenderSource(draft.senderSource);
         setCoupleNames(draft.coupleNames);
@@ -301,11 +309,11 @@ export function RsvpCampaignDraft({
         setDraftVersion(saved.version);
         setSavedDraftJson(serializeCampaignDraft(draft));
       } else {
-        setSelectionKind(defaultAudience.current);
+        setSelectionKind(imported ? "manual" : defaultAudience.current);
         setCategory("");
         setSide("משותף");
-        setManualIds(new Set());
-        setTemplate(DEFAULT_TEMPLATE);
+        setManualIds(new Set(imported));
+        setTemplate(imported ? PERSONAL_TEMPLATE : DEFAULT_TEMPLATE);
         setSenderSource("central");
         setCoupleNames("");
         setVenueName("");
@@ -347,6 +355,7 @@ export function RsvpCampaignDraft({
     ) {
       return;
     }
+    importSelection.current = undefined;
     setDraftRetry((current) => current + 1);
   };
   const saveDraft = async () => {
@@ -822,7 +831,7 @@ export function RsvpCampaignDraft({
           </button>
           <button
             type="button"
-            disabled={savingDraft}
+            disabled={savingDraft || (!!importedGuestIds && draftVersion === null)}
             onClick={reloadSavedDraft}
             className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50"
           >
@@ -853,6 +862,16 @@ export function RsvpCampaignDraft({
         {Object.keys(firstNames).length > 0 &&
           " עריכות לשמות פנייה נשמרות בנפרד. בדקו אותן לפני סגירה."}
       </p>
+      {importedGuestIds && savedDraftJson !== currentDraftJson && (
+        <p className="rounded-xl bg-secondary/60 p-3 text-sm">
+          {selectionKind === "manual" &&
+          effectiveManualIds.size === importedGuestIds.length &&
+          importedGuestIds.every((id) => effectiveManualIds.has(id))
+            ? `נבחרו רק הקבוצות מהייבוא הנוכחי (${importedGuestIds.length}).`
+            : "בחירת הנמענים שונה מהקבוצות שבייבוא. בדקו את הרשימה לפני השמירה."}{" "}
+          {draftVersion !== null && "שמירה תעדכן את הטיוטה המשותפת לאירוע, כולל רשימת הנמענים."}
+        </p>
+      )}
       <p role="note" className="rounded-xl bg-gold/10 p-3 text-sm text-foreground">
         לחיצה על ״שמור טיוטה״ שומרת את הנוסח, הנמענים שנבחרו ומקור השליחה לאירוע. קישורי RSVP אישיים
         שהופקו כאן נשארים בזיכרון המסך בלבד ונמחקים בסגירה, רענון או מעבר סביבת עבודה. שינוי קישור
@@ -864,8 +883,8 @@ export function RsvpCampaignDraft({
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
         >
           <span>
-            רשימת אישורי ההגעה לא התרעננה. השינויים נשארו במסך. תצוגת הנמענים והפקת קישורים חסומות
-            עד לטעינה מוצלחת.
+            {rowsWarning ??
+              "רשימת אישורי ההגעה לא התרעננה. השינויים נשארו במסך. תצוגת הנמענים והפקת קישורים חסומות עד לטעינה מוצלחת."}
           </span>
           <button
             type="button"

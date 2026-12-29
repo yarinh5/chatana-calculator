@@ -48,6 +48,9 @@ const contacts = [
 const invited = contacts.filter((contact) => contact.greeting);
 const corrected = [{ ...invited[0], greeting: "עדן" }, invited[1]];
 const importRpc = "import_workspace_contacts";
+const draftRpc = "save_workspace_rsvp_campaign_draft";
+const prepareMessage = "הכנת הודעה לקבוצות שנשמרו";
+const customTemplate = "שלום $שם_פרטי, נשמח להיפגש! לאישור הגעה $קישור";
 const writes = [];
 const requests = [];
 let firstCommitted = false;
@@ -81,7 +84,9 @@ async function qaPage(browser, mobile) {
       const rpc = pathname.split("/").at(-1);
       if (!/^(get|list|has|can|is)_/.test(rpc)) {
         writes.push(rpc);
-        if (rpc !== importRpc || route.request().method() !== "POST") return route.abort();
+        if (route.request().method() !== "POST") return route.abort();
+        if (rpc === draftRpc) return route.continue();
+        if (rpc !== importRpc) return route.abort();
         requests.push(route.request().postDataJSON());
         if (failShortBatch && requests.at(-1)._contacts.length === 2) {
           failShortBatch = false;
@@ -188,6 +193,10 @@ async function importContacts(page, eventId) {
   await save.click();
   await dialog.getByRole("alert").first().waitFor();
   assert.ok(firstCommitted, "The first batch must succeed on the local server");
+  assert.equal(
+    await dialog.getByRole("button", { name: prepareMessage, disabled: false }).count(),
+    0,
+  );
   assert.deepEqual(writes, [importRpc]);
   assert.equal(requests[0]._event_id, eventId);
   const batch = requests[0]._contacts;
@@ -235,6 +244,7 @@ async function importContacts(page, eventId) {
   );
   const guests = await verifySaved(eventId, corrected);
   assert.deepEqual(new Set(guests.map((g) => g.id)), new Set(original.map((g) => g.id)));
+  await checkImportedDraft(page, dialog, eventId, guests);
   await button(dialog, "סגור ושמור טיוטה במכשיר").click();
   await dialog.waitFor({ state: "hidden" });
   return guests;
@@ -256,6 +266,67 @@ async function verifySaved(eventId, expected) {
   return guests;
 }
 
+async function checkPersonalGreetings(root, guests) {
+  const picker = root.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
+  for (const { name, greeting } of corrected) {
+    await picker.selectOption(guests.find((row) => row.full_name === name).id);
+    const text = root.locator("pre").filter({ hasText: "היי " + greeting + "," });
+    await text.waitFor();
+    assert.ok((await text.innerText()).includes("[קישור אישי ייווצר בעת שליחה]"));
+    await checkWidth(text);
+  }
+}
+
+async function checkImportedDraft(page, dialog, eventId, guests, hasSavedDraft = false) {
+  const read = async () =>
+    checked(await owner.rpc("get_workspace_rsvp_campaign_draft", { _event_id: eventId }));
+  const before = await read();
+  assert.equal(before.length, hasSavedDraft ? 1 : 0);
+  const offset = writes.length;
+  const expectedIds = guests.map((g) => g.id).sort();
+  assert.equal(await dialog.getByRole("button", { name: "שמור 0 מוזמנים שנבחרו" }).count(), 0);
+  await button(dialog, prepareMessage).click();
+  const picker = dialog.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
+  await picker.waitFor();
+  assert.equal(page.url(), app + "/guests");
+  assert.equal(await dialog.getByLabel("בחרו נמענים").inputValue(), "manual");
+  const optionIds = await picker
+    .locator("option")
+    .evaluateAll((options) => options.map((o) => o.value));
+  assert.deepEqual(optionIds.sort(), expectedIds);
+  const message = dialog.getByRole("textbox", { name: "נוסח ההודעה", exact: true });
+  const couple = dialog.getByRole("radio", { name: /מספר WhatsApp Business של הזוג/ });
+  if (hasSavedDraft) {
+    assert.equal(await message.inputValue(), customTemplate);
+    assert.ok(await couple.isChecked());
+    await dialog.locator("pre").filter({ hasText: "שלום דניאל," }).waitFor();
+  } else {
+    assert.ok((await message.inputValue()).includes("$שם_פרטי"));
+    await checkPersonalGreetings(dialog, guests);
+    await message.fill(customTemplate);
+    await couple.check();
+  }
+  await checkWidth(dialog);
+  assert.deepEqual(await read(), before, "Preview must not replace a saved audience");
+  assert.deepEqual(writes.slice(offset), [], "Opening or editing the draft cannot write or send");
+  await button(dialog, "שמור טיוטה").click();
+  await dialog.getByText("כל שינויי התכנון נשמרו.", { exact: true }).waitFor();
+  const [saved] = await read();
+  assert.equal(saved.version, (before[0]?.version ?? 0) + 1);
+  assert.equal(saved.draft.selectionKind, "manual");
+  assert.deepEqual(saved.draft.manualGuestIds.sort(), expectedIds);
+  assert.equal(saved.draft.template, customTemplate);
+  assert.equal(saved.draft.senderSource, "couple");
+  await button(dialog, "סגירת הטיוטה").click();
+  await dialog.getByRole("tab", { name: "סקירה ושמירה", selected: true }).waitFor();
+  await dialog.getByText(guests.length + " מוזמנים כבר נשמרו במערכת").waitFor();
+  assert.deepEqual(
+    writes.slice(offset),
+    [draftRpc],
+    "Only a single explicit draft save is allowed",
+  );
+}
+
 async function preview(page, guests) {
   await page.goto(app + "/rsvp");
   const open = button(page, "טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד");
@@ -263,18 +334,11 @@ async function preview(page, guests) {
   await page.reload();
   await open.click();
   await button(page, "נוסח עם שם פרטי").click();
-  const picker = page.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
-  for (const { name, greeting } of corrected) {
-    await picker.selectOption(guests.find((row) => row.full_name === name).id);
-    const text = page.locator("pre").filter({ hasText: "היי " + greeting + "," });
-    await text.waitFor();
-    assert.ok((await text.innerText()).includes("[קישור אישי ייווצר בעת שליחה]"));
-    await checkWidth(text);
-  }
+  await checkPersonalGreetings(page, guests);
   await checkWidth(page.locator("html"));
   assert.deepEqual(
     writes,
-    [importRpc, importRpc],
+    [importRpc, importRpc, draftRpc],
     "Preview must not issue links or record messages",
   );
 }
@@ -379,6 +443,10 @@ async function checkLargeImport(page, eventId) {
   await button(dialog, "שמור 102 מוזמנים שנבחרו").click();
   await dialog.getByRole("alert").filter({ hasText: "99" }).waitFor({ timeout: 8000 });
   await dialog.getByText("קבוצה אחת לא נוספה", { exact: false }).waitFor();
+  assert.equal(
+    await dialog.getByRole("button", { name: prepareMessage, disabled: false }).count(),
+    0,
+  );
   assert.deepEqual(
     requests.slice(before).map((q) => q._contacts.length),
     [100, 2],
@@ -395,6 +463,63 @@ async function checkLargeImport(page, eventId) {
   assert.equal(names.length, corrected.length + 101);
   assert.ok(!names.some((item) => item.guest_id === manual.id));
   assert.equal(guests.find((item) => item.id === manual.id)?.full_name, "קבוצה ידנית");
+  const importedNames = new Set(people.slice(1).map((p) => p.name));
+  const imported = guests.filter((guest) => importedNames.has(guest.full_name));
+  assert.equal(imported.length, 101);
+  await checkImportedDraft(page, dialog, eventId, imported, true);
+  // The cached RSVP list still knows this group. A different operator changed its
+  // destination after the import. Reopening must wait for a fresh, complete read.
+  const [changed] = checked(
+    await owner.rpc("update_workspace_guest_details", {
+      _guest_id: imported[0].id,
+      _phone: "+12025550188",
+      _side: imported[0].side ?? "משותף",
+    }),
+  );
+  assert.equal(changed.phone, "+12025550188");
+  const listRpc = API_URL + "/rest/v1/rpc/list_workspace_rsvps*";
+  const held = Promise.withResolvers();
+  await page.route(
+    listRpc,
+    async (route) => {
+      await held.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await button(dialog, prepareMessage).click();
+    const save = button(dialog, "שמור טיוטה");
+    await save.waitFor();
+    await dialog
+      .getByRole("textbox", { name: "נוסח ההודעה", exact: true })
+      .fill("שינוי זמני $קישור");
+    assert.ok(await save.isDisabled(), "A cached list must not allow a new draft");
+  } finally {
+    held.resolve();
+  }
+  await dialog.getByText(/אחת הקבוצות שנשמרו חסרה/).waitFor({ timeout: 7000 });
+  assert.ok(await button(dialog, "שמור טיוטה").isDisabled());
+  assert.equal(await dialog.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה").count(), 0);
+  assert.equal(
+    await dialog.getByRole("textbox", { name: "נוסח ההודעה", exact: true }).inputValue(),
+    "שינוי זמני $קישור",
+  );
+  console.log(
+    "PASS a phone change blocks imported campaign preview and save even with cached rows",
+  );
+  assert.deepEqual(writes, [
+    importRpc,
+    importRpc,
+    draftRpc,
+    importRpc,
+    importRpc,
+    importRpc,
+    draftRpc,
+  ]);
+  console.log(
+    "PASS manual campaign draft for exactly 101 new groups, preserved message and sender",
+  );
   console.log("PASS 102 selections, normalized duplicate skipped, only unconfirmed tail retried");
 }
 

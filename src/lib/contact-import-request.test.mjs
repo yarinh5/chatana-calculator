@@ -4,6 +4,7 @@ import {
   newContactImportRequestId,
   contactImportPayload,
   verifiedContactOutcomes,
+  matchImportedRecipients,
 } from "./contact-import-request.ts";
 
 test("only the selected phone, approved greeting and guest/request fields leave the device", () => {
@@ -33,9 +34,9 @@ test("batch confirmation requires one matching answer per input and distinguishe
   const replayed = { input_index: 1, outcome: "replayed", imported_guest_id: "b" };
   const skipped = { input_index: 2, outcome: "duplicate", imported_guest_id: null };
   assert.deepEqual(verifiedContactOutcomes([created, replayed, skipped], 3), [
-    "created",
-    "replayed",
-    "duplicate",
+    { outcome: "created", guestId: "a" },
+    { outcome: "replayed", guestId: "b" },
+    { outcome: "duplicate", guestId: null },
   ]);
   for (const bad of [
     null,
@@ -51,6 +52,38 @@ test("batch confirmation requires one matching answer per input and distinguishe
   ]) {
     assert.equal(verifiedContactOutcomes(bad, 2), null);
   }
+});
+
+test("only verified groups from the import appear in the campaign, independent of RSVP order", () => {
+  const selected = [
+    { guestId: "created", phone: "+972501234567" },
+    { guestId: "replayed", phone: "+12025550106" },
+  ];
+  const previous = { guest_id: "previous", guest_phone: "+972509999999" };
+  const rows = [
+    previous,
+    { guest_id: "replayed", guest_phone: "+1 (202) 555-0106" },
+    { guest_id: "created", guest_phone: "050-1234567" },
+  ];
+  assert.deepEqual(matchImportedRecipients(selected, rows), ["created", "replayed"]);
+  assert.equal(matchImportedRecipients([], rows), null);
+  assert.equal(matchImportedRecipients([...selected, selected[0]], rows), null);
+  assert.equal(matchImportedRecipients(selected, rows.slice(1, 2)), null);
+  assert.equal(
+    matchImportedRecipients(selected, [rows[2], { ...rows[1], guest_id: "replacement" }]),
+    null,
+  );
+  assert.equal(
+    matchImportedRecipients(selected, [rows[2], { ...rows[1], guest_phone: previous.guest_phone }]),
+    null,
+  );
+  assert.equal(
+    matchImportedRecipients(
+      [{ guestId: "created", phone: "" }],
+      [{ ...rows[2], guest_phone: null }],
+    ),
+    null,
+  );
 });
 
 test("contact import UUID v4 works with getRandomValues and without randomUUID", () => {
