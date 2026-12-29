@@ -42,7 +42,9 @@ const require = createRequire(packageRoot ? resolve(packageRoot, "package.json")
 const { chromium } = require("playwright");
 
 const batch = "save_workspace_recipient_names";
+const saveDraft = "save_workspace_rsvp_campaign_draft";
 const button = (root, name) => root.getByRole("button", { name, exact: true });
+const openDraft = (page) => button(page, "טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד").click();
 const people = [
   { group: "משפחת שקד", phone: "+972501000311", name: "נטע" },
   { group: "משפחת גפן", phone: "+972501000312", name: "עדי" },
@@ -77,7 +79,7 @@ async function seed(userId) {
     const [guest] = await rpc("create_workspace_guest", {
       _full_name: person.group,
       _phone: person.phone,
-      _group_size: 1,
+      _group_size: 2,
     });
     person.id = guest.id;
   }
@@ -105,7 +107,7 @@ async function verifyServer(expected) {
   }
 }
 
-async function session(browser, credentials, mobile) {
+async function session(browser, credentials, mobile, allowedRpc = batch) {
   const context = await browser.newContext({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
     hasTouch: mobile,
@@ -126,7 +128,7 @@ async function session(browser, credentials, mobile) {
       const rpc = pathname.split("/").at(-1);
       if (!/^(get|list|has|can|is)_/.test(rpc)) {
         writes.push(rpc);
-        if (rpc !== batch) return route.abort();
+        if (rpc !== allowedRpc) return route.abort();
       }
     }
     return route.continue();
@@ -147,7 +149,7 @@ async function session(browser, credentials, mobile) {
 }
 
 async function openNames(page) {
-  await button(page, "טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד").click();
+  await openDraft(page);
   await button(page, "נוסח עם שם פרטי").click();
   const picker = page.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
   // The previously verified name becoming eligible signals that saved names have loaded.
@@ -200,15 +202,16 @@ async function submit({ page, writes }, ui, stale) {
   assert.deepEqual(writes, [batch]);
 }
 
-async function previewAll(page, ui) {
-  await ui.picker.selectOption(existing.id);
-  assert.equal(
-    await ui.picker.locator("option").count(),
-    people.length,
-    "Name search cannot change recipients",
-  );
-  for (const person of people) {
-    await ui.picker.selectOption(person.id);
+async function preview(page, picker, expected = people) {
+  const review = page
+    .getByRole("heading", { name: "בדיקת טיוטה לכל הנמענים שנבחרו" })
+    .locator("..");
+  await review.getByText("נבחרו: " + expected.length, { exact: true }).waitFor();
+  await review.getByText("פרטים תקינים לטיוטה: " + expected.length, { exact: true }).waitFor();
+  await picker.waitFor();
+  assert.equal(await picker.locator("option").count(), expected.length);
+  for (const person of expected) {
+    await picker.selectOption(person.id);
     const example = page.locator("pre").filter({ hasText: "היי " + person.name + "," });
     await example.waitFor();
     assert.ok((await example.innerText()).includes("[קישור אישי ייווצר בעת שליחה]"));
@@ -225,14 +228,14 @@ async function mobileSave(session) {
   assert.equal(await ui.input(first).inputValue(), "");
   assert.equal(await ui.input(second).inputValue(), "");
   await filteredEdits(ui, first.name, second.name);
-  await previewAll(page, ui);
+  await preview(page, ui.picker);
   await verifyServer([null, null, existing.name]);
   await submit(session, ui, false);
   await verifyServer(people.map((person) => person.name));
   await page.reload();
   const loaded = await openNames(page);
   for (const person of people) assert.equal(await loaded.input(person).inputValue(), person.name);
-  await previewAll(page, loaded);
+  await preview(page, loaded.picker);
   assert.deepEqual(writes, [batch]);
 }
 
@@ -265,6 +268,82 @@ async function desktopConflict(session) {
   assert.deepEqual(writes, [batch, batch]);
 }
 
+async function setRsvp(person, status) {
+  const [saved] = checked(
+    await owner.rpc("set_guest_rsvp_state", {
+      _guest_id: person.id,
+      _status: status,
+      _confirmed_count: status === "partially_confirmed" ? 1 : null,
+    }),
+    "RSVP update",
+  );
+  assert.equal(saved.status, status);
+}
+
+async function dynamicAudience(browser, credentials, mobile) {
+  await setRsvp(first, mobile ? "not_sent" : "sent");
+  await setRsvp(second, "awaiting_response");
+  await setRsvp(existing, "partially_confirmed");
+  const { page, writes } = await session(browser, credentials, mobile, saveDraft);
+  const filter = page.getByLabel("בחרו נמענים");
+  const picker = page.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
+  const legacy = "טרם השיבו או אישרו חלקית";
+  const pending = "טרם השיבו בלבד";
+  await openDraft(page);
+  await button(page, "נוסח עם שם פרטי").click();
+
+  for (const [label, kind, expected] of [
+    [legacy, "unanswered", people],
+    [pending, "awaiting_only", [first, second]],
+  ]) {
+    await filter.selectOption({ label });
+    assert.equal(await filter.inputValue(), kind);
+    await preview(page, picker, expected);
+    await button(page, "שמור טיוטה").click();
+    await page.getByText("כל שינויי התכנון נשמרו.", { exact: true }).waitFor();
+    const [saved] = await rpc("get_workspace_rsvp_campaign_draft");
+    assert.equal(saved.draft.selectionKind, kind);
+    assert.deepEqual(saved.draft.manualGuestIds, []);
+    await page.reload();
+    await openDraft(page);
+    assert.equal(await filter.inputValue(), kind);
+    await preview(page, picker, expected);
+  }
+  // An RSVP update by another client must remove the selected example without
+  // turning the dynamic rule into a saved list of guest IDs.
+  await picker.selectOption(second.id);
+  await setRsvp(second, "partially_confirmed");
+  await setRsvp(existing, mobile ? "confirmed" : "declined");
+  await button(page, "רענן נמענים וקטגוריות לפני בדיקת הקמפיין").click();
+  await page
+    .locator("pre")
+    .filter({ hasText: "היי " + first.name + "," })
+    .waitFor();
+  assert.ok(
+    (await picker.inputValue()) === first.id,
+    "The example must move to the remaining group",
+  );
+  await preview(page, picker, [first]);
+  assert.equal(await filter.inputValue(), "awaiting_only");
+  assert.equal(await button(page, "שמור טיוטה").isDisabled(), true);
+  await filter.selectOption({ label: legacy });
+  await preview(page, picker, [first, second]);
+  await page.reload();
+  await openDraft(page);
+  assert.equal(await filter.inputValue(), "awaiting_only");
+  await preview(page, picker, [first]);
+  assert.deepEqual(writes, [saveDraft, saveDraft]);
+  const rows = await rpc("list_workspace_rsvps");
+  assert.equal(rows.length, people.length);
+  assert.ok(
+    rows.every(
+      (row) =>
+        !row.link_active && !row.link_expires_at && !row.last_contact_at && !row.last_reminder_at,
+    ),
+  );
+  await page.context().close();
+}
+
 const browser = await chromium.launch();
 let userId;
 try {
@@ -279,7 +358,13 @@ try {
   const mobile = await session(browser, credentials, true);
   await mobileSave(mobile);
   await mobile.page.context().close();
-  await desktopConflict(await session(browser, credentials, false));
+  const desktop = await session(browser, credentials, false);
+  await desktopConflict(desktop);
+  await desktop.page.context().close();
+  await setOne(first, first.name);
+  await setOne(second, second.name);
+  await dynamicAudience(browser, credentials, true);
+  await dynamicAudience(browser, credentials, false);
 } finally {
   try {
     await browser.close();
@@ -288,5 +373,5 @@ try {
   }
 }
 console.log(
-  "PASS mobile batch names across search, RSVP previews and reload, desktop conflict and rollback",
+  "PASS batch names, desktop conflict and rollback, dynamic awaiting-only and legacy RSVP drafts on mobile and desktop",
 );

@@ -166,6 +166,7 @@ export default function Rsvp() {
                 <RsvpCampaignDraft
                   key={eventId + (canEdit ? "-edit" : "-view")}
                   eventId={eventId}
+                  initialAudience={filter === "unanswered" ? "awaiting_only" : "all"}
                   rows={rsvp.rows}
                   rowsSourceReady={!rsvp.rowsRefreshError}
                   onRetryRows={() => void rsvp.refresh()}

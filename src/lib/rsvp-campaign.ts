@@ -1,11 +1,9 @@
 import { normalizePhone, normalizeRecipientFirstName } from "./contact-import.ts";
 
 export type CampaignSelection =
-  | { kind: "all" }
+  | { kind: "all" | "not_sent" | "awaiting_only" | "unanswered" }
   | { kind: "category"; value: string }
   | { kind: "side"; value: "חתן" | "כלה" | "משותף" }
-  | { kind: "not_sent" }
-  | { kind: "unanswered" }
   | { kind: "manual"; guestIds: ReadonlySet<string> };
 
 /** Keep a manual selection through failed refreshes, then prune IDs absent from verified rows. */
@@ -35,6 +33,8 @@ export function campaignEmptySelectionMessage(
       return "אין קבוצות הזמנה בצד שנבחר. בחרו צד אחר.";
     case "not_sent":
       return "אין קבוצות הזמנה שטרם סומנו כנשלחו.";
+    case "awaiting_only":
+      return "כל קבוצות ההזמנה כבר השיבו, כולל מי שאישרו חלקית.";
     case "unanswered":
       return "אין קבוצות הזמנה שממתינות לתשובה או אישרו חלקית.";
     case "all":
@@ -50,7 +50,7 @@ export type CampaignCandidate = {
   phone: string | null;
   category: string | null;
   side: string | null;
-  rsvpStatus: "awaiting" | "partial" | "confirmed" | "declined" | null;
+  rsvpStatus: "awaiting" | "partial" | "confirmed" | "declined" | "unknown" | null;
   lastInvitationSentAt: string | null;
   /** Issued for this guest in the current draft and kept in memory only. */
   rsvpLink: { issuedForGuestId: string; url: string } | null;
@@ -311,11 +311,12 @@ export function matchesCampaignSelection(
       return candidate.side === selection.value;
     case "not_sent":
       return candidate.lastInvitationSentAt === null;
+    case "awaiting_only":
     case "unanswered":
       return (
         candidate.rsvpStatus === null ||
         candidate.rsvpStatus === "awaiting" ||
-        candidate.rsvpStatus === "partial"
+        (selection.kind === "unanswered" && candidate.rsvpStatus === "partial")
       );
     case "manual":
       return selection.guestIds.has(candidate.guestId);

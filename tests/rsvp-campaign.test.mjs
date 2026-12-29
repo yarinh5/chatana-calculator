@@ -210,6 +210,27 @@ test("renders every supported placeholder for a real recipient preview", () => {
   );
 });
 
+test("strictly unanswered audiences exclude partial replies without changing saved legacy drafts", () => {
+  const people = [null, "awaiting", "partial", "confirmed", "declined", "unknown"].map(
+    (rsvpStatus, index) =>
+      candidate({
+        guestId: "guest-" + index,
+        rsvpStatus,
+        phone: "050123456" + index,
+        lastInvitationSentAt: index ? "2026-12-29" : null,
+      }),
+  );
+  const ids = (kind) =>
+    prepareCampaignPreview(people, { kind }, "שלום $קישור", variables, {
+      linkMode: "placeholder",
+    }).map((person) => person.guestId);
+  assert.deepEqual(ids("awaiting_only"), ["guest-0", "guest-1"]);
+  assert.deepEqual(ids("unanswered"), ["guest-0", "guest-1", "guest-2"]);
+  assert.deepEqual(ids("not_sent"), ["guest-0"]);
+  assert.match(campaignEmptySelectionMessage({ kind: "awaiting_only" }, 2), /כבר השיבו/);
+  assert.match(campaignEmptySelectionMessage({ kind: "awaiting_only" }, 0), /אין קבוצות הזמנה/);
+});
+
 test("filters unanswered and manually selected invitation groups", () => {
   const rows = [
     candidate(),

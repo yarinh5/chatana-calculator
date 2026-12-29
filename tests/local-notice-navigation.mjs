@@ -235,6 +235,14 @@ async function checkRsvpLink(page, { unanswered, answered }) {
   for (const name of unanswered) await visible(name).waitFor();
   assert.equal(await filter.inputValue(), "unanswered");
   for (const name of answered) assert.equal(await visible(name).count(), 0);
+  await button(page, "טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד").click();
+  const audience = page.getByRole("combobox", { name: "בחרו נמענים", exact: true });
+  await audience.waitFor();
+  assert.equal(await audience.inputValue(), "awaiting_only");
+  await audience.selectOption("all");
+  const matchFilter = button(page, "בחרו רק קבוצות שטרם השיבו");
+  await matchFilter.click();
+  assert.equal(await audience.inputValue(), "awaiting_only");
   await checkScreen(page, "/rsvp");
   await filter.selectOption("all");
   for (const name of [...unanswered, ...answered]) await visible(name).waitFor();

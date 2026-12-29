@@ -27,14 +27,23 @@ import {
   type CampaignNameEdit,
   type CampaignSelection,
 } from "@/lib/rsvp-campaign";
-import type { RsvpRow } from "@/lib/rsvp";
+import { isUnansweredRsvp, type RsvpRow } from "@/lib/rsvp";
 import { RsvpCampaignRecipientList } from "./RsvpCampaignRecipientList";
 import { CampaignRecipientNames } from "./CampaignRecipientNames";
 import { CampaignReview } from "./CampaignReview";
 
 type GuestMetadata = { category: string | null; side: string | null };
 type RecipientName = CampaignNameEdit & { guest_id: string };
-type SelectionKind = "all" | "not_sent" | "unanswered" | "manual" | "category" | "side";
+type SelectionKind = CampaignSelection["kind"];
+const audienceLabels = {
+  all: "כל קבוצות ההזמנה",
+  not_sent: "טרם סומן שנשלח",
+  awaiting_only: "טרם השיבו בלבד",
+  unanswered: "טרם השיבו או אישרו חלקית",
+  manual: "בחירה ידנית",
+  category: "לפי קטגוריה",
+  side: "לפי צד",
+} satisfies Record<SelectionKind, string>;
 
 const DEFAULT_TEMPLATE = "שלום, נשמח לראות אתכם בחתונה שלנו 💍\nנא לאשר הגעה כאן: $קישור";
 const PERSONAL_TEMPLATE = "היי $שם_פרטי, נשמח לראות אותך בחתונה שלנו 💍\nנא לאשר הגעה כאן: $קישור";
@@ -56,9 +65,8 @@ function isPersistedCampaignDraft(value: unknown): value is PersistedCampaignDra
   if (!value || typeof value !== "object") return false;
   const draft = value as Record<string, unknown>;
   return (
-    ["all", "not_sent", "unanswered", "manual", "category", "side"].includes(
-      String(draft.selectionKind),
-    ) &&
+    typeof draft.selectionKind === "string" &&
+    Object.hasOwn(audienceLabels, draft.selectionKind) &&
     ["חתן", "כלה", "משותף"].includes(String(draft.side)) &&
     ["central", "couple"].includes(String(draft.senderSource)) &&
     Array.isArray(draft.manualGuestIds) &&
@@ -89,6 +97,7 @@ function serializeCampaignDraft(draft: PersistedCampaignDraft): string {
 
 export function RsvpCampaignDraft({
   eventId,
+  initialAudience,
   rows,
   rowsSourceReady,
   onRetryRows,
@@ -100,6 +109,7 @@ export function RsvpCampaignDraft({
   onClose,
 }: {
   eventId: string;
+  initialAudience: "all" | "awaiting_only";
   rows: RsvpRow[];
   rowsSourceReady: boolean;
   onRetryRows: () => void;
@@ -111,7 +121,9 @@ export function RsvpCampaignDraft({
   onClose: () => void;
 }) {
   const { user } = useAuth();
-  const [selectionKind, setSelectionKind] = useState<SelectionKind>("all");
+  // A table filter may preselect a new draft, never overwrite saved or unsaved work.
+  const defaultAudience = useRef(initialAudience);
+  const [selectionKind, setSelectionKind] = useState<SelectionKind>(defaultAudience.current);
   const [category, setCategory] = useState("");
   const [side, setSide] = useState<"חתן" | "כלה" | "משותף">("משותף");
   const [manualIds, setManualIds] = useState<ReadonlySet<string>>(new Set());
@@ -289,7 +301,7 @@ export function RsvpCampaignDraft({
         setDraftVersion(saved.version);
         setSavedDraftJson(serializeCampaignDraft(draft));
       } else {
-        setSelectionKind("all");
+        setSelectionKind(defaultAudience.current);
         setCategory("");
         setSide("משותף");
         setManualIds(new Set());
@@ -498,7 +510,9 @@ export function RsvpCampaignDraft({
                 ? "partial"
                 : row.status === "not_sent"
                   ? null
-                  : "awaiting",
+                  : isUnansweredRsvp(row.status)
+                    ? "awaiting"
+                    : "unknown",
         lastInvitationSentAt: row.sent_at ?? null,
         rsvpLink: currentLinks[row.guest_id] ?? null,
       })),
@@ -533,11 +547,7 @@ export function RsvpCampaignDraft({
           ? { kind: "category", value: category }
           : selectionKind === "side"
             ? { kind: "side", value: side }
-            : selectionKind === "not_sent"
-              ? { kind: "not_sent" }
-              : selectionKind === "unanswered"
-                ? { kind: "unanswered" }
-                : { kind: "all" },
+            : { kind: selectionKind },
     [category, effectiveManualIds, selectionKind, side],
   );
 
@@ -714,9 +724,7 @@ export function RsvpCampaignDraft({
 
   if (!canEdit) {
     const selectionLabel = {
-      all: "כל קבוצות ההזמנה",
-      not_sent: "טרם סומן שנשלח",
-      unanswered: "טרם השיבו או אישרו חלקית",
+      ...audienceLabels,
       manual: `בחירה ידנית · ${effectiveManualIds.size} קבוצות`,
       category: `קטגוריה · ${category}`,
       side: `צד · ${side}`,
@@ -920,18 +928,19 @@ export function RsvpCampaignDraft({
             onChange={(event) => setSelectionKind(event.target.value as SelectionKind)}
             className="mt-1 min-h-11 w-full rounded-xl border border-input bg-background px-3"
           >
-            <option value="all">כל קבוצות ההזמנה</option>
-            <option value="not_sent">טרם סומן שנשלח</option>
-            <option value="unanswered">טרם השיבו או אישרו חלקית</option>
-            <option value="manual">בחירה ידנית</option>
+            {(["all", "not_sent", "awaiting_only", "unanswered", "manual"] as const).map((kind) => (
+              <option key={kind} value={kind}>
+                {audienceLabels[kind]}
+              </option>
+            ))}
             {((canViewGuests && categories.length > 0) || selectionKind === "category") && (
               <option value="category" disabled={!canViewGuests || !categories.length}>
-                לפי קטגוריה
+                {audienceLabels.category}
               </option>
             )}
             {(canViewGuests || selectionKind === "side") && (
               <option value="side" disabled={!canViewGuests}>
-                לפי צד
+                {audienceLabels.side}
               </option>
             )}
           </select>
@@ -973,6 +982,23 @@ export function RsvpCampaignDraft({
           </label>
         )}
       </div>
+      {selectionKind === "awaiting_only" ? (
+        <p className="text-sm text-muted-foreground">
+          נבחרות כל הקבוצות באירוע שטרם השיבו, גם אם כבר קיבלו הזמנה. אישור חלקי נחשב לתשובה. החיפוש
+          ברשימה אינו מצמצם את הקמפיין.
+        </p>
+      ) : initialAudience === "awaiting_only" ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span>בחירת הנמענים בטיוטה שונה מהסינון ברשימת אישורי ההגעה.</span>
+          <button
+            type="button"
+            className="min-h-11 rounded-lg px-2 font-semibold underline focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => setSelectionKind("awaiting_only")}
+          >
+            בחרו רק קבוצות שטרם השיבו
+          </button>
+        </div>
+      ) : null}
       {planningError && (!reviewAvailable || planningError !== result.error) && (
         <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
           {planningError}
