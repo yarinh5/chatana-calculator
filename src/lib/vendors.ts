@@ -1,4 +1,5 @@
 import type { Database } from "@/integrations/supabase/types";
+import { canStoreAgorot, parseAgorot } from "./agorot.ts";
 
 export type VendorStatus = Database["public"]["Enums"]["vendor_status"];
 export type VendorRow = Database["public"]["Tables"]["vendors"]["Row"];
@@ -48,6 +49,30 @@ export type VendorFormValues = {
   is_required: boolean;
   notes: string;
 };
+
+export type VendorFields = Pick<VendorRow, keyof VendorFormValues>;
+
+// Compare normalized database fields locally. Contact details and long notes
+// must never be sent as URL filters when checking for concurrent edits.
+export function matchesVendorFields(row: VendorRow, fields: Partial<VendorFields>) {
+  return (Object.keys(fields) as (keyof VendorFields)[]).every(
+    (field) => row[field] === fields[field],
+  );
+}
+
+export function canMergeVendorChanges(
+  original: VendorRow,
+  current: VendorRow,
+  changes: Partial<VendorFields>,
+) {
+  return (
+    original.id === current.id &&
+    original.event_id === current.event_id &&
+    (Object.keys(changes) as (keyof VendorFields)[]).every(
+      (field) => original[field] === current[field],
+    )
+  );
+}
 
 export const EMPTY_VENDOR_FORM: VendorFormValues = {
   business_name: "",
@@ -110,11 +135,10 @@ export function normalizeVendorForm(values: VendorFormValues): {
   }
 
   const quoteText = values.initial_quote.trim();
-  const quote = quoteText === "" ? null : Number(quoteText);
+  const quoteAgorot = quoteText === "" ? null : parseAgorot(quoteText);
   if (
-    quote !== null &&
-    (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(quoteText) ||
-      !Number.isSafeInteger(Math.round(quote * 100)))
+    quoteAgorot !== null &&
+    (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(quoteText) || !canStoreAgorot(quoteAgorot))
   ) {
     return {
       payload: emptyPayload(),
@@ -131,7 +155,7 @@ export function normalizeVendorForm(values: VendorFormValues): {
     email: nullableTrim(values.email, LENGTH_LIMITS.email),
     website: nullableTrim(values.website, LENGTH_LIMITS.website),
     instagram: nullableTrim(values.instagram, LENGTH_LIMITS.instagram),
-    initial_quote: quote,
+    initial_quote: quoteAgorot === null ? null : quoteAgorot / 100,
     status: values.status,
     is_required: values.is_required,
     notes: nullableTrim(values.notes, LENGTH_LIMITS.notes),

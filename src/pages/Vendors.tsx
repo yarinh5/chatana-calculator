@@ -224,7 +224,10 @@ export default function Vendors() {
         open={showCreate}
         title="ספק חדש"
         saving={vendors.isPending("add")}
-        onClose={() => setShowCreate(false)}
+        onClose={() => {
+          vendors.discardCreate();
+          setShowCreate(false);
+        }}
         onSubmit={async (values) => {
           const { payload, error } = normalizeVendorForm(values);
           if (error) {
@@ -260,7 +263,7 @@ export default function Vendors() {
             setEditing(null);
             return true;
           }
-          const ok = await vendors.updateVendor(editing.id, changes);
+          const ok = await vendors.updateVendor(editing, changes);
           if (ok) setEditing(null);
           return ok;
         }}
@@ -282,7 +285,7 @@ export default function Vendors() {
           confirmLabel="מחק ספק"
           busy={vendors.isPending(`delete:${deleteTarget.id}`)}
           onConfirm={async () => {
-            const ok = await vendors.deleteVendor(deleteTarget.id);
+            const ok = await vendors.deleteVendor(deleteTarget);
             if (ok) setDeleteTarget(null);
           }}
           onCancel={() => setDeleteTarget(null)}
@@ -455,7 +458,7 @@ function VendorFormDialog({
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <fieldset disabled={saving} className="grid min-w-0 gap-4 sm:grid-cols-2">
           <Field label="שם העסק *">
             <input
               value={draft.business_name}
@@ -581,7 +584,7 @@ function VendorFormDialog({
               />
             </Field>
           </div>
-        </div>
+        </fieldset>
         <div className="mt-5 flex flex-col gap-2 sm:flex-row">
           <Button onClick={() => void submit()} disabled={saving}>
             {saving ? <Loader2 className="animate-spin" /> : <Plus />}
