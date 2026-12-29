@@ -23,6 +23,40 @@ test("coverage rounds up the final agora and requires at least one contributor",
     assert.equal(breakEvenGiftFromAgorot(cost, n), null);
 });
 
+test("sub-agora input never rounds into an apparently valid amount", () => {
+  assert.throws(() => simulateScenario({ ...current, mealPrice: 1.0000000001 }), /mealPrice/);
+  assert.throws(
+    () =>
+      simulateScenario({
+        ...current,
+        actualGuests: 1,
+        mealPrice: 0.01,
+        extraCostPerAttendee: 0,
+        fixedCosts: 90071992547409.9,
+        averageGift: 0,
+        budget: 0,
+      }),
+    /exact range/,
+  );
+});
+
+test("large opposite profit values can be valid even when their delta is not representable", () => {
+  const one = {
+    ...current,
+    actualGuests: 1,
+    mealPrice: 0,
+    extraCostPerAttendee: 0,
+    fixedCosts: 0,
+    averageGift: 0,
+    budget: 0,
+  };
+  const loss = simulateScenario({ ...one, fixedCosts: 50_000_000_000_000 });
+  const gain = simulateScenario({ ...one, averageGift: 50_000_000_000_000 });
+  assert.equal(loss.expectedProfit, -50_000_000_000_000);
+  assert.equal(gain.expectedProfit, 50_000_000_000_000);
+  assert.throws(() => compareScenarios(loss, gain), /profit difference/);
+});
+
 const current = {
   invitedGuests: 100,
   attendanceRate: 0.8,

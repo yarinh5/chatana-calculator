@@ -1,3 +1,4 @@
+import { canStoreAgorot, wholeAgorot } from "./agorot.ts";
 import { forecastAttendees } from "./attendance-forecast.ts";
 
 /** Scenario inputs are hypothetical; this module never reads or writes event records. */
@@ -80,11 +81,14 @@ function moneyToCents(value: number, field: string): number {
 
 function signedMoneyToCents(value: number, field: string): number {
   if (!Number.isFinite(value)) throw new RangeError(`${field} must be finite`);
-  const rawCents = value * 100;
-  const cents = Math.round(rawCents);
-  if (Math.abs(rawCents - cents) > 1e-7) throw new RangeError(`${field} allows two decimals`);
-  if (!Number.isSafeInteger(cents)) throw new RangeError(`${field} is too large`);
-  return cents;
+  const cents = wholeAgorot(Math.abs(value));
+  if (cents === null) throw new RangeError(`${field} must be an exact amount in agorot`);
+  return value < 0 ? -cents : cents;
+}
+
+function amountFromAgorot(cents: number) {
+  if (!canStoreAgorot(Math.abs(cents))) throw new RangeError("Amount outside exact range");
+  return cents / 100;
 }
 
 function checkedSum(values: number[], field: string): number {
@@ -175,10 +179,10 @@ export function simulateScenario(input: ScenarioInput): ScenarioResult {
   const varianceCents = checkedSum([budgetCents, -expectedExpensesCents], "budget variance");
   return {
     expectedAttendees,
-    expectedExpenses: expectedExpensesCents / 100,
-    expectedGiftIncome: expectedGiftIncomeCents / 100,
-    expectedProfit: profitCents / 100,
-    budgetVariance: varianceCents / 100,
+    expectedExpenses: amountFromAgorot(expectedExpensesCents),
+    expectedGiftIncome: amountFromAgorot(expectedGiftIncomeCents),
+    expectedProfit: amountFromAgorot(profitCents),
+    budgetVariance: amountFromAgorot(varianceCents),
     breakEvenGift: breakEvenGiftFromAgorot(expectedExpensesCents, expectedAttendees),
   };
 }
@@ -206,9 +210,9 @@ export function compareScenarios(current: ScenarioResult, alternative: ScenarioR
     "profit difference",
   );
   return {
-    expenseDifference: expenseDifferenceCents / 100,
-    incomeDifference: incomeDifferenceCents / 100,
-    profitDifference: profitDifferenceCents / 100,
-    potentialSavings: Math.max(0, -expenseDifferenceCents) / 100,
+    expenseDifference: amountFromAgorot(expenseDifferenceCents),
+    incomeDifference: amountFromAgorot(incomeDifferenceCents),
+    profitDifference: amountFromAgorot(profitDifferenceCents),
+    potentialSavings: amountFromAgorot(Math.max(0, -expenseDifferenceCents)),
   };
 }

@@ -1,3 +1,9 @@
+export const guestListPreferenceKey = "wb-link-guests";
+
+export function prefersGuestList() {
+  return localStorage.getItem(guestListPreferenceKey) !== "0";
+}
+
 export type GuestCountSource =
   | { status: "manual" | "linked"; invited: number }
   | { status: "loading" | "error" | "permission"; invited: null };

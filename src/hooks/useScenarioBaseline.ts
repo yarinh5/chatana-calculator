@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { prefersGuestList } from "@/lib/guest-count-source";
 import { supabase } from "@/integrations/supabase/client";
 import { waitForGuestSettingsSave } from "@/hooks/useGuestSettings";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
@@ -41,7 +43,11 @@ export function useScenarioBaseline(
   const canLoad = !!userId && !!eventId && permissions.budgetView;
   const settingsEnabled = canLoad;
   const expensesEnabled = canLoad && permissions.expensesView;
-  const groupsEnabled = canLoad && permissions.guestsView;
+  // Use the same source the calculator selected on this device. Actual arrivals
+  // remain independent of the forecast, even when planning with a manual count.
+  const [preferList] = useState(prefersGuestList);
+  const groupsEnabled =
+    canLoad && permissions.guestsView && (preferList || permissions.attendanceView);
 
   const budget = useQuery<number | null, Error>({
     queryKey: [...prefix, "budget"],
@@ -168,6 +174,7 @@ export function useScenarioBaseline(
     expenses: source(expensesEnabled, expenses),
     groups: source(groupsEnabled, groups),
     attendanceAllowed: permissions.attendanceView,
+    preferList,
     allowSettingsWhenGroupsUnavailable: !permissions.guestsView,
   });
   const loading = [

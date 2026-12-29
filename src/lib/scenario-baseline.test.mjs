@@ -32,6 +32,58 @@ test("uses only a saved valid event budget and keeps an explicit zero", () => {
   assert.match(baseline(denied("טעינת המקור נכשלה")).reason, /נכשלה/);
 });
 
+test("manual budget count wins over a partially filled list and preserves zero", () => {
+  const manual = (saved, groups) =>
+    buildScenarioBaseline({
+      settings: saved,
+      expenses: ready([]),
+      groups,
+      preferList: false,
+    }).invitedGuests;
+  const list = ready([{ group_size: 5 }]);
+  assert.equal(manual(ready(settings), list).value, 120);
+  assert.match(manual(ready(settings), list).source, /חישוב ידני/);
+  assert.equal(manual(ready({ ...settings, total_invited: 0 }), list).value, 0);
+  assert.equal(manual(ready(settings), denied()).value, 120);
+  for (const source of [
+    denied(),
+    ready(null),
+    ready({ ...settings, total_invited: 1.5 }),
+    ready({ ...settings, total_invited: -1 }),
+  ]) {
+    assert.equal(manual(source, list).value, null);
+  }
+});
+
+test("manual planning still honors separately authorized complete attendance", () => {
+  const data = {
+    settings: ready(settings),
+    expenses: ready([]),
+    preferList: false,
+    groups: ready([{ group_size: 5, arrived: true, arrived_count: 2, can_view_attendance: true }]),
+  };
+  assert.equal(buildScenarioBaseline(data).actualGuests.value, null);
+  const premium = buildScenarioBaseline({ ...data, attendanceAllowed: true });
+  assert.equal(premium.invitedGuests.value, 120);
+  assert.equal(premium.actualGuests.value, 2);
+});
+
+test("splits the saved fixed total and vendor portion before converting back to shekels", () => {
+  const baseline = buildScenarioBaseline({
+    settings: ready(settings),
+    groups: ready([]),
+    expenses: ready([
+      { id: "venue", price: 0, meal_price: 0.1, vendor_id: "hall" },
+      { id: "drink", price: 0, meal_price: 0.2, vendor_id: null },
+      { id: "photo", price: 9000.02, meal_price: null, vendor_id: "v" },
+      { id: "music", price: 123.45, meal_price: null, vendor_id: null },
+    ]),
+  });
+  assert.equal(baseline.fixedCosts.value, 123.45);
+  assert.equal(baseline.vendorCosts.value, 9000.02);
+  assert.equal(baseline.mealPrice.value, 0.3);
+});
+
 test("maps saved settings, guest groups and expenses without inventing an event budget", () => {
   const baseline = buildScenarioBaseline({
     settings: ready(settings),

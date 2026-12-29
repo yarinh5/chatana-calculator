@@ -1,3 +1,4 @@
+import { canStoreAgorot, wholeAgorot } from "./agorot.ts";
 import type { ScenarioInput } from "./scenario-domain.ts";
 
 export type ScenarioSource<T> =
@@ -35,16 +36,16 @@ export type ScenarioBaseline = Record<keyof ScenarioInput, BaselineField>;
 
 const known = (value: number, source: string): BaselineField => ({ value, source, reason: null });
 const unknown = (reason: string): BaselineField => ({ value: null, source: "לא ידוע", reason });
-const validMoney = (value: number) =>
-  Number.isFinite(value) && value >= 0 && Math.round(value * 100) / 100 === value;
+const validMoney = (value: number) => wholeAgorot(value) !== null;
 const sumCents = (values: number[]) => {
   let cents = 0;
   for (const value of values) {
-    if (!validMoney(value)) return null;
-    cents += Math.round(value * 100);
+    const amount = wholeAgorot(value);
+    if (amount === null) return null;
+    cents += amount;
     if (!Number.isSafeInteger(cents)) return null;
   }
-  return cents / 100;
+  return canStoreAgorot(cents) ? cents : null;
 };
 
 /** Maps only saved, authorized sources. A missing source never becomes a default estimate. */
@@ -54,7 +55,9 @@ export function buildScenarioBaseline(input: {
   groups: ScenarioSource<ScenarioGroup[]>;
   budget?: ScenarioSource<number | null>;
   attendanceAllowed?: boolean;
-  /** Settings may stand alone only when the viewer cannot read the invitation list. */
+  /** An explicit manual selection uses saved settings regardless of group count. */
+  preferList?: boolean;
+  /** In linked mode, a denied list is distinct from a failed authorized read. */
   allowSettingsWhenGroupsUnavailable?: boolean;
 }): ScenarioBaseline {
   const { settings, expenses, groups } = input;
@@ -79,8 +82,19 @@ export function buildScenarioBaseline(input: {
               : "לא נשמר יעד תקציב לאירוע",
         );
 
+  const manualInvited =
+    savedSettings &&
+    Number.isSafeInteger(savedSettings.total_invited) &&
+    savedSettings.total_invited >= 0
+      ? savedSettings.total_invited
+      : null;
   let invitedGuests: BaselineField;
-  if (groups.status === "ready" && groups.data.length > 0) {
+  if (input.preferList === false) {
+    invitedGuests =
+      manualInvited === null
+        ? unknown(settingReason)
+        : known(manualInvited, "חישוב ידני · הגדרות אורחים שמורות בתקציב");
+  } else if (groups.status === "ready" && groups.data.length > 0) {
     const sizes = groups.data.map((group) => group.group_size);
     const sum = sizes.every((size) => Number.isSafeInteger(size) && Number(size) >= 1)
       ? sizes.reduce<number>((total, size) => total + Number(size), 0)
@@ -90,11 +104,9 @@ export function buildScenarioBaseline(input: {
       : unknown("נתוני קבוצות ההזמנה אינם תקינים");
   } else if (
     (groups.status === "ready" || input.allowSettingsWhenGroupsUnavailable === true) &&
-    savedSettings &&
-    Number.isSafeInteger(savedSettings.total_invited) &&
-    savedSettings.total_invited >= 0
+    manualInvited !== null
   ) {
-    invitedGuests = known(savedSettings.total_invited, "הגדרות אורחים שמורות בתקציב");
+    invitedGuests = known(manualInvited, "הגדרות אורחים שמורות בתקציב");
   } else if (groups.status === "ready") {
     invitedGuests = known(0, "רשימת המוזמנים ריקה ואין הגדרת כמות שמורה");
   } else {
@@ -179,7 +191,7 @@ export function buildScenarioBaseline(input: {
       variable !== null &&
       fixed !== null
     ) {
-      mealPrice = known(variable, "סכום עלויות לפי אורח בהוצאות שמורות");
+      mealPrice = known(variable / 100, "סכום עלויות לפי אורח בהוצאות שמורות");
       extraCostPerAttendee = known(0, "כל העלויות לפי אורח נכללו בשדה הקודם");
       if (variable === 0 && !reserveValid) {
         reserveGuests = known(0, "אין הוצאות לפי אורח, ולכן שמורת מקומות אינה משפיעה על העלות");
@@ -191,13 +203,13 @@ export function buildScenarioBaseline(input: {
             .filter((row) => row.meal_price === null && row.vendor_id !== null)
             .map((row) => row.price),
         );
-        if (linked !== null) {
-          vendorCosts = known(linked, "הוצאות קבועות המקושרות לספק שמור");
-          fixedCosts = known(fixed - linked, "יתר ההוצאות הקבועות");
+        if (linked !== null && canStoreAgorot(fixed - linked)) {
+          vendorCosts = known(linked / 100, "הוצאות קבועות המקושרות לספק שמור");
+          fixedCosts = known((fixed - linked) / 100, "יתר ההוצאות הקבועות");
         }
       } else {
         vendorCosts = known(0, "אין פירוק ספקים בהרשאה זו; כל ההוצאות הקבועות נכללות בשדה הבא");
-        fixedCosts = known(fixed, "כל ההוצאות הקבועות");
+        fixedCosts = known(fixed / 100, "כל ההוצאות הקבועות");
       }
     }
   }

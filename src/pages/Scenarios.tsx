@@ -15,6 +15,7 @@ import {
 } from "@/lib/scenario-domain";
 import { newSecureUuid } from "@/lib/secure-uuid";
 import { attendanceRatio } from "@/lib/attendance-forecast";
+import { canStoreAgorot, parseAgorot } from "@/lib/agorot";
 
 const formatAmount = (value: number) =>
   `${value.toLocaleString("he-IL", { maximumFractionDigits: 2 })} ₪`;
@@ -85,6 +86,17 @@ function calculate(draft: Draft): Calculation {
         result: null,
         breakEvenAttendees: null,
         error: `יש להזין ערך תקין שאינו שלילי בשדה ${field.label}.`,
+      };
+    }
+    if (
+      field.suffix === "₪" &&
+      draft[field.key] !== "" &&
+      !canStoreAgorot(parseAgorot(draft[field.key]))
+    ) {
+      return {
+        result: null,
+        breakEvenAttendees: null,
+        error: `בשדה ${field.label} יש להזין סכום תקין באגורות שלמות, עד שתי ספרות אחרי הנקודה.`,
       };
     }
   }
@@ -367,10 +379,17 @@ function ScenarioEditor({
       </div>
       {alternatives.map((alternative, index) => {
         const calculation = calculations[index];
-        const comparison =
-          baseCalculation.result && calculation.result
-            ? compareScenarios(baseCalculation.result, calculation.result)
-            : null;
+        let comparison = null;
+        let comparisonOverflow = false;
+        if (baseCalculation.result && calculation.result) {
+          try {
+            comparison = compareScenarios(baseCalculation.result, calculation.result);
+          } catch (error) {
+            // Two valid results can still have a profit delta outside the exact range.
+            if (!(error instanceof RangeError)) throw error;
+            comparisonOverflow = true;
+          }
+        }
         return (
           <section key={alternative.id} className="space-y-4 border-t border-border pt-5">
             <div className="grid gap-4 lg:grid-cols-2">
@@ -446,6 +465,10 @@ function ScenarioEditor({
                     </dd>
                   </div>
                 </dl>
+              ) : comparisonOverflow ? (
+                <p role="alert" className="mt-3 text-sm text-destructive">
+                  ההפרש בין התרחישים גדול מדי לחישוב מדויק. בדקו את הסכומים בשני התרחישים.
+                </p>
               ) : (
                 <p className="mt-3 text-sm text-muted-foreground">
                   הזינו נתונים תקינים בתרחיש הקיים ובחלופה כדי לראות את ההפרש.

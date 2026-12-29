@@ -71,7 +71,11 @@ import {
 import { summarizeGifts } from "@/lib/gifts";
 import { buildPaymentTimeline, sumOpenDueWithinDays } from "@/lib/payment-timeline";
 import { loadCompleteFinanceRows, orderExpenseRows } from "@/lib/finance-pagination";
-import { resolveGuestCountSource } from "@/lib/guest-count-source";
+import {
+  guestListPreferenceKey,
+  prefersGuestList,
+  resolveGuestCountSource,
+} from "@/lib/guest-count-source";
 import { attendanceRatio, forecastAttendees } from "@/lib/attendance-forecast";
 import type { VendorRow } from "@/lib/vendors";
 
@@ -356,9 +360,9 @@ export function WeddingCalculator({
   const recordedGiftTotal = recordedGifts?.total ?? null;
   const hasGuestList =
     canViewGuests && !guestListLoading && !guestListError && listStats.totalInvited > 0;
-  const [linkList, setLinkList] = useState(() => localStorage.getItem("wb-link-guests") !== "0");
+  const [linkList, setLinkList] = useState(prefersGuestList);
   useEffect(() => {
-    localStorage.setItem("wb-link-guests", linkList ? "1" : "0");
+    localStorage.setItem(guestListPreferenceKey, linkList ? "1" : "0");
   }, [linkList]);
   const guestCountSource = resolveGuestCountSource({
     preferList: linkList,
