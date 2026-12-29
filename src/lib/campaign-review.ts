@@ -185,7 +185,7 @@ export function validCampaignHistory(value: unknown): value is CampaignHistoryEn
 }
 
 // Keep both the currency's minor unit and integers beyond floating-point cent precision.
-export function campaignPrice(offer: CampaignOffer) {
+export function campaignPrice(offer: Pick<CampaignOffer, "totalMinor" | "currency">) {
   const format = new Intl.NumberFormat("he-IL", { style: "currency", currency: offer.currency });
   const decimals = format.resolvedOptions().maximumFractionDigits ?? 0;
   const amount = BigInt(offer.totalMinor);

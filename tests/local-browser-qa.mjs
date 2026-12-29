@@ -31,6 +31,9 @@ const server = await createServer({
   envFile: false,
   define: {
     "import.meta.env.VITE_SUPABASE_URL": JSON.stringify(API_URL),
+    "import.meta.env.VITE_ADVISOR_REVIEW_QA": JSON.stringify(
+      process.argv.includes("--advisor-review") && project === "wedding-os-qa" ? "true" : "false",
+    ),
     "import.meta.env.VITE_CAMPAIGN_REVIEW_QA": JSON.stringify(
       process.argv.includes("--campaign-review") ? "true" : "false",
     ),

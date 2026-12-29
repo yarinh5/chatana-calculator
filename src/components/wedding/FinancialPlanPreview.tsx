@@ -24,6 +24,7 @@ type Props = {
   canViewVendors: boolean;
   vendors: VendorRow[] | null;
   advisor?: AdvisorContext;
+  advisorBasis?: "manual" | "list";
 };
 
 function currentText(target: SavedPlanTarget | null) {
@@ -40,6 +41,7 @@ export function FinancialPlanPreview({
   canViewVendors,
   vendors,
   advisor,
+  advisorBasis,
 }: Props) {
   const { plan, loading, refreshing, error, refresh, saveEvent, saveExpense } = useFinancialPlans(
     eventId,
@@ -326,6 +328,8 @@ export function FinancialPlanPreview({
       )}
       {advisor && (
         <AdvisorComposer
+          eventId={eventId}
+          basis={advisorBasis}
           sources={{
             ...advisor,
             expenses,

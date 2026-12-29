@@ -155,6 +155,11 @@ async function checkAdvisor(region, premium) {
   const show = async (...amounts) => {
     await calculate.click();
     await result.waitFor();
+    assert.equal(
+      await region.getByRole("region", { name: "הסבר לתוצאות" }).count(),
+      0,
+      "Price review must stay disabled without the local QA flag",
+    );
     const text = (await result.innerText()).replace(/[\u200e\u200f]/g, "").replace(/\s+/g, " ");
     assert.ok(text.length > 0 && !text.includes(privateMarker));
     for (const amount of amounts) {

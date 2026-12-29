@@ -9,8 +9,24 @@ import {
 } from "@/lib/ai-advisor";
 import { analyzeAdvisorQuestion, type AdvisorSources } from "@/lib/advisor-analysis";
 import { AdvisorResults } from "./AdvisorResults";
+import { AdvisorReview } from "./AdvisorReview";
 
-export function AdvisorComposer({ sources }: { sources: AdvisorSources }) {
+// The production app remains a local calculator until pricing and a provider are approved.
+const reviewQA =
+  import.meta.env.DEV &&
+  import.meta.env.MODE === "qa" &&
+  import.meta.env.VITE_ADVISOR_REVIEW_QA === "true" &&
+  import.meta.env.VITE_SUPABASE_URL === "http://127.0.0.1:54321";
+
+export function AdvisorComposer({
+  sources,
+  eventId,
+  basis,
+}: {
+  sources: AdvisorSources;
+  eventId: string;
+  basis?: "manual" | "list";
+}) {
   const [question, setQuestion] = useState("");
   const [reduction, setReduction] = useState("");
   const [showResult, setShowResult] = useState(false);
@@ -36,6 +52,8 @@ export function AdvisorComposer({ sources }: { sources: AdvisorSources }) {
               : "נדרשת כמות מוזמנים במחשבון כדי להשוות בין רשימות."
             : null;
   const ready = !!intent && !message && !validation;
+  const result =
+    showResult && ready ? analyzeAdvisorQuestion(question, sources, Number(reduction)) : null;
   function changeQuestion(value: string) {
     setQuestion(value);
     setShowResult(false);
@@ -55,8 +73,8 @@ export function AdvisorComposer({ sources }: { sources: AdvisorSources }) {
         </span>
       </div>
       <p className="max-w-2xl text-sm text-muted-foreground">
-        בחרו שאלה לחישוב לפי הנתונים במחשבון. שירות ה־AI עדיין לא מחובר. השאלה נשארת במכשיר והחישוב
-        אינו משנה את האירוע.
+        בחרו שאלה לחישוב לפי הנתונים במחשבון. שירות ה־AI עדיין לא מחובר. החישוב אינו משנה את האירוע.
+        {!reviewQA && " השאלה נשארת במכשיר."}
       </p>
       <div className="flex flex-wrap gap-2">
         {Object.entries(ADVISOR_QUESTIONS)
@@ -126,11 +144,20 @@ export function AdvisorComposer({ sources }: { sources: AdvisorSources }) {
           הצגת חישוב
         </Button>
       </form>
-      <div aria-live="polite">
-        {showResult && ready && (
-          <AdvisorResults result={analyzeAdvisorQuestion(question, sources, Number(reduction))} />
-        )}
-      </div>
+      <div aria-live="polite">{result && <AdvisorResults result={result} />}</div>
+      {reviewQA && basis && result && result.kind !== "unavailable" && (
+        <AdvisorReview
+          key={JSON.stringify([eventId, basis, reduction, result.request])}
+          question={{
+            eventId,
+            intent: result.request.intent,
+            ...(result.kind === "planning_gaps" ? {} : { basis }),
+            ...(result.kind === "guest_count_impact"
+              ? { fewerInvitations: Number(reduction) }
+              : {}),
+          }}
+        />
+      )}
     </section>
   );
 }

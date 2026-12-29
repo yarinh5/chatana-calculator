@@ -1134,6 +1134,16 @@ export function WeddingCalculator({
               today={today}
               eventId={eventId}
               canEditPlan={canEditBudget && !effectiveReadOnly}
+              advisorBasis={
+                subscription?.canEdit &&
+                !effectiveReadOnly &&
+                !coreLoadError &&
+                !guestSettings.status
+                  ? linked
+                    ? "list"
+                    : "manual"
+                  : undefined
+              }
               advisor={
                 advisor && {
                   ...advisor,
