@@ -13,6 +13,7 @@ import {
   Sparkles,
   Users,
   Wallet,
+  Banknote,
   Mail,
   TrendingUp,
   TrendingDown,
@@ -413,7 +414,7 @@ export function WeddingCalculator({
     expectedGuests,
   );
   const expectedIncome = effAvgEnvelope * expectedGuests;
-  const profit = expectedIncome - totalExpenses;
+  const profit = (Math.round(expectedIncome * 100) - Math.round(totalExpenses * 100)) / 100;
 
   /* ===== ניהול תשלומים ===== */
   const {
@@ -1015,12 +1016,17 @@ export function WeddingCalculator({
       <div className="mx-auto max-w-6xl px-4 py-8 sm:py-12 md:px-6">
         <Header title={title} subtitle={subtitle} />
 
-        <SummaryCards
-          totalExpenses={totalExpenses}
-          costPerGuest={costPerGuest}
-          envelopeCover={envelopeCoverPerGuest}
-          profit={profit}
-        />
+        {canViewBudget && canViewExpenses && (
+          <SummaryCards
+            totalExpenses={totalExpenses}
+            costPerGuest={costPerGuest}
+            envelopeCover={envelopeCoverPerGuest}
+            expectedIncome={hasGuestSettings ? expectedIncome : null}
+            expectedGuests={expectedGuests}
+            avgEnvelope={effAvgEnvelope}
+            profit={profit}
+          />
+        )}
 
         {canOpenPayments && paymentsLoading && (
           <p className="mt-6 text-sm text-muted-foreground">טוענים את נתוני התשלומים...</p>
@@ -1424,15 +1430,24 @@ function SummaryCards({
   totalExpenses,
   costPerGuest,
   envelopeCover,
+  expectedIncome,
+  expectedGuests,
+  avgEnvelope,
   profit,
 }: {
   totalExpenses: number;
   costPerGuest: number;
   envelopeCover: number | null;
+  expectedIncome: number | null;
+  expectedGuests: number;
+  avgEnvelope: number;
   profit: number;
 }) {
   return (
-    <section className="mt-10 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+    <section
+      aria-label="תחזית כספית"
+      className="mt-10 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5 [&>*:last-child]:col-span-2 lg:[&>*:last-child]:col-span-1"
+    >
       <SummaryCard
         label="סה״כ הוצאות"
         value={formatILS(totalExpenses)}
@@ -1454,10 +1469,44 @@ function SummaryCards({
         }
       />
       <SummaryCard
-        label={profit >= 0 ? "רווח צפוי" : "הפסד צפוי"}
-        value={formatILS(Math.abs(profit))}
-        icon={profit >= 0 ? <TrendingUp size={18} /> : <TrendingDown size={18} />}
-        tone={profit > 0 ? "success" : profit < 0 ? "danger" : "neutral"}
+        label="הכנסות צפויות ממעטפות"
+        value={expectedIncome === null ? "לא זמין" : formatILS(expectedIncome)}
+        icon={<Banknote size={18} />}
+        hint={
+          expectedIncome === null
+            ? "חסרות הגדרות אורחים"
+            : `${expectedGuests.toLocaleString("he-IL")} מגיעים צפויים לפי ${formatILS(avgEnvelope)} לאורח`
+        }
+      />
+      <SummaryCard
+        label={
+          expectedIncome === null
+            ? "תוצאה צפויה"
+            : profit > 0
+              ? "רווח צפוי"
+              : profit < 0
+                ? "הפסד צפוי"
+                : "איזון צפוי"
+        }
+        value={expectedIncome === null ? "לא זמין" : formatILS(Math.abs(profit))}
+        icon={
+          expectedIncome === null || profit === 0 ? (
+            <Wallet size={18} />
+          ) : profit > 0 ? (
+            <TrendingUp size={18} />
+          ) : (
+            <TrendingDown size={18} />
+          )
+        }
+        tone={
+          expectedIncome === null
+            ? "neutral"
+            : profit > 0
+              ? "success"
+              : profit < 0
+                ? "danger"
+                : "neutral"
+        }
       />
     </section>
   );
@@ -1492,7 +1541,7 @@ function SummaryCard({
   return (
     <div
       className={cn(
-        "group rounded-2xl bg-card p-4 shadow-sm ring-1 transition-all duration-300 hover:shadow-md sm:p-5",
+        "group min-w-0 rounded-2xl bg-card p-4 shadow-sm ring-1 motion-safe:transition-shadow duration-300 hover:shadow-md sm:p-5",
         toneRing,
       )}
     >
@@ -1502,7 +1551,7 @@ function SummaryCard({
       </div>
       <div
         className={cn(
-          "mt-3 font-display text-2xl tabular-nums transition-all duration-300 sm:text-3xl md:text-4xl",
+          "mt-3 font-display text-2xl tabular-nums motion-safe:transition-colors duration-300 [overflow-wrap:anywhere] sm:text-3xl xl:text-4xl",
           toneText,
         )}
       >
@@ -1664,7 +1713,7 @@ function NumberInput({
       disabled={disabled}
       onChange={(e) => onChange(Number(e.target.value) || 0)}
       className={cn(
-        "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm tabular-nums outline-none transition focus:border-rose focus:ring-2 focus:ring-rose/20 disabled:cursor-not-allowed disabled:bg-secondary/60 disabled:text-muted-foreground",
+        "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground transition focus:border-rose focus:ring-2 focus:ring-rose/20 disabled:cursor-not-allowed disabled:bg-secondary/60 disabled:text-muted-foreground",
         className,
       )}
     />
@@ -1736,7 +1785,7 @@ function AddExpenseForm({
             disabled={saving}
             onChange={(e) => setName(e.target.value)}
             placeholder="למשל: צלם סטילס"
-            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none focus:border-rose focus:ring-2 focus:ring-rose/20"
+            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground focus:border-rose focus:ring-2 focus:ring-rose/20"
             onKeyDown={(e) => e.key === "Enter" && void submit()}
           />
         </Field>
@@ -1748,7 +1797,7 @@ function AddExpenseForm({
             disabled={saving}
             onChange={(e) => setPrice(e.target.value)}
             placeholder="0"
-            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm tabular-nums outline-none focus:border-rose focus:ring-2 focus:ring-rose/20"
+            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground focus:border-rose focus:ring-2 focus:ring-rose/20"
             onKeyDown={(e) => e.key === "Enter" && void submit()}
           />
         </Field>
@@ -1757,7 +1806,7 @@ function AddExpenseForm({
             value={category}
             disabled={saving}
             onChange={(e) => setCategory(e.target.value as CategoryKey)}
-            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none focus:border-rose focus:ring-2 focus:ring-rose/20"
+            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground focus:border-rose focus:ring-2 focus:ring-rose/20"
           >
             <option value="">בחר קטגוריה</option>
             {Object.entries(CATEGORIES).map(([k, v]) => (

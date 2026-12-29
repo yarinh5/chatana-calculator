@@ -59,6 +59,58 @@ function BreakdownTable({ title, rows }: { title: string; rows: GroupRow[] }) {
   );
 }
 
+function PlanComparison({ planned, committed }: Pick<FinancialAmounts, "planned" | "committed">) {
+  if (planned === null)
+    return (
+      <p className="mt-3 text-xs text-muted-foreground">
+        להשוואה חזותית נדרש יעד לאירוע או יעד לכל הוצאה.
+      </p>
+    );
+  const scale = Math.max(planned, committed);
+  const rows = [
+    { label: "תקציב מתוכנן", value: planned, color: "bg-gold" },
+    {
+      label: "עלות ההתחייבויות",
+      value: committed,
+      color: committed > planned ? "bg-destructive" : "bg-rose",
+    },
+  ];
+  return (
+    <figure
+      aria-label="תכנון מול התחייבויות"
+      className="mt-4 space-y-3 border-t border-border pt-3 text-sm"
+    >
+      <figcaption className="font-semibold">תכנון מול התחייבויות</figcaption>
+      {scale === 0 ? (
+        <p className="text-muted-foreground">היעד וההתחייבויות עומדים על אפס.</p>
+      ) : (
+        rows.map(({ label, value, color }) => (
+          <div key={label}>
+            <div className="flex flex-wrap justify-between gap-x-3">
+              <span>{label}</span>
+              <bdi className="font-medium tabular-nums">{formatILS(value)}</bdi>
+            </div>
+            <div
+              role="meter"
+              aria-label={label}
+              aria-valuemin={0}
+              aria-valuemax={scale}
+              aria-valuenow={value}
+              aria-valuetext={formatILS(value)}
+              className="mt-1 h-2.5 overflow-hidden rounded-full bg-secondary"
+            >
+              <div
+                className={`h-full rounded-full ${color}`}
+                style={{ width: `${(value / scale) * 100}%` }}
+              />
+            </div>
+          </div>
+        ))
+      )}
+    </figure>
+  );
+}
+
 export function FinancialBreakdown({
   snapshot,
   vendors,
@@ -127,6 +179,7 @@ export function FinancialBreakdown({
             <strong>{formatVariance(snapshot.event.variance)}</strong>
           </div>
         </div>
+        <PlanComparison planned={snapshot.event.planned} committed={snapshot.event.committed} />
         {snapshot.event.overpaid !== null && snapshot.event.overpaid > 0 && (
           <p className="mt-2 text-sm text-destructive">
             שולם ביתר {formatILS(snapshot.event.overpaid)}

@@ -215,6 +215,48 @@ async function checkAdvisor(region, premium) {
   );
 }
 
+async function checkForecast(page, income, net, planned, committed) {
+  const summary = page.getByRole("region", { name: "תחזית כספית", exact: true });
+  const money = (value) => value.toLocaleString("he-IL", { maximumFractionDigits: 2 }) + " ₪";
+  const amount = async (label, value) => {
+    const card = summary.getByText(label, { exact: true }).locator("../..");
+    await card.getByText(money(value), { exact: true }).waitFor();
+  };
+  await amount("הכנסות צפויות ממעטפות", income);
+  await amount(net < 0 ? "הפסד צפוי" : net === 0 ? "איזון צפוי" : "רווח צפוי", Math.abs(net));
+  const chart = page.getByRole("figure", { name: "תכנון מול התחייבויות", exact: true });
+  if (planned === null) {
+    await page.getByText(/להשוואה חזותית נדרש יעד/).waitFor();
+    assert.equal(await chart.count(), 0);
+    return;
+  }
+  const scale = Math.max(planned, committed);
+  for (const [name, value] of [
+    ["תקציב מתוכנן", planned],
+    ["עלות ההתחייבויות", committed],
+  ]) {
+    const bar = chart.getByRole("meter", { name, exact: true });
+    await bar.waitFor();
+    assert.equal(Number(await bar.getAttribute("aria-valuenow")), value);
+    assert.equal(Number(await bar.getAttribute("aria-valuemax")), scale);
+    assert.equal(await bar.getAttribute("aria-valuetext"), money(value));
+    const ratio = await bar.evaluate(
+      (el) => el.firstElementChild.getBoundingClientRect().width / el.getBoundingClientRect().width,
+    );
+    assert.ok(Math.abs(ratio - value / scale) < 0.002, "Invalid bar width for " + name);
+  }
+  for (const region of [chart, summary]) {
+    assert.ok(
+      await region.evaluate(
+        (el) =>
+          getComputedStyle(el).direction === "rtl" &&
+          el.clientWidth >= el.scrollWidth &&
+          document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+      ),
+    );
+  }
+}
+
 async function exercise(browser, credentials, mobile, premium, fixture) {
   const context = await browser.newContext({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
@@ -271,6 +313,8 @@ async function exercise(browser, credentials, mobile, premium, fixture) {
     await button(region, questions.budget).waitFor();
     const summaryText = (label) =>
       page.getByText(label, { exact: true }).locator("../..").innerText();
+    // 80 guests pay, 85 meals including reserves are charged. Payments never change the forecast.
+    await checkForecast(page, 32000, 1743, 35000, 30257);
     assert.match(await summaryText("עלות ממוצעת לאורח"), /378\.21 ₪/);
     assert.match(await summaryText("עלות למעטפה (כיסוי)"), /378\.22 ₪/);
     watching = true;
@@ -291,6 +335,7 @@ async function exercise(browser, credentials, mobile, premium, fixture) {
       );
       await page.reload({ waitUntil: "networkidle" });
       await region.scrollIntoViewIfNeeded();
+      await checkForecast(page, 0, -10257, 35000, 10257);
       assert.match(await summaryText("עלות למעטפה (כיסוי)"), /לא ניתן לחשב/);
       watching = true;
       await button(region, questions.envelope).click();
@@ -298,6 +343,17 @@ async function exercise(browser, credentials, mobile, premium, fixture) {
       await region.getByText(/אין כרגע מגיעים צפויים/).waitFor();
       assert.equal(await region.getByRole("region", { name: "תוצאות החישוב" }).count(), 0);
       assert.equal(outbound, 0);
+      watching = false;
+      for (const target of [8000, 0, null]) {
+        const plans = fixture.owner.from("event_budget_plans");
+        const operation = target === null ? plans.delete() : plans.update({ amount: target });
+        checked(
+          await operation.eq("event_id", fixture.eventId).select("event_id").single(),
+          "change plan",
+        );
+        await page.reload({ waitUntil: "networkidle" });
+        await checkForecast(page, 0, -10257, target, 10257);
+      }
     }
   } finally {
     await context.close();
