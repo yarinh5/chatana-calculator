@@ -166,6 +166,20 @@ begin
   exception when sqlstate '22023' then blocked := true;
   end;
   if not blocked then raise exception 'cross-event guest selection succeeded'; end if;
+  payload := current_setting('qa.campaign_payload')::jsonb
+    || '{"selectionKind":"awaiting_only","manualGuestIds":[]}'::jsonb;
+  perform public.save_workspace_rsvp_campaign_draft(
+    current_setting('qa.campaign_event')::uuid, 2, payload);
+  if (select draft->>'selectionKind' from public.get_workspace_rsvp_campaign_draft(
+      current_setting('qa.campaign_event')::uuid)) is distinct from 'awaiting_only' then
+    raise exception 'strict RSVP audience not preserved';
+  end if;
+  begin
+    perform public.save_workspace_rsvp_campaign_draft(
+      current_setting('qa.campaign_event')::uuid, 3, payload || '{"selectionKind":"unknown"}');
+    raise exception 'unknown audience allowed';
+  exception when sqlstate '22023' then null;
+  end;
 end;
 $qa$;
 
@@ -185,7 +199,7 @@ begin
   end if;
   begin
     perform 1 from public.save_workspace_rsvp_campaign_draft(
-      current_setting('qa.campaign_event')::uuid, 2,
+      current_setting('qa.campaign_event')::uuid, 3,
       current_setting('qa.campaign_payload')::jsonb);
   exception when insufficient_privilege then blocked := true;
   end;

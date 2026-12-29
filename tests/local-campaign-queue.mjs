@@ -114,7 +114,7 @@ async function issue(c, guestId) {
     expiresAtMs: Date.parse(link.expires_at),
   };
 }
-async function audience({ c, eid }, n, { deferLinks = false, offset = 0 } = {}) {
+async function audience({ c, eid }, n, { deferLinks = false, offset = 0, groupSize = 1 } = {}) {
   const recipients = [];
   for (let i = offset; i < offset + n; i++) {
     const phone = "+97250" + (1000000 + i);
@@ -123,7 +123,7 @@ async function audience({ c, eid }, n, { deferLinks = false, offset = 0 } = {}) 
         _event_id: eid,
         _full_name: "QA family " + i,
         _phone: phone,
-        _group_size: 1,
+        _group_size: groupSize,
       }),
     );
     const firstName = i % 2 === 0 ? "דנה" : "אור";
@@ -569,9 +569,10 @@ async function checkRestartedWorker(owner) {
 // Exercise the same saved-draft path as the browser, including filters whose
 // membership can change independently of the draft version.
 async function checkDraftFiltersAndSchedule() {
+  // Include a group with a partial reply, distinct from people with no response.
   const owner = await account();
   const { eid, actor, c } = owner;
-  const people = await audience(owner, 4, { deferLinks: true });
+  const people = await audience(owner, 4, { deferLinks: true, groupSize: 2 });
   const [a, b, d, e] = people;
   const capacityId = capacity(eid, people.length);
   const senderId = randomUUID();
@@ -646,6 +647,20 @@ async function checkDraftFiltersAndSchedule() {
   await quote(await save("category", { category: "חברים" }), [a]);
   await quote(await save("unanswered"), [a, e]);
   await quote(await save("not_sent"), [b, d, e]);
+  const strict = await quote(await save("awaiting_only"), [a, e]);
+  ok(
+    await c.rpc("set_guest_rsvp_state", {
+      _guest_id: e.guestId,
+      _status: "partially_confirmed",
+      _confirmed_count: 1,
+    }),
+  );
+  ok(await c.rpc("set_guest_rsvp_state", { _guest_id: b.guestId, _status: "awaiting_response" }));
+  // Two recipients remain, but replacing an approved ID is never allowed.
+  await assert.rejects(confirm(strict, policyFor(consentEvidence([a, b]))));
+  assert.equal(remaining(capacityId), people.length);
+  await quote(strict.scope, [a, b]);
+  await quote(await save("unanswered"), [a, b, e]);
   const manual = await quote(await save("manual", { manualGuestIds: [d.guestId, b.guestId] }), [
     b,
     d,
@@ -733,7 +748,57 @@ async function checkDraftFiltersAndSchedule() {
     "PASS service expiry cleanup, Israeli wall time, restart and frozen audience after approval",
   );
 }
+async function checkPartialReplyAfterApproval() {
+  const owner = await account();
+  const people = await audience(owner, 2, { deferLinks: true, groupSize: 2 });
+  const mark = async (status) =>
+    ok(
+      await owner.c.rpc("set_guest_rsvp_state", {
+        _guest_id: people[1].guestId,
+        _status: status,
+        _confirmed_count: status === "partially_confirmed" ? 1 : null,
+      }),
+    );
+  const verify = policyFor(consentEvidence(people));
+  for (const when of ["before restart", "during verification"]) {
+    await mark("awaiting_response");
+    const scheduled = await reserve(
+      owner,
+      await scenario(owner, people, "central", "awaiting_only"),
+    );
+    if (when === "before restart") {
+      await mark("partially_confirmed");
+      await assert.rejects(restart(scheduled, verify));
+    } else {
+      let observed = false;
+      await rejected(
+        restart(scheduled, {
+          async verify(request) {
+            observed = true;
+            await mark("partially_confirmed");
+            return verify.verify(request);
+          },
+        }),
+      );
+      assert.equal(observed, true);
+    }
+    assert.equal(linkCount(scheduled.campaignId), 0);
+    assert.equal(
+      (await store.load(owner.eid, scheduled.campaignId)).jobs.some((job) => job.claimed),
+      false,
+    );
+    assert.equal(await store.cancel(owner.eid, scheduled.campaignId), true);
+  }
+  const legacy = await reserve(owner, await scenario(owner, people, "central", "unanswered"));
+  const result = await restart(legacy, verify);
+  assert.equal(result.messages.length, people.length);
+  assert.equal(linkCount(legacy.campaignId), people.length);
+  console.log(
+    "PASS partial reply before restart and during approval checks blocks strict batches without links, legacy includes partial",
+  );
+}
 try {
+  await checkPartialReplyAfterApproval();
   await checkSavedAudience({
     account,
     ok,

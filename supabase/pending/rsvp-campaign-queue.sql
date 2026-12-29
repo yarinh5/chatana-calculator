@@ -144,7 +144,9 @@ as $$
     when 'category' then _guest.group_category = _draft->>'category'
     when 'side' then _guest.side = _draft->>'side'
     when 'not_sent' then _response.sent_at is null
-    when 'unanswered' then _response.status is null or _response.status not in ('confirmed','declined')
+    -- The left join also includes groups with no RSVP yet. Older drafts include partial replies.
+    when 'awaiting_only' then _response.status is null or _response.status in ('not_sent','sent','awaiting_response')
+    when 'unanswered' then _response.status is null or _response.status in ('not_sent','sent','awaiting_response','partially_confirmed')
     else false end
 $$;
 
