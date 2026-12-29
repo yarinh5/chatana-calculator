@@ -306,6 +306,80 @@ test("parses folded vCards and N fallback without importing unrelated fields", (
   ]);
 });
 
+test("decodes Hebrew vCard 2.1 names across quoted-printable soft breaks", () => {
+  const cards = [
+    "\uFEFFBEGIN:VCARD",
+    "VERSION:2.1",
+    "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D7=9C=D7=95=D7=99;=D7=93=D7=A0=D7=94;;;",
+    "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D7=93=D7=A0=",
+    "=D7=94 =D7=9C=D7=95=D7=99",
+    "TEL;CELL:0501234567",
+    "item1.TEL;encoding=quoted-printable:tel=3A=2B97254=",
+    " 1234567",
+    "END:VCARD",
+  ].join("\r\n");
+  const rows = parseVCardContacts(cards);
+  assert.deepEqual(rows, [
+    { fullName: "דנה לוי", givenName: "דנה", phones: ["0501234567", "+972541234567"] },
+  ]);
+  const [preview] = prepareContactPreview(rows, []);
+  assert.equal(preview.status, "ready");
+  assert.equal(contactGreetingSuggestion(preview), "דנה");
+});
+
+test("keeps vCard folding, escaping and empty FN fallback local to each contact", () => {
+  const cards = [
+    "BEGIN:VCARD",
+    "FN: ",
+    "N;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:Levi\\;Cohen;=D7=",
+    " =93=D7=A0=D7=94;;;",
+    "NOTE;ENCODING=QUOTED-PRINTABLE:private=",
+    "TEL:0501111111",
+    "PHOTO;ENCODING=b:YmFk",
+    " FN:private",
+    "TEL:0502222222",
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "VERSION:4.0",
+    "FN:יהלי\\, ",
+    " כהן",
+    "TEL;VALUE=uri:tel:+972503333333",
+    "NOTE;ENCODING=QUOTED-PRINTABLE:=FF",
+    "END:VCARD",
+  ].join("\n");
+  assert.deepEqual(parseVCardContacts(cards), [
+    { fullName: "דנה Levi;Cohen", givenName: "דנה", phones: ["0502222222"] },
+    { fullName: "יהלי, כהן", phones: ["+972503333333"] },
+  ]);
+});
+
+test("preserves percent signs in encoded names and accepts folded property parameters", () => {
+  const vCard = [
+    "BEGIN:VCARD",
+    "FN;CHARSET=UTF-8;",
+    ' encoding="quoted-printable":=D7=93=D7=A0=D7=94 %20 =3D',
+    "TEL:0501234567",
+    "END:VCARD",
+  ].join("\r\n");
+  assert.deepEqual(parseVCardContacts(vCard), [{ fullName: "דנה %20 =", phones: ["0501234567"] }]);
+});
+
+test("rejects malformed vCard name and phone encoding without disclosing private fields", () => {
+  for (const field of [
+    "FN;ENCODING=QUOTED-PRINTABLE:=D7",
+    "TEL;ENCODING=QUOTED-PRINTABLE:=GG",
+    "FN;ENCODING=QUOTED-PRINTABLE:name=",
+    "N;ENCODING=QUOTED-PRINTABLE:name=\n PHOTO:private",
+    "N;ENCODING=QUOTED-PRINTABLE:=00",
+    "FN:\uFFFD",
+  ]) {
+    assert.throws(
+      () => parseVCardContacts("BEGIN:VCARD\n" + field + "\nNOTE:private\nEND:VCARD"),
+      (error) => /קידוד.*VCF/.test(error.message) && !error.message.includes("private"),
+    );
+  }
+});
+
 test("uses only structured given names for a recipient greeting", () => {
   assert.equal(normalizeRecipientFirstName(" דנה "), "דנה");
   assert.equal(normalizeRecipientFirstName("דנה כהן"), "דנה כהן");

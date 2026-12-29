@@ -427,53 +427,83 @@ function unescapeVCard(value: string): string {
   );
 }
 
-/** Read the name and phone fields from vCard 3/4 text exports. */
+const VCARD_ENCODING_ERROR =
+  "קידוד שם או טלפון בקובץ VCF אינו תקין. יש לייצא את הקובץ מחדש ב־UTF-8.";
+
+function decodeVCardValue(value: string, quotedPrintable: boolean): string {
+  if (!quotedPrintable) return value;
+  try {
+    // Decode the UTF-8 bytes only after rejoining physical lines. A literal % is data.
+    return decodeURIComponent(value.replaceAll("%", "%25").replaceAll("=", "%"));
+  } catch {
+    throw new Error(VCARD_ENCODING_ERROR);
+  }
+}
+
+/** Read only names and telephones from UTF-8 vCards, including 2.1 quoted-printable exports. */
 export function parseVCardContacts(text: string): RawContact[] {
-  const unfolded = text.replace(/\r\n[ \t]|\n[ \t]|\r[ \t]/g, "");
+  const lines = text.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/);
   const contacts: RawContact[] = [];
-  let fields: string[] | null = null;
-  for (const line of unfolded.split(/\r\n|\n|\r/)) {
+  let card: RawContact | null = null;
+  let familyName = "";
+  for (let index = 0; index < lines.length; index += 1) {
+    let line = lines[index];
     if (/^BEGIN:VCARD$/i.test(line)) {
-      fields = [];
-    } else if (/^END:VCARD$/i.test(line)) {
-      if (fields) {
-        const entries = fields
-          .map((field) => {
-            const separator = field.indexOf(":");
-            return separator < 0
-              ? null
-              : {
-                  key: field.slice(0, separator).split(";")[0].replace(/^.*\./, "").toUpperCase(),
-                  value: field.slice(separator + 1),
-                };
-          })
-          .filter((entry): entry is { key: string; value: string } => entry !== null);
-        const fullName = entries.find((entry) => entry.key === "FN")?.value;
-        const structuredName = entries.find((entry) => entry.key === "N")?.value;
-        const givenName = structuredName
-          ? unescapeVCard(structuredName.split(/(?<!\\);/)[1] ?? "").trim()
-          : "";
-        const fallbackName = structuredName
-          ? structuredName
-              .split(/(?<!\\);/)
-              .slice(0, 2)
-              .reverse()
-              .map(unescapeVCard)
-              .filter(Boolean)
-              .join(" ")
-          : "";
-        contacts.push({
-          fullName: unescapeVCard(fullName ?? fallbackName).trim(),
-          phones: entries
-            .filter((entry) => entry.key === "TEL")
-            .map((entry) => entry.value.replace(/^tel:/i, "").trim()),
-          ...(givenName ? { givenName } : {}),
-        });
-      }
-      fields = null;
-    } else if (fields) {
-      fields.push(line);
+      card = { fullName: "", phones: [] };
+      familyName = "";
+      continue;
     }
+    if (!card) continue;
+    if (/^END:VCARD$/i.test(line)) {
+      card.fullName ||= [card.givenName, familyName].filter(Boolean).join(" ");
+      contacts.push(card);
+      card = null;
+      continue;
+    }
+
+    if (!line.includes(":") && /^[ \t]/.test(lines[index + 1])) {
+      const header = [line];
+      while (/^[ \t]/.test(lines[index + 1])) {
+        const continuation = lines[++index].slice(1);
+        header.push(continuation);
+        if (continuation.includes(":")) break;
+      }
+      line = header.join("");
+    }
+    const separator = line.indexOf(":");
+    if (separator < 0) continue;
+    const [property, ...params] = line.slice(0, separator).split(";");
+    const key = property.replace(/^.*\./, "").toUpperCase();
+    const keep = key === "FN" || key === "N" || key === "TEL";
+    const quoted = params.some((param) => /^ENCODING="?QUOTED-PRINTABLE"?$/i.test(param));
+    // Consume continuations even for ignored fields. A NOTE may contain text resembling TEL.
+    const parts: string[] = [];
+    let part = line.slice(separator + 1);
+    while (index + 1 < lines.length) {
+      const next = lines[index + 1];
+      const soft = quoted && part.endsWith("=");
+      const folded = /^[ \t]/.test(next);
+      if (!soft && !folded) break;
+      const continuation = folded ? next.slice(1) : next;
+      if (soft && keep && /^[\w.-]+(?:;[^:]*)?:/.test(continuation))
+        throw new Error(VCARD_ENCODING_ERROR);
+      if (/^(BEGIN|END):VCARD$/i.test(next)) break;
+      if (keep) parts.push(soft ? part.slice(0, -1) : part);
+      part = continuation;
+      index++;
+    }
+    if (!keep) continue;
+    parts.push(part);
+    const value = decodeVCardValue(parts.join(""), quoted);
+    if (value.includes("\uFFFD") || value.includes("\0")) throw new Error(VCARD_ENCODING_ERROR);
+    if (key === "FN") card.fullName ||= unescapeVCard(value).trim();
+    if (key === "N" && !card.givenName && !familyName) {
+      const [family, given = ""] = value.split(/(?<!\\);/, 2);
+      familyName = unescapeVCard(family).trim();
+      const name = unescapeVCard(given).trim();
+      if (name) card.givenName = name;
+    }
+    if (key === "TEL") card.phones.push(value.replace(/^tel:/i, "").trim());
   }
   return contacts;
 }
