@@ -70,6 +70,8 @@ export default function Admin() {
   const [documentCleanupBusy, setDocumentCleanupBusy] = useState(false);
   const documentCleanupPending = useRef(false);
   const pendingSubscriptionsRef = useRef(new Set<string>());
+  const pendingResets = useRef(new Set<string>());
+  const [resetBusy, setResetBusy] = useState<ReadonlySet<string>>(() => new Set());
   const queryClient = useQueryClient();
 
   useEffect(() => {
@@ -205,14 +207,24 @@ export default function Admin() {
   }
 
   async function resetPass(u: AdminUser) {
+    if (pendingResets.current.has(u.id)) return;
+    pendingResets.current.add(u.id);
+    setResetBusy(new Set(pendingResets.current));
     try {
-      await adminResetPassword({
+      const result = await adminResetPassword({
         email: u.email,
         redirectTo: `${window.location.origin}/reset-password`,
       });
-      toast.success("לינק איפוס נשלח");
-    } catch (e: unknown) {
-      toast.error(errorMessage(e));
+      if (result?.ok !== true) {
+        toast.error("לא התקבל אישור לבקשת האיפוס. נסו שוב.");
+        return;
+      }
+      toast.success("בקשת האיפוס התקבלה");
+    } catch {
+      toast.error("לא הצלחנו לאשר את בקשת האיפוס. נסו שוב.");
+    } finally {
+      pendingResets.current.delete(u.id);
+      setResetBusy(new Set(pendingResets.current));
     }
   }
 
@@ -477,10 +489,20 @@ export default function Admin() {
                             <button
                               title="שלח מייל איפוס"
                               aria-label="שלח מייל איפוס"
+                              aria-busy={resetBusy.has(u.id)}
+                              disabled={resetBusy.has(u.id)}
                               onClick={() => resetPass(u)}
-                              className="rounded-md p-2 text-muted-foreground hover:bg-secondary"
+                              className="rounded-md p-2 text-muted-foreground hover:bg-secondary disabled:cursor-wait disabled:opacity-60"
                             >
-                              <KeyRound size={14} />
+                              {resetBusy.has(u.id) ? (
+                                <Loader2
+                                  size={14}
+                                  aria-hidden="true"
+                                  className="motion-safe:animate-spin"
+                                />
+                              ) : (
+                                <KeyRound size={14} aria-hidden="true" />
+                              )}
                             </button>
                             {!u.isAdmin && (
                               <button
@@ -569,10 +591,14 @@ export default function Admin() {
                       <Pencil size={13} /> ערוך
                     </button>
                     <button
+                      aria-label="שלח מייל איפוס"
+                      aria-busy={resetBusy.has(u.id)}
+                      disabled={resetBusy.has(u.id)}
                       onClick={() => resetPass(u)}
-                      className="inline-flex min-h-9 items-center gap-1 rounded-md bg-secondary px-2.5 py-1.5 text-xs text-foreground"
+                      className="inline-flex min-h-11 items-center gap-1 rounded-md bg-secondary px-2.5 py-1.5 text-xs text-foreground disabled:cursor-wait disabled:opacity-60"
                     >
-                      <KeyRound size={13} /> איפוס
+                      <KeyRound size={13} aria-hidden="true" />{" "}
+                      {resetBusy.has(u.id) ? "שולח…" : "איפוס"}
                     </button>
                     {!u.isAdmin && (
                       <button
