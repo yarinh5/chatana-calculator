@@ -1,4 +1,4 @@
-import { wholeAgorot } from "./agorot.ts";
+import { canStoreAgorot, parseAgorot, wholeAgorot } from "./agorot.ts";
 
 export type GiftSummaryInput = {
   gift_amount: number | string | null;
@@ -22,9 +22,8 @@ export function parseGiftDraft(
   if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) {
     throw new Error("יש להזין סכום מתנה תקין עם עד שתי ספרות אחרי הנקודה.");
   }
-  const amount = Number(normalized);
-  const cents = Math.round(amount * 100);
-  if (!Number.isSafeInteger(cents)) throw new Error("סכום המתנה גדול מדי.");
+  const cents = parseAgorot(normalized);
+  if (!canStoreAgorot(cents)) throw new Error("לא ניתן לשמור את סכום המתנה בדיוק של אגורה.");
   const paymentMethod = methodText.trim() || null;
   if (paymentMethod && !allowedMethods.includes(paymentMethod)) {
     throw new Error("אמצעי התשלום אינו תקין.");

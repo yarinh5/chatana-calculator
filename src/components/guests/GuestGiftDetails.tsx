@@ -2,13 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Guest } from "@/hooks/useGuests";
 import type { GuestMember } from "@/hooks/useGuestMembers";
 import { type GiftDraft, type GuestGift, type useGuestGifts } from "@/hooks/useGuestGifts";
-import { formatGiftAmount } from "@/lib/gifts";
+import { formatGiftAmount, parseGiftDraft } from "@/lib/gifts";
+import { formatDate } from "@/lib/payments";
+import { GiftLedger } from "./GiftLedger";
 import { useIsraelToday } from "@/hooks/useIsraelToday";
 import { wholeAgorot } from "@/lib/agorot";
-import type { GiftMethodSummary } from "@/lib/gift-methods";
+import type { groupGiftLedger } from "@/lib/gift-methods";
 
 const METHODS = ["מזומן", "העברה", "צ'ק", "אפליקציה", "Bit", "PayBox", "לא ידוע"];
-const MAX_AMOUNT = 90071992547409.91;
 
 type FormState = {
   id: string;
@@ -65,19 +66,11 @@ function editForm(gift: GuestGift): FormState {
 }
 
 function parseForm(form: FormState): GiftDraft {
-  const amount = Number(form.amount);
-  if (
-    !Number.isFinite(amount) ||
-    amount <= 0 ||
-    amount > MAX_AMOUNT ||
-    !/^\d+(?:\.\d{1,2})?$/.test(form.amount.trim())
-  ) {
-    throw new Error("הזינו סכום חיובי עם עד שתי ספרות אחרי הנקודה.");
-  }
+  const { amount, paymentMethod } = parseGiftDraft(form.amount, form.method, METHODS);
+  if (amount <= 0) throw new Error("הזינו סכום מתנה גדול מאפס.");
   if (!form.guestId) throw new Error("בחרו קבוצת מוזמנים.");
-  if (form.method && !METHODS.includes(form.method)) throw new Error("בחרו אמצעי קבלה מהרשימה.");
   if (form.notes.length > 2000) throw new Error("ההערה ארוכה מדי (עד 2,000 תווים).");
-  const isCheck = form.method === "צ'ק";
+  const isCheck = paymentMethod === "צ'ק";
   if (isCheck && form.depositStatus === "deposited" && !form.depositedOn) {
     throw new Error("כדי לסמן צ'ק כהופקד, הזינו תאריך הפקדה.");
   }
@@ -87,7 +80,7 @@ function parseForm(form: FormState): GiftDraft {
     guestId: form.guestId,
     memberId: form.memberId || null,
     amount,
-    paymentMethod: form.method || null,
+    paymentMethod,
     receivedOn: form.receivedOn || null,
     checkDueOn: isCheck ? form.checkDueOn || null : null,
     depositStatus: isCheck ? form.depositStatus : "not_applicable",
@@ -103,7 +96,7 @@ export function GuestGiftDetails({
   readOnly,
   onChanged,
   gifts,
-  methodSummary,
+  ledger,
 }: {
   eventId: string;
   guests: readonly Guest[];
@@ -111,9 +104,16 @@ export function GuestGiftDetails({
   readOnly: boolean;
   onChanged: () => Promise<unknown>;
   gifts: ReturnType<typeof useGuestGifts>;
-  methodSummary?: GiftMethodSummary;
+  ledger: ReturnType<typeof groupGiftLedger<GuestGift>> | null;
 }) {
   const [form, setForm] = useState<FormState | null>(null);
+  const editor = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (form?.id) {
+      editor.current?.focus({ preventScroll: true });
+      editor.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [form?.id]);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const pendingRef = useRef(false);
@@ -133,12 +133,13 @@ export function GuestGiftDetails({
       new Map(
         Object.values(membersByGuest)
           .flat()
-          .map((member) => [member.id, member.full_name]),
+          .map((member) => [member.id, member.full_name?.trim() || "משתתף ללא שם"]),
       ),
     [membersByGuest],
   );
   const ready = gifts.loadedEventId === eventId && !gifts.error;
   const today = useIsraelToday();
+  const methodSummary = ledger?.summary;
   const report = useMemo(() => {
     if (!ready || !methodSummary) return null;
     const guestSides = new Map(guests.map((g) => [g.id, g.side]));
@@ -237,6 +238,59 @@ export function GuestGiftDetails({
     }
   };
 
+  const renderGift = (gift: GuestGift, side?: string) => (
+    <li key={gift.id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
+      <div className="min-w-0 [overflow-wrap:anywhere]">
+        <p className="font-medium">
+          {guestNames.get(gift.guest_id) ?? "קבוצת מוזמנים"}
+          {gift.member_id ? ` · ${memberNames.get(gift.member_id) ?? "שם המשתתף לא זמין"}` : ""}
+        </p>
+        <p className="text-xs text-muted-foreground">
+          {side && side + " · "}
+          {gift.payment_method ?? "אמצעי לא צוין"}
+          {gift.received_on ? ` · קבלה ${formatDate(gift.received_on)}` : ""}
+          {gift.payment_method === "צ'ק"
+            ? ` · ${gift.deposit_status === "deposited" ? "הופקד" : "טרם הופקד"}`
+            : ""}
+        </p>
+        {gift.payment_method === "צ'ק" && (
+          <p className="text-xs text-muted-foreground">
+            {gift.check_due_on ? "פירעון " + formatDate(gift.check_due_on) : "ללא מועד פירעון"}
+            {gift.deposited_on && " · הפקדה " + formatDate(gift.deposited_on)}
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <strong className="tabular-nums">{formatGiftAmount(gift.amount)}</strong>
+        {!readOnly && (
+          <>
+            <button
+              type="button"
+              disabled={saving || !!form}
+              onClick={() => {
+                setForm(editForm(gift));
+                setMessage(null);
+              }}
+              className="min-h-10 rounded-lg border border-border px-2 text-xs disabled:opacity-50"
+            >
+              ערוך
+            </button>
+            <button
+              type="button"
+              disabled={saving || !!form}
+              onClick={() => void remove(gift)}
+              className="min-h-10 rounded-lg border border-destructive/30 px-2 text-xs text-destructive disabled:opacity-50"
+            >
+              מחק
+            </button>
+          </>
+        )}
+      </div>
+    </li>
+  );
+  // Legacy zero-amount records can contain notes. Keep them accessible outside the positive ledger.
+  const zeroGifts = ready && ledger ? gifts.entries.filter((gift) => gift.amount === 0) : [];
+
   return (
     <section
       id="guest-gift-details"
@@ -258,7 +312,7 @@ export function GuestGiftDetails({
               setForm(newForm(guests[0]?.id ?? ""));
               setMessage(null);
             }}
-            disabled={guests.length === 0 || saving}
+            disabled={guests.length === 0 || saving || !!form}
             className="min-h-10 rounded-lg bg-rose px-4 text-sm font-medium text-white disabled:opacity-50"
           >
             הוסף מתנה
@@ -323,62 +377,26 @@ export function GuestGiftDetails({
         </div>
       )}
 
-      {ready && gifts.entries.length > 0 && (
-        <ul className="mt-4 divide-y divide-border">
-          {gifts.entries.map((gift) => (
-            <li
-              key={gift.id}
-              className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"
-            >
-              <div>
-                <p className="font-medium">
-                  {guestNames.get(gift.guest_id) ?? "קבוצת מוזמנים"}
-                  {gift.member_id ? ` · ${memberNames.get(gift.member_id) ?? "משתתף שנמחק"}` : ""}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {gift.payment_method ?? "אמצעי לא צוין"}
-                  {gift.received_on ? ` · התקבל ${gift.received_on}` : ""}
-                  {gift.payment_method === "צ'ק"
-                    ? ` · ${gift.deposit_status === "deposited" ? "הופקד" : "טרם הופקד"}`
-                    : ""}
-                </p>
-                {gift.check_due_on && (
-                  <p className="text-xs text-muted-foreground">פירעון: {gift.check_due_on}</p>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <strong className="tabular-nums">{formatGiftAmount(gift.amount)}</strong>
-                {!readOnly && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => {
-                        setForm(editForm(gift));
-                        setMessage(null);
-                      }}
-                      className="min-h-9 rounded-lg border border-border px-2 text-xs disabled:opacity-50"
-                    >
-                      ערוך
-                    </button>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void remove(gift)}
-                      className="min-h-9 rounded-lg border border-destructive/30 px-2 text-xs text-destructive disabled:opacity-50"
-                    >
-                      מחק
-                    </button>
-                  </>
-                )}
-              </div>
-            </li>
-          ))}
-        </ul>
+      <GiftLedger
+        entries={ready ? ledger?.entries : undefined}
+        memberNames={memberNames}
+        today={today}
+        renderEntry={renderGift}
+      />
+      {zeroGifts.length > 0 && (
+        <details className="mt-3">
+          <summary className="cursor-pointer text-sm">
+            רישומים ללא סכום ({zeroGifts.length})
+          </summary>
+          <ul className="divide-y divide-border">{zeroGifts.map((gift) => renderGift(gift))}</ul>
+        </details>
       )}
 
       {form && !readOnly && ready && (
         <div
+          ref={editor}
+          tabIndex={-1}
+          role="group"
           className="mt-5 grid gap-3 rounded-xl border border-border bg-background p-4 sm:grid-cols-2"
           aria-label="עריכת מתנה"
         >
@@ -409,7 +427,7 @@ export function GuestGiftDetails({
               <option value="">ללא שיוך אישי</option>
               {(membersByGuest[form.guestId] ?? []).map((member) => (
                 <option key={member.id} value={member.id}>
-                  {member.full_name}
+                  {memberNames.get(member.id)}
                 </option>
               ))}
             </select>

@@ -14,7 +14,6 @@ import { useSubscription } from "@/hooks/useSubscription";
 import { GuestStats } from "@/components/guests/GuestStats";
 import { GuestTable } from "@/components/guests/GuestTable";
 import { GiftCashBalance } from "@/components/guests/GiftCashBalance";
-import { GiftLedger } from "@/components/guests/GiftLedger";
 import { GuestGiftDetails } from "@/components/guests/GuestGiftDetails";
 import { useGuestGifts } from "@/hooks/useGuestGifts";
 import { AddGuestModal } from "@/components/guests/AddGuestModal";
@@ -759,6 +758,7 @@ export default function GuestList({
               !guestGifts.refreshing && (
                 <GiftCashBalance
                   eventId={guestEventId}
+                  ledgerRevision={guestGifts.ledgerRevision}
                   userId={userId}
                   canViewPayments={
                     canViewBudget &&
@@ -880,7 +880,6 @@ export default function GuestList({
                 )}
               </section>
             )}
-            {giftLedger && <GiftLedger key={`ledger:${eventId}`} entries={giftLedger.entries} />}
             {canViewGifts && (
               <GuestGiftDetails
                 key={`gift-details:${eventId}`}
@@ -889,7 +888,7 @@ export default function GuestList({
                 membersByGuest={guestMembers.membersByGuest}
                 readOnly={giftsReadOnly || !!guestsError}
                 gifts={guestGifts}
-                methodSummary={giftLedger?.summary}
+                ledger={giftLedger}
                 onChanged={reloadGuests}
               />
             )}

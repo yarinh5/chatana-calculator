@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { groupGiftLedger, summarizeGiftMethods } from "./gift-methods.ts";
+import { groupGiftLedger, selectLedgerEntries, summarizeGiftMethods } from "./gift-methods.ts";
 import { summarizeGifts } from "./gifts.ts";
 
 const group = (id, gift_amount) => ({
@@ -28,6 +28,51 @@ const gifts = [
   gift("06", "c", 0, "מזומן"),
 ];
 const groups = [group("a", 6.66), group("b", 1.12), group("c", 0)];
+
+test("check filtering keeps due date, deposit state, and distinct families independent", () => {
+  const check = (id, groupId, amount, due, status = "pending") => ({
+    ...gift(id, groupId, amount, "צ'ק"),
+    check_due_on: due,
+    deposit_status: status,
+    member_id: null,
+  });
+  const rows = [
+    check("01", "a", 2.2, "2026-12-31"),
+    { ...check("02", "a", 3.14, "2026-12-30"), member_id: "member" },
+    check("03", "b", 1.23, null),
+    check("04", "a", 8.86, "2027-01-03", "deposited"),
+    check("05", "b", 0.01, "2026-02-20"),
+    gift("06", "b", 1.33, "PayBox"),
+    check("07", "a", 0, null),
+  ];
+  const { entries } = groupGiftLedger("A", rows, [
+    group("a", 14.2),
+    { ...group("b", 2.57), full_name: "קבוצה a", side: "חתן" },
+  ]);
+  const names = new Map([["member", "שרה Cohen"]]);
+  const select = (check, extra = {}) =>
+    selectLedgerEntries(entries, names, "2026-12-30", {
+      search: "",
+      side: "",
+      method: "",
+      check,
+      ...extra,
+    });
+  const ids = (result) => result.entries.map((row) => row.id);
+  assert.equal(select("").groups, 2);
+  assert.equal(select("").total, 16.77);
+  assert.deepEqual(ids(select("pending")), ["05", "02", "01", "03"]);
+  assert.deepEqual(ids(select("due")), ["05", "02"]);
+  assert.equal(select("due").total, 3.15);
+  assert.deepEqual(ids(select("upcoming")), ["01", "04"]);
+  assert.deepEqual(ids(select("deposited")), ["04"]);
+  assert.deepEqual(ids(select("undated")), ["03"]);
+  assert.equal(select("upcoming").groups, 1);
+  assert.deepEqual(ids(select("due", { side: "כלה", search: " coHEn " })), ["02"]);
+  assert.deepEqual(ids(select("pending", { method: "PayBox" })), []);
+  assert.deepEqual(ids(select("", { side: "חתן", method: "PayBox" })), ["06"]);
+  assert.equal(select("", { search: "קבוצה a" }).entries.length, 6);
+});
 
 test("each gift counts once, each family once per method and once overall", () => {
   const report = groupGiftLedger("A", gifts, groups);

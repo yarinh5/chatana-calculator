@@ -32,6 +32,11 @@ test("requires explicit valid amount and supported method before a gift write", 
   assert.throws(() => parseGiftDraft("100", "Bit", allowed), /אמצעי/);
 });
 
+test("gift draft amount survives serialization with exactly the entered agorot", () => {
+  assert.equal(parseGiftDraft("41000000000000.02", "", []).amount, 41000000000000.02);
+  assert.throws(() => parseGiftDraft("80000000000000.01", "", []), /סכום/);
+});
+
 test("summarizes positive gifts per group and invited person", () => {
   const result = summarizeGifts([
     { gift_amount: 600, group_size: 2, side: "חתן", payment_method: "מזומן" },

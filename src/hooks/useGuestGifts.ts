@@ -61,6 +61,7 @@ export function useGuestGifts(eventId: string | null) {
   const [loadedEventId, setLoadedEventId] = useState<string | null>(null);
   const [loading, setLoading] = useState(!!eventId);
   const [refreshing, setRefreshing] = useState(false);
+  const [ledgerRevision, setLedgerRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const versionRef = useRef(0);
   const requestRef = useRef(0);
@@ -71,6 +72,7 @@ export function useGuestGifts(eventId: string | null) {
     pendingRef.current = false;
     setEntries([]);
     setLoadedEventId(null);
+    setRefreshing(false);
     setError(null);
     setLoading(!!eventId);
     return () => {
@@ -112,6 +114,9 @@ export function useGuestGifts(eventId: string | null) {
       return false;
     } finally {
       if (version === versionRef.current && request === requestRef.current) {
+        // A fast read can batch both refreshing updates. Refresh the cash view even
+        // then, and even if a successful write was followed by a failed ledger read.
+        setLedgerRevision(request);
         setLoading(false);
         setRefreshing(false);
       }
@@ -199,5 +204,15 @@ export function useGuestGifts(eventId: string | null) {
     }
   };
 
-  return { entries, loadedEventId, loading, refreshing, error, refresh, save, remove };
+  return {
+    entries,
+    loadedEventId,
+    ledgerRevision,
+    loading,
+    refreshing,
+    error,
+    refresh,
+    save,
+    remove,
+  };
 }

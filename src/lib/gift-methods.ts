@@ -1,5 +1,5 @@
 import { canStoreAgorot, wholeAgorot } from "./agorot.ts";
-import { listRecordedGifts, type GiftLedgerInput } from "./gifts.ts";
+import { listRecordedGifts, type GiftLedgerEntry, type GiftLedgerInput } from "./gifts.ts";
 
 export type MethodGift = {
   id: string;
@@ -75,9 +75,9 @@ export function summarizeGiftMethods(
 
 export type GiftMethodSummary = ReturnType<typeof summarizeGiftMethods>;
 
-export function groupGiftLedger(
+export function groupGiftLedger<T extends MethodGift>(
   eventId: string,
-  rows: readonly MethodGift[],
+  rows: readonly T[],
   groups: readonly Group[],
 ) {
   const summary = summarizeGiftMethods(eventId, rows, groups);
@@ -96,5 +96,79 @@ export function groupGiftLedger(
       };
     }),
   );
-  return { summary, entries };
+  const records = new Map(rows.map((row) => [row.id, row]));
+  return { summary, entries: entries.map((entry) => ({ ...entry, gift: records.get(entry.id)! })) };
+}
+
+export const checkFilters = {
+  "": "כל המתנות",
+  pending: "צ׳קים שטרם הופקדו",
+  due: "טרם הופקדו ומועד הפירעון הגיע",
+  upcoming: "מועד פירעון עתידי",
+  undated: "טרם הופקדו וללא מועד פירעון",
+  deposited: "צ׳קים שהופקדו",
+} as const;
+
+type LedgerGift = MethodGift & {
+  member_id: string | null;
+  check_due_on: string | null;
+  deposit_status: string;
+};
+type LedgerFilter = {
+  search: string;
+  side: string;
+  method: string;
+  check: keyof typeof checkFilters;
+};
+
+// A check may have been deposited before its due date. Status and maturity
+// are independent filters, not additional amounts to add to the cash balance.
+function matchesCheck(gift: LedgerGift, check: LedgerFilter["check"], today: string) {
+  if (!check) return true;
+  if (gift.payment_method !== "צ'ק") return false;
+  const due = gift.check_due_on;
+  if (check === "upcoming") return due !== null && due > today;
+  if (check === "deposited") return gift.deposit_status === "deposited";
+  if (gift.deposit_status !== "pending") return false;
+  if (check === "due") return due !== null && due <= today;
+  return check === "pending" || (check === "undated" && due === null);
+}
+
+/** Filter the reconciled positive ledger before pagination, counting each group once. */
+export function selectLedgerEntries<T extends LedgerGift>(
+  rows: readonly (GiftLedgerEntry & { gift: T })[],
+  memberNames: ReadonlyMap<string, string>,
+  today: string,
+  { search, side, method, check }: LedgerFilter,
+) {
+  const term = search.trim().toLocaleLowerCase("he");
+  const groups = new Set<string>();
+  let cents = 0;
+  const entries = rows.filter((entry) => {
+    const { gift } = entry;
+    if (
+      (side && entry.side !== side) ||
+      (method && entry.paymentMethod !== method) ||
+      !matchesCheck(gift, check, today)
+    )
+      return false;
+    if (
+      term &&
+      !entry.name.toLocaleLowerCase("he").includes(term) &&
+      !(gift.member_id && memberNames.get(gift.member_id)?.toLocaleLowerCase("he").includes(term))
+    )
+      return false;
+    groups.add(gift.guest_id);
+    cents += wholeAgorot(entry.amount) ?? NaN;
+    return true;
+  });
+  if (check) {
+    entries.sort((a, b) => {
+      const left = a.gift.check_due_on;
+      const right = b.gift.check_due_on;
+      if (!left || !right) return Number(!left) - Number(!right);
+      return left.localeCompare(right);
+    });
+  }
+  return { entries, groups: groups.size, total: canStoreAgorot(cents) ? cents / 100 : null };
 }

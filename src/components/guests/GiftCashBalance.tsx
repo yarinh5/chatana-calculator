@@ -5,7 +5,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { giftCashBalance } from "@/lib/gift-balance";
 import { formatGiftAmount } from "@/lib/gifts";
 
-type Props = { eventId: string; userId: string; canViewPayments: boolean };
+type Props = { eventId: string; userId: string; canViewPayments: boolean; ledgerRevision: number };
 
 function Figure({ label, amount, tone = "" }: { label: string; amount: number; tone?: string }) {
   return (
@@ -18,10 +18,10 @@ function Figure({ label, amount, tone = "" }: { label: string; amount: number; t
   );
 }
 
-export function GiftCashBalance({ eventId, userId, canViewPayments }: Props) {
+export function GiftCashBalance({ eventId, userId, canViewPayments, ledgerRevision }: Props) {
   const today = useIsraelToday();
   const query = useQuery({
-    queryKey: ["event-gift-balance", userId, eventId, today, canViewPayments],
+    queryKey: ["event-gift-balance", userId, eventId, today, canViewPayments, ledgerRevision],
     queryFn: async ({ signal }) => {
       const { data, error } = await supabase
         .rpc("get_event_gift_balance", { _event_id: eventId })
