@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { RsvpReplyConflict, RsvpSaveUnverified } from "@/components/rsvp/RsvpReplyConflict";
 import { supabase } from "@/integrations/supabase/client";
+import { nextCampaignLinkExpiryDelay } from "@/lib/rsvp-campaign";
 import {
   RSVP_STATUS_LABELS,
   RSVP_UNCHANGED,
@@ -29,20 +30,33 @@ export default function PublicRsvp() {
   const [saved, setSaved] = useState<RsvpReplyDraft | null>(null);
   const [conflict, setConflict] = useState(false);
   const [verifyOnly, setVerifyOnly] = useState(false);
+  const [interrupted, setInterrupted] = useState(false);
   const requestIdRef = useRef(0);
   const tokenVersionRef = useRef(0);
   const submitInFlightRef = useRef(false);
   const mountedRef = useRef(true);
+
+  const clearInvitation = useCallback(() => {
+    requestIdRef.current += 1;
+    tokenVersionRef.current += 1;
+    submitInFlightRef.current = false;
+    setRsvp(null);
+    setDraft(null);
+    setSaved(null);
+    setConflict(false);
+    setVerifyOnly(false);
+    setInterrupted(false);
+    setError(null);
+    setSaving(false);
+    setLoading(false);
+  }, []);
 
   const loadRsvp = useCallback(
     async ({ hydrateDraft }: { hydrateDraft: boolean }) => {
       const currentToken = token;
       const requestId = ++requestIdRef.current;
       if (!currentToken) {
-        setRsvp(null);
-        setDraft(null);
-        setError(null);
-        setLoading(false);
+        clearInvitation();
         return null;
       }
 
@@ -55,11 +69,16 @@ export default function PublicRsvp() {
         if (rpcError) throw rpcError;
         const nextRsvp = data?.[0] ?? null;
         if (!mountedRef.current || requestId !== requestIdRef.current) return null;
+        if (!nextRsvp) {
+          clearInvitation();
+          return null;
+        }
 
         setRsvp(nextRsvp);
         if (hydrateDraft) {
           setConflict(false);
-          setDraft(nextRsvp ? rsvpReplyDraft(nextRsvp) : null);
+          setInterrupted(false);
+          setDraft(rsvpReplyDraft(nextRsvp));
         }
         return nextRsvp;
       } catch (caught) {
@@ -73,7 +92,7 @@ export default function PublicRsvp() {
         }
       }
     },
-    [token],
+    [token, clearInvitation],
   );
 
   useEffect(() => {
@@ -86,28 +105,71 @@ export default function PublicRsvp() {
   }, []);
 
   useEffect(() => {
-    requestIdRef.current += 1;
-    tokenVersionRef.current += 1;
-    submitInFlightRef.current = false;
-    setRsvp(null);
-    setDraft(null);
-    setSaved(null);
-    setConflict(false);
-    setVerifyOnly(false);
-    setError(null);
-    setSaving(false);
+    clearInvitation();
     void loadRsvp({ hydrateDraft: true });
-  }, [loadRsvp]);
+  }, [clearInvitation, loadRsvp]);
 
   const retry = useCallback(() => {
     void loadRsvp({ hydrateDraft: true });
   }, [loadRsvp]);
 
-  useEffect(() => {
-    if (!rsvp) {
-      setDraft(null);
+  const checkAccess = useCallback(async () => {
+    if (!rsvp || !draft || conflict || verifyOnly || loading || submitInFlightRef.current) return;
+    const initial = rsvpReplyDraft(rsvp);
+    const keepDraft =
+      interrupted ||
+      initial.status !== draft.status ||
+      initial.confirmedCount !== draft.confirmedCount ||
+      initial.note !== draft.note ||
+      initial.dietaryNotes !== draft.dietaryNotes;
+    const version = tokenVersionRef.current;
+    submitInFlightRef.current = true;
+    try {
+      const latest = await loadRsvp({ hydrateDraft: !keepDraft });
+      if (!mountedRef.current || version !== tokenVersionRef.current || !latest) return;
+      // An access check never wrote the draft. Even an identical answer from
+      // another writer needs review before we can adopt a changed baseline.
+      const before = expectedRsvpReply(rsvp, rsvp.rsvp_collect_dietary);
+      const current = expectedRsvpReply(latest, latest.rsvp_collect_dietary);
+      if (verifyRsvpReply(before, draft, current) !== "unchanged") {
+        setSaved(null);
+        if (keepDraft) setConflict(true);
+      }
+      if (latest.can_submit) setInterrupted(false);
+    } finally {
+      if (version === tokenVersionRef.current) submitInFlightRef.current = false;
     }
-  }, [rsvp]);
+  }, [rsvp, draft, conflict, verifyOnly, loading, interrupted, loadRsvp]);
+
+  const expiresAt = rsvp?.expires_at;
+  useEffect(() => {
+    if (!expiresAt) return;
+    const link = { expiresAt };
+    let timer: number;
+    function checkExpiry() {
+      window.clearTimeout(timer);
+      const delay = nextCampaignLinkExpiryDelay([link]);
+      if (delay === null) {
+        clearInvitation();
+        return false;
+      }
+      timer = window.setTimeout(checkExpiry, delay);
+      return true;
+    }
+    function resume(event: Event) {
+      if (event.type === "pageshow" && !(event as PageTransitionEvent).persisted) return;
+      if (checkExpiry() && document.visibilityState === "visible") void checkAccess();
+    }
+    if (!checkExpiry()) return;
+    // Background tabs and the back/forward cache can suspend timers.
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("pageshow", resume);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("pageshow", resume);
+    };
+  }, [expiresAt, clearInvitation, checkAccess]);
 
   const validation = useMemo(() => {
     if (!draft || !rsvp) return null;
@@ -156,6 +218,7 @@ export default function PublicRsvp() {
       );
       if (check === "conflict") return setConflict(true);
       if (check === "unchanged") {
+        if (!latest.can_submit) setInterrupted(true);
         toast.warning(RSVP_UNCHANGED);
         return;
       }
@@ -181,6 +244,15 @@ export default function PublicRsvp() {
       });
       const savedRow = data?.[0];
       if (!active()) return;
+      if (error?.message === "RSVP_LINK_INVALID") {
+        clearInvitation();
+        return;
+      }
+      if (error?.message === "RSVP_SUBSCRIPTION_EXPIRED") {
+        setInterrupted(true);
+        setRsvp({ ...rsvp, can_submit: false, link_status: "subscription_expired" });
+        return;
+      }
       if (error?.message === "RSVP_REPLY_CHANGED") {
         setConflict(true);
         return;
@@ -250,7 +322,7 @@ export default function PublicRsvp() {
     );
   }
 
-  const formDisabled = !rsvp.can_submit || saving || conflict;
+  const formDisabled = !rsvp.can_submit || loading || saving || conflict;
   const fieldsDisabled = formDisabled || verifyOnly;
   return (
     <div className="min-h-screen bg-background px-4 py-6" dir="rtl">
@@ -268,8 +340,26 @@ export default function PublicRsvp() {
           </div>
 
           {!rsvp.can_submit && (
-            <div className="mt-5 rounded-xl border border-gold/30 bg-gold/10 p-3 text-sm">
-              לא ניתן לעדכן את האישור כרגע. המידע הקיים נשמר.
+            <div className="mt-5 space-y-2 rounded-xl border border-gold/30 bg-gold/10 p-3 text-sm">
+              <p role="status">
+                {interrupted
+                  ? "השינויים לא נשמרו. הטיוטה נשארה בטופס, וכרגע אפשר רק לצפות בה."
+                  : "כרגע אפשר לצפות בהזמנה בלבד."}
+              </p>
+              {!conflict && !verifyOnly && (
+                <>
+                  {error && <p role="alert">לא הצלחנו לבדוק אם אפשר לעדכן. נסו שוב.</p>}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={loading}
+                    onClick={() => void checkAccess()}
+                  >
+                    <RefreshCw aria-hidden="true" className={loading ? "animate-spin" : ""} />
+                    בדיקת אפשרות העדכון
+                  </Button>
+                </>
+              )}
             </div>
           )}
 

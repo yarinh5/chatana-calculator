@@ -186,11 +186,35 @@ async function publicFlow(browser, eventId, mobile) {
     assert.equal(await saved.count(), 0);
     assert.equal(await page.getByText("אישור ההגעה נשמר", { exact: true }).count(), 0);
     assert.equal((await ownerRow(second)).confirmed_count, null);
+    await yes.click();
+    await note.fill("טיוטה לפני ביטול");
     assert.ok(await rpc("revoke_guest_rsvp_link", { _guest_id: second.id }));
+    const rejected = page.waitForResponse((r) => submission(r.request()));
+    await save.click();
+    assert.equal((await (await rejected).json()).message, "RSVP_LINK_INVALID");
+    await page.getByRole("heading", { name: unavailable }).waitFor({ timeout: 2500 });
+    assert.equal(await page.getByText(second.name, { exact: true }).count(), 0);
+    assert.equal(await note.count(), 0);
+    assert.equal(await save.count(), 0);
+    assert.equal((await ownerRow(second)).confirmed_count, null);
+    assert.equal(submissions, 6);
     await page.reload();
     await page.getByRole("heading", { name: unavailable }).waitFor();
     assert.equal(await page.getByText(second.name, { exact: true }).count(), 0);
     assert.equal(await save.count(), 0);
+    // Expiry also applies if an invitation is left open without another click.
+    const [short] = await rpc("issue_guest_rsvp_link", {
+      _guest_id: second.id,
+      _expires_at: new Date(Date.now() + 4500).toISOString(),
+    });
+    await page.goto(app + "/rsvp/" + short.token);
+    await waitGuest(second);
+    await yes.click();
+    await page.getByRole("heading", { name: unavailable }).waitFor({ timeout: 8500 });
+    assert.equal(await page.getByText(second.name, { exact: true }).count(), 0);
+    assert.equal(await save.count(), 0);
+    assert.equal(submissions, 6);
+    assert.deepEqual(await rpc("get_public_rsvp", { _token: short.token }), []);
   } finally {
     pauseSubmit?.resolve();
     await context.close();
