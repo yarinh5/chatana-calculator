@@ -2322,6 +2322,10 @@ export type Database = {
           user_id: string;
         }[];
       };
+      list_workspace_rsvp_link_reply_ids: {
+        Args: { _event_id: string };
+        Returns: string[];
+      };
       list_workspace_rsvps: {
         Args: { _event_id: string };
         Returns: {
