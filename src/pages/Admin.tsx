@@ -711,6 +711,7 @@ function EditUserModal({
   const [busy, setBusy] = useState(false);
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busy) return;
     setBusy(true);
     try {
       const payload: { userId: string; fullName?: string; email?: string; password?: string } = {
@@ -724,59 +725,67 @@ function EditUserModal({
       onSaved();
     } catch (err: unknown) {
       toast.error(errorMessage(err));
+      setBusy(false);
     }
-    setBusy(false);
   }
   return (
-    <Modal onClose={onClose} title={`עריכת משתמש`}>
-      <form onSubmit={submit} className="space-y-3">
-        <div>
-          <label className="mb-1 block text-xs text-muted-foreground">שם מלא</label>
-          <input
-            value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
-            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs text-muted-foreground">מייל</label>
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            dir="ltr"
-            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs text-muted-foreground">
-            סיסמא חדשה (השאר ריק לא לשנות)
-          </label>
-          <input
-            type="text"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            dir="ltr"
-            placeholder="לפחות 6 תווים"
-            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-          />
-        </div>
-        <div className="flex justify-start gap-2 pt-2">
-          <button
-            type="submit"
-            disabled={busy}
-            className="rounded-lg bg-rose px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary-deep disabled:opacity-50"
-          >
-            {busy ? "שומר…" : "שמור"}
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-border bg-card px-4 py-2 text-sm hover:bg-secondary"
-          >
-            ביטול
-          </button>
-        </div>
+    <Modal onClose={busy ? undefined : onClose} title="עריכת משתמש">
+      <form onSubmit={submit} aria-busy={busy}>
+        <fieldset disabled={busy} className="min-w-0 space-y-3">
+          <div>
+            <label className="mb-1 block text-xs text-muted-foreground">שם מלא</label>
+            <input
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-muted-foreground">מייל</label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              dir="ltr"
+              className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="admin-edit-password"
+              className="mb-1 block text-xs text-muted-foreground"
+            >
+              סיסמה חדשה (השאירו ריק כדי לשמור על הסיסמה הנוכחית)
+            </label>
+            <input
+              id="admin-edit-password"
+              type="password"
+              autoComplete="new-password"
+              minLength={6}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              dir="ltr"
+              placeholder="לפחות 6 תווים"
+              className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="flex justify-start gap-2 pt-2">
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-lg bg-rose px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary-deep disabled:opacity-50"
+            >
+              {busy ? "שומר…" : "שמור"}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-border bg-card px-4 py-2 text-sm hover:bg-secondary"
+            >
+              ביטול
+            </button>
+          </div>
+        </fieldset>
       </form>
     </Modal>
   );
@@ -997,6 +1006,7 @@ function AddUserModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
   const [busy, setBusy] = useState(false);
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busy) return;
     setBusy(true);
     try {
       await adminCreateUser({ fullName, email, password });
@@ -1004,53 +1014,58 @@ function AddUserModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
       onCreated();
     } catch (err: unknown) {
       toast.error(errorMessage(err));
+      setBusy(false);
     }
-    setBusy(false);
   }
   return (
-    <Modal onClose={onClose} title="הוסף משתמש חדש">
-      <form onSubmit={submit} className="space-y-3">
-        <input
-          required
-          placeholder="שם מלא"
-          value={fullName}
-          onChange={(e) => setFullName(e.target.value)}
-          className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-        />
-        <input
-          required
-          type="email"
-          placeholder="מייל"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          dir="ltr"
-          className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-        />
-        <input
-          required
-          type="text"
-          placeholder="סיסמא (לפחות 6)"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          dir="ltr"
-          className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
-        />
-        <div className="flex justify-start gap-2 pt-2">
-          <button
-            type="submit"
-            disabled={busy}
-            className="rounded-lg bg-rose px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary-deep disabled:opacity-50"
-          >
-            {busy ? "יוצר…" : "צור חשבון"}
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-border bg-card px-4 py-2 text-sm hover:bg-secondary"
-          >
-            ביטול
-          </button>
-        </div>
+    <Modal onClose={busy ? undefined : onClose} title="הוסף משתמש חדש">
+      <form onSubmit={submit} aria-busy={busy}>
+        <fieldset disabled={busy} className="min-w-0 space-y-3">
+          <input
+            required
+            placeholder="שם מלא"
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+          />
+          <input
+            required
+            type="email"
+            placeholder="מייל"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            dir="ltr"
+            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+          />
+          <input
+            required
+            type="password"
+            autoComplete="new-password"
+            minLength={6}
+            aria-label="סיסמה חדשה"
+            placeholder="סיסמה (לפחות 6 תווים)"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            dir="ltr"
+            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+          />
+          <div className="flex justify-start gap-2 pt-2">
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-lg bg-rose px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary-deep disabled:opacity-50"
+            >
+              {busy ? "יוצר…" : "צור חשבון"}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-border bg-card px-4 py-2 text-sm hover:bg-secondary"
+            >
+              ביטול
+            </button>
+          </div>
+        </fieldset>
       </form>
     </Modal>
   );
@@ -1111,7 +1126,7 @@ function Modal({
 }: {
   children: React.ReactNode;
   title: string;
-  onClose: () => void;
+  onClose?: () => void;
 }) {
   return (
     <div
