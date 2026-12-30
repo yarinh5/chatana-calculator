@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { DraftExitGuard, type DraftLeaveGuard } from "@/components/DraftExitGuard";
 import { InvitationLinkNotice } from "@/components/InvitationLinkNotice";
 import { useQuery } from "@tanstack/react-query";
@@ -25,6 +25,7 @@ import {
   campaignVariableInsertion,
   campaignVariableOptions,
   containsPersonalRsvpLink,
+  isCampaignDate,
   PERSONAL_LINK_ERROR,
   plannedCampaignInstant,
   matchesCurrentRsvpLink,
@@ -228,6 +229,30 @@ export function RsvpCampaignDraft({
   const [coupleNames, setCoupleNames] = useState("");
   const [venueName, setVenueName] = useState("");
   const [date, setDate] = useState(weddingDate ?? "");
+  const dateField = useRef<HTMLInputElement>(null);
+  const dateNoticeId = useId();
+  const [partialDate, setPartialDate] = useState(false);
+  const [acceptedDates, setAcceptedDates] = useState<string | null>(null);
+  const invalidDate = partialDate || (date !== "" && !isCampaignDate(date));
+  const eventDate = weddingDate && isCampaignDate(weddingDate) ? weddingDate : null;
+  const dateChoice =
+    !invalidDate &&
+    date &&
+    eventDate &&
+    date !== eventDate &&
+    campaignTemplateTokens(template).includes("$תאריך_החתונה")
+      ? `${eventId}:${eventDate}:${date}`
+      : null;
+  const datePending = dateChoice !== null && acceptedDates !== dateChoice;
+  const dateBlock = invalidDate
+    ? "תאריך החתונה אינו תקין. בחרו תאריך קיים או נקו את השדה."
+    : datePending
+      ? "בחרו באיזה תאריך להשתמש בהודעה לפני בדיקת העלות או הפקת קישור אישי."
+      : null;
+  // A choice applies only to this pair of dates in this editing session.
+  useEffect(() => {
+    setAcceptedDates(null);
+  }, [dateChoice, canEdit]);
   const [plannedSendLocal, setPlannedSendLocal] = useState("");
   const plannedInstant = useMemo(
     () => plannedCampaignInstant(plannedSendLocal),
@@ -452,6 +477,8 @@ export function RsvpCampaignDraft({
       setCoupleNames(draft.coupleNames);
       setVenueName(draft.venueName);
       setDate(draft.weddingDate);
+      setPartialDate(false);
+      setAcceptedDates(null);
       setPlannedSendLocal(draft.plannedSendLocal ?? "");
       setDraftVersion(saved?.version ?? null);
       setSavedDraftJson(stored ? serializeCampaignDraft(stored) : null);
@@ -651,6 +678,7 @@ export function RsvpCampaignDraft({
   };
 
   const issueLinkForPreview = async (guestId: string) => {
+    if (dateBlock) return;
     const row = rowByGuest.get(guestId);
     if (!selectionSourceReady || !row) {
       toast.error("נתוני הנמענים אינם מעודכנים. נסו לרענן לפני הפקת קישור.");
@@ -736,17 +764,14 @@ export function RsvpCampaignDraft({
     previousReady &&
     (!metadataSelection || metadataReady) &&
     (!needsFirstName || namesReady);
-  const planningError = containsPersonalRsvpLink(
-    template,
-    coupleNames,
-    venueName,
-    draftToSave.category,
-  )
-    ? PERSONAL_LINK_ERROR
-    : plannedSendLocal && plannedInstant === null
-      ? "שעה זו חסרה או מופיעה פעמיים בשעון ישראל. בחרו שעה אחרת."
-      : (filterError ??
-        (metadataSelection && !metadataReady ? "יש לרענן את נתוני המסנן לפני השמירה." : null));
+  const planningError = invalidDate
+    ? dateBlock
+    : containsPersonalRsvpLink(template, coupleNames, venueName, draftToSave.category)
+      ? PERSONAL_LINK_ERROR
+      : plannedSendLocal && plannedInstant === null
+        ? "שעה זו חסרה או מופיעה פעמיים בשעון ישראל. בחרו שעה אחרת."
+        : (filterError ??
+          (metadataSelection && !metadataReady ? "יש לרענן את נתוני המסנן לפני השמירה." : null));
   const currentLinks = useMemo(() => {
     const nowMs = Math.max(linkClock, Date.now());
     return Object.fromEntries(
@@ -984,9 +1009,10 @@ export function RsvpCampaignDraft({
       const preflight = prepareCampaignPreview(candidates, selection, template, variables, {
         linkMode: "placeholder",
       });
-      const preview = candidates.some((row) => row.rsvpLink)
-        ? prepareCampaignPreview(candidates, selection, template, variables)
-        : [];
+      const preview =
+        !dateBlock && candidates.some((row) => row.rsvpLink)
+          ? prepareCampaignPreview(candidates, selection, template, variables)
+          : [];
       return { preflight, preview, error: null as string | null };
     } catch (error) {
       return {
@@ -995,7 +1021,7 @@ export function RsvpCampaignDraft({
         error: error instanceof Error ? error.message : "לא ניתן להכין תצוגה מקדימה",
       };
     }
-  }, [candidates, selection, template, coupleNames, date, venueName]);
+  }, [candidates, selection, template, coupleNames, date, venueName, dateBlock]);
 
   const issuedPreviews = result.preview.filter((recipient) => currentLinks[recipient.guestId]);
   const draftSummary = summarizeCampaignDraftRecipients(result.preflight);
@@ -1090,6 +1116,65 @@ export function RsvpCampaignDraft({
       </p>
     ) : null);
 
+  const dateNotice = (invalidDate || dateChoice) && (
+    <div className="space-y-2 rounded-xl border border-gold/40 bg-gold/10 p-3 text-sm">
+      <p id={dateNoticeId} role={dateBlock ? "alert" : "status"}>
+        {invalidDate ? (
+          canEdit ? (
+            dateBlock
+          ) : (
+            "תאריך החתונה שבטיוטה אינו תקין."
+          )
+        ) : (
+          <>
+            התאריך בטיוטה <bdi>{date.split("-").reverse().join("/")}</bdi> שונה מתאריך האירוע{" "}
+            <bdi>{eventDate?.split("-").reverse().join("/")}</bdi>.{" "}
+            {canEdit && (dateBlock ?? "בחרתם להשתמש בתאריך שבטיוטה.")}
+          </>
+        )}
+      </p>
+      {canEdit && (
+        <div className="flex flex-wrap gap-2">
+          {eventDate && (
+            <button
+              type="button"
+              className="min-h-11 rounded-lg border border-border bg-card px-3"
+              onClick={() => {
+                setPartialDate(false);
+                setDate(eventDate);
+              }}
+            >
+              עדכון לתאריך האירוע
+            </button>
+          )}
+          {datePending && (
+            <button
+              type="button"
+              className="min-h-11 rounded-lg border border-border bg-card px-3"
+              onClick={() => setAcceptedDates(dateChoice)}
+            >
+              שימוש בתאריך שבטיוטה
+            </button>
+          )}
+          {invalidDate && (
+            <button
+              type="button"
+              className="min-h-11 rounded-lg border border-border bg-card px-3"
+              onClick={() => {
+                // A native date input can have a partial edit even with value="".
+                if (dateField.current) dateField.current.value = "";
+                setPartialDate(false);
+                setDate("");
+              }}
+            >
+              ניקוי תאריך החתונה
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
   if (!canEdit) {
     const selectionLabel = {
       ...audienceLabels,
@@ -1152,6 +1237,7 @@ export function RsvpCampaignDraft({
                 </div>
               )}
             </dl>
+            {dateNotice}
             <div>
               <h3 className="text-sm font-medium">נוסח ההודעה</h3>
               <pre className="mt-2 whitespace-pre-wrap break-words rounded-xl bg-secondary/40 p-3 font-sans text-sm">
@@ -1446,7 +1532,7 @@ export function RsvpCampaignDraft({
           </button>
         </div>
       ) : null}
-      {planningError && (!reviewAvailable || planningError !== result.error) && (
+      {!invalidDate && planningError && (!reviewAvailable || planningError !== result.error) && (
         <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
           {planningError}
         </p>
@@ -1510,8 +1596,12 @@ export function RsvpCampaignDraft({
         <label className="text-sm font-medium">
           תאריך החתונה
           <input
+            ref={dateField}
             type="date"
-            value={date}
+            value={invalidDate ? "" : date}
+            aria-invalid={invalidDate}
+            aria-describedby={dateNotice ? dateNoticeId : undefined}
+            onInput={(event) => setPartialDate(event.currentTarget.validity.badInput)}
             onChange={(event) => setDate(event.target.value)}
             className="mt-1 min-h-11 w-full rounded-xl border border-input bg-background px-3"
           />
@@ -1525,6 +1615,7 @@ export function RsvpCampaignDraft({
           />
         </label>
       </div>
+      {dateNotice}
       <label className="block text-sm font-medium">
         נוסח ההודעה
         <textarea
@@ -1721,7 +1812,7 @@ export function RsvpCampaignDraft({
         refreshing={reviewAvailable && !selectionSourceReady}
         rows={rowByGuest}
         onRefreshRows={onRetryRows}
-        blocked={reviewBlock}
+        blocked={dateBlock ?? reviewBlock}
       />
       {rowsSourceReady && (
         <button type="button" onClick={refreshSources} className="text-xs underline">
@@ -1762,7 +1853,7 @@ export function RsvpCampaignDraft({
                   ) : null}
                   <button
                     type="button"
-                    disabled={!selectionSourceReady || !!issuingGuestId}
+                    disabled={!!dateBlock || !selectionSourceReady || !!issuingGuestId}
                     onClick={() => void issueLinkForPreview(candidate.guestId)}
                     className="min-h-10 rounded-lg border border-border bg-background px-3 text-xs hover:bg-secondary disabled:opacity-50"
                   >
@@ -1781,7 +1872,9 @@ export function RsvpCampaignDraft({
       <details className="rounded-xl border border-border p-3">
         <summary className="cursor-pointer font-semibold">הודעות עם קישורים אמיתיים שהופקו</summary>
         {issuedPreviews.length > 0 && <InvitationLinkNotice />}
-        {selectionSourceReady ? (
+        {dateBlock ? (
+          <p className="mt-2 text-sm text-muted-foreground">{dateBlock}</p>
+        ) : selectionSourceReady ? (
           <>
             <div className="max-h-80 space-y-3 overflow-y-auto" aria-live="polite">
               {issuedPreviews.map((recipient) => (

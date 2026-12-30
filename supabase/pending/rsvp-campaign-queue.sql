@@ -41,6 +41,7 @@ grant select, insert, delete on private.rsvp_campaign_offers to service_role;
 create table private.rsvp_campaign_runs (
   id uuid primary key,
   event_id uuid not null references public.events(id) on delete cascade,
+  reviewed_event_date date,
   draft_version bigint not null check (draft_version between 1 and 9007199254740991),
   sender_source text not null check (sender_source in ('central','couple')),
   sender_id uuid not null,
@@ -208,6 +209,15 @@ as $$
       or private.has_event_capability(_event_id,'guests_view'))
 $$;
 
+-- An organizer may choose a different date in the message. Bind approval to
+-- the wedding date seen during review, only for messages that use this field.
+create function private.campaign_event_date(_event_id uuid, _draft jsonb)
+returns date language sql stable security invoker set search_path = pg_catalog
+as $$
+  select e.wedding_date from public.events e
+  where e.id = _event_id and position('$תאריך_החתונה' in _draft->>'template') > 0
+$$;
+
 -- Resolve the whole selection once, in a stable order, without PostgREST's
 -- row cap. Only plain manual requires every selected ID. A retained filter
 -- deliberately excludes IDs that have since replied or received an invitation.
@@ -278,7 +288,8 @@ begin
   ) then
     raise exception 'CAMPAIGN_DRAFT_ALREADY_RESERVED' using errcode = 'PT409';
   end if;
-  fingerprint := sha256(convert_to(people::text,'UTF8'));
+  fingerprint := sha256(convert_to(jsonb_build_array(people,
+    private.campaign_event_date(_event_id,draft_data))::text,'UTF8'));
   if _quote_id is not null then
     select o.* into offer from private.rsvp_campaign_offers o
     where o.quote_id = _quote_id and o.event_id = _event_id and o.actor_id = _actor_id
@@ -409,6 +420,7 @@ begin
     join private.rsvp_campaign_capacity c on c.id = b.capacity_id and c.event_id = r.event_id
     left join public.rsvp_campaign_drafts d on d.event_id = r.event_id
       and d.version = r.draft_version and d.draft->>'senderSource' = r.sender_source
+      and r.reviewed_event_date is not distinct from private.campaign_event_date(r.event_id,d.draft)
     where b.quote_id = _quote_id and r.id = _campaign_id and r.event_id = _event_id
       and r.cancelled_at is null and b.released_at is null and b.claimed_at is null
       and b.scheduled_ms <= now_ms and b.expires_ms > now_ms;
@@ -481,6 +493,7 @@ declare
   batch private.rsvp_campaign_batches;
   offer private.rsvp_campaign_offers;
   audience jsonb;
+  reviewed_date date;
   is_initial boolean;
   already_reserved boolean;
   pending jsonb;
@@ -510,14 +523,21 @@ begin
   for share;
   if not found then raise exception 'CAMPAIGN_STALE_DRAFT' using errcode = 'PT409'; end if;
 
+  if position('$תאריך_החתונה' in draft_data->>'template') > 0 then
+    select e.wedding_date into reviewed_date from public.events e where e.id = eid for share;
+  end if;
+
   -- Concurrent identical approvals conflict on both the primary key and the
   -- active-draft index. Only a matching campaign ID may reuse the reservation.
-  insert into private.rsvp_campaign_runs(id,event_id,draft_version,sender_id,sender_source)
-    values(cid,eid,ver,sender,source_name) on conflict do nothing;
+  insert into private.rsvp_campaign_runs(id,event_id,draft_version,sender_id,sender_source,reviewed_event_date)
+    values(cid,eid,ver,sender,source_name,reviewed_date) on conflict do nothing;
   is_initial := found;
   select * into run from private.rsvp_campaign_runs r where r.id = cid for update;
   if not found then
     raise exception 'CAMPAIGN_DRAFT_ALREADY_RESERVED' using errcode = 'PT409';
+  end if;
+  if run.reviewed_event_date is distinct from reviewed_date then
+    raise exception 'CAMPAIGN_STALE_DRAFT' using errcode = 'PT409';
   end if;
   if run.event_id <> eid or run.draft_version <> ver or run.sender_source <> source_name
      or run.sender_id is distinct from sender then
@@ -631,7 +651,7 @@ begin
         or offer.total_minor <> price or offer.currency <> currency_code or offer.recipient_count <> n
         or offer.capacity_id <> _capacity_id
         or offer.origin_digest is distinct from decode(_quote->>'originDigest','hex')
-        or offer.audience_digest <> sha256(convert_to(audience::text,'UTF8'))
+        or offer.audience_digest <> sha256(convert_to(jsonb_build_array(audience,reviewed_date)::text,'UTF8'))
         or (nullif(draft_data->>'plannedSendLocal','') is not null and (_claim or scheduled <= now_ms))
       then raise exception 'CAMPAIGN_OFFER_CHANGED' using errcode = 'PT409'; end if;
     end if;
@@ -764,6 +784,7 @@ begin
     join private.rsvp_campaign_batches b on b.campaign_id = r.id and b.quote_id = _quote_id
     join public.rsvp_campaign_drafts d on d.event_id = r.event_id and d.version = r.draft_version
       and d.draft->>'senderSource' = r.sender_source
+      and r.reviewed_event_date is not distinct from private.campaign_event_date(r.event_id,d.draft)
     where r.id = run_id and r.event_id = _event_id and b.actor_id = _actor_id
       and not r.has_claims and r.cancelled_at is null
       and b.claimed_at is null and b.released_at is null
@@ -819,6 +840,7 @@ begin
     join private.rsvp_campaign_batches b on b.campaign_id = r.id
     left join public.rsvp_campaign_drafts d on d.event_id = r.event_id
       and d.version = r.draft_version and d.draft->>'senderSource' = r.sender_source
+      and r.reviewed_event_date is not distinct from private.campaign_event_date(r.event_id,d.draft)
     cross join lateral (
       select max(attempts_total) as attempts, jsonb_build_object(
         'queued', count(*) filter (where state in ('scheduled','unconfirmed','accepted')),
@@ -957,6 +979,7 @@ begin
       and l.revoked_at is null and l.expires_at > clock_timestamp()
       and a.guest_updated_at = g.updated_at and a.name_updated_at is not distinct from n.updated_at
       and d.draft->>'senderSource' = r.sender_source
+      and r.reviewed_event_date is not distinct from private.campaign_event_date(r.event_id,d.draft)
       and private.campaign_can_edit(_event_id, d.draft)
       and private.campaign_selected(d.draft, g, rv, _quote_id)
   ) into permitted;
@@ -1071,7 +1094,7 @@ revoke all on function
   public.read_campaign_draft_inputs(uuid,uuid,bigint,uuid),
   public.save_campaign_offer(uuid,uuid,bigint,jsonb),
   private.campaign_selected(jsonb,public.guests,public.guest_rsvps,uuid),
-  private.campaign_can_edit(uuid,jsonb),public.read_pending_campaign_inputs(uuid,uuid,uuid),
+  private.campaign_event_date(uuid,jsonb),private.campaign_can_edit(uuid,jsonb),public.read_pending_campaign_inputs(uuid,uuid,uuid),
   public.read_campaign_queue(uuid,uuid),public.commit_campaign_batch(uuid,uuid,jsonb,boolean),
   private.release_campaign_batch(uuid,uuid),public.cancel_campaign_queue(uuid,uuid),
   public.expire_campaign_batches(integer),public.list_pending_campaign_batches(integer,bigint,uuid),
@@ -1090,7 +1113,7 @@ grant execute on function
   public.read_campaign_draft_inputs(uuid,uuid,bigint,uuid),
   public.save_campaign_offer(uuid,uuid,bigint,jsonb),
   private.campaign_selected(jsonb,public.guests,public.guest_rsvps,uuid),
-  private.campaign_can_edit(uuid,jsonb),public.read_pending_campaign_inputs(uuid,uuid,uuid),
+  private.campaign_event_date(uuid,jsonb),private.campaign_can_edit(uuid,jsonb),public.read_pending_campaign_inputs(uuid,uuid,uuid),
   public.read_campaign_queue(uuid,uuid),public.commit_campaign_batch(uuid,uuid,jsonb,boolean),
   private.release_campaign_batch(uuid,uuid),public.cancel_campaign_queue(uuid,uuid),
   public.expire_campaign_batches(integer),public.list_pending_campaign_batches(integer,bigint,uuid),

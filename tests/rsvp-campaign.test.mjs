@@ -374,6 +374,27 @@ test("workspace date refresh updates untouched campaign date and preserves a man
   assert.equal(reconcileCampaignDate("", null, "2027-06-13"), "2027-06-13");
 });
 
+test("a real calendar date is required when the message includes the wedding date", () => {
+  const preview = (weddingDate, template = "$תאריך_החתונה $קישור") =>
+    prepareCampaignPreview([candidate()], { kind: "all" }, template, {
+      ...variables,
+      weddingDate,
+    })[0];
+  for (const invalid of [
+    "30/02/2028",
+    "29/02/2027",
+    "31/04/2028",
+    "01/13/2028",
+    "01/01/0000",
+    "2028-02-29",
+  ]) {
+    assert.throws(() => preview(invalid), /תאריך החתונה/);
+  }
+  assert.match(preview("29/02/2028").message, /^29\/02\/2028 /);
+  assert.deepEqual(preview("").problems, ["missing_variable"]);
+  assert.deepEqual(preview("30/02/2027", "נשמח לראותך $קישור").problems, []);
+});
+
 test("renders every supported placeholder for a real recipient preview", () => {
   const [row] = prepareCampaignPreview(
     [candidate()],

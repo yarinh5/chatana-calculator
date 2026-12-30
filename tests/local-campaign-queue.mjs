@@ -590,6 +590,77 @@ async function checkWorkerGuards(owner) {
   );
 }
 
+async function checkCampaignDates() {
+  const owner = await account();
+  const { eid, actor, c } = owner;
+  const people = await audience(owner, 1, { deferLinks: true });
+  const content = {
+    ...variables,
+    template: "ניפגש ב־$תאריך_החתונה $קישור",
+    weddingDate: "2028-05-19",
+  };
+  const policy = policyFor(consentEvidence(people));
+  const move = async (date) => {
+    ok(await c.from("events").update({ wedding_date: date }).eq("id", eid).select("id").single());
+  };
+  await move("2028-05-18");
+  const first = await scenario(owner, people, "central", "manual", content);
+  const scope = { actorId: actor, eventId: eid, draftVersion: first.quote.draftVersion };
+  const capacityId = capacity(eid, 1);
+  const offer = await store.quoteDraft(scope, {
+    async quote({ scheduledAtMs }) {
+      return {
+        quoteId: randomUUID(),
+        senderId: randomUUID(),
+        capacityId,
+        totalMinor: 302,
+        currency: "ILS",
+        expiresAtMs: scheduledAtMs + 90000,
+      };
+    },
+  });
+  await move("2028-05-22");
+  const { quoteId, recipientCount, totalMinor, currency } = offer;
+  await assert.rejects(
+    store.confirmDraft(
+      scope,
+      { confirmed: true, quoteId, recipientCount, totalMinor, currency },
+      policy,
+    ),
+  );
+  assert.equal(remaining(capacityId), 1);
+
+  const pending = await reserve(owner, first);
+  const during = {
+    ...policy,
+    async verify(request) {
+      await move(null);
+      return policy.verify(request);
+    },
+  };
+  await assert.rejects(restart(pending, during));
+  assert.equal(await historyBlock(owner, pending), "draft");
+  assert.equal(linkCount(pending.campaignId), 0);
+  await assert.rejects(restart(pending, policy));
+  assert.equal(await store.cancel(eid, pending.campaignId), true);
+  assert.equal(remaining(pending.capacityId), 1);
+
+  const second = await reserve(owner, await scenario(owner, people, "central", "manual", content));
+  const claimed = await restart(second, policy);
+  const eligible = () => store.canSubmit(actor, eid, second.campaignId, claimed.claims[0]);
+  assert.equal(await eligible(), true);
+  assert.ok(claimed.messages[0].body.includes("19/05/2028"));
+  await move("2028-06-01");
+  assert.equal(await eligible(), false);
+  const other = await audience(owner, 1, { offset: 40, deferLinks: true });
+  const plain = await reserve(owner, await scenario(owner, other));
+  await move("2028-06-03");
+  assert.equal(await historyBlock(owner, plain), null);
+  assert.equal((await restart(plain, policyFor(consentEvidence(other)))).claims.length, 1);
+  console.log(
+    "PASS wedding date changes block stale offers, worker races and final handoff only for dated messages",
+  );
+}
 async function checkRestartedWorker(owner) {
   const { eid } = owner;
   const people = await audience(owner, 100, { deferLinks: true, offset: 200 });
@@ -2007,6 +2078,7 @@ try {
   await checkBulkReceipts(other, bulk.quote, messages, q.senderId);
   await checkDeferredLinks(other);
   await checkWorkerGuards(other);
+  await checkCampaignDates();
   await checkRestartedWorker(await account());
   // The database can win the commit while the worker receives no response.
   const lost = await scenario(owner, people);

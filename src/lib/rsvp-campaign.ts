@@ -265,6 +265,12 @@ export function summarizeCampaignDraftRecipients(
   return { selectedCount, eligibleCount, blockedCount, state };
 }
 
+export function isCampaignDate(value: string): boolean {
+  if (!/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + "T00:00:00Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 /** Keep a manually edited campaign date when workspace metadata refreshes. */
 export function reconcileCampaignDate(
   current: string,
@@ -475,8 +481,17 @@ export function prepareSelectedCampaignPreview(
   ) {
     throw new Error(PERSONAL_LINK_ERROR);
   }
-  const unknownTokens = campaignTemplateTokens(template).filter((token) => !(token in TOKENS));
+  const tokens = campaignTemplateTokens(template);
+  const unknownTokens = tokens.filter((token) => !(token in TOKENS));
   if (unknownTokens.length) throw new Error(`משתנה הודעה לא מוכר: ${unknownTokens[0]}`);
+  const weddingDate = variables.weddingDate.trim();
+  if (
+    tokens.includes("$תאריך_החתונה") &&
+    weddingDate &&
+    (!/^\d{2}\/\d{2}\/\d{4}$/.test(weddingDate) ||
+      !isCampaignDate(weddingDate.split("/").reverse().join("-")))
+  )
+    throw new Error("תאריך החתונה אינו תקין. בחרו תאריך קיים בלוח השנה.");
 
   const seenGuests = new Set<string>();
   const selectedWithPhones = selected.map((candidate) => {
@@ -494,7 +509,7 @@ export function prepareSelectedCampaignPreview(
     }
   }
 
-  const needsFirstName = campaignTemplateTokens(template).includes("$שם_פרטי");
+  const needsFirstName = tokens.includes("$שם_פרטי");
   return selectedWithPhones.map(({ candidate, normalizedPhone }) => {
     const firstName = normalizeCampaignFirstName(candidate.firstName) ?? "";
     const problems: RecipientPreview["problems"][number][] = [];
@@ -509,7 +524,7 @@ export function prepareSelectedCampaignPreview(
     const values: Record<(typeof TOKENS)[keyof typeof TOKENS], string> = {
       firstName,
       coupleNames: variables.coupleNames.trim(),
-      weddingDate: variables.weddingDate.trim(),
+      weddingDate,
       venueName: variables.venueName.trim(),
       rsvpLink: previewLink ?? "",
     };

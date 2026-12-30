@@ -1166,7 +1166,87 @@ async function exercise(page, credentials, mobile, fixture) {
   console.log("PASS first invitations", mobile ? "mobile retry" : "desktop", eligible, "eligible");
 }
 
-async function run(browser, mobile, scheduled = false, missingAck = false) {
+async function reviewWeddingDate(page, credentials, seedData, fixture) {
+  const { owner, eventId, draft, version } = seedData;
+  const stored = { ...draft, template: "ניפגש ב־$תאריך_החתונה! $קישור", weddingDate: "2028-04-15" };
+  const [older] = checked(
+    await owner.rpc("save_workspace_rsvp_campaign_draft", {
+      _event_id: eventId,
+      _expected_version: version,
+      _draft: stored,
+    }),
+    "dated draft",
+  );
+  checked(
+    await owner
+      .from("events")
+      .update({ wedding_date: "2028-04-18" })
+      .eq("id", eventId)
+      .select("id")
+      .single(),
+    "event rescheduled",
+  );
+  await page.goto(app + "/login");
+  await page.locator('input[type="email"]').fill(credentials.email);
+  await page.locator('input[type="password"]').fill(credentials.password);
+  await button(page, "התחבר").click();
+  await page.waitForURL(app + "/dashboard");
+  const open = async () => {
+    await page.goto(app + "/rsvp");
+    await button(page, "טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד").click();
+    await page.getByText("כל שינויי התכנון נשמרו.").waitFor();
+  };
+  await open();
+  const date = page.getByLabel("תאריך החתונה", { exact: true });
+  const price = button(page, "בדיקת עלות לכל הנמענים");
+  const discrepancy = page.getByRole("alert").filter({ hasText: /התאריך בטיוטה/ });
+  assert.match(await discrepancy.innerText(), /15\/04\/2028.*18\/04\/2028/s);
+  assert.equal(await date.inputValue(), stored.weddingDate);
+  assert.ok(await price.isDisabled());
+  await button(page, "שימוש בתאריך שבטיוטה").click();
+  await page
+    .getByRole("status")
+    .filter({ hasText: /בחרתם להשתמש בתאריך שבטיוטה/ })
+    .waitFor();
+  assert.ok(await price.isEnabled());
+  await open();
+  await discrepancy.waitFor();
+  assert.ok(await price.isDisabled());
+  await button(page, "עדכון לתאריך האירוע").click();
+  assert.equal(await date.inputValue(), "2028-04-18");
+  assert.ok(await price.isDisabled(), "date edits must be saved before a quote");
+  await button(page, "שמור טיוטה").click();
+  await page.getByText("כל שינויי התכנון נשמרו.").waitFor();
+  const [saved] = checked(
+    await owner.rpc("get_workspace_rsvp_campaign_draft", { _event_id: eventId }),
+    "verify updated date",
+  );
+  assert.ok(saved.version > older.version);
+  assert.equal(saved.draft.weddingDate, "2028-04-18");
+  assert.equal(saved.draft.template, stored.template);
+  // Simulate a legacy row accepted by the current shape-only storage check.
+  sql(
+    `update public.rsvp_campaign_drafts set draft=jsonb_set(draft,'{weddingDate}','"2027-02-29"') where event_id='${eventId}'`,
+  );
+  await open();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /תאריך החתונה אינו תקין/ })
+    .first()
+    .waitFor();
+  assert.equal(await date.getAttribute("aria-invalid"), "true");
+  assert.ok(await price.isDisabled());
+  assert.ok(await button(page, "שמור טיוטה").isDisabled());
+  await button(page, "ניקוי תאריך החתונה").click();
+  assert.equal(await date.inputValue(), "");
+  assert.ok(await price.isDisabled());
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(fixture.calls, []);
+  console.log(
+    "PASS restored custom date, acknowledgement reset, reschedule, invalid date, no provider calls",
+  );
+}
+async function run(browser, mobile, scheduled = false, missingAck = false, dateReview = false) {
   const credentials = {
     email: "qa-review-" + randomUUID() + "@example.test",
     password: randomUUID() + randomUUID(),
@@ -1177,7 +1257,8 @@ async function run(browser, mobile, scheduled = false, missingAck = false) {
   );
   let context;
   try {
-    const fixture = reviewFixture(await seed(user.id, credentials, scheduled), mobile, missingAck);
+    const seedData = await seed(user.id, credentials, scheduled);
+    const fixture = reviewFixture(seedData, mobile, missingAck);
     context = await browser.newContext({
       viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
       isMobile: mobile,
@@ -1207,7 +1288,10 @@ async function run(browser, mobile, scheduled = false, missingAck = false) {
         await route.abort("failed");
       }
     });
-    await Promise.race([exercise(page, credentials, mobile, fixture), failedRoute.promise]);
+    const check = dateReview
+      ? reviewWeddingDate(page, credentials, seedData, fixture)
+      : exercise(page, credentials, mobile, fixture);
+    await Promise.race([check, failedRoute.promise]);
   } finally {
     try {
       await context?.close();
@@ -1218,6 +1302,7 @@ async function run(browser, mobile, scheduled = false, missingAck = false) {
 }
 const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 try {
+  if (!withoutProvider) await run(browser, true, false, false, true);
   await run(browser, true);
   await run(browser, false);
   if (!withoutProvider) {
