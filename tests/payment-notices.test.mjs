@@ -41,6 +41,34 @@ test("recorded deposit reduces the next due amount and creates a near-term notic
   assert.equal(notice[0].path, "/dashboard");
 });
 
+test("the last agora of a rounded deposit stays overdue until paid", () => {
+  const expenses = [fixedExpense({ price: "1001.35" })];
+  const today = "2026-12-01";
+  const payment = {
+    id: "paid-1",
+    expenseId: "expense-1",
+    amount: 300.4,
+    paymentDate: "2026-11-20",
+    paymentType: "מקדמה",
+  };
+  const { items } = derivePaymentDueItems(expenses, [payment], today);
+  assert.deepEqual(items, [
+    { id: "expense-1", name: "צלם", part: "deposit", dueDate: "2026-11-30", dueAmount: 0.01 },
+    { id: "expense-1", name: "צלם", part: "balance", dueDate: "2026-12-20", dueAmount: 700.94 },
+  ]);
+  const notices = createNotices({ today, payments: items });
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].title, "תשלום באיחור");
+
+  const paid = derivePaymentDueItems(
+    expenses,
+    [payment, { ...payment, id: "paid-2", amount: 0.01 }],
+    today,
+  );
+  assert.deepEqual(paid.items, [items[1]]);
+  assert.deepEqual(createNotices({ today, payments: paid.items }), []);
+});
+
 test("fully paid, undated, variable-price and invalid expenses do not create false alerts", () => {
   const paid = [
     {

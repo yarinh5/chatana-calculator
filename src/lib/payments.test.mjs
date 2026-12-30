@@ -73,6 +73,26 @@ test("a deposit percentage is validated as one complete edit before saving", () 
   }
 });
 
+test("round a deposit half an agora up and leave the exact remainder on the balance", () => {
+  for (const [price, depositPercent, deposit, balance] of [
+    [1001.34, 30, 300.4, 700.94],
+    [1001.35, 30, 300.41, 700.94],
+    [1001.36, 30, 300.41, 700.95],
+    [1024.09, 50, 512.05, 512.04],
+    [1001.35, 0, 0, 1001.35],
+    [1001.35, 100, 1001.35, 0],
+  ]) {
+    const finance = computeFinance(
+      price,
+      [],
+      { requiresDeposit: true, depositPercent, depositDate: null, balanceDate: null },
+      "2026-12-01",
+    );
+    assert.equal(finance.depositAmount, deposit);
+    assert.equal(finance.balanceAmount, balance);
+  }
+});
+
 test("next due payment follows the earliest open date", () => {
   const schedule = {
     requiresDeposit: true,

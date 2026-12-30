@@ -1,3 +1,4 @@
+import { wholeAgorot } from "./agorot.ts";
 import { israelToday } from "./dashboard-overview.ts";
 
 export const PAYMENT_TYPES = ["מקדמה", "יתרה", "תשלום אחר"] as const;
@@ -124,6 +125,21 @@ export function statusTone(status: PaymentStatus) {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
+function splitDeposit(total: number, deposit: DepositInfo) {
+  if (!deposit.requiresDeposit) return { depositAmount: 0, balanceAmount: round2(total) };
+  const percent = Number(deposit.depositPercent) || 0;
+  const agorot = wholeAgorot(total);
+  if (agorot !== null && Number.isInteger(percent) && percent >= 0 && percent <= 100) {
+    // Round half an agora up once, even when the intermediate product exceeds safe integers.
+    const depositAgorot = Number((BigInt(agorot) * BigInt(percent) + 50n) / 100n);
+    return { depositAmount: depositAgorot / 100, balanceAmount: (agorot - depositAgorot) / 100 };
+  }
+
+  // Preserve the previous calculation for legacy prices or percentages outside the input contract.
+  const depositAmount = round2((total * percent) / 100);
+  return { depositAmount, balanceAmount: round2(Math.max(0, total - depositAmount)) };
+}
+
 export function computeFinance(
   price: number,
   payments: readonly PaymentMovement[],
@@ -144,10 +160,7 @@ export function computeFinance(
         ? 100
         : 0;
 
-  const depositAmount = deposit.requiresDeposit
-    ? round2((total * (Number(deposit.depositPercent) || 0)) / 100)
-    : 0;
-  const balanceAmount = round2(Math.max(0, total - depositAmount));
+  const { depositAmount, balanceAmount } = splitDeposit(total, deposit);
 
   const sumOf = (type: string) =>
     round2(

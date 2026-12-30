@@ -179,6 +179,56 @@ async function exercise(mobile) {
     assert.equal(await dialog.getByRole("listitem").count(), 3);
     await dialog.getByRole("button", { name: "סגור", exact: true }).click();
     assert.ok(paymentReads > 0);
+    stage = "half-agora rounding across timeline and payment history";
+    const depositName = "מקדמה לצילום";
+    const { id: depositId } = checked(
+      await owner.client
+        .from("expenses")
+        .insert({
+          event_id,
+          name: depositName,
+          category: "photo",
+          price: 1001.35,
+          requires_deposit: true,
+          deposit_percent: 30,
+          deposit_date: date(-1, 15),
+          balance_date: date(1, 10),
+        })
+        .select("id")
+        .single(),
+      "create rounded deposit",
+    );
+    const payDeposit = async (amount) =>
+      checked(
+        await owner.client
+          .from("expense_payments")
+          .insert({ ...payment(depositId, amount, date(-1, 15)), payment_type: "מקדמה" }),
+        "pay deposit",
+      );
+    await payDeposit(300.4);
+    await page.reload();
+    await row(-1).locator("summary").click();
+    const overdue = row(-1).getByRole("button", { name: /(?=.*מקדמה לצילום)(?=.*באיחור)/ });
+    await overdue.getByText(money(0.01), { exact: true }).waitFor();
+    await overdue.click();
+    await dialog.getByRole("heading", { name: depositName, exact: true }).waitFor();
+    await dialog.getByText(money(300.4) + " מתוך " + money(300.41)).waitFor();
+    await dialog.getByText("מתוך " + money(700.94)).waitFor();
+    await dialog.getByText("שולם חלקית", { exact: true }).first().waitFor();
+    await dialog.getByRole("button", { name: "סגור", exact: true }).click();
+    stage = "settling the last agora removes only the overdue obligation";
+    await payDeposit(0.01);
+    await page.reload();
+    await row(-1).locator("summary").click();
+    await row(-1)
+      .getByRole("button", { name: /(?=.*מקדמה לצילום)(?=.*שולם)(?=.*0\.01)/ })
+      .waitFor();
+    assert.equal(await overdue.count(), 0);
+    await row(1).locator("summary").click();
+    await row(1)
+      .getByRole("button", { name: /(?=.*מקדמה לצילום)(?=.*פתוח לתשלום)/ })
+      .getByText(money(700.94), { exact: true })
+      .waitFor();
     stage = "expired owner inspects open balance without editing";
     checked(
       await service
@@ -234,5 +284,5 @@ try {
   }
 }
 console.log(
-  "PASS desktop and mobile payment recovery, scale, cumulative totals, delta, history, expired read-only and Trial gating",
+  "PASS desktop and mobile payment recovery, scale, totals, history, half-agora deposit, late payment, expiry and Trial gating",
 );
