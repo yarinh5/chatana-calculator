@@ -1,4 +1,4 @@
-import { normalizePhone } from "./contact-import.ts";
+import { compactPhoneInput, normalizePhone } from "./contact-import.ts";
 import { rsvpMatchesGroup, RSVP_STATUS_LABELS, type RsvpStatus } from "./rsvp.ts";
 
 export function receptionRsvpLabel(
@@ -104,7 +104,7 @@ export function receptionSearchResult<T extends ReceptionGuest>(
   const text = term.trim().toLocaleLowerCase("he-IL");
   const tableNumber = tablesByGuestId ? tableSearchNumber(text) : null;
   const tableText = text.replace(/^(שולחן|שולחנות)\s+/u, "");
-  const digits = text.replace(/\D/g, "");
+  const digits = compactPhoneInput(text)?.replace(/^\+/, "") ?? "";
   const israeliPrefix = digits.length >= 3 ? israeliSearchPrefix(digits) : null;
   const rows: T[] = [];
   let total = 0;

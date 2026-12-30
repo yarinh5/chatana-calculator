@@ -95,7 +95,7 @@ function searchText(value: string) {
 /** Match imported numbers and saved RSVP destinations with the same phone conventions. */
 export function contactSearch(query: string) {
   const text = searchText(query);
-  const digits = /^[+\d\s().-]+$/.test(text) ? text.replace(/\D/g, "").replace(/^00/, "") : "";
+  const digits = compactPhoneInput(text)?.replace(/^\+/, "").replace(/^00/, "") ?? "";
   return (fullName: string, phones: readonly string[], firstName?: string | null) => {
     if (
       !text ||
@@ -401,10 +401,16 @@ export function normalizeDraftCategoryName(
 
 type ExistingGuestPhone = { id: string; phone: string | null | undefined };
 
+/** Allow partial phone searches without treating digits inside names as a number. */
+export function compactPhoneInput(input: string): string | null {
+  const compact = input.replace(/[\s\u200e\u200f\u202a-\u202e().-]/g, "");
+  return /^\+?\d+$/.test(compact) ? compact : null;
+}
+
 /** Return an E.164 number, or null when the input is incomplete or ambiguous. */
 export function normalizePhone(input: string): string | null {
-  const compact = input.replace(/[\s\u200e\u200f\u202a-\u202e().-]/g, "");
-  if (!/^\+?\d+$/.test(compact)) return null;
+  const compact = compactPhoneInput(input);
+  if (!compact) return null;
 
   let international = compact;
   if (international.startsWith("00")) international = `+${international.slice(2)}`;

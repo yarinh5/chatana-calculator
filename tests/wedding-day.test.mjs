@@ -218,6 +218,29 @@ test("reception search finds an exact saved table without confusing it with phon
   );
 });
 
+test("digits in guest names and table labels are not a phone search, even without a layout", () => {
+  const entries = [guests[0], { ...guests[1], phone: "+972549998888", full_name: "צוות 123" }];
+  const names = { a: ["מוזיקה"], b: ["VIP 123"] };
+  const ids = (term, loaded) =>
+    receptionSearchResult(
+      entries,
+      term,
+      40,
+      loaded ? { a: [1], b: [123] } : undefined,
+      undefined,
+      loaded ? names : undefined,
+    ).rows.map((g) => g.id);
+  for (const term of ["שולחן VIP 123", "VIP 123", "#123", "שולחן 123"]) {
+    assert.deepEqual(ids(term, true), ["b"], term);
+    assert.deepEqual(ids(term, false), [], term);
+  }
+  assert.deepEqual(ids("צוות 123", true), ["b"]);
+  assert.deepEqual(ids("123", true), ["a", "b"], "Bare digits match both phones and literal names");
+  for (const term of ["050-123", "+972 (50) 123", "\u200f050 123\u200e"]) {
+    assert.deepEqual(ids(term, true), ["a"], term);
+  }
+});
+
 test("reception search makes matches beyond the first 40 reachable in bounded steps", () => {
   const many = Array.from({ length: 105 }, (_, index) => ({
     ...guests[1],

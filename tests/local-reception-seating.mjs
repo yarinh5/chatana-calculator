@@ -161,7 +161,7 @@ async function seed(userId) {
     _group_size: 1,
   });
   const first = table(2, "אורנים כחולים", 250);
-  const second = table(8, "רקפות זהב", 750);
+  const second = table(8, "רקפות זהב 501", 750);
   const locked = { ...table(3, "יציע", 180), y: 120, locked: true };
   const full = { ...table(4, "מוזיקה", 450), y: 120, capacity: 1 };
   const small = { ...table(5, "מקום יחיד", 800), y: 120, capacity: 1 };
@@ -429,7 +429,7 @@ async function checkReception(page, { eventId, imports, alternate }, mobile) {
   const checkSplit = async () => {
     await mapButton.waitFor();
     await card.getByText("אורנים כחולים").waitFor();
-    await card.getByText("רקפות זהב").waitFor();
+    await card.getByText("רקפות זהב 501").waitFor();
     await card.getByText("מושב 3").waitFor();
     await card.getByText("אישרו חלקית · 3 מתוך 4").waitFor();
     await card.getByText("0 מתוך 4 הגיעו").waitFor();
@@ -438,6 +438,17 @@ async function checkReception(page, { eventId, imports, alternate }, mobile) {
   };
   await enter.click();
   await checkSplit();
+  // Both phones contain 501. Only the desktop run seats the first family before mobile starts.
+  await search.fill("050-100");
+  await page.getByRole("heading", { name: imports[0].full_name }).waitFor();
+  assert.equal(await page.getByRole("article").count(), 2);
+  await search.fill("שולחן רקפות זהב 501");
+  await mapButton.waitFor();
+  const tableGroups = await page
+    .getByRole("article")
+    .getByRole("heading", { level: 3 })
+    .allTextContents();
+  assert.deepEqual(tableGroups.sort(), (mobile ? [group, imports[0].full_name] : [group]).sort());
   for (const query of [
     "שולחן 2",
     "אורנים כחולים",
@@ -631,6 +642,8 @@ async function checkReception(page, { eventId, imports, alternate }, mobile) {
     assert.doesNotMatch(await card.innerText(), /אורנים כחולים|רקפות זהב|מושב 3/);
     await search.fill("שולחן 2");
     await card.waitFor({ state: "hidden", timeout: 4000 });
+    await search.fill("#501");
+    assert.equal(await page.getByRole("article").count(), 0);
     await search.fill(group);
     await page.unroute(layoutRpc);
     await refresh.click();
