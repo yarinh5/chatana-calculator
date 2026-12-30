@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
-import { normalizePhone } from "@/lib/contact-import";
+import { normalizePhone, normalizeRecipientFirstName } from "@/lib/contact-import";
 import { validPreviousInvitations } from "@/lib/campaign-review";
 import { campaignReviewQA } from "@/lib/campaign-review-qa";
 import { allOverviewRows } from "@/lib/dashboard-overview";
@@ -44,6 +44,14 @@ import { CampaignReview } from "./CampaignReview";
 
 type GuestMetadata = { category: string | null; side: string | null };
 type RecipientName = CampaignNameEdit & { guest_id: string };
+
+function matchesSavedName(saved: RecipientName | undefined, edit: PendingCampaignName) {
+  return (
+    saved?.phone_snapshot === edit.phone_snapshot &&
+    saved.first_name === normalizeRecipientFirstName(edit.first_name)
+  );
+}
+
 type SelectionKind = CampaignSelection["kind"];
 const audienceLabels = {
   all: "כל קבוצות ההזמנה",
@@ -462,7 +470,10 @@ export function RsvpCampaignDraft({
     plannedSendLocal,
   };
   const currentDraftJson = serializeCampaignDraft(draftToSave);
-  const hasNameEdits = Object.keys(firstNames).length > 0;
+  const recipientNames = recipientNamesQuery.data ?? EMPTY_RECIPIENT_NAMES;
+  const hasNameEdits = Object.entries(firstNames).some(
+    ([id, edit]) => !matchesSavedName(recipientNames[id], edit),
+  );
   const hasPlanEdits =
     initialDraftJson !== null &&
     currentDraftJson !== initialDraftJson &&
@@ -652,7 +663,6 @@ export function RsvpCampaignDraft({
   };
 
   const metadata = canViewGuests ? (metadataQuery.data ?? EMPTY_METADATA) : EMPTY_METADATA;
-  const recipientNames = recipientNamesQuery.data ?? EMPTY_RECIPIENT_NAMES;
   const metadataAvailable = canViewGuests && !!metadataQuery.data && !metadataQuery.error;
   const metadataReady = metadataAvailable && !metadataQuery.isFetching;
   const metadataSelection = selectionKind === "category" || selectionKind === "side";
@@ -759,15 +769,21 @@ export function RsvpCampaignDraft({
   useEffect(() => {
     if (!rowsSourceReady) return;
     setFirstNames((current) => {
-      const retained = Object.entries(current).filter(
-        ([id, edit]) =>
-          campaignNameForPhone(rowByGuest.get(id)?.guest_phone ?? null, edit) !== null,
-      );
+      const retained = Object.entries(current).filter(([id, edit]) => {
+        if (campaignNameForPhone(rowByGuest.get(id)?.guest_phone ?? null, edit) === null)
+          return false;
+        // A later refresh may be the first confirmation of a lost response.
+        // Keep whitespace while typing an additional word after the original name.
+        const name = recipientNames[id];
+        return (
+          !namesReady || edit.expected_name === name?.first_name || !matchesSavedName(name, edit)
+        );
+      });
       return retained.length === Object.keys(current).length
         ? current
         : Object.fromEntries(retained);
     });
-  }, [rowByGuest, rowsSourceReady]);
+  }, [rowByGuest, rowsSourceReady, namesReady, recipientNames]);
 
   useEffect(() => {
     if (!rowsSourceReady) return;
@@ -844,11 +860,14 @@ export function RsvpCampaignDraft({
     setNameNotice(null);
     const version = lifecycleRef.current;
     try {
-      const { data, error } = await supabase.rpc("save_workspace_recipient_names", {
-        _event_id: eventId,
-        _changes: changes,
-      });
+      const reply = await Promise.resolve(
+        supabase.rpc("save_workspace_recipient_names", {
+          _event_id: eventId,
+          _changes: changes,
+        }),
+      ).catch(() => null);
       if (version !== lifecycleRef.current) return;
+      const error = reply?.error;
       if (error?.code === "PT409") {
         setNameNotice(
           "הפרטים השתנו. השמות לא נשמרו. השוו את העריכות למידע המעודכן לפני שמירה נוספת.",
@@ -857,7 +876,7 @@ export function RsvpCampaignDraft({
         await recipientNamesQuery.refetch();
         return;
       }
-      if (error || data !== changes.length) {
+      if (error && reply && reply.status >= 400 && reply.status < 500) {
         setNameNotice(
           error?.code === "42501"
             ? "אין הרשאה לשמור שמות באירוע הזה."
@@ -865,10 +884,14 @@ export function RsvpCampaignDraft({
         );
         return;
       }
+      // Verify the desired state once even if the write acknowledgement was
+      // lost. Never repeat a batch against potentially changed recipients.
+      const acknowledged = !error && reply?.data === changes.length;
       const refreshed = await recipientNamesQuery.refetch();
       if (version !== lifecycleRef.current) return;
       if (
-        refreshed.error ||
+        !refreshed.isSuccess ||
+        refreshed.fetchStatus !== "idle" ||
         !changes.every((change) => {
           const current = refreshed.data?.[change.guest_id];
           return (
@@ -878,7 +901,9 @@ export function RsvpCampaignDraft({
         })
       ) {
         setNameNotice(
-          "השרת אישר את השמירה, אך לא ניתן לאמת את הנתונים העדכניים. רעננו את הנמענים.",
+          acknowledged
+            ? "השרת אישר את השמירה, אך לא ניתן לאמת את הנתונים העדכניים. רעננו את הנמענים."
+            : "לא ניתן לאמת את שמירת השמות. רעננו את נתוני הנמענים לפני ניסיון נוסף.",
         );
         return;
       }
@@ -890,9 +915,11 @@ export function RsvpCampaignDraft({
         return next;
       });
       toast.success(
-        changes.length === 1
-          ? "שם הפנייה נשמר לאירוע הזה."
-          : `נשמרו ${changes.length} שמות פנייה לאירוע.`,
+        !acknowledged
+          ? "בדקנו את שמות הפנייה באירוע. כל השינויים שביקשתם מופיעים ברשימה."
+          : changes.length === 1
+            ? "שם הפנייה נשמר לאירוע הזה."
+            : `נשמרו ${changes.length} שמות פנייה לאירוע.`,
       );
     } catch {
       if (version === lifecycleRef.current)
@@ -1535,7 +1562,7 @@ export function RsvpCampaignDraft({
           review={nameReview}
           ready={selectionSourceReady && namesReady}
           saving={savingNames}
-          notice={nameNotice}
+          notice={hasNameEdits ? nameNotice : null}
           onEdit={editName}
           onSave={(id) => void saveNames(id)}
         />

@@ -123,6 +123,10 @@ export function CampaignRecipientNames({
                   disabled={disabled || !validPhone || conflict}
                   aria-invalid={bad || conflict}
                   onChange={(event) => onEdit(recipient, event.target.value)}
+                  onBlur={() => {
+                    if (prior && firstName !== prior && !conflict && !bad && !edited.has(guestId))
+                      onEdit(recipient, null);
+                  }}
                   className="mt-1 min-h-11 w-full rounded-lg border border-input bg-background px-3 text-base text-foreground"
                 />
               </label>
