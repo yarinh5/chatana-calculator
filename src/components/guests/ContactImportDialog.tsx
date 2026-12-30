@@ -457,7 +457,7 @@ export function ContactImportDialog({
     setReviewFilter("all");
     setReviewPage(0);
   }
-  const [fileName, setFileName] = useState("");
+  const [lastSource, setLastSource] = useState("");
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -653,7 +653,16 @@ export function ContactImportDialog({
   }, [picker]);
 
   const restoreSavedDraft = async () => {
-    if (!availableDraft || saving || reading || !userId) return;
+    // Restoring replaces the request map, including the IDs needed for a safe retry.
+    if (
+      !availableDraft ||
+      saving ||
+      saveInFlight.current ||
+      reading ||
+      !userId ||
+      hasUnresolvedAttempt
+    )
+      return;
     if (
       rows?.length &&
       !window.confirm("שחזור הטיוטה השמורה יחליף את אנשי הקשר שבחלון הנוכחי. להמשיך?")
@@ -730,7 +739,7 @@ export function ContactImportDialog({
     setReplayed(false);
     setNotImported(0);
     setHistory([]);
-    setFileName("טיוטה שמורה במכשיר");
+    setLastSource("טיוטה שמורה במכשיר");
     draftSession.current = { createdAt: availableDraft.createdAt, base: availableDraft };
     setDraftEnabled(true);
     setDraftStatus("saved");
@@ -1151,7 +1160,7 @@ export function ContactImportDialog({
     return "";
   };
 
-  const appendContacts = (contacts: RawContact[]) => {
+  const appendContacts = (contacts: RawContact[], source: string) => {
     resetReview();
     const previous = rows ?? [];
     const additions = prepareContactPreview([...previous, ...contacts], existingGuests).slice(
@@ -1159,6 +1168,7 @@ export function ContactImportDialog({
     );
     setStep(additions.some((row) => row.status === "ready") ? "choose" : "review");
     setRows([...previous, ...additions]);
+    setLastSource(source);
     setError("");
   };
 
@@ -1168,7 +1178,7 @@ export function ContactImportDialog({
       setError("יש להזין שם ומספר טלפון תקין.");
       return;
     }
-    appendContacts([{ fullName: manualName.trim(), phones: [manualPhone.trim()] }]);
+    appendContacts([{ fullName: manualName.trim(), phones: [manualPhone.trim()] }], "הזנה ידנית");
     setManualName("");
     setManualPhone("");
   };
@@ -1197,8 +1207,7 @@ export function ContactImportDialog({
       }
       return;
     }
-    appendContacts(parsed.contacts);
-    setFileName("רשימה שהודבקה");
+    appendContacts(parsed.contacts, "רשימה שהודבקה");
     setPasteError("");
     setPastedList("");
   };
@@ -1212,7 +1221,7 @@ export function ContactImportDialog({
     try {
       const selected = await picker.pick(includePhotos);
       if (!mounted.current || version !== fileVersion.current || readOnlyRef.current) return;
-      if (selected.length) appendContacts(selected);
+      if (selected.length) appendContacts(selected, "אנשי קשר מהמכשיר");
     } catch (cause) {
       if (!mounted.current || version !== fileVersion.current || readOnlyRef.current) return;
       if (cause instanceof DOMException && cause.name === "AbortError") return;
@@ -1252,8 +1261,7 @@ export function ContactImportDialog({
       if (!contacts.length || !isCurrent()) return;
       const source = files.length === 1 ? files[0].name : `${files.length} קבצים`;
       if (rows?.length && !replace) {
-        appendContacts(contacts);
-        setFileName(source);
+        appendContacts(contacts, source);
         return;
       }
       const nextRows = prepareContactPreview(contacts, existingGuests);
@@ -1288,7 +1296,7 @@ export function ContactImportDialog({
       setReplayed(false);
       setNotImported(0);
       resetReview();
-      setFileName(source);
+      setLastSource(source);
     } catch (cause) {
       if (mounted.current && version === fileVersion.current) {
         setError(cause instanceof Error ? cause.message : "לא הצלחנו לקרוא את הקובץ.");
@@ -1833,9 +1841,9 @@ export function ContactImportDialog({
               הוסף לבדיקה
             </button>
           </div>
-          {fileName && (
+          {lastSource && (
             <p role="status" className="mt-2 break-words text-xs text-muted-foreground">
-              מקור אחרון · <bdi>{fileName}</bdi>
+              מקור אחרון · <bdi>{lastSource}</bdi>
             </p>
           )}
           {reading && (
@@ -1854,12 +1862,18 @@ export function ContactImportDialog({
               הטיוטה נשמרת בדפדפן הזה בלבד, לחשבון ולאירוע הנוכחיים, עד 30 יום. במכשיר משותף מומלץ
               למחוק אותה לאחר השימוש.
             </p>
+            {availableDraft && !draftEnabled && hasUnresolvedAttempt && (
+              <p role="status" className="mt-2 text-sm">
+                לפני שחזור הטיוטה, חזרו ל״סקירה ושמירה״ ולחצו שוב על שמירה כדי לאמת את הייבוא
+                הנוכחי.
+              </p>
+            )}
             <div className="mt-3 flex flex-wrap items-center gap-2">
               {availableDraft && !draftEnabled && (
                 <button
                   type="button"
                   onClick={restoreSavedDraft}
-                  disabled={saving || reading}
+                  disabled={saving || reading || hasUnresolvedAttempt}
                   className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
                 >
                   המשך טיוטה שמורה במכשיר
@@ -2005,7 +2019,7 @@ export function ContactImportDialog({
                 <AnimatePresence mode="wait" initial={false} custom={cardTransition}>
                   {current && (
                     <motion.div
-                      key={`${fileName}:${currentIndex}`}
+                      key={`${lastSource}:${currentIndex}`}
                       custom={cardTransition}
                       variants={reducedMotion ? REDUCED_CARD_VARIANTS : CARD_VARIANTS}
                       initial="enter"
