@@ -42,7 +42,7 @@ async function fixture() {
     number,
     name: "",
     shape: "round",
-    capacity: number === 10 ? 1 : 8,
+    capacity: number === 10 ? 1 : number === 8 ? 101 : 8,
     x: 250 + (i % 2) * 500,
     y: i < 2 ? 160 : 490,
     rotation: 0,
@@ -114,7 +114,9 @@ async function fixture() {
       const split = assignments.filter((row) => row.guestId === guestId && !row.memberId);
       assert.equal(split.length, 2);
       assert.deepEqual(new Set(split.map((row) => row.tableId)), new Set([source.id, target.id]));
-      assert.ok(split.every((row) => row.count === 1 && row.seatNumber === null));
+      assert.ok(split.every((row) => row.count === 1));
+      assert.equal(split.find((row) => row.tableId === source.id).seatNumber, 3);
+      assert.equal(split.find((row) => row.tableId === target.id).seatNumber, 101);
       assert.deepEqual(await replies(), answers);
     },
   };
@@ -158,9 +160,9 @@ async function exercise(browser, mobile, viewer) {
         saves++;
     });
     const button = (name, root = page) => root.getByRole("button", { name, exact: true });
-    const table = (n, occupied) =>
+    const table = (n, occupied, capacity = 8) =>
       page.getByRole("button", {
-        name: new RegExp(`^שולחן ${n}, ${occupied} מתוך 8 מקומות`),
+        name: new RegExp(`^שולחן ${n}, ${occupied} מתוך ${capacity} מקומות`),
       });
     const summary = page.getByRole("region", { name: "התאמת הושבה לאישורי הגעה" });
     const conflict = summary.getByText(family + ": 5 שובצו, 3 אישרו", { exact: false });
@@ -269,9 +271,39 @@ async function exercise(browser, mobile, viewer) {
     await checkWidth();
     await button("העברת מקומות", list).click();
     await list.getByText(/משפחת אלון.*1 מקום/).waitFor();
+    stage = "choose, clear and reselect a seat after splitting a family without a member name";
+    const familySeat = list.getByLabel("מושב עבור " + family, { exact: true });
+    await familySeat.waitFor({ timeout: 4000 });
+    assert.equal(await familySeat.inputValue(), "");
+    assert.equal(await familySeat.locator('option[value="1"]:enabled').count(), 0);
+    await familySeat.selectOption("2");
+    await list.getByText(/משפחת אלון.*מושב 2/).waitFor();
+    await familySeat.selectOption("");
+    assert.equal(await familySeat.inputValue(), "");
+    await familySeat.selectOption("3");
+    await list.getByText(/משפחת אלון.*מושב 3/).waitFor();
+    await checkWidth();
     await closePanel();
     await table(7, 2).waitFor();
-    await table(8, 1).waitFor();
+    stage = "one guest without member records at a full table";
+    await table(10, 1, 1).press("Enter");
+    const singleSeat = list.getByLabel("מושב עבור אורח נוסף", { exact: true });
+    await singleSeat.selectOption("1");
+    await list.getByText(/אורח נוסף.*מושב 1/).waitFor();
+    await singleSeat.selectOption("");
+    assert.equal(await singleSeat.inputValue(), "");
+    await closePanel();
+    stage = "large table with one unnamed place uses the numeric editor";
+    await table(8, 1, 101).press("Enter");
+    const numeric = list.getByRole("spinbutton", { name: "מושב עבור " + family });
+    await numeric.fill("102");
+    await button("שמרו מושב", list).click();
+    assert.ok(await numeric.evaluate((el) => el.validity.rangeOverflow));
+    await numeric.fill("101");
+    await button("שמרו מושב", list).click();
+    await list.getByText(/משפחת אלון.*מושב 101/).waitFor();
+    await checkWidth();
+    await closePanel();
     await data.untouched();
     assert.equal(saves, 0);
 
@@ -280,6 +312,12 @@ async function exercise(browser, mobile, viewer) {
     await page.getByText("הסקיצה נשמרה בסביבת העבודה.", { exact: true }).waitFor();
     assert.equal(saves, 1);
     await data.verify(answers);
+    stage = "reopen a saved numbered family place";
+    await page.reload();
+    await table(7, 2).press("Enter");
+    await familySeat.waitFor();
+    assert.equal(await familySeat.inputValue(), "3");
+    await closePanel();
     stage = "read the updated active plan at the local Premium reception";
     checked(
       await service
@@ -306,6 +344,8 @@ async function exercise(browser, mobile, viewer) {
     await card.getByText("אישרו חלקית · 3 מתוך 5").waitFor();
     await card.getByText("0 מתוך 5 הגיעו").waitFor();
     await card.getByText(/יעל אלון.*מושב 1/).waitFor();
+    await card.getByText("מושב 3", { exact: true }).waitFor();
+    await card.getByText("מושב 101", { exact: true }).waitFor();
     await button("הצגת שולחן 7 בסקיצה", card).waitFor();
     await button("הצגת שולחן 8 בסקיצה", card).click();
     await page.getByRole("img", { name: "סקיצת האולם · שולחן 8 מודגש" }).waitFor();

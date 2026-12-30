@@ -182,6 +182,21 @@ async function exercise(browser, mobile) {
         (el) => getComputedStyle(el).direction === "rtl" && el.scrollWidth <= el.clientWidth,
       ),
     );
+    stage = "number one place from a full family block, undo without freeing any seats";
+    const groupSeat = list.getByLabel("מושב לאחד מבני הקבוצה " + family, { exact: true });
+    await groupSeat.waitFor({ timeout: 4000 });
+    assert.equal(await groupSeat.locator('option[value="1"]:enabled').count(), 0);
+    await groupSeat.selectOption("3");
+    await list.getByText(/משפחת אורן.*1 מקום.*מושב 3/).waitFor();
+    assert.equal(await list.getByRole("listitem").count(), 3);
+    await close();
+    await button("בטל פעולה").click();
+    await open();
+    await block.getByText(/משפחת אורן.*2 מקומות/).waitFor();
+    assert.equal(await groupSeat.inputValue(), "");
+    assert.deepEqual(writes, []);
+
+    stage = "apply a name to a place in the restored family block";
     await member.selectOption(data.memberId);
     if (mobile) await choose.tap();
     else await choose.click();
@@ -206,11 +221,16 @@ async function exercise(browser, mobile) {
       .locator("li")
       .filter({ has: page.getByLabel("מושב עבור " + second, { exact: true }) });
     assert.equal(await named.count(), 1);
+    const reservedId = await named.getAttribute("data-seating-assignment");
+    assert.ok(reservedId);
     await button("הסרת השם בלבד", named).click();
     stage = "the family still holds seat two";
-    const reserved = list
-      .locator("li")
-      .filter({ has: page.getByLabel("מושב עבור " + family, { exact: true }) });
+    const reserved = list.locator(`li[data-seating-assignment="${reservedId}"]`);
+    const other = list
+      .locator(`li:not([data-seating-assignment="${reservedId}"])`)
+      .getByLabel("מושב עבור " + family, { exact: true });
+    assert.equal(await other.inputValue(), "");
+    assert.equal(await other.locator('option[value="2"]:enabled').count(), 0);
     const renamed = reserved.getByLabel("שם למקום קיים · " + family, { exact: true });
     await renamed.waitFor();
     assert.equal(await seat.count(), 0);

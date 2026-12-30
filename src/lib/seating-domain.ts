@@ -1138,17 +1138,40 @@ export function setSeatingAssignmentMember(
   } else if (!memberId || source.memberId !== null) {
     throw new Error("בחרו משתתף ומקום ללא שיוך אישי.");
   }
+  return editSeatingPlace(plan, guests, source, { memberId }, newId);
+}
 
+/** Number one existing place, even if the family has no individual member records. */
+export function setSeatingAssignmentNumber(
+  plan: SeatingPlan,
+  guests: readonly SeatingGuest[],
+  assignmentId: string,
+  seatNumber: number | null,
+  newId: () => string,
+): SeatingPlan {
+  const source = plan.assignments.find((row) => row.id === assignmentId);
+  if (!source || !positiveInteger(source.count)) throw new Error("השיבוץ אינו זמין.");
+  if (seatNumber === source.seatNumber) return plan;
+  return editSeatingPlace(plan, guests, source, { seatNumber }, newId);
+}
+
+function editSeatingPlace(
+  plan: SeatingPlan,
+  guests: readonly SeatingGuest[],
+  source: SeatingAssignment,
+  change: { memberId: string | null } | { seatNumber: number | null },
+  newId: () => string,
+): SeatingPlan {
   // Validate against the plan with exactly this place taken out. The caller
   // commits only the final plan, so a full table needs no temporary vacancy.
   const split = source.count > 1;
   const reduced = split
-    ? splitSeatingAssignment(plan, guests, assignmentId, 1, null)
+    ? splitSeatingAssignment(plan, guests, source.id, 1, null)
     : { ...plan, assignments: plan.assignments.filter((row) => row !== source) };
   return addSeatingAssignment(reduced, guests, {
     ...source,
     id: split ? newId() : source.id,
-    memberId,
+    ...change,
     count: 1,
   });
 }

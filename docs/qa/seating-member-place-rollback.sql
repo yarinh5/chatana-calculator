@@ -52,7 +52,7 @@ begin
     allotment := jsonb_build_object('id',gen_random_uuid(),'tableId',tid,'guestId',gid,
       'memberId',null,'count',2,'seatNumber',null);
 
-    for revision in 1..4 loop
+    for revision in 1..7 loop
       if revision=1 then
         expected := jsonb_build_array(seat_one,allotment);
       elsif revision=2 then
@@ -81,9 +81,31 @@ begin
         exception when sqlstate 'PT409' then
           if sqlerrm <> 'SEATING_VERSION_CONFLICT' then raise; end if;
         end;
-      else
+      elsif revision=4 then
         -- Reuse the same row and seat after clearing only the personal association.
         expected := jsonb_build_array(seat_one,allotment,seat_two);
+      elsif revision=5 then
+        -- The remaining place has no member. Numbering it still checks occupancy and capacity.
+        begin
+          perform public.save_seating_layout(eid,lid,4,'QA',base || jsonb_build_object(
+            'assignments',jsonb_set(expected,'{1,seatNumber}','2'::jsonb)),false);
+          raise exception 'Anonymous place reused an occupied seat';
+        exception when unique_violation then
+          get stacked diagnostics rejected_key = constraint_name;
+          if rejected_key is distinct from 'seating_assignments_one_per_seat_idx' then raise; end if;
+        end;
+        begin
+          perform public.save_seating_layout(eid,lid,4,'QA',base || jsonb_build_object(
+            'assignments',jsonb_set(expected,'{1,seatNumber}','4'::jsonb)),false);
+          raise exception 'Anonymous place outside capacity accepted';
+        exception when sqlstate '22023' then
+          if sqlerrm <> 'SEATING_SEAT_OUTSIDE_CAPACITY' then raise; end if;
+        end;
+        expected := jsonb_set(expected,'{1,seatNumber}','3'::jsonb);
+      elsif revision=6 then
+        expected := jsonb_set(expected,'{1,seatNumber}','null'::jsonb);
+      else
+        expected := jsonb_set(expected,'{1,seatNumber}','3'::jsonb);
       end if;
 
       perform public.save_seating_layout(eid,lid,nullif(revision-1,0),'QA',
@@ -101,6 +123,8 @@ begin
         then raise exception 'Seat or RSVP mismatch at revision %', revision; end if;
     end loop;
     reset role;
+    if (select count(*) from public.guest_members where guest_id=gid) <> 2
+      then raise exception 'Seat numbering changed member count'; end if;
     if exists(select from public.guest_rsvp_links where guest_id=gid)
       then raise exception 'Unexpected public invitation'; end if;
     raise exception 'Discard QA fixture' using errcode='Z0229';

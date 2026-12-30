@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   addSeatingAssignment,
   setSeatingAssignmentMember,
+  setSeatingAssignmentNumber,
   splitSeatingAssignment,
   alignSeatingItems,
   assessSeating,
@@ -902,6 +903,47 @@ test("naming an existing place at full capacity keeps the other seats and the gr
     () => setSeatingAssignmentMember(plan, family, block.id, "m2", () => "family"),
     /כפול/,
   );
+});
+
+test("an unnamed family can number one place at a time at a full table without adding a guest", () => {
+  const family = [{ id: "g1", groupSize: 3 }];
+  const plan = { ...empty, assignments: [slot("party", "g1", 3)] };
+  const before = structuredClone(plan);
+  const first = setSeatingAssignmentNumber(plan, family, "party", 2, () => "seat-a");
+  const second = setSeatingAssignmentNumber(first, family, "party", 1, () => "seat-b");
+  const change = (p, id, number) =>
+    setSeatingAssignmentNumber(p, family, id, number, () => assert.fail("single place changed id"));
+  const last = change(second, "party", 3);
+  assert.deepEqual(last.assignments, [
+    slot("seat-a", "g1", 1, null, 2),
+    slot("seat-b", "g1", 1, null, 1),
+    slot("party", "g1", 1, null, 3),
+  ]);
+  const cleared = change(last, "party", null);
+  assert.equal(cleared.assignments.find((a) => a.id === "party").seatNumber, null);
+  assert.deepEqual(change(cleared, "party", 3), last);
+  assert.deepEqual(assessSeating(last, family), []);
+  assert.deepEqual(plan, before);
+});
+
+test("seat numbering respects reserved numbers, valid capacity, table locks and member identity", () => {
+  const group = slot("pair", "g1", 2);
+  const named = slot("person", "g2", 1, "m2", 1);
+  const plan = { ...empty, assignments: [group, named] };
+  const before = structuredClone(plan);
+  const choose = (seat, patch = {}) =>
+    setSeatingAssignmentNumber({ ...plan, ...patch }, guests, group.id, seat, () => "chair");
+  assert.throws(() => choose(1), /תפוס/);
+  for (const invalid of [0, 1.5, 4, NaN]) assert.throws(() => choose(invalid), /לא תקין/);
+  assert.throws(() => choose(2, { tables: [{ ...table, locked: true }] }), /נעול/);
+  assert.throws(() => choose(2, { assignments: [] }));
+  assert.equal(choose(null).assignments, plan.assignments);
+  const next = setSeatingAssignmentNumber(plan, guests, named.id, 2, () => assert.fail());
+  assert.deepEqual(
+    next.assignments.find((a) => a.id === named.id),
+    { ...named, seatNumber: 2 },
+  );
+  assert.deepEqual(plan, before);
 });
 
 test("a single place keeps its seat and id when naming, clearing and reassigning it", () => {

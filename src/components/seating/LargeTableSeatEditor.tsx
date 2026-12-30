@@ -2,13 +2,13 @@ import { useState, type FormEvent } from "react";
 
 type Props = {
   capacity: number;
-  name: string;
+  label: string;
   seatNumber: number | null;
   onSave: (seatNumber: string) => void;
 };
 
 /** A bounded alternative to enumerating every seat of a large table. */
-export function LargeTableSeatEditor({ capacity, name, seatNumber, onSave }: Props) {
+export function LargeTableSeatEditor({ capacity, label, seatNumber, onSave }: Props) {
   const [draft, setDraft] = useState(seatNumber === null ? "" : String(seatNumber));
 
   function save(event: FormEvent<HTMLFormElement>) {
@@ -19,7 +19,7 @@ export function LargeTableSeatEditor({ capacity, name, seatNumber, onSave }: Pro
   return (
     <form onSubmit={save} className="flex flex-wrap items-end gap-2">
       <label className="text-xs">
-        מושב עבור {name}
+        {label}
         <input
           type="number"
           inputMode="numeric"

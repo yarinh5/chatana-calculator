@@ -40,6 +40,7 @@ import {
   alignSeatingItems,
   addSeatingAssignment,
   setSeatingAssignmentMember,
+  setSeatingAssignmentNumber,
   splitSeatingAssignment,
   backgroundPlacement,
   changeHallSettings,
@@ -937,6 +938,7 @@ function Studio({
   const selectedAssignments = selected
     ? plan.assignments.filter((item) => item.tableId === selected.id)
     : [];
+  const reservedSeats = new Set(selectedAssignments.map((item) => item.seatNumber));
   const guestNames = useMemo(
     () => Object.fromEntries(guestSource.allGuests.map((guest) => [guest.id, guest.full_name])),
     [guestSource.allGuests],
@@ -2038,20 +2040,30 @@ function Studio({
   }
 
   function changeSeat(assignmentId: string, seat: string) {
-    if (!canEdit || !memberDataReady || !selected || selected.locked) return;
+    if (!canEdit || !guestDataReady || !selected || selected.locked) return;
     const assignment = plan.assignments.find((item) => item.id === assignmentId);
-    if (!assignment || (!assignment.memberId && assignment.seatNumber === null)) return;
+    if (
+      !assignment ||
+      assignment.tableId !== selected.id ||
+      (assignment.memberId && !memberDataReady)
+    )
+      return;
     try {
-      const without = {
-        ...plan,
-        assignments: plan.assignments.filter((item) => item.id !== assignmentId),
-      };
-      commit(
-        addSeatingAssignment(without, guestSizes, {
-          ...assignment,
-          seatNumber: seat ? Number(seat) : null,
-        }),
+      const seatNumber = seat ? Number(seat) : null;
+      const next = setSeatingAssignmentNumber(
+        plan,
+        guestSizes,
+        assignmentId,
+        seatNumber,
+        newSecureUuid,
       );
+      if (next === plan) return;
+      if (assignment.count > 1)
+        pendingAssignmentFocus.current =
+          next.assignments.find(
+            (row) => row.tableId === selected.id && row.seatNumber === seatNumber,
+          )?.id ?? null;
+      commit(next);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "בחירת המושב נכשלה");
     }
@@ -3939,14 +3951,7 @@ function Studio({
                               >
                                 <option value="">שיבוץ לשולחן בלבד</option>
                                 {Array.from({ length: selected.capacity }, (_, index) => index + 1)
-                                  .filter(
-                                    (seat) =>
-                                      !plan.assignments.some(
-                                        (assignment) =>
-                                          assignment.tableId === selected.id &&
-                                          assignment.seatNumber === seat,
-                                      ),
-                                  )
+                                  .filter((seat) => !reservedSeats.has(seat))
                                   .map((seat) => (
                                     <option key={seat} value={seat}>
                                       מושב {seat}
@@ -3976,6 +3981,10 @@ function Studio({
                             ? memberSource.members.find((item) => item.id === assignment.memberId)
                             : null;
                         const placeName = member?.full_name?.trim() || guest?.full_name || "משתתף";
+                        const seatLabel =
+                          assignment.count > 1
+                            ? `מושב לאחד מבני הקבוצה ${placeName}`
+                            : `מושב עבור ${placeName}`;
                         return (
                           <li
                             key={assignment.id}
@@ -3992,26 +4001,31 @@ function Studio({
                             </p>
                             {canEdit && !selected.locked && (
                               <div className="mt-2 flex flex-wrap gap-2">
-                                {(assignment.memberId || assignment.seatNumber !== null) &&
-                                  memberDataReady &&
+                                {guestDataReady &&
+                                  guest &&
+                                  (!assignment.memberId || memberDataReady) &&
                                   (selected.capacity > SEATING_SEAT_VISUAL_LIMIT ? (
                                     <LargeTableSeatEditor
-                                      key={`${selected.id}:${assignment.id}:${assignment.seatNumber}:${selected.capacity}`}
+                                      key={`${selected.id}:${assignment.id}:${assignment.count}:${assignment.seatNumber}:${selected.capacity}`}
                                       capacity={selected.capacity}
-                                      name={placeName}
+                                      label={seatLabel}
                                       seatNumber={assignment.seatNumber}
                                       onSave={(seat) => changeSeat(assignment.id, seat)}
                                     />
                                   ) : (
                                     <select
-                                      aria-label={`מושב עבור ${placeName}`}
+                                      aria-label={seatLabel}
                                       value={assignment.seatNumber ?? ""}
                                       onChange={(event) =>
                                         changeSeat(assignment.id, event.target.value)
                                       }
                                       className="rounded border border-border bg-background px-2 py-1"
                                     >
-                                      <option value="">ללא מושב מסוים</option>
+                                      <option value="">
+                                        {assignment.count > 1
+                                          ? "מספור מקום אחד בקבוצה"
+                                          : "ללא מושב מסוים"}
+                                      </option>
                                       {assignment.seatNumber !== null &&
                                         (!Number.isSafeInteger(assignment.seatNumber) ||
                                           assignment.seatNumber < 1 ||
@@ -4027,11 +4041,7 @@ function Studio({
                                         .filter(
                                           (seat) =>
                                             seat === assignment.seatNumber ||
-                                            !plan.assignments.some(
-                                              (item) =>
-                                                item.tableId === selected.id &&
-                                                item.seatNumber === seat,
-                                            ),
+                                            !reservedSeats.has(seat),
                                         )
                                         .map((seat) => (
                                           <option key={seat} value={seat}>
