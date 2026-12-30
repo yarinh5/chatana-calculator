@@ -22,10 +22,22 @@ export type ReceptionGuest = {
   group_size: number;
 };
 
-export function arrivalCount(guest: ReceptionGuest) {
+type Arrival = Pick<ReceptionGuest, "group_size" | "arrived" | "arrived_count">;
+
+export function arrivalCount(guest: Arrival) {
   return guest.arrived
     ? Math.max(0, Math.min(guest.group_size, guest.arrived_count ?? guest.group_size))
     : 0;
+}
+
+// A masked attendance snapshot is unavailable, even if only one page was masked.
+export function recordedArrivals(rows: readonly (Arrival & { can_view_attendance: boolean })[]) {
+  let count = 0;
+  for (const row of rows) {
+    if (row.can_view_attendance !== true) return null;
+    count += arrivalCount(row);
+  }
+  return count;
 }
 
 type ReceptionAnswer = {

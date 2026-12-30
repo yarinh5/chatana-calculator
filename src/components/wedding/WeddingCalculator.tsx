@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Activity, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
 import {
@@ -38,7 +38,8 @@ import {
   type MarketImportRow,
 } from "@/lib/market-import";
 import { cn } from "@/lib/utils";
-import { useGuests } from "@/hooks/useGuests";
+import type { usePlanningGuests } from "@/hooks/usePlanningAudience";
+import type { useDashboardGifts } from "@/hooks/useDashboardOverview";
 import { useGuestSettings, type GuestSettings } from "@/hooks/useGuestSettings";
 import { useExpensePayments } from "@/hooks/useExpensePayments";
 import { useSyncPaymentNotices } from "@/hooks/usePaymentNoticeSource";
@@ -71,7 +72,6 @@ import {
   sameExpenseSelection,
   type ExpenseAttempt,
 } from "@/lib/expense-entry";
-import { summarizeGifts } from "@/lib/gifts";
 import { buildPaymentTimeline, sumOpenDueWithinDays } from "@/lib/payment-timeline";
 import { loadCompleteFinanceRows, orderExpenseRows } from "@/lib/finance-pagination";
 import {
@@ -198,6 +198,8 @@ function useMountedRef() {
 type Props = {
   eventId: string;
   today: string;
+  guestCounts: ReturnType<typeof usePlanningGuests>["counts"];
+  giftSummary: Pick<ReturnType<typeof useDashboardGifts>, "data" | "error">;
   paymentNoticeTarget?: { expenseId: string; requestKey: string } | null;
   onClearPaymentNoticeTarget?: () => void;
   readOnly?: boolean;
@@ -224,6 +226,8 @@ type Props = {
 export function WeddingCalculator({
   eventId,
   today,
+  guestCounts,
+  giftSummary,
   paymentNoticeTarget,
   onClearPaymentNoticeTarget,
   readOnly = false,
@@ -371,26 +375,16 @@ export function WeddingCalculator({
       .catch(() => undefined);
   };
 
-  // ===== סנכרון חי מרשימת המוזמנים =====
+  // Budget and overview must use the same snapshots after a refresh or a denied read.
   const {
-    allGuests: guestListRows,
-    stats: listStats,
-    loading: guestListLoading,
+    isPending: guestListLoading,
     error: guestListError,
-    reload: reloadGuestList,
-  } = useGuests(canViewGuests ? eventId : null, true);
-  const recordedGifts = useMemo(() => {
-    if (!canViewGuests || !canViewGifts || guestListLoading || guestListError) return null;
-    try {
-      const summary = summarizeGifts(guestListRows);
-      return summary.invalidGiftRows === 0 ? summary : null;
-    } catch {
-      return null;
-    }
-  }, [canViewGuests, canViewGifts, guestListError, guestListLoading, guestListRows]);
-  const recordedGiftTotal = recordedGifts?.total ?? null;
-  const hasGuestList =
-    canViewGuests && !guestListLoading && !guestListError && listStats.totalInvited > 0;
+    refetch: reloadGuestList,
+  } = guestCounts;
+  const listInvited = guestCounts.data?.invited ?? 0;
+  const recordedGiftTotal =
+    canViewGuests && canViewGifts && !giftSummary.error ? (giftSummary.data?.total ?? null) : null;
+  const hasGuestList = canViewGuests && !guestListLoading && !guestListError && listInvited > 0;
   const [linkList, setLinkList] = useState(prefersGuestList);
   useEffect(() => {
     localStorage.setItem(guestListPreferenceKey, linkList ? "1" : "0");
@@ -400,7 +394,7 @@ export function WeddingCalculator({
     canViewList: canViewGuests,
     listLoading: guestListLoading,
     listError: !!guestListError,
-    listInvited: listStats.totalInvited,
+    listInvited,
     manualInvited: guests.total_invited,
   });
   const guestCountUnavailable = guestCountSource.invited === null;
@@ -1068,48 +1062,41 @@ export function WeddingCalculator({
     );
   }
 
-  if (guestCountSource.status === "error" || guestCountSource.status === "permission") {
-    return (
-      <div dir="rtl" className="min-h-screen bg-background text-foreground">
-        {topBar}
-        {banner}
-        <main className="mx-auto max-w-3xl px-4 py-12 md:px-6">
-          <div role="alert" className="rounded-2xl border border-destructive/30 bg-card p-6">
-            <h1 className="font-display text-2xl">רשימת המוזמנים אינה זמינה לחישוב</h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              {guestCountSource.status === "permission"
-                ? "אין הרשאה לצפות ברשימת המוזמנים של האירוע הזה."
-                : "לא הצלחנו לטעון את כל המוזמנים. סכומי התקציב התלויים בכמות האורחים מוסתרים כדי לא להציג חישוב שגוי."}
-            </p>
-            <div className="mt-4 flex flex-wrap gap-3">
-              {guestCountSource.status === "error" && (
-                <button
-                  type="button"
-                  disabled={guestSyncRetrying}
-                  onClick={() => void retryGuestList()}
-                  className="rounded-full bg-gold/15 px-5 py-2.5 text-sm font-semibold ring-1 ring-gold/40 disabled:opacity-50"
-                >
-                  {guestSyncRetrying ? "טוענים מחדש..." : "נסו לטעון שוב"}
-                </button>
-              )}
+  const guestIssue =
+    guestCountSource.status === "error" || guestCountSource.status === "permission" ? (
+      <main dir="rtl" className="mx-auto max-w-3xl px-4 py-12 md:px-6">
+        <div role="alert" className="rounded-2xl border border-destructive/30 bg-card p-6">
+          <h1 className="font-display text-2xl">רשימת המוזמנים אינה זמינה לחישוב</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {guestCountSource.status === "permission"
+              ? "אין הרשאה לצפות ברשימת המוזמנים של האירוע הזה."
+              : "לא הצלחנו לטעון את כל המוזמנים. סכומי התקציב התלויים בכמות האורחים מוסתרים כדי לא להציג חישוב שגוי."}
+          </p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            {guestCountSource.status === "error" && (
               <button
                 type="button"
-                onClick={() => setLinkList(false)}
-                className="rounded-full border border-border px-5 py-2.5 text-sm font-semibold"
+                disabled={guestSyncRetrying}
+                onClick={() => void retryGuestList()}
+                className="rounded-full bg-gold/15 px-5 py-2.5 text-sm font-semibold ring-1 ring-gold/40 disabled:opacity-50"
               >
-                בחרו חישוב ידני
+                {guestSyncRetrying ? "טוענים מחדש..." : "נסו לטעון שוב"}
               </button>
-            </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setLinkList(false)}
+              className="rounded-full border border-border px-5 py-2.5 text-sm font-semibold"
+            >
+              בחרו חישוב ידני
+            </button>
           </div>
-        </main>
-      </div>
-    );
-  }
+        </div>
+      </main>
+    ) : null;
 
-  return (
-    <div className="min-h-screen bg-background text-foreground">
-      {topBar}
-      {banner}
+  const budget = (
+    <>
       {paymentNoticeUnavailable && (
         <div role="alert" dir="rtl" className="mx-auto max-w-6xl px-4 pt-4 text-sm md:px-6">
           <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4">
@@ -1309,8 +1296,8 @@ export function WeddingCalculator({
           hasGuestList={hasGuestList}
           onToggleLink={() => setLinkList((v) => !v)}
           listStats={{
-            totalInvited: listStats.totalInvited,
-            arrivedCount: listStats.arrivedCount,
+            totalInvited: listInvited,
+            arrivedCount: guestCounts.arrivedCount,
             totalGifts: recordedGiftTotal,
           }}
         />
@@ -1504,6 +1491,20 @@ export function WeddingCalculator({
         reason={upgradeReason ?? "generic"}
         onClose={() => setUpgradeReason(null)}
       />
+    </>
+  );
+
+  // Only a failed refresh may retain drafts. Initial failures and lost access
+  // must never mount the budget using a substitute headcount.
+  const failedRefresh = guestCountSource.status === "error" && !!guestCounts.data;
+  return (
+    <div className="min-h-screen bg-background text-foreground">
+      {topBar}
+      {banner}
+      {guestIssue}
+      {(!guestIssue || failedRefresh) && (
+        <Activity mode={failedRefresh ? "hidden" : "visible"}>{budget}</Activity>
+      )}
     </div>
   );
 }
@@ -1814,7 +1815,7 @@ function GuestSettingsPanel({
   onToggleLink?: () => void;
   listStats?: {
     totalInvited: number;
-    arrivedCount: number;
+    arrivedCount: number | null;
     totalGifts: number | null;
   };
 }) {
@@ -1872,8 +1873,8 @@ function GuestSettingsPanel({
       )}
       {linked && listStats && (
         <p className="mt-2 text-xs text-muted-foreground">
-          מתעדכן אוטומטית: {listStats.totalInvited} מוזמנים ברשימה · {listStats.arrivedCount} הגיעו
-          בפועל
+          מתעדכן אוטומטית: {listStats.totalInvited} מוזמנים ברשימה
+          {listStats.arrivedCount !== null ? ` · ${listStats.arrivedCount} הגיעו בפועל` : ""}
           {listStats.totalGifts !== null && listStats.totalGifts > 0
             ? ` · ${formatILS(listStats.totalGifts)} מתנות שנרשמו`
             : ""}

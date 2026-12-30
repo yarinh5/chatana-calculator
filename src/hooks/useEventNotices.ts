@@ -18,6 +18,7 @@ export function useEventNotices({
   today,
   can,
   subscription,
+  includeAttendance = false,
 }: {
   eventId: string | null;
   userId: string | null;
@@ -25,6 +26,7 @@ export function useEventNotices({
   today: string;
   can: (capability: WorkspaceCapability) => boolean;
   subscription: ReturnType<typeof useSubscription>;
+  includeAttendance?: boolean;
 }) {
   const canViewContracts = can("documents_view") && can("vendors_view");
   const canViewBudget = can("budget_view") && can("expenses_view");
@@ -41,6 +43,7 @@ export function useEventNotices({
     guests: can("guests_view"),
     rsvp: canViewRsvp,
     seating: can("seating_view"),
+    attendance: includeAttendance && can("wedding_day_view"),
   });
   const { seating, guests, rsvp } = audience;
   const budgetSource = useBudgetHealthSource(eventId, userId, canViewBudget);

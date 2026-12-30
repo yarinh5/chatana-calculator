@@ -117,6 +117,26 @@ try {
   await refresh();
   await totals(490, 100);
   assert.equal(await price.inputValue(), "700");
+  stage = "guest refetch failure must hide the unreliable forecast and preserve the expense draft";
+  const guestsUrl = API_URL + "/rest/v1/rpc/list_workspace_guests*";
+  await page.route(guestsUrl, (route) =>
+    route.request().method() === "OPTIONS"
+      ? route.continue()
+      : route.fulfill({
+          status: 503,
+          headers: { "Access-Control-Allow-Origin": app },
+          json: { message: "Temporary guest list outage" },
+        }),
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  const outage = page.getByRole("alert").filter({ hasText: "רשימת המוזמנים אינה זמינה לחישוב" });
+  await outage.waitFor({ timeout: 18000 });
+  assert.equal(await page.getByRole("region", { name: "תחזית כספית" }).count(), 0);
+  await page.unroute(guestsUrl);
+  await outage.getByRole("button", { name: "נסו לטעון שוב" }).click();
+  await totals(490, 100);
+  stage = "after guest read recovery the pending price should still be 700";
+  assert.equal(await price.inputValue(), "700");
   stage = "viewer must lose inline editor";
   await refresh("viewer");
   await totals(490, 100);

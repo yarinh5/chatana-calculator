@@ -37,10 +37,15 @@ export function useDashboardOverview(
     },
   });
 
-  const gifts = useQuery({
+  const gifts = useDashboardGifts(eventId, userId, permissions.gifts);
+  return { vendors, gifts };
+}
+
+export function useDashboardGifts(eventId: string | null, userId: string | null, enabled: boolean) {
+  return useQuery({
     queryKey: ["dashboard-overview", userId, eventId, "gift-methods"],
     retry: false,
-    enabled: !!eventId && !!userId && permissions.gifts,
+    enabled: !!eventId && !!userId && enabled,
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
     queryFn: async ({ signal }) => {
@@ -56,6 +61,4 @@ export function useDashboardOverview(
       return summarizeGiftMethods(eventId, rows);
     },
   });
-
-  return { vendors, gifts };
 }

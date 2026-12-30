@@ -11,6 +11,7 @@ import { calculateRsvpStats, formatRsvpResponseRate } from "./rsvp.ts";
 import { loadCompleteGuestRows } from "./guest-pagination.ts";
 import { loadCompleteRsvpRows } from "./rsvp-pagination.ts";
 import { summarizeGifts } from "./gifts.ts";
+import { recordedArrivals } from "./wedding-day.ts";
 
 test("uses group_size for invited people and row count for invitation groups", () => {
   assert.deepEqual(summarizeInvitationGroups([{ group_size: 2 }, { group_size: 4 }]), {
@@ -18,6 +19,14 @@ test("uses group_size for invited people and row count for invitation groups", (
     invited: 6,
   });
   assert.deepEqual(summarizeInvitationGroups([]), { groups: 0, invited: 0 });
+});
+
+test("dashboard counts partial and complete arrivals without treating masked groups as absent", () => {
+  const group = { group_size: 3, arrived: true, arrived_count: null, can_view_attendance: true };
+  const pending = { ...group, arrived: null };
+  assert.equal(recordedArrivals([pending]), 0);
+  assert.equal(recordedArrivals([group, pending, { ...group, arrived_count: 1 }]), 4);
+  assert.equal(recordedArrivals([group, { ...pending, can_view_attendance: false }]), null);
 });
 
 test("rejects malformed group sizes instead of displaying a guessed count", () => {

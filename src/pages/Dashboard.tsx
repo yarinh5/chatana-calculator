@@ -38,6 +38,7 @@ export default function Dashboard() {
     today,
     can,
     subscription,
+    includeAttendance: canShowBudget,
   });
   const {
     documents,
@@ -558,6 +559,8 @@ export default function Dashboard() {
       key={eventId}
       eventId={eventId}
       today={today}
+      guestCounts={overview.guests}
+      giftSummary={overview.gifts}
       paymentNoticeTarget={
         paymentNotice.expenseId
           ? { expenseId: paymentNotice.expenseId, requestKey: location.key }

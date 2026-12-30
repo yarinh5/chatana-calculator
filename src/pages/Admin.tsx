@@ -19,6 +19,9 @@ import {
 } from "@/lib/admin-api";
 import { WeddingCalculator } from "@/components/wedding/WeddingCalculator";
 import { useIsraelToday } from "@/hooks/useIsraelToday";
+import { useAuth } from "@/hooks/use-auth";
+import { usePlanningGuests } from "@/hooks/usePlanningAudience";
+import { useDashboardGifts } from "@/hooks/useDashboardOverview";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 import GuestList from "@/pages/GuestList";
 import {
@@ -61,6 +64,13 @@ export default function Admin() {
     eventId: string;
   } | null>(null);
   const viewEventId = viewSelection?.userId === view ? viewSelection.eventId : null;
+  const { user } = useAuth();
+  const budgetEventId =
+    view && viewSection === "budget" && (!requestedEventId || requestedEventId === viewEventId)
+      ? viewEventId
+      : null;
+  const guestSnapshot = usePlanningGuests(budgetEventId, user?.id ?? null, true, true);
+  const giftSummary = useDashboardGifts(budgetEventId, user?.id ?? null, true);
   const [viewUser, setViewUser] = useState<AdminUser | null>(null);
   const [subscriptionsByUser, setSubscriptionsByUser] = useState<
     Record<string, AdminSubscriptionRecord[]>
@@ -333,6 +343,8 @@ export default function Admin() {
       <WeddingCalculator
         eventId={viewEventId}
         today={today}
+        guestCounts={guestSnapshot.counts}
+        giftSummary={giftSummary}
         readOnly
         topBar={<AppTopBar />}
         title={viewTitle}

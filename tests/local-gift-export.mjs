@@ -15,6 +15,23 @@ const member = "נעמי שקד";
 const split = "Bit (40.55 ₪) · PayBox (20.01 ₪)";
 let stage = "Trial owner";
 
+async function recordGift(owner, event, guest, who, method, amount) {
+  await owner.rpc("save_guest_gift", {
+    ...event,
+    _guest_id: guest,
+    _gift_id: randomUUID(),
+    _member_id: who,
+    _expected_version: null,
+    _payment_method: method,
+    _amount: amount,
+    _received_on: "2026-01-01",
+    _deposit_status: "not_applicable",
+    _check_due_on: null,
+    _deposited_on: null,
+    _notes: "private-gift-note",
+  });
+}
+
 async function setup(owner) {
   const [{ event_id }] = await owner.rpc("list_my_workspace_access");
   const event = { _event_id: event_id };
@@ -50,25 +67,12 @@ async function setup(owner) {
     [id, null, "Bit", 5.05],
     [second, null, "PayBox", 190.43],
   ]) {
-    await owner.rpc("save_guest_gift", {
-      ...event,
-      _guest_id: guest,
-      _gift_id: randomUUID(),
-      _member_id: who,
-      _expected_version: null,
-      _payment_method: method,
-      _amount: amount,
-      _received_on: "2026-01-01",
-      _deposit_status: "not_applicable",
-      _check_due_on: null,
-      _deposited_on: null,
-      _notes: "private-gift-note",
-    });
+    await recordGift(owner, event, guest, who, method, amount);
   }
   const groups = await owner.rpc("list_workspace_guests", event);
   assert.equal(groups.find((g) => g.id === id).payment_method, "לא ידוע");
   assert.equal(groups.find((g) => g.id === second).payment_method, "אפליקציה");
-  return event;
+  return { event, familyId: id };
 }
 
 async function open(user, sharedId) {
@@ -189,9 +193,91 @@ async function scan(page, bytes) {
   await button(page, "ביטול").click();
 }
 
+async function checkDashboard(page, owner, event, familyId) {
+  stage = "dashboard chart and linked budget include both families once";
+  await page.goto(app + "/dashboard");
+  const chart = page.getByRole("region", { name: "מתנות שנשמרו", exact: true });
+  const linked = page.getByText(/מתעדכן אוטומטית: \d+ מוזמנים ברשימה/);
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  const checkTotal = async (total) => {
+    const step = stage;
+    stage = step + " (chart)";
+    await chart.getByText(total + " ₪ · 2 קבוצות עם מתנה", { exact: true }).waitFor();
+    stage = step + " (linked calculator)";
+    await linked.filter({ hasText: total + " ₪ מתנות שנרשמו" }).waitFor();
+  };
+  await checkTotal("250.99");
+  assert.match(await linked.innerText(), /3 מוזמנים ברשימה · 0 הגיעו בפועל/);
+  stage = "dashboard linked budget follows the chart after a second station adds two agorot";
+  await recordGift(owner, event, familyId, null, "Bit", 0.02);
+  await owner.rpc("update_workspace_guest_attendance", {
+    _guest_id: familyId,
+    _arrived: true,
+    _arrived_count: 1,
+  });
+  await refresh();
+  await checkTotal("251.01");
+  await linked.filter({ hasText: "3 מוזמנים ברשימה · 1 הגיעו בפועל" }).waitFor();
+  stage = "failed dashboard ledger refresh hides stale totals but keeps the linked guest count";
+  const endpoint = API_URL + "/rest/v1/rpc/list_guest_gifts*";
+  await page.route(endpoint, (route) =>
+    route.request().method() === "OPTIONS"
+      ? route.continue()
+      : route.fulfill({
+          status: 403,
+          headers: { "Access-Control-Allow-Origin": app },
+          json: { code: "42501", message: "Synthetic QA denial" },
+        }),
+  );
+  await refresh();
+  await chart.getByRole("alert").waitFor();
+  assert.doesNotMatch(await chart.innerText(), /₪/);
+  assert.doesNotMatch(await linked.innerText(), /₪/);
+  stage = "one dashboard retry restores both totals";
+  await page.unroute(endpoint);
+  await button(chart, "נסו שוב").click();
+  await checkTotal("251.01");
+  stage = "a group without a gift updates both counts without exposing masked attendance";
+  await owner.rpc("create_workspace_guest", {
+    ...event,
+    _full_name: "משפחת גפן",
+    _group_size: 4,
+  });
+  const guestEndpoint = API_URL + "/rest/v1/rpc/list_workspace_guests*";
+  const projections = [];
+  await page.route(guestEndpoint, async (route) => {
+    if (route.request().method() === "OPTIONS") return route.continue();
+    projections.push(new URL(route.request().url()).searchParams.get("select"));
+    const response = await route.fetch();
+    const rows = await response.json();
+    await route.fulfill({
+      response,
+      json: rows.map((row) => ({
+        ...row,
+        can_view_attendance: false,
+        arrived: null,
+        arrived_count: null,
+      })),
+    });
+  });
+  await refresh();
+  await linked.filter({ hasText: "7 מוזמנים ברשימה" }).waitFor();
+  const guestCard = page
+    .getByRole("region", { name: "סקירת האירוע" })
+    .locator('a[href="/guests"]')
+    .filter({ hasText: "3 קבוצות הזמנה" });
+  await guestCard.getByText("7", { exact: true }).waitFor();
+  assert.doesNotMatch(await linked.innerText(), /הגיעו בפועל/);
+  assert.deepEqual(projections, ["id,group_size,arrived,arrived_count,can_view_attendance"]);
+  await checkTotal("251.01");
+  await page.unroute(guestEndpoint);
+  await refresh();
+  await linked.filter({ hasText: "7 מוזמנים ברשימה · 1 הגיעו בפועל" }).waitFor();
+}
+
 try {
   const owner = await account();
-  const event = await setup(owner);
+  const { event, familyId } = await setup(owner);
   const page = await open(owner);
   stage = "reconciled gift methods on the workbook";
   await page
@@ -250,11 +336,12 @@ try {
   await card.getByText(split, { exact: true }).waitFor();
   assert.equal(await card.getByLabel("סכום מתנה").count(), 0);
   assert.ok((await card.innerText()).includes("60.56"));
+  await checkDashboard(reception, owner, event, familyId);
   await reception.context().close();
   console.log(
     "PASS",
     mobile ? "WebKit mobile" : "Chromium desktop",
-    "gift report, restricted export, failed ledger, private re-import and reception",
+    "gift report, restricted export, failed ledger, private re-import, reception and dashboard sync",
   );
 } catch (error) {
   throw Error("Guest gift export failed at " + stage + " (" + error.name + ")");
