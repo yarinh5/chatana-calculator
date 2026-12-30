@@ -76,6 +76,7 @@ import {
   remainingSeatingCandidateCount,
   type SeatingCandidateMode,
 } from "@/lib/seating-guest-filter";
+import { invitationTitle } from "@/lib/rsvp";
 import { reconcileSeatingRsvp, seatingConflictTargets } from "@/lib/seating-rsvp";
 import { summarizeSeatingPlan } from "@/lib/seating-summary";
 import { newSecureUuid } from "@/lib/secure-uuid";
@@ -4293,7 +4294,7 @@ export function SeatingPrintSheet({
     return (
       <header className="seating-print-header">
         <h2 className="seating-print-title">
-          {title} · <bdi>{eventName}</bdi>
+          {title} · <bdi>{invitationTitle(eventName)}</bdi>
           {formattedWeddingDate && (
             <>
               {" "}

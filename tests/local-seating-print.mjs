@@ -52,6 +52,7 @@ async function rpc(name, args) {
 }
 
 const eventName = "החתונה של נועה ויותם";
+const privatePath = "/rsvp/qa-print-private";
 const member = "אורן שחר";
 const phone = "0500000133";
 const privateNote = "הערה אישית חסויה";
@@ -96,7 +97,7 @@ async function seed(userId) {
   const { id: eventId } = checked(
     await owner
       .from("events")
-      .update({ event_name: eventName, wedding_date: "2030-06-18" })
+      .update({ wedding_date: "2030-06-18" })
       .eq("owner_id", userId)
       .select("id")
       .single(),
@@ -397,7 +398,11 @@ async function run(browser) {
     password: randomUUID() + randomUUID(),
   };
   const { user } = checked(
-    await service.auth.admin.createUser({ ...credentials, email_confirm: true }),
+    await service.auth.admin.createUser({
+      ...credentials,
+      email_confirm: true,
+      user_metadata: { full_name: "QA " + privatePath },
+    }),
     "create test owner",
   );
   let context;
@@ -443,6 +448,30 @@ async function run(browser) {
       await checkTouch(page, eventId, guest.id);
       return;
     }
+    // An owner can still identify the original event. A printed copy is shared with others.
+    await page
+      .getByText("האירוע של QA " + privatePath, { exact: true })
+      .first()
+      .waitFor();
+    await page.emulateMedia({ media: "print" });
+    const shared = await page.locator(".seating-print-sheet").innerText();
+    assert.ok(!shared.includes(privatePath), "A private invitation path appeared in print");
+    assert.ok(shared.includes("החתונה שלנו"));
+    await page.emulateMedia({ media: "screen" });
+    checked(
+      await owner
+        .from("events")
+        .update({ event_name: eventName })
+        .eq("id", eventId)
+        .select("id")
+        .single(),
+      "correct event name",
+    );
+    await page.reload();
+    await page
+      .locator(".seating-print-table")
+      .filter({ hasText: member })
+      .waitFor({ state: "attached" });
     await print(page, "A4", "landscape", "both", false);
     await print(page, "A3", "landscape", "map", false);
     await page.getByLabel("שם הסקיצה", { exact: true }).fill(renamed);
