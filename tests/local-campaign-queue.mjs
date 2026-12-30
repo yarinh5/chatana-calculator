@@ -264,7 +264,10 @@ async function scenario(
         selectionKind,
         category: "",
         side: "משותף",
-        manualGuestIds: selectionKind === "manual" ? recipients.map((r) => r.guestId) : [],
+        manualGuestIds:
+          selectionKind === "manual" || selectionKind.startsWith("manual_")
+            ? recipients.map((r) => r.guestId)
+            : [],
         senderSource: source,
         ...content,
       },
@@ -772,6 +775,7 @@ async function checkDraftFiltersAndSchedule() {
   await quote(await save("category", { category: "חברים" }), [a]);
   await quote(await save("unanswered"), [a, e]);
   await quote(await save("not_sent"), [b, d, e]);
+  await quote(await save("manual_not_sent", { manualGuestIds: [a.guestId, b.guestId] }), [b]);
   const strict = await quote(await save("awaiting_only"), [a, e]);
   ok(
     await c.rpc("set_guest_rsvp_state", {
@@ -786,6 +790,14 @@ async function checkDraftFiltersAndSchedule() {
   assert.equal(remaining(capacityId), people.length);
   await quote(strict.scope, [a, b]);
   await quote(await save("unanswered"), [a, b, e]);
+  // b has not replied either, but was left out of the manual selection.
+  const subset = { manualGuestIds: [a.guestId, d.guestId, e.guestId] };
+  await quote(await save("manual_awaiting_only", subset), [a]);
+  await quote(await save("manual_unanswered", subset), [a, e]);
+  await assert.rejects(
+    quote(await save("manual_awaiting_only", { manualGuestIds: [d.guestId, e.guestId] }), []),
+    /Campaign storage failed: read_campaign_draft_inputs/,
+  );
   const manual = await quote(await save("manual", { manualGuestIds: [d.guestId, b.guestId] }), [
     b,
     d,
@@ -918,6 +930,12 @@ async function checkDraftFiltersAndSchedule() {
   const cancelled = await reserve(owner, extraBatch);
   assert.equal(await store.cancel(eid, cancelled.campaignId), true);
   const terms = { capacityId: capacity(eid, people.length + 1) };
+  // d has no manual contact mark, but the first campaign has already claimed it.
+  await quote(
+    await save("manual_not_sent", { manualGuestIds: [d.guestId, extra.guestId] }),
+    [extra],
+    terms,
+  );
   const unsent = await save("not_sent");
   const before = await quote(unsent, [extra], terms);
   // Both a and e fail. Only a also has a manual contact mark. Group d was sent.
@@ -1035,6 +1053,65 @@ async function checkPartialReplyAfterApproval() {
   console.log(
     "PASS partial reply before restart and during approval checks blocks strict batches without links, legacy includes partial",
   );
+}
+async function checkManualReminderChanges() {
+  const owner = await account();
+  const [outside, ...chosen] = await audience(owner, 4, { deferLinks: true, groupSize: 2 });
+  const batch = await scenario(owner, chosen, "central", "manual_awaiting_only");
+  const pending = await reserve(owner, batch);
+  const policy = policyFor(consentEvidence(chosen));
+  const reply = async (person, status) =>
+    ok(
+      await owner.c.rpc("set_guest_rsvp_state", {
+        _guest_id: person.guestId,
+        _status: status,
+        _confirmed_count: status === "partially_confirmed" ? 1 : null,
+      }),
+    );
+
+  // Changing a selected group's reply between approval and claim must not
+  // replace that group with an unselected one, even at the same audience size.
+  await rejected(
+    restart(pending, {
+      async verify(request) {
+        await reply(chosen[0], "partially_confirmed");
+        return policy.verify(request);
+      },
+    }),
+  );
+  assert.equal(await historyBlock(owner, pending), "recipients");
+  assert.equal(linkCount(pending.campaignId), 0);
+  await reply(chosen[0], "awaiting_response");
+  assert.equal(await historyBlock(owner, pending), null);
+
+  // Dispatch serially so both replies land after the claim but before the
+  // second and third handoffs. The worker must check each one independently.
+  const submitted = [];
+  const dispatcher = createCampaignDispatcher(store, {
+    concurrency: 1,
+    timeoutMs: 4000,
+    async submit({ phone }) {
+      submitted.push(phone);
+      if (submitted.length === 1) {
+        const [partial, confirmed] = chosen.filter((row) => row.phone !== phone);
+        await reply(partial, "partially_confirmed");
+        await reply(confirmed, "confirmed");
+      }
+      return { kind: "accepted", providerMessageId: "wamid." + randomUUID() };
+    },
+  });
+  assert.deepEqual(await dispatcher.resumePending(pending, policy, Date.now()), {
+    accepted: 1,
+    rejected: 2,
+    unresolved: 0,
+  });
+  assert.equal(submitted.length, 1);
+  assert.notEqual(submitted[0], outside.phone);
+  assert.deepEqual(
+    new Set((await store.load(owner.eid, pending.campaignId)).jobs.map((job) => job.guestId)),
+    new Set(chosen.map((row) => row.guestId)),
+  );
+  console.log("PASS selected reminders retain the response filter through claim and dispatch");
 }
 async function checkLateConsent() {
   const owner = await account();
@@ -1154,6 +1231,7 @@ try {
   await checkLastMinuteChanges();
   await checkConcurrentApprovals();
   await checkPartialReplyAfterApproval();
+  await checkManualReminderChanges();
   await checkSavedAudience({
     account,
     ok,

@@ -177,15 +177,20 @@ create function private.campaign_selected(
   _draft jsonb, _guest public.guests, _response public.guest_rsvps, _except_quote uuid default null
 ) returns boolean language sql stable security invoker set search_path = pg_catalog
 as $$
-  select case _draft->>'selectionKind'
-    when 'all' then true
-    when 'manual' then (_draft->'manualGuestIds') ? (_guest.id::text)
-    when 'category' then _guest.group_category = _draft->>'category'
-    when 'side' then _guest.side = _draft->>'side'
-    when 'not_sent' then _response.sent_at is null and not private.campaign_has_handoff(_guest.event_id,_guest.id,_except_quote)
+  select case
+    -- Manual IDs bound the audience even when others match the live filter.
+    when _draft->>'selectionKind' in ('manual','manual_not_sent','manual_awaiting_only','manual_unanswered')
+      and ((_draft->'manualGuestIds') ? (_guest.id::text)) is not true then false
+    when _draft->>'selectionKind' in ('all','manual') then true
+    when _draft->>'selectionKind' = 'category' then _guest.group_category = _draft->>'category'
+    when _draft->>'selectionKind' = 'side' then _guest.side = _draft->>'side'
+    when _draft->>'selectionKind' in ('not_sent','manual_not_sent') then
+      _response.sent_at is null and not private.campaign_has_handoff(_guest.event_id,_guest.id,_except_quote)
     -- The left join also includes groups with no RSVP yet. Older drafts include partial replies.
-    when 'awaiting_only' then _response.status is null or _response.status in ('not_sent','sent','awaiting_response')
-    when 'unanswered' then _response.status is null or _response.status in ('not_sent','sent','awaiting_response','partially_confirmed')
+    when _draft->>'selectionKind' in ('awaiting_only','manual_awaiting_only') then
+      _response.status is null or _response.status in ('not_sent','sent','awaiting_response')
+    when _draft->>'selectionKind' in ('unanswered','manual_unanswered') then
+      _response.status is null or _response.status in ('not_sent','sent','awaiting_response','partially_confirmed')
     else false end
 $$;
 
@@ -199,7 +204,8 @@ as $$
 $$;
 
 -- Resolve the whole selection once, in a stable order, without PostgREST's
--- row cap. A missing member of a manual selection invalidates that selection.
+-- row cap. Only plain manual requires every selected ID. A retained filter
+-- deliberately excludes IDs that have since replied or received an invitation.
 create function private.campaign_draft_audience(_event_id uuid, _draft jsonb)
 returns jsonb language plpgsql stable security invoker set search_path = pg_catalog
 as $$
