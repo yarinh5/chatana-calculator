@@ -713,6 +713,39 @@ function decodeVCardValue(value: string, quotedPrintable: boolean): string {
   }
 }
 
+// RFC 6350 §3.3 allows colons and semicolons inside quoted parameters.
+// Stop at the first unquoted colon, leaving the value and its folding intact.
+export function readVCardHeader(lines: readonly string[], index: number) {
+  let inQuotes = false;
+  let key: string | undefined;
+  let quotedPrintable = false;
+  const fragments: string[] = [];
+  let start = 0;
+  for (;;) {
+    const line = lines[index];
+    for (let i = start; i < line.length; i++) {
+      const char = line[i];
+      if (char === '"') inQuotes = !inQuotes;
+      if (inQuotes || (char !== ":" && char !== ";")) continue;
+      fragments.push(line.slice(start, i));
+      const part = fragments.join("");
+      fragments.length = 0;
+      if (key === undefined) key = part.replace(/^.*\./, "").toUpperCase();
+      else if (/^ENCODING=(?:QUOTED-PRINTABLE|"QUOTED-PRINTABLE")$/i.test(part))
+        quotedPrintable = true;
+      if (char === ":") return { key, quotedPrintable, index, value: line.slice(i + 1) };
+      start = i + 1;
+    }
+    if (!/^[ \t]/.test(lines[index + 1])) {
+      if (inQuotes) throw new Error(VCARD_BOUNDARY_ERROR);
+      return null;
+    }
+    fragments.push(line.slice(start));
+    index++;
+    start = 1;
+  }
+}
+
 /** Read only names and telephones from UTF-8 vCards, including 2.1 quoted-printable exports. */
 export function parseVCardContacts(text: string): RawContact[] {
   const lines = text.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/);
@@ -720,7 +753,7 @@ export function parseVCardContacts(text: string): RawContact[] {
   let card: RawContact | null = null;
   let familyName = "";
   for (let index = 0; index < lines.length; index += 1) {
-    let line = lines[index];
+    const line = lines[index];
     if (/^BEGIN:VCARD$/i.test(line)) {
       if (card) throw new Error(VCARD_BOUNDARY_ERROR);
       card = { fullName: "", phones: [] };
@@ -738,24 +771,14 @@ export function parseVCardContacts(text: string): RawContact[] {
     // A folded property needs a real first line. Never promote a detached
     // continuation after an empty line to a new name or phone number.
     if (!card || !line || /^[ \t]/.test(line)) continue;
-    if (!line.includes(":") && /^[ \t]/.test(lines[index + 1])) {
-      const header = [line];
-      while (/^[ \t]/.test(lines[index + 1])) {
-        const continuation = lines[++index].slice(1);
-        header.push(continuation);
-        if (continuation.includes(":")) break;
-      }
-      line = header.join("");
-    }
-    const separator = line.indexOf(":");
-    if (separator < 0) continue;
-    const [property, ...params] = line.slice(0, separator).split(";");
-    const key = property.replace(/^.*\./, "").toUpperCase();
+    const header = readVCardHeader(lines, index);
+    if (!header) continue;
+    index = header.index;
+    const { key, quotedPrintable: quoted } = header;
     const keep = key === "FN" || key === "N" || key === "TEL";
-    const quoted = params.some((param) => /^ENCODING="?QUOTED-PRINTABLE"?$/i.test(param));
     // Consume continuations even for ignored fields. A NOTE may contain text resembling TEL.
     const parts: string[] = [];
-    let part = line.slice(separator + 1);
+    let part = header.value;
     while (index + 1 < lines.length) {
       const next = lines[index + 1];
       const soft = quoted && part.endsWith("=");

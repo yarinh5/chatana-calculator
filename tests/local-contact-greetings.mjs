@@ -564,8 +564,12 @@ async function reviewPhoneFiles(page, email, password) {
         "BEGIN:VCARD",
         "VERSION:3.0",
         "N:לוי\\\\;דנה;;;",
-        "FN:משפחת לוי",
-        "item1.TEL;type=CELL;type=VOICE;type=pref:050-001-4300",
+        'FN;X-LABEL="office:family":משפחת לוי',
+        // This apparent TEL is part of a private note, not another destination.
+        'NOTE;X-LABEL="a:b";ENCODING=QUOTED-PRINTABLE:private=',
+        "TEL:0500000009",
+        'item1.TEL;type=CELL;type=VOICE;type=pref;X-LABEL="family:',
+        ' mobile":050-001-4300',
         "item1.X-ABLabel:private-label",
         "END:VCARD",
       ].join("\r\n"),
@@ -574,8 +578,13 @@ async function reviewPhoneFiles(page, email, password) {
   await dialog.getByRole("heading", { name: "משפחת לוי", exact: true }).waitFor();
   await button(dialog, "להזמין").tap();
   await tab("סקירה ושמירה").tap();
+  await dialog.getByText("1 בייבוא", { exact: true }).waitFor();
+  await dialog.getByText("+972500014300", { exact: true }).waitFor();
+  assert.equal(await dialog.getByLabel("מספר להזמנה").count(), 0);
+  assert.doesNotMatch(await dialog.innerText(), /500000009|private|office:family/);
   await button(dialog, "בדיקת שמות לפנייה").tap();
   const nameReview = page.getByRole("dialog", { name: "שמות לפנייה אישית" });
+  await nameReview.getByText("+972500014300", { exact: true }).waitFor();
   assert.equal(await nameReview.getByLabel("שם לפנייה עבור משפחת לוי").inputValue(), "דנה");
   await button(nameReview, "ביטול").tap();
   await nameReview.waitFor({ state: "hidden" });
@@ -585,7 +594,7 @@ async function reviewPhoneFiles(page, email, password) {
   assert.equal(writes.length, before);
   assert.deepEqual(await deviceDrafts(page), []);
   console.log(
-    "PASS unmodified browser, file chooser, grouped phone, structured Hebrew greeting, discard",
+    "PASS unmodified browser, file chooser, quoted labels, private note, grouped phone, structured Hebrew greeting, discard",
   );
 
   // Loopback is trusted. Simulate an HTTP LAN page with no secure-context APIs.

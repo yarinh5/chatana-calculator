@@ -2,6 +2,7 @@ import {
   CONTACT_CSV_ENCODING_ERROR,
   parseContactCsv,
   parseVCardContacts,
+  readVCardHeader,
   type RawContact,
 } from "./contact-import.ts";
 import { MAX_EXCEL_FILE_BYTES, readContactSpreadsheet } from "./excel-files.ts";
@@ -66,8 +67,10 @@ async function readVCard(file: File, isCurrent: () => boolean): Promise<RawConta
   const chunkSize = 256 * 1024;
   let size = 0;
   const COLON = 58,
+    QUOTE = 34,
     EQUALS = 61;
   let headerStart = 0;
+  let inQuotes = false;
   let lineStart = true;
   let field: "header" | "value" | "quoted" | "photo" | "photo-fold" = "header";
   let lastCR = false;
@@ -99,15 +102,18 @@ async function readVCard(file: File, isCurrent: () => boolean): Promise<RawConta
           if (field === "photo") field = "photo-fold";
         } else if (!soft) {
           field = "header";
+          inQuotes = false;
           headerStart = size;
         }
       }
       if (field === "photo" || field === "photo-fold") continue;
       append(byte);
-      if (field === "header" && byte === COLON) {
-        const property = decoder.decode(bytes.subarray(headerStart, size)).replace(/\n[ \t]/g, "");
-        if (/;ENCODING="?QUOTED-PRINTABLE"?[;:]/i.test(property)) field = "quoted";
-        else field = /^(?:[\w-]+\.)?PHOTO[;:]/i.test(property) ? "photo" : "value";
+      if (field === "header" && byte === QUOTE) inQuotes = !inQuotes;
+      if (field === "header" && byte === COLON && !inQuotes) {
+        const lines = decoder.decode(bytes.subarray(headerStart, size)).split("\n");
+        const header = readVCardHeader(lines, 0);
+        if (header?.quotedPrintable) field = "quoted";
+        else field = header?.key === "PHOTO" ? "photo" : "value";
       }
     }
   }

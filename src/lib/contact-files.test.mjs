@@ -153,6 +153,55 @@ test("a broken card boundary never returns a partial phone export or leaks field
 
 const limit = 5 * 1024 * 1024;
 
+test("quoted vCard parameters do not become names or phone values across folds", async () => {
+  for (const size of [24, limit]) {
+    const body = [
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      'FN;ALTID="contacts:45":דנה לוי',
+      'N;X-LABEL="פרטי;קשר:אישי":לוי;דנה;;;',
+      'item1.TEL;VALUE=uri;X-LABEL="סלולרי:',
+      '  פרטי";TYPE=cell:tel:+972500012345',
+      'PHOTO;X-LABEL="family:private";ENCODING=b:' + "A".repeat(size),
+      "END:VCARD",
+    ].join("\r\n");
+    const data = await readContactFiles([new File([body], "contacts.vcf")]);
+    assert.deepEqual(data, [{ fullName: "דנה לוי", givenName: "דנה", phones: ["+972500012345"] }]);
+    assert.equal(prepareContactPreview(data, [])[0].status, "ready");
+  }
+});
+
+test("only an actual encoding parameter can continue a note over a TEL line", async () => {
+  for (const size of [24, limit]) {
+    const card = [
+      "BEGIN:VCARD",
+      "VERSION:2.1",
+      'FN;X-LABEL="local:full";ENCODING="QUOTED-PRINTABLE":=D7=90=D7=95=D7=A8',
+      'NOTE;X-LABEL="text:internal";ENCODING=QUOTED-PRINTABLE:private=',
+      "PHOTO:embedded=",
+      "TEL:0501111111",
+      'NOTE;X-LABEL="text;ENCODING=QUOTED-PRINTABLE;not-encoding":plain=',
+      "TEL:0502222222",
+      "PHOTO;ENCODING=b:" + "A".repeat(size),
+      "END:VCARD",
+    ].join("\r\n");
+    assert.deepEqual(await readContactFiles([new File([card], "phone.vcf")]), [
+      { fullName: "אור", phones: ["0502222222"] },
+    ]);
+  }
+});
+
+test("an unfinished quoted parameter cannot expose a note continuation as a number", async () => {
+  const invalid = new File(
+    ['BEGIN:VCARD\nFN:דנה\nNOTE;X-LABEL="private:broken=\nTEL:0501111111\nEND:VCARD'],
+    "private.vcf",
+  );
+  await assert.rejects(
+    readContactFiles([first, invalid]),
+    (error) => /קובץ 2 מתוך 2.*VCF/.test(error.message) && !/דנה|private|050/.test(error.message),
+  );
+});
+
 test("phone exports restore UTF-8 split inside display and given names before decoding", async () => {
   const name = Buffer.from("דנה");
   const symbol = Buffer.from("🌷");
