@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { createCampaignDispatcher } from "../supabase/functions/_shared/rsvp-campaign-dispatch.ts";
+import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
+
+const origin = "https://example.test";
+const originDigest = createHash("sha256").update(origin).digest("hex");
+const token = (id) => id.padEnd(43, "x");
+
+// Exercise the real loader, worker, planner and dispatcher. Only the RPC and
+// provider boundaries are simulated. No guest data crosses a network.
+function fixture(t, { size = 8, concurrency = 4, timeoutMs = 8000, issueFirst = false } = {}) {
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const control = new AbortController();
+  const scope = { actorId: randomUUID(), eventId: randomUUID(), draftVersion: 1 };
+  const confirmation = {
+    confirmed: true,
+    quoteId: randomUUID(),
+    recipientCount: size,
+    currency: "ILS",
+    totalMinor: 0,
+  };
+  const recipients = Array.from({ length: size }, (_, i) => ({
+    guestId: randomUUID(),
+    revision: randomUUID(),
+    phone: "+97250" + (1000000 + i),
+    firstName: i % 2 ? "דנה" : "אורי",
+    linkId: issueFirst && i === 0 ? null : randomUUID(),
+    expiresAtMs: issueFirst && i === 0 ? null : start + 120000,
+  }));
+  const batch = {
+    ...scope,
+    ...confirmation,
+    confirmation,
+    scheduledAtMs: start,
+    expiresAtMs: start + 60000,
+    senderSource: "central",
+    senderId: randomUUID(),
+    capacityId: randomUUID(),
+    campaignId: randomUUID(),
+    originDigest,
+    remainingMessages: size,
+    template: "שלום $שם_פרטי $קישור",
+    variables: { weddingDate: "", coupleNames: "", venueName: "" },
+    recipients,
+  };
+  const byGuest = new Map(recipients.map((r) => [r.guestId, r]));
+  const lookups = [],
+    commits = [],
+    messages = [];
+  let peak = 0,
+    pending = 0;
+  const mock = {
+    async lookup({ linkId }) {
+      // Overlapping requests finish in a single simulated 70ms window.
+      const end = now + 70;
+      await Promise.resolve();
+      now = Math.max(now, end);
+      return origin + "/rsvp/" + token(linkId);
+    },
+    advance(ms) {
+      now += ms;
+    },
+    get peak() {
+      return peak;
+    },
+    lookups,
+    commits,
+    messages,
+    recipients,
+    control,
+  };
+  const policy = {
+    async verify() {
+      return {
+        quoteId: batch.quoteId,
+        senderId: batch.senderId,
+        canSend: true,
+        senderReady: true,
+        templateAllowed: true,
+        consents: recipients
+          .map(({ guestId, phone }) => ({ guestId, consentedPhone: phone }))
+          .reverse(),
+      };
+    },
+    async resolveLink(request, signal) {
+      lookups.push(request.guestId);
+      peak = Math.max(peak, ++pending);
+      try {
+        return await mock.lookup(request, signal);
+      } finally {
+        pending--;
+      }
+    },
+    async authorizedPhone({ guestId }) {
+      return byGuest.get(guestId).phone;
+    },
+  };
+  function rpc(name, args) {
+    if (name === "read_campaign_draft_inputs")
+      return { ...batch, offer: batch, audienceDigest: "a".repeat(64) };
+    if (name === "read_pending_campaign_inputs") return batch;
+    if (name === "read_campaign_queue") {
+      if (!mock.scheduled) return null;
+      return {
+        ...batch,
+        cancelled: false,
+        jobs: recipients.map(({ guestId, revision, linkId }) => ({
+          ...confirmation,
+          guestId,
+          revision,
+          attempt: 1,
+          issueOnClaim: linkId === null,
+          scheduledAtMs: batch.scheduledAtMs,
+          expiresAtMs: batch.expiresAtMs,
+          claimed: false,
+          providerMessageId: null,
+          status: "queued",
+        })),
+      };
+    }
+    if (name === "commit_campaign_batch") {
+      commits.push(args._quote.targets);
+      return {
+        committed: true,
+        links: recipients
+          .filter((r) => !r.linkId)
+          .map(({ guestId }) => ({
+            guestId,
+            token: token(guestId),
+            expiresAtMs: start + 120000,
+          })),
+      };
+    }
+    if (name === "can_submit_campaign_attempt" || name === "transition_campaign_attempt")
+      return true;
+    throw Error("Unexpected mock RPC");
+  }
+  const store = createCampaignStore(
+    { rpc: async (name, args) => ({ data: rpc(name, args), error: null }) },
+    origin,
+  );
+  const dispatch = createCampaignDispatcher(
+    store,
+    {
+      timeoutMs,
+      concurrency,
+      async submit({ phone, body }) {
+        messages.push({ phone, body });
+        return { kind: "accepted", providerMessageId: randomUUID() };
+      },
+    },
+    control.signal,
+  );
+  mock.run = (scheduled = false) => {
+    mock.scheduled = scheduled;
+    return scheduled
+      ? dispatch.resumePending(batch, policy, now)
+      : dispatch.confirmDraft(scope, confirmation, policy);
+  };
+  return mock;
+}
+
+for (const scheduled of [false, true]) {
+  test(
+    "1,001 existing links fit the approval window with bounded lookups on " +
+      (scheduled ? "resume" : "confirmation"),
+    async (t) => {
+      const f = fixture(t, { size: 1001 });
+      const started = Date.now();
+      assert.deepEqual(await f.run(scheduled), { accepted: 1001, rejected: 0, unresolved: 0 });
+      assert.equal(f.peak, 4);
+      assert.equal(Date.now() - started, Math.ceil(1001 / 4) * 70);
+      const ids = f.recipients.map((r) => r.guestId);
+      assert.deepEqual(f.lookups, ids);
+      assert.deepEqual(
+        f.commits.map((batch) => batch.map((r) => r.guestId)),
+        [ids],
+      );
+      assert.equal(new Set(f.messages.map((r) => r.phone)).size, 1001);
+    },
+  );
+}
+
+test("out-of-order lookups leave names, destinations and the newly issued link bound to their guest", async (t) => {
+  const f = fixture(t, { concurrency: 2, issueFirst: true });
+  const held = Promise.withResolvers();
+  f.lookup = async ({ guestId, linkId }) => {
+    if (guestId === f.recipients[1].guestId) await held.promise;
+    if (guestId === f.recipients[3].guestId) held.resolve();
+    return origin + "/rsvp/" + token(linkId);
+  };
+  assert.equal((await f.run()).accepted, f.recipients.length);
+  assert.ok(!f.lookups.includes(f.recipients[0].guestId));
+  for (const { phone, guestId, linkId, firstName } of f.recipients) {
+    const outbound = f.messages.find((m) => m.phone === phone);
+    assert.ok(
+      outbound?.body === "שלום " + firstName + " " + origin + "/rsvp/" + token(linkId ?? guestId),
+    );
+  }
+});
+
+for (const failure of ["invalid", "aborted", "timeout", "quote expired", "link expired"]) {
+  test(failure + " stops new work and prevents even a partial claim", async (t) => {
+    const f = fixture(t, { concurrency: 2, timeoutMs: failure === "timeout" ? 20 : 8000 });
+    const held = Promise.withResolvers();
+    const signals = [];
+    if (failure === "link expired") f.recipients.at(-1).expiresAtMs = Date.now() + 100;
+    f.lookup = async ({ linkId }, signal) => {
+      signals.push(signal);
+      if (signals.length === 2) {
+        if (failure === "invalid") return null;
+        if (failure === "aborted") f.control.abort();
+        if (failure === "quote expired") f.advance(60000);
+        if (failure === "link expired") f.advance(100);
+        if (failure.endsWith("expired")) return origin + "/rsvp/" + token(linkId);
+      }
+      // A non-cooperative lookup can finish even after its signal was aborted.
+      await held.promise;
+      return origin + "/rsvp/" + token(linkId);
+    };
+    try {
+      await assert.rejects(f.run(true), /Campaign eligibility verification failed/);
+      assert.ok(signals[0].aborted);
+    } finally {
+      held.resolve();
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(f.lookups.length, 2);
+    assert.equal(f.commits.length, 0);
+    assert.equal(f.messages.length, 0);
+  });
+}

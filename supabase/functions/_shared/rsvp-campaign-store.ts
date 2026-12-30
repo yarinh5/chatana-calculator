@@ -283,14 +283,17 @@ function outboundMessages(
   });
 }
 
-type PolicyLimits = { timeoutMs: number; signal?: AbortSignal };
+type PolicyLimits = { timeoutMs: number; concurrency?: number; signal?: AbortSignal };
 
 // Race only an independent lookup. A provider that ignores abort must never
 // continue to a claim, even if it returns a valid decision after the timeout.
 async function checkPolicy<T>(
   limits: PolicyLimits | undefined,
+  expiresAtMs: number,
   lookup: (signal?: AbortSignal) => Promise<T>,
 ): Promise<T> {
+  const remaining = expiresAtMs - Date.now();
+  if (remaining <= 0) throw Error("Campaign check expired");
   if (!limits) return lookup();
   const { signal, timeoutMs } = limits;
   if (signal?.aborted) throw Error("Campaign stopped before claim");
@@ -302,7 +305,7 @@ async function checkPolicy<T>(
       controller.abort();
     };
   });
-  const timer = setTimeout(stop, timeoutMs);
+  const timer = setTimeout(stop, Math.min(timeoutMs, remaining));
   signal?.addEventListener("abort", stop, { once: true });
   try {
     return await Promise.race([deadline, lookup(controller.signal)]);
@@ -331,9 +334,29 @@ async function workerChecks(
     template,
     variables,
   } = inputs;
+  const concurrency = limits?.concurrency ?? 1;
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1)
+    throw Error("Invalid link lookup concurrency");
+  // No link may expire before the whole approval is ready. Only existing
+  // links need a lookup. New ones are issued inside the atomic claim.
+  let validUntil = inputs.expiresAtMs;
+  const existing: { index: number; guestId: string; linkId: string; expiresAtMs: number }[] = [];
+  for (const [index, row] of inputs.recipients.entries()) {
+    if (row.linkId === null) continue;
+    if (!row.expiresAtMs) throw new Error("Missing original RSVP link");
+    validUntil = Math.min(validUntil, row.expiresAtMs);
+    existing.push({
+      index,
+      guestId: row.guestId,
+      linkId: internalId(row.linkId),
+      expiresAtMs: row.expiresAtMs,
+    });
+  }
+  if (!Number.isSafeInteger(validUntil) || validUntil <= inputs.scheduledAtMs)
+    throw Error("Invalid campaign expiry");
   const guestIds = inputs.recipients.map((row) => internalId(row.guestId));
   const scope = { eventId, campaignId, draftVersion, senderId: internalId(senderId), senderSource };
-  const decision = await checkPolicy(limits, async (signal) =>
+  const decision = await checkPolicy(limits, validUntil, async (signal) =>
     policy.verify(
       {
         ...scope,
@@ -365,31 +388,54 @@ async function workerChecks(
   );
   if (phones.size !== inputs.recipients.length) throw new Error("Duplicate campaign consent");
 
-  const recipients: CampaignChecks["recipients"][number][] = [];
-  for (const row of inputs.recipients) {
-    const { guestId, phone, firstName, linkId, expiresAtMs } = row;
+  const recipients: CampaignChecks["recipients"][number][] = inputs.recipients.map((row) => {
+    const { guestId, phone, firstName } = row;
     const consentedPhone = phones.get(guestId);
     if (!consentedPhone) throw new Error("Missing campaign consent");
-    let rsvpLink = null;
-    if (linkId !== null) {
-      if (!expiresAtMs || !policy.resolveLink) throw new Error("Missing original RSVP link");
-      const url = await checkPolicy(limits, async (signal) =>
-        policy.resolveLink!({ eventId, guestId, linkId: internalId(linkId) }, signal),
-      );
-      if (!url) throw new Error("Missing original RSVP link");
-      rsvpToken(publicOrigin, url);
-      rsvpLink = { eventId, issuedForGuestId: guestId, active: true, expiresAtMs, url };
-    }
-    recipients.push({
+    return {
       eventId,
       guestId,
       revision: internalId(row.revision),
       firstName,
       phone,
       consentedPhone,
-      rsvpLink,
-    });
+      rsvpLink: null,
+    };
+  });
+  if (existing.length) {
+    if (!policy.resolveLink) throw new Error("Missing original RSVP link");
+    const resolveLink = policy.resolveLink.bind(policy);
+    const stop = new AbortController();
+    const signal = limits?.signal ? AbortSignal.any([limits.signal, stop.signal]) : stop.signal;
+    const lookupLimits = limits && { ...limits, signal };
+    let next = 0;
+    async function resolveLinks() {
+      try {
+        while (next < existing.length && !signal.aborted) {
+          const { index, guestId, linkId, expiresAtMs } = existing[next++];
+          const url = await checkPolicy(lookupLimits, validUntil, async (lookupSignal) =>
+            resolveLink({ eventId, guestId, linkId }, lookupSignal),
+          );
+          if (!url) throw new Error("Missing original RSVP link");
+          rsvpToken(publicOrigin, url);
+          // Complete by original index even when later lookups finish first.
+          recipients[index].rsvpLink = {
+            eventId,
+            issuedForGuestId: guestId,
+            active: true,
+            expiresAtMs,
+            url,
+          };
+        }
+      } catch (error) {
+        stop.abort();
+        throw error;
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, existing.length) }, resolveLinks));
   }
+  if (limits?.signal?.aborted || Date.now() >= validUntil)
+    throw Error("Campaign stopped before claim");
   return {
     ...scope,
     template,
@@ -704,7 +750,13 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
       },
     };
     // Once the RPC starts the claim may already have won. Always finish the handoff.
-    if (signal?.aborted) throw Error("Campaign stopped before claim");
+    const beforeCommit = Date.now();
+    if (
+      signal?.aborted ||
+      quote.expiresAtMs <= beforeCommit ||
+      current.recipients.some((row) => row.rsvpLink && row.rsvpLink.expiresAtMs <= beforeCommit)
+    )
+      throw Error("Campaign stopped before claim");
     const committed = await call("commit_campaign_batch", args);
     if (
       !committed ||
@@ -820,7 +872,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     }
     // Recheck the exact audience, links, authorization and approval at commit
     // time under lock, including changes that happened while verifying consent.
-    return resume(batch, current, nowMs, limits?.signal);
+    return resume(batch, current, Math.max(nowMs, Date.now()), limits?.signal);
   }
 
   async function transition(

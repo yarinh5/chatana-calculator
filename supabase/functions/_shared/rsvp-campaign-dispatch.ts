@@ -182,7 +182,11 @@ export function createCampaignDispatcher(
       policy: CampaignWorkerPolicy,
     ) {
       if (typeof policy?.authorizedPhone !== "function") throw Error("Missing campaign policy");
-      const prepared = await store.confirmDraft(request, approval, policy, { timeoutMs, signal });
+      const prepared = await store.confirmDraft(request, approval, policy, {
+        timeoutMs,
+        concurrency,
+        signal,
+      });
       return deliver(prepared, request.actorId, policy);
     },
     async resumePending(
@@ -191,7 +195,11 @@ export function createCampaignDispatcher(
       nowMs: number,
     ) {
       if (typeof policy?.authorizedPhone !== "function") throw Error("Missing campaign policy");
-      const prepared = await store.resumePending(batch, policy, nowMs, { timeoutMs, signal });
+      const prepared = await store.resumePending(batch, policy, nowMs, {
+        timeoutMs,
+        concurrency,
+        signal,
+      });
       return deliver(prepared, batch.actorId, policy);
     },
   };
