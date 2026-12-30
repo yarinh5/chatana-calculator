@@ -116,7 +116,16 @@ async function exercise(browser) {
   for (const control of [...management, button("חזרה לניהול"), arrive, region, filter, confirmed]) {
     assert.equal(await control.count(), 0, String(control));
   }
-  console.log("PASS local reception UI with masked RSVP capability and masked attendance rows");
+  stage = "print shortcut after the attendance column is masked";
+  await button("PDF / הדפסה").waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event("beforeprint")));
+  await page.emulateMedia({ media: "print" });
+  const rows = page.locator(".guest-print-sheet");
+  await rows.getByText(family, { exact: true }).waitFor();
+  assert.equal(await rows.getByRole("columnheader", { name: "הגיעו" }).count(), 0);
+  assert.equal(await rows.locator("tbody td").count(), 5);
+  await page.evaluate(() => window.dispatchEvent(new Event("afterprint")));
+  console.log("PASS local reception UI with masked RSVP and attendance, including print");
 }
 
 const browser = await chromium.launch();

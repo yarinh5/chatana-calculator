@@ -21,6 +21,7 @@ import { ImportGuestModal } from "@/components/guests/ImportGuestModal";
 import { ContactImportDialog } from "@/components/guests/ContactImportDialog";
 import { WeddingDayMode } from "@/components/guests/WeddingDayMode";
 import { ExportMenu } from "@/components/guests/ExportMenu";
+import { GuestPrintSheet } from "@/components/guests/GuestPrintSheet";
 import { GuestDetailsDialog } from "@/components/guests/GuestDetailsDialog";
 import { GuestCategoryManager } from "@/components/guests/GuestCategoryManager";
 import { UpgradeDialog } from "@/components/subscription/UpgradeDialog";
@@ -591,8 +592,17 @@ export default function GuestList({
     );
   }
 
+  const printable = canViewGuests && !guestsError && memberDataReady ? guests : null;
   return (
     <div className="min-h-screen bg-background" dir="rtl">
+      {!inReception && (
+        <GuestPrintSheet
+          guests={printable}
+          filtered={filter !== "all" || !!searchTerm.trim()}
+          canViewGifts={canViewGifts}
+          canViewAttendance={canViewAttendance}
+        />
+      )}
       {topBar ?? (
         <AppTopBar
           subscription={subscription}
@@ -965,6 +975,7 @@ export default function GuestList({
                   ) : (
                     <ExportMenu
                       guests={allGuests}
+                      printableCount={printable?.length ?? 0}
                       membersByGuest={guestMembers.membersByGuest}
                       canViewGifts={canViewGifts}
                       canViewAttendance={canViewAttendance}

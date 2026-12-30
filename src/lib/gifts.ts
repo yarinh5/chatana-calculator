@@ -49,7 +49,7 @@ export type GiftLedgerEntry = {
   paymentMethod: string;
 };
 
-function recordedGiftCents(value: number | string | null): number | "empty" | "invalid" {
+export function recordedGiftCents(value: number | string | null): number | "empty" | "invalid" {
   if (value === null) return "empty";
   const amount = Number(value);
   if (amount === 0) return "empty";

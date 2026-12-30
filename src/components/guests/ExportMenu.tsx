@@ -9,11 +9,13 @@ import { toExcelSheetData } from "@/lib/excel-files";
 
 export function ExportMenu({
   guests,
+  printableCount,
   membersByGuest = {},
   canViewGifts = true,
   canViewAttendance = true,
 }: {
   guests: Guest[];
+  printableCount: number;
   membersByGuest?: Record<string, GuestMember[]>;
   canViewGifts?: boolean;
   canViewAttendance?: boolean;
@@ -89,8 +91,11 @@ export function ExportMenu({
         <Download size={16} /> {exporting ? "מכינים Excel..." : "Excel"}
       </button>
       <button
+        type="button"
+        disabled={!printableCount}
+        title="הדפסת כל הקבוצות לפי החיפוש והסינון הנוכחיים"
         onClick={() => window.print()}
-        className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-border bg-card px-3 text-sm hover:bg-secondary"
+        className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-border bg-card px-3 text-sm hover:bg-secondary disabled:opacity-50"
       >
         <Printer size={16} /> PDF / הדפסה
       </button>
