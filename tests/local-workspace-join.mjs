@@ -131,6 +131,7 @@ async function join(browser, owner, eventId, slowInitialList) {
 async function confirmSignup(browser, owner, eventId, scenario) {
   const newTab = confirmationTest && scenario !== "same tab";
   const reloadBefore = scenario === "reloaded registration tab";
+  const resend = scenario === "same tab";
   const email = "qa-join-confirm-" + randomUUID() + "@example.test";
   const password = randomUUID() + randomUUID();
   const [invite] = await owner.rpc("create_event_invitation", {
@@ -203,7 +204,44 @@ async function confirmSignup(browser, owner, eventId, scenario) {
       }
       assert.equal(accepts, 0);
       stage = "reading the locally captured confirmation";
-      const link = await readLink(email, path);
+      let link = await readLink(email, path);
+      if (resend) {
+        stage = "waiting after initial signup without sending another email";
+        const retry = original.getByRole("button", { name: "שלחו שוב את מייל האימות" });
+        await retry.waitFor();
+        assert.ok(await retry.isDisabled());
+        let requests = 0;
+        await original.route(API_URL + "/auth/v1/resend**", async (route) => {
+          if (route.request().method() !== "POST") return route.continue();
+          requests++;
+          if (requests === 1) {
+            return route.fulfill({
+              status: 503,
+              json: { message: "Temporary local mail failure" },
+              headers: { "access-control-allow-origin": app },
+            });
+          }
+          return route.continue();
+        });
+        // Auth and the browser use different clocks. Wait for the real cooldown
+        // so that the next request exercises the same sequence as a user.
+        await retry.click({ trial: true, timeout: 68000 });
+        assert.equal(requests, 0);
+        stage = "temporary delivery error preserves confirmation and invitation";
+        await retry.click();
+        await original
+          .getByRole("alert")
+          .filter({ hasText: /לא הצלחנו/ })
+          .waitFor();
+        assert.equal(requests, 1);
+        assert.equal(accepts, 0);
+        stage = "resending signup verification to the original workspace";
+        await retry.click();
+        await original.getByText("הבקשה התקבלה. בדקו את המייל ואת תיקיית הספאם.").waitFor();
+        assert.ok(await retry.isDisabled());
+        assert.equal(requests, 2);
+        link = await readLink(email, path);
+      }
       stage = "accepting once after email confirmation";
       await confirmation.goto(link);
     } else {

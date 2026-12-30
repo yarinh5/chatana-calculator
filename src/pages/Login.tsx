@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Link,
   useLocation,
@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { AuthShell } from "@/components/auth/AuthShell";
+import { EmailConfirmation } from "@/components/auth/EmailConfirmation";
 import { GoogleButton, AuthDivider } from "@/components/auth/GoogleButton";
 import {
   authFallbackPath,
@@ -30,24 +31,58 @@ export default function Login() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+  const [confirmation, setConfirmation] = useState<{ email: string; invite: string | null } | null>(
+    null,
+  );
 
   useEffect(() => {
-    if (!loading && session)
+    if (!loading && session && !confirmation)
       navigate(safeRedirect ?? returnPage ?? authFallbackPath(isAdmin), { replace: true });
-  }, [session, isAdmin, loading, navigate, safeRedirect, returnPage]);
+  }, [session, isAdmin, loading, navigate, safeRedirect, returnPage, confirmation]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting.current || confirmation) return;
+    const address = email.trim();
+    submitting.current = true;
     setBusy(true);
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    setBusy(false);
-    if (error) {
-      toast.error(
-        error.message === "Invalid login credentials" ? "מייל או סיסמא שגויים" : error.message,
-      );
-      return;
+    try {
+      const { error } = await supabase.auth.signInWithPassword({ email: address, password });
+      if (error?.code === "email_not_confirmed") {
+        setPassword("");
+        setConfirmation({ email: address, invite: safeRedirect });
+        // Keep the invitation in memory while waiting, not in the current history entry.
+        if (safeRedirect) navigate("/login", { replace: true, state: returnPage });
+        return;
+      }
+      if (error) {
+        if (error.status === 429) toast.error("התקבלו בקשות רבות. המתינו כמה דקות ונסו שוב.");
+        else if (
+          error.code === "invalid_credentials" ||
+          error.message === "Invalid login credentials"
+        )
+          toast.error("מייל או סיסמה שגויים");
+        else toast.error("הכניסה נכשלה. נסו שוב.");
+        return;
+      }
+      toast.success("ברוך הבא!");
+    } catch {
+      toast.error("לא הצלחנו להתחבר. בדקו את החיבור ונסו שוב.");
+    } finally {
+      submitting.current = false;
+      setBusy(false);
     }
-    toast.success("ברוך הבא!");
+  }
+
+  if (confirmation) {
+    return (
+      <EmailConfirmation
+        {...confirmation}
+        returnPage={returnPage}
+        onBack={() => setConfirmation(null)}
+      />
+    );
   }
 
   return (

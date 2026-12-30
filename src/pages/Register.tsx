@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { AuthShell } from "@/components/auth/AuthShell";
+import { EmailConfirmation } from "@/components/auth/EmailConfirmation";
 import { GoogleButton, AuthDivider } from "@/components/auth/GoogleButton";
 import { GOOGLE_OAUTH_ENABLED } from "@/lib/auth-features";
 import { redirectParam, safeInviteRedirect, safeReturnPage } from "@/lib/safe-redirect";
@@ -19,6 +20,7 @@ export default function Register() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
 
   const [confirmation, setConfirmation] = useState<{ email: string; invite: string | null } | null>(
     null,
@@ -32,6 +34,7 @@ export default function Register() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting.current || confirmation) return;
     if (password !== confirm) {
       toast.error("הסיסמאות אינן תואמות");
       return;
@@ -40,75 +43,43 @@ export default function Register() {
       toast.error("הסיסמא חייבת לפחות 6 תווים");
       return;
     }
+    const address = email.trim();
+    submitting.current = true;
     setBusy(true);
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        data: { full_name: fullName },
-        emailRedirectTo: `${window.location.origin}${safeRedirect ?? "/dashboard"}`,
-      },
-    });
-    setBusy(false);
-    if (error) {
-      toast.error(error.message || "ההרשמה נכשלה");
-      return;
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email: address,
+        password,
+        options: {
+          data: { full_name: fullName },
+          emailRedirectTo: `${window.location.origin}${safeRedirect ?? "/dashboard"}`,
+        },
+      });
+      if (error) {
+        if (error.status === 429) toast.error("התקבלו בקשות רבות. המתינו כמה דקות ונסו שוב.");
+        else if (error.code === "weak_password") toast.error("בחרו סיסמה חזקה יותר ונסו שוב.");
+        else toast.error("ההרשמה נכשלה. בדקו את הפרטים ונסו שוב.");
+        return;
+      }
+      if (data.session) {
+        toast.success("נרשמת בהצלחה");
+        return;
+      }
+      setConfirmation({ email: address, invite: safeRedirect });
+      // Reloading this tab while waiting for mail must not re-arm the redirect.
+      if (safeRedirect) navigate("/register", { replace: true });
+      setPassword("");
+      setConfirm("");
+    } catch {
+      toast.error("לא הצלחנו לאשר את ההרשמה. בדקו את החיבור ואת תיבת המייל.");
+    } finally {
+      submitting.current = false;
+      setBusy(false);
     }
-    if (data.session) {
-      toast.success("נרשמת בהצלחה");
-      return;
-    }
-    setConfirmation({ email: email.trim().toLowerCase(), invite: safeRedirect });
-    // Reloading this tab while waiting for mail must not re-arm the redirect.
-    if (safeRedirect) navigate("/register", { replace: true });
-    setPassword("");
-    setConfirm("");
-  }
-
-  if (confirmation && session) {
-    const verified =
-      session.user.email?.toLowerCase() === confirmation.email && !!session.user.email_confirmed_at;
-    return (
-      <AuthShell
-        title={verified ? "כתובת המייל אומתה" : "הדפדפן מחובר לחשבון אחר"}
-        subtitle={
-          verified
-            ? "המשיכו בלשונית שבה פתחתם את קישור האימות. אפשר לסגור את הלשונית הזו."
-            : "כדי להשלים את ההרשמה, פתחו את קישור האימות בדפדפן שבו אין חשבון מחובר."
-        }
-      >
-        <Link
-          to="/dashboard"
-          className="inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-border px-4 text-sm font-semibold hover:bg-secondary"
-        >
-          מעבר לחשבון המחובר
-        </Link>
-      </AuthShell>
-    );
   }
 
   if (confirmation) {
-    return (
-      <AuthShell
-        title="בדקו את המייל"
-        subtitle={
-          confirmation.invite
-            ? "פתחו את קישור האימות במייל כדי להמשיך להזמנה."
-            : "פתחו את קישור האימות במייל כדי להשלים את ההרשמה."
-        }
-      >
-        <div className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">
-          אם לא מצאתם את המייל, בדקו גם בתיקיית הספאם.
-        </div>
-        <Link
-          to={`/login${redirectParam(confirmation.invite)}`}
-          state={returnPage}
-          className="mt-5 inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-rose px-4 text-sm font-semibold text-primary-foreground hover:bg-primary-deep"
-        >
-          חזרה להתחברות
-        </Link>
-      </AuthShell>
-    );
+    return <EmailConfirmation {...confirmation} returnPage={returnPage} justRegistered />;
   }
 
   return (
