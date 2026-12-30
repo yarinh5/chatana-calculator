@@ -1,15 +1,20 @@
-// With tests/local-browser-qa.mjs running on the same isolated 46321 stack:
-// node tests/local-vendor-linked-pages.mjs <qa-dir> [Playwright root] [--webkit]
+// With tests/local-browser-qa.mjs running on the isolated 46321 or --realtime 45321 stack:
+// node tests/local-vendor-linked-pages.mjs <qa-dir> [Playwright root] [--webkit] [--realtime]
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { localCampaignStack } from "./campaign-local-stack.mjs";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const [, , directory, packageRoot] = process.argv.filter((arg) => arg !== "--webkit");
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localCampaignStack(directory);
-assert.equal(API_URL, "http://127.0.0.1:46321");
+const [, , directory, packageRoot] = process.argv.filter(
+  (arg) => arg !== "--webkit" && arg !== "--realtime",
+);
+const sync = process.argv.includes("--realtime");
+const stack = sync ? localAuthFixture(false) : localCampaignStack(directory);
+const { API_URL, ANON_KEY } = stack;
+assert.equal(API_URL, sync ? "http://127.0.0.1:45321" : "http://127.0.0.1:46321");
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
 const mobile = process.argv.includes("--webkit");
 const engine = mobile ? "webkit" : "chromium";
@@ -18,7 +23,7 @@ const options = {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
 };
-const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
+const service = stack.service ?? createClient(API_URL, stack.SERVICE_ROLE_KEY, options);
 const owner = createClient(API_URL, ANON_KEY, options);
 const credentials = {
   email: "qa-vendor-pages-" + randomUUID() + "@example.test",
@@ -106,7 +111,10 @@ async function exercise(browser, expected) {
   });
   try {
     context.setDefaultTimeout(12000);
-    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|46321)\/)/, (ws) => ws.close());
+    await context.routeWebSocket(
+      (url) => ![app, API_URL].includes(url.origin.replace(/^ws/, "http")),
+      (ws) => ws.close(),
+    );
     await context.route("**/*", (route) =>
       [app, API_URL].includes(new URL(route.request().url()).origin)
         ? route.continue()
@@ -142,13 +150,10 @@ async function exercise(browser, expected) {
     await dialog.getByText("טעינת ההוצאות נכשלה.", { exact: true }).waitFor();
     assert.equal(await rows.count(), 0);
     assert.deepEqual(offsets, [0, 500]);
-    await button(dialog, "סגירה").click();
-    await dialog.waitFor({ state: "hidden" });
-
-    stage = "recover all three pages in chronological order";
+    stage = "retry all three pages without closing the dialog";
     failSecondPage = false;
     offsets.length = 0;
-    await button(page, name).click();
+    await button(dialog, "נסו שוב").click();
     await rows.first().waitFor();
     assert.deepEqual(offsets, [0, 500, 1000]);
     assert.deepEqual(await rows.allTextContents(), expected);

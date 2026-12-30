@@ -5,6 +5,7 @@ import { AppTopBar } from "@/components/AppTopBar";
 import { UpgradeDialog } from "@/components/subscription/UpgradeDialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useAuth } from "@/hooks/use-auth";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useVendors } from "@/hooks/useVendors";
 import { useWorkspace } from "@/hooks/useWorkspace";
@@ -34,11 +35,20 @@ type LinkedExpense = {
 };
 
 export default function Vendors() {
+  const { user } = useAuth();
+  const { activeEventId, can } = useWorkspace();
+  const access = !can("vendors_view") ? "none" : can("vendors_edit") ? "edit" : "view";
+  // Dialogs hold snapshots independent of the list. Discard them and pending
+  // mutation callbacks when vendor access changes, even on the same event.
+  return <WorkspaceVendors key={`${user?.id}:${activeEventId}:${access}`} access={access} />;
+}
+
+function WorkspaceVendors({ access }: { access: "none" | "view" | "edit" }) {
   const workspace = useWorkspace();
   const eventId = workspace.activeEventId;
   const subscription = useSubscription(eventId, { includeExpenseCount: false });
-  const canView = !!workspace.activeWorkspace && workspace.can("vendors_view");
-  const canEdit = canView && workspace.can("vendors_edit") && subscription.canEdit;
+  const canView = access !== "none";
+  const canEdit = access === "edit" && subscription.canEdit;
   const vendors = useVendors(eventId, { canView, canEdit });
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<VendorStatus | "all">("all");
@@ -50,17 +60,6 @@ export default function Vendors() {
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
   const expiredReason: UpgradeReason =
     subscription.status === "premium_expired" ? "premium_expired" : "trial_expired";
-
-  useEffect(() => {
-    setSearch("");
-    setStatusFilter("all");
-    setCategoryFilter("all");
-    setEditing(null);
-    setViewing(null);
-    setShowCreate(false);
-    setDeleteTarget(null);
-    setUpgradeReason(null);
-  }, [eventId]);
 
   const categories = useMemo(
     () =>
@@ -125,7 +124,7 @@ export default function Vendors() {
             {subscription.isExpired && (
               <Banner title="צפייה בלבד" text="המידע נשמר, ניתן לצפות בספקים אך לא לבצע שינויים." />
             )}
-            {!workspace.can("vendors_edit") && (
+            {access === "view" && (
               <Banner title="צפייה בלבד" text="לתפקיד הנוכחי אין הרשאת עריכת ספקים." />
             )}
 
@@ -614,6 +613,7 @@ function VendorDetailsDialog({
   const [expenses, setExpenses] = useState<LinkedExpense[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     setExpenses([]);
@@ -647,7 +647,7 @@ function VendorDetailsDialog({
       }
     })();
     return () => controller.abort();
-  }, [canViewExpenses, eventId, vendor]);
+  }, [canViewExpenses, eventId, vendor, attempt]);
 
   if (!vendor) return null;
   return (
@@ -685,7 +685,14 @@ function VendorDetailsDialog({
             ) : loading ? (
               <p className="mt-2 text-sm text-muted-foreground">טוען הוצאות...</p>
             ) : error ? (
-              <p className="mt-2 text-sm text-destructive">טעינת ההוצאות נכשלה.</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <p role="alert" className="text-sm text-destructive">
+                  טעינת ההוצאות נכשלה.
+                </p>
+                <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
+                  <RefreshCw size={15} /> נסו שוב
+                </Button>
+              </div>
             ) : expenses.length === 0 ? (
               <p className="mt-2 text-sm text-muted-foreground">אין הוצאות מקושרות לספק.</p>
             ) : (
