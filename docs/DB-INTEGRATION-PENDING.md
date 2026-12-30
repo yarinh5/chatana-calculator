@@ -417,3 +417,8 @@ from private.document_cleanup_jobs;
 
 - הפרויקט `ehafotldengktjwzjkch` נבדק בקריאה בלבד. המאגר `wedding-documents` פרטי ומוגבל ל־10 MiB לקובץ. RLS מופעל על `storage.objects`. בשתי הסביבות נמצאה התאמה של שני כללי הקריאה ושל הגדרות `private.document_object_readable(text)` ו־`public.list_event_documents(uuid)`.
 - נותר לבדוק בשני חשבונות Wedding ייעודיים שהסרת הקובץ ורענון הרשימה עוצרים הורדה ממתינה ושהחלפת תפקיד מבטלת תצוגה. אין צורך במיגרציה לתיקון הזה.
+
+### חבילה 236 · בחירה מייבוא חוזר לטיוטת אישורי הגעה · 30.12.2026
+
+- הושוו בקריאה בלבד ההגדרות והרשאות ההרצה של `list_workspace_guests`, `list_workspace_rsvps_with_link_id`, `list_workspace_guest_recipient_names`, `get_workspace_rsvp_campaign_draft` ו־`save_workspace_rsvp_campaign_draft` ב־Wedding ובסביבה המקומית עם 73 מיגרציות. ההגדרות תואמות. כל החמש זמינות ל־authenticated, אף אחת אינה זמינה ל־anon. לא נדרש שינוי סכימה.
+- בחשבון בדיקה ייעודי נותר לאמת פתיחת קמפיין מייבוא חוזר מול Wedding, הוספת מספר זהה בידי שותף ואימות בחירה מפורשת בקבוצות שנותרו. אין לשלוח הודעות בבדיקה.
