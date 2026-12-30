@@ -1,4 +1,5 @@
--- Disposable local Supabase only. Run in a fresh psql -X session as postgres
+-- Disposable local Supabase only. Start at migration 20261230035618.
+-- Run in a fresh psql -X session as postgres
 -- with -v local_campaign_qa=true after injecting the candidate function DDL
 -- at the marker below. Do not inject transaction control or psql commands.
 \set ON_ERROR_STOP on
@@ -87,6 +88,14 @@ $probe$;
 
 select pg_temp.measure_guest_list('baseline');
 
+do $baseline$
+begin
+  if not exists (select from qa_guest_results where actor = 'owner' and calls > 3) then
+    raise exception 'Expected original function, before the permissions optimization';
+  end if;
+end
+$baseline$;
+
 -- CANDIDATE_GOES_HERE
 
 set local statement_timeout = '60s';
@@ -127,4 +136,54 @@ begin
   ) then raise exception 'Function tracking unavailable or excess candidate capability checks'; end if;
 end
 $checks$;
+
+-- Exercise status transitions as the same signed-in actors. No actor data
+-- or role changes survive the transaction.
+do $access$
+declare
+  owner_uid uuid := (select uid from qa_actors where actor = 'owner');
+  manager_uid uuid := (select uid from qa_actors where actor = 'guest_manager');
+  admin_uid uuid := (select uid from qa_actors where actor = 'outsider');
+  target_event uuid := (select id from public.events where owner_id = owner_uid);
+  seen integer;
+begin
+  if has_function_privilege('anon','public.list_workspace_guests(uuid)','EXECUTE') then
+    raise exception 'Unexpected anonymous access';
+  end if;
+
+  update public.subscriptions
+     set trial_started_at = now() - interval '32 days', trial_expires_at = now() - interval '11 days',
+         premium_started_at = now() - interval '10 days', premium_expires_at = now() - interval '1 day'
+   where event_id = target_event;
+  perform set_config('request.jwt.claim.sub', manager_uid::text, true);
+  set local role authenticated;
+  select count(*) into seen from public.list_workspace_guests(target_event)
+   where gift_amount is null and payment_method is null and not can_view_gifts;
+  if seen <> 1001 or private.can_edit_event(target_event) then
+    raise exception 'Expired workspace must preserve masked read access only';
+  end if;
+  reset role;
+
+  update public.profiles set is_active = false where id = manager_uid;
+  set local role authenticated;
+  if exists (select from public.list_workspace_guests(target_event)) then
+    raise exception 'Suspended member retained access';
+  end if;
+  reset role;
+
+  insert into public.user_roles(user_id, role) values (admin_uid, 'admin');
+  perform set_config('request.jwt.claim.sub', admin_uid::text, true);
+  set local role authenticated;
+  select count(*) into seen from public.list_workspace_guests(target_event)
+   where gift_amount = 123.45 and payment_method = 'מזומן' and can_view_gifts;
+  if seen <> 1001 then raise exception 'Admin read access changed'; end if;
+  reset role;
+  update public.profiles set is_active = false where id = owner_uid;
+  set local role authenticated;
+  if exists (select from public.list_workspace_guests(target_event)) then
+    raise exception 'Inactive workspace owner did not block access';
+  end if;
+  reset role;
+end
+$access$;
 rollback;

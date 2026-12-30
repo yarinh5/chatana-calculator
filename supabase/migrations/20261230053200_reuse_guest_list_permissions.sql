@@ -1,9 +1,14 @@
--- Local performance candidate. The result type, ownership, grants, search path and order
--- stay unchanged. Replacing a missing function would give it unintended default grants.
+-- Evaluate the three event permissions once per request. Keep the existing
+-- signature, owner and grants. Do not create a function with default grants.
 do $check$
 begin
   if to_regprocedure('public.list_workspace_guests(uuid)') is null then
     raise exception 'Existing list_workspace_guests(uuid) required';
+  end if;
+  if has_function_privilege('anon', 'public.list_workspace_guests(uuid)', 'EXECUTE')
+     or not has_function_privilege('authenticated', 'public.list_workspace_guests(uuid)', 'EXECUTE')
+     or not has_function_privilege('service_role', 'public.list_workspace_guests(uuid)', 'EXECUTE') then
+    raise exception 'Unexpected list_workspace_guests permissions';
   end if;
 end
 $check$;
