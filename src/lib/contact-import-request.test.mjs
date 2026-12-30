@@ -4,6 +4,7 @@ import {
   newContactImportRequestId,
   contactImportPayload,
   verifiedContactOutcomes,
+  existingCampaignOptions,
   matchImportedRecipients,
   reviewImportedRecipients,
 } from "./contact-import-request.ts";
@@ -111,6 +112,62 @@ test("a partial import review never replaces missing groups by phone or accepts 
     reviewImportedRecipients([...imported, { guestId: "invalid", phone: "" }], current),
     null,
   );
+});
+
+test("existing groups require a unique current match and never replace receipts or other groups", () => {
+  const phone = "+972501234567";
+  const individual = {
+    status: "existing_guest",
+    existingGuestId: "a",
+    matchedPhone: phone,
+    givenName: "פרטי",
+  };
+  const current = new Map([
+    [phone, { id: "a", full_name: "משפחה" }],
+    ["+972501234568", null],
+    ["+972501234569", { id: "saved" }],
+  ]);
+  const contacts = [
+    individual,
+    { ...individual, status: "ready" },
+    { ...individual, matchedPhone: "+972501234568" },
+    { ...individual, matchedPhone: "+972501234569", existingGuestId: "saved" },
+    { ...individual, existingGuestId: "old" },
+    { ...individual, status: "import_unavailable" },
+    { ...individual, matchedPhone: "050-1234567" },
+  ];
+  const options = existingCampaignOptions(contacts, current, [
+    { guestId: "saved", phone: "0501234569" },
+  ]);
+  assert.deepEqual(
+    [...options],
+    [
+      [0, { guestId: "a", phone, existing: true }],
+      [6, { guestId: "a", phone, existing: true }],
+    ],
+  );
+  assert.equal(
+    existingCampaignOptions(contacts, current, [{ guestId: "different", phone }]).has(0),
+    false,
+  );
+});
+
+test("an existing group cannot silently keep a number newly shared with another group", () => {
+  const existing = { guestId: "a", phone: "0501234567", existing: true };
+  const created = { guestId: "b", phone: "0501234568" };
+  const original = [
+    { guest_id: "a", guest_phone: "+972501234567" },
+    { guest_id: "b", guest_phone: created.phone },
+  ];
+  assert.deepEqual(matchImportedRecipients([created, existing], original), ["b", "a"]);
+  const shared = [...original, { guest_id: "new", guest_phone: "050-1234567" }];
+  assert.equal(matchImportedRecipients([created, existing], shared), null);
+  assert.deepEqual(reviewImportedRecipients([created, existing], shared), {
+    ids: ["b"],
+    missing: 0,
+    changed: 1,
+  });
+  assert.equal(matchImportedRecipients([existing], shared.slice(1)), null);
 });
 
 test("contact import UUID v4 works with getRandomValues and without randomUUID", () => {

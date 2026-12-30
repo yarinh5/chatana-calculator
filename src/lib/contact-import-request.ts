@@ -1,5 +1,9 @@
 import { newSecureUuid } from "./secure-uuid.ts";
-import { normalizePhone, normalizeRecipientFirstName } from "./contact-import.ts";
+import {
+  normalizePhone,
+  normalizeRecipientFirstName,
+  type ContactPreview,
+} from "./contact-import.ts";
 import type { Database } from "../integrations/supabase/types.ts";
 
 export type ContactRequest =
@@ -54,7 +58,33 @@ export function verifiedContactOutcomes(
 }
 
 // Match both fields again after resuming a device draft. Never replace a deleted group by phone.
-export type ImportedContact = { guestId: string; phone: string };
+export type ImportedContact = { guestId: string; phone: string; existing?: true };
+
+// Existing groups are opt-in draft options, never receipts for a successful import.
+// A null match represents a number already shared by several groups in this event.
+export function existingCampaignOptions(
+  rows: readonly ContactPreview[],
+  byPhone: ReadonlyMap<string, { id: string } | null>,
+  receipts: readonly ImportedContact[],
+) {
+  const options = new Map<number, ImportedContact>();
+  const savedIds = new Set(receipts.map((receipt) => receipt.guestId));
+  const savedPhones = new Set(receipts.map((receipt) => normalizePhone(receipt.phone)));
+  rows.forEach((row, index) => {
+    if (row.status !== "existing_guest" || !row.matchedPhone) return;
+    const phone = normalizePhone(row.matchedPhone);
+    if (!phone || savedPhones.has(phone)) return;
+    const guest = byPhone.get(phone);
+    if (
+      !guest ||
+      savedIds.has(guest.id) ||
+      (row.existingGuestId && row.existingGuestId !== guest.id)
+    )
+      return;
+    options.set(index, { guestId: guest.id, phone, existing: true });
+  });
+  return options;
+}
 
 export function matchImportedRecipients(
   imported: readonly ImportedContact[],
@@ -73,16 +103,27 @@ export function reviewImportedRecipients(
   if (!imported.length) return null;
   const phones = new Map(rows.map((row) => [row.guest_id, row.guest_phone]));
   if (phones.size !== rows.length) return null;
+  const counts = new Map<string, number>();
+  if (imported.some((recipient) => recipient.existing)) {
+    for (const raw of phones.values()) {
+      const phone = raw && normalizePhone(raw);
+      if (phone) counts.set(phone, (counts.get(phone) ?? 0) + 1);
+    }
+  }
   const seen = new Set<string>();
   const ids: string[] = [];
   let missing = 0;
   let changed = 0;
-  for (const { guestId, phone } of imported) {
+  for (const { guestId, phone, existing } of imported) {
     const destination = normalizePhone(phone);
     if (!guestId || !destination || seen.has(guestId)) return null;
     seen.add(guestId);
     if (!phones.has(guestId)) missing++;
-    else if (normalizePhone(phones.get(guestId) ?? "") !== destination) changed++;
+    else if (
+      normalizePhone(phones.get(guestId) ?? "") !== destination ||
+      (existing && counts.get(destination) !== 1)
+    )
+      changed++;
     else ids.push(guestId);
   }
   return { ids, missing, changed };

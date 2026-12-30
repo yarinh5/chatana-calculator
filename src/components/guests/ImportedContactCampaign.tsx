@@ -64,7 +64,7 @@ export default function ImportedContactCampaign({
       rowsWarning={
         rsvp.rowsVerified && !matched
           ? conflict
-            ? `לפחות אחת הקבוצות שנשמרו חסרה או שמספר הטלפון שלה השתנה. קבוצות חסרות: ${conflict.missing}. מספרים שהשתנו: ${conflict.changed}.`
+            ? `לפחות אחת הקבוצות שנשמרו חסרה או ששיוך מספר הטלפון שלה השתנה. קבוצות חסרות: ${conflict.missing}. מספרים שהשתנו או משויכים לכמה קבוצות: ${conflict.changed}.`
             : "לא ניתן לאמת את קבוצות הייבוא. בדקו את רשימת המוזמנים ונסו שוב."
           : rsvp.loading || rsvp.refreshing
             ? "בודקים את הקבוצות שנשמרו מול רשימת אישורי ההגעה…"

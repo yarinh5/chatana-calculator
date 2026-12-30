@@ -30,6 +30,7 @@ import {
   newContactImportRequestId,
   CONTACT_BATCH_SIZE,
   contactImportPayload,
+  existingCampaignOptions,
   verifiedContactOutcomes,
   type ContactRequest,
   type ImportedContact,
@@ -402,16 +403,21 @@ export function ContactImportDialog({
     [receipts],
   );
   const resumedCount = receipts.length - saved.size;
-  const [preparing, setPreparing] = useState(false);
+  const [selectedExisting, setSelectedExisting] = useState<ReadonlyMap<string, ImportedContact>>(
+    () => new Map(),
+  );
+  // Keep the exact selection through guest list refreshes. The RSVP reader verifies it again.
+  const [preparing, setPreparing] = useState<readonly ImportedContact[] | null>(null);
   const campaignTitle = useRef<HTMLHeadingElement>(null);
   const campaignTrigger = useRef<HTMLButtonElement>(null);
   const canPrepare = canPrepareCampaign && !readOnly && !!userId;
   const keepCampaignOpen = canPrepare || !!onRetrySubscription;
   const includeReceipts = canPrepareCampaign || !!onRetrySubscription;
   useEffect(() => {
-    if (!preparing) return;
-    if (!keepCampaignOpen) setPreparing(false);
-    else campaignTitle.current?.focus();
+    if (!keepCampaignOpen) {
+      setPreparing(null);
+      setSelectedExisting((current) => (current.size ? new Map() : current));
+    } else if (preparing) campaignTitle.current?.focus();
   }, [preparing, keepCampaignOpen]);
   const [replayed, setReplayed] = useState(false);
   const [notImported, setNotImported] = useState(0);
@@ -618,6 +624,8 @@ export function ContactImportDialog({
           : null;
   const unappliedWarning = [
     manualWarning,
+    selectedExisting.size > 0 &&
+      "בחירת הקבוצות הקיימות בחלון הייבוא תתאפס. טיוטת קמפיין ששמרתם באירוע תישאר.",
     pastedList.trim() && "רשימת אנשי הקשר שהדבקתם עדיין לא נוספה לבדיקה ותאבד בסגירה.",
     Object.keys(corrections).length > 0 && "תיקונים לפרטי אנשי קשר שעדיין לא החלתם יאבדו.",
     editingNames && "שינויים בשמות לפנייה שעדיין לא החלתם יאבדו.",
@@ -700,6 +708,7 @@ export function ContactImportDialog({
     });
     resetReview();
     setCorrections({});
+    setSelectedExisting(new Map());
     setRows(restoredRows);
     setStep(
       restoredRows.some((row, i) => row.status === "ready" && !nextChoices[i])
@@ -807,12 +816,12 @@ export function ContactImportDialog({
     () => getPendingInvitedContactIndexes(rows ?? [], choices, saved),
     [choices, rows, saved],
   );
-  const showCampaignAction =
-    canPrepare && receipts.length > 0 && !hasUnresolvedAttempt && !pending.length && !saving;
+  const campaignReady = canPrepare && !hasUnresolvedAttempt && !pending.length && !saving;
+  const showSavedCampaign = campaignReady && receipts.length > 0;
   useEffect(() => {
-    if (showCampaignAction && step === "review" && !preparing)
+    if (showSavedCampaign && step === "review" && !preparing)
       campaignTrigger.current?.scrollIntoView({ block: "nearest" });
-  }, [showCampaignAction, step, preparing]);
+  }, [showSavedCampaign, step, preparing]);
   const reviewable = useMemo(
     () => getPendingInvitedContactIndexes(rows ?? [], choices, saved, uncertain),
     [uncertain, choices, rows, saved],
@@ -896,6 +905,33 @@ export function ContactImportDialog({
   );
   const reviewWindow = getContactReviewWindow(review.matches.length, reviewPage, REVIEW_PAGE_SIZE);
   const filtered = !!reviewSearch.trim() || reviewFilter !== "all";
+  const existingOptions = useMemo(
+    () => existingCampaignOptions(canPrepare ? (rows ?? []) : [], existingByPhone, receipts),
+    [canPrepare, rows, existingByPhone, receipts],
+  );
+  const existingMatches = useMemo(() => {
+    const groups = new Map<string, ImportedContact>();
+    for (const index of review.matches) {
+      const match = existingOptions.get(index);
+      // Searching a second number must not silently select the first number on a card.
+      if (match && rows?.[index].normalizedPhones.length === 1) groups.set(match.guestId, match);
+    }
+    return groups;
+  }, [existingOptions, review.matches, rows]);
+  const staleExisting = [...selectedExisting.values()].some(
+    ({ guestId, phone }) => existingByPhone.get(phone)?.id !== guestId,
+  );
+  const campaignCount = receipts.length + selectedExisting.size;
+  const showCampaignAction = campaignReady && (campaignCount > 0 || existingOptions.size > 0);
+  function toggleExisting(groups: Iterable<ImportedContact>, checked: boolean) {
+    if (!canPrepare || saving || reading) return;
+    const next = new Map(selectedExisting);
+    for (const group of groups) {
+      if (checked) next.set(group.guestId, group);
+      else next.delete(group.guestId);
+    }
+    setSelectedExisting(next);
+  }
   const lastChoice = history[lastUndoableContactDecision(history, locked)];
   const markedTogether =
     lastChoice && "invited" in lastChoice
@@ -1217,6 +1253,7 @@ export function ContactImportDialog({
       )
         return;
       setCorrections({});
+      setSelectedExisting(new Map());
       setRows(nextRows);
       setStep(nextRows.some((row) => row.status === "ready") ? "choose" : "review");
       swipeStart.current = null;
@@ -1496,7 +1533,8 @@ export function ContactImportDialog({
             ref={campaignTitle}
             className="mb-3 text-sm font-semibold text-primary-deep"
           >
-            מהייבוא הנוכחי · {receipts.length === 1 ? "קבוצה אחת" : `${receipts.length} קבוצות`}
+            מהייבוא הנוכחי · {preparing.length === 1 ? "קבוצה אחת" : `${preparing.length} קבוצות`}
+            {selectedExisting.size > 0 && ` · מתוכן ${selectedExisting.size} שכבר היו באירוע`}
           </h2>
           <Suspense
             fallback={
@@ -1511,10 +1549,10 @@ export function ContactImportDialog({
               leaveGuard={leaveGuard}
               importWarning={exitWarning || null}
               eventId={scopeId}
-              imported={receipts}
+              imported={preparing}
               weddingDate={weddingDate}
               onClose={() => {
-                setPreparing(false);
+                setPreparing(null);
                 requestAnimationFrame(() => campaignTrigger.current?.focus());
               }}
             />
@@ -2377,6 +2415,54 @@ export function ContactImportDialog({
                 הסימון כולל את כל עמודי התוצאות. ייבחרו רק אנשי קשר שטרם נבדקו עם מספר יחיד שאינו
                 משותף. רק שמירה תוסיף אותם לאירוע. לא יישלחו הודעות.
               </p>
+              {canPrepare && (existingOptions.size > 0 || selectedExisting.size > 0) && (
+                <section
+                  aria-label="קבוצות קיימות לטיוטת אישורי הגעה"
+                  className="space-y-2 rounded-xl border border-border p-3 text-sm"
+                >
+                  <h3 className="font-semibold">קבוצות שכבר נמצאות באירוע</h3>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    אפשר לצרף לטיוטת ההודעה קבוצות שזוהו לפי מספר טלפון ייחודי. כשיש כמה מספרים
+                    בכרטיס, סמנו את הקבוצה ידנית. הבחירה זמנית עד שמירת הקמפיין.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {existingMatches.size > 0 && (
+                      <button
+                        type="button"
+                        disabled={
+                          saving ||
+                          reading ||
+                          staleExisting ||
+                          [...existingMatches.keys()].every((id) => selectedExisting.has(id))
+                        }
+                        onClick={() => toggleExisting(existingMatches.values(), true)}
+                        className="min-h-11 rounded-xl border border-border bg-card px-3 font-medium text-primary-deep disabled:opacity-50"
+                      >
+                        {filtered ? "בחירת הקבוצות הקיימות בתוצאות" : "בחירת כל הקבוצות הקיימות"} (
+                        {existingMatches.size})
+                      </button>
+                    )}
+                    {selectedExisting.size > 0 && (
+                      <button
+                        type="button"
+                        disabled={saving || reading}
+                        onClick={() => setSelectedExisting(new Map())}
+                        className="min-h-11 px-2 underline"
+                      >
+                        ניקוי כל הבחירה בקבוצות קיימות
+                      </button>
+                    )}
+                  </div>
+                  <p role="status" className="text-xs text-muted-foreground">
+                    נבחרו {selectedExisting.size} קבוצות קיימות לטיוטה בכל העמודים.
+                  </p>
+                  {staleExisting && (
+                    <p role="alert" className="text-destructive">
+                      שיוך של מספר טלפון השתנה. נקו את הבחירה ובדקו את הקבוצות מחדש.
+                    </p>
+                  )}
+                </section>
+              )}
             </div>
             <div
               key={`${reviewWindow.page}:${reviewFilter}:${reviewSearch}`}
@@ -2390,6 +2476,7 @@ export function ContactImportDialog({
               )}
               {review.matches.slice(reviewWindow.start, reviewWindow.end).map((index) => {
                 const row = rows[index];
+                const existingOption = existingOptions.get(index);
                 const isSaved = saved.has(index);
                 const isAttempted = uncertain.has(index);
                 const blocked = row.status !== "ready";
@@ -2469,6 +2556,23 @@ export function ContactImportDialog({
                         </span>
                       )}
                     </div>
+                    {existingOption && existing && (
+                      <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-medium">
+                        <input
+                          type="checkbox"
+                          aria-label={`צירוף לטיוטה · ${existing.full_name}`}
+                          checked={selectedExisting.has(existingOption.guestId)}
+                          disabled={saving || reading || staleExisting}
+                          onChange={(event) =>
+                            toggleExisting([existingOption], event.target.checked)
+                          }
+                          className="size-4 shrink-0 accent-primary"
+                        />
+                        {row.normalizedPhones.length > 1
+                          ? "יש כמה מספרים בכרטיס. לצרף את הקבוצה של המספר המוצג"
+                          : "לצרף את הקבוצה לטיוטת ההודעה"}
+                      </label>
+                    )}
                     {duplicateOptions.has(index) && !readOnly && (
                       <button
                         type="button"
@@ -2783,19 +2887,26 @@ export function ContactImportDialog({
               <section className="rounded-xl bg-secondary/50 p-3">
                 <h3 className="text-sm font-semibold">אישורי הגעה ב־WhatsApp</h3>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {receipts.length === 1
-                    ? "הקבוצה שנשמרה בייבוא הזה תיבחר"
-                    : `${receipts.length} הקבוצות שנשמרו בייבוא הזה ייבחרו`}{" "}
-                  לטיוטה. תוכלו לבדוק את הפנייה האישית לכל קבוצה. שום הודעה לא תישלח.
+                  {campaignCount === 0
+                    ? "בחרו למעלה אילו קבוצות קיימות לצרף לטיוטה."
+                    : selectedExisting.size
+                      ? `בטיוטה ייכללו ${campaignCount} קבוצות בסך הכול, מהן ${selectedExisting.size} שכבר היו באירוע.`
+                      : receipts.length === 1
+                        ? "הקבוצה שנשמרה בייבוא הזה תיבחר לטיוטה."
+                        : `${receipts.length} הקבוצות שנשמרו בייבוא הזה ייבחרו לטיוטה.`}{" "}
+                  תוכלו לבדוק את הפנייה האישית לכל קבוצה. שום הודעה לא תישלח.
                 </p>
                 <button
                   type="button"
                   ref={campaignTrigger}
-                  disabled={reading || categorySaving}
-                  onClick={() => setPreparing(true)}
+                  disabled={reading || categorySaving || staleExisting || !campaignCount}
+                  onClick={() => setPreparing([...receipts, ...selectedExisting.values()])}
                   className="mt-3 inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
                 >
-                  <MessageSquareText size={16} aria-hidden="true" /> הכנת הודעה לקבוצות שנשמרו
+                  <MessageSquareText size={16} aria-hidden="true" />
+                  {receipts.length && !selectedExisting.size
+                    ? "הכנת הודעה לקבוצות שנשמרו"
+                    : "הכנת הודעה לקבוצות שנבחרו"}
                 </button>
               </section>
             )}
