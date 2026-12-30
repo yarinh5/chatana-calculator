@@ -5,11 +5,11 @@ import { randomUUID } from "node:crypto";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 import { interruptSubscriptionRefresh } from "./subscription-refresh-timeout.mjs";
 
-const { API_URL, app, service, account, chromium, checked, cleanupAccounts } =
+const { API_URL, app, service, account, chromium, webkit, checked, cleanupAccounts } =
   localAuthFixture(false);
 const rpc = API_URL + "/rest/v1/rpc/";
 const freshEmail = () => "qa-invitation-" + randomUUID() + "@example.test";
-const browser = await chromium.launch();
+const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 let stage = "local fixture";
 const release = Promise.withResolvers();
 try {
@@ -32,6 +32,7 @@ try {
     reducedMotion: "reduce",
   });
   const page = await context.newPage();
+  await page.clock.install();
   page.setDefaultTimeout(10000);
   const button = (name) => page.getByRole("button", { name, exact: true });
   const text = (value) => page.getByText(value, { exact: true });
@@ -182,6 +183,71 @@ try {
   console.log(
     "PASS active invite and reissue auto-copy distinct links, revoke removes displayed link",
   );
+
+  stage = "another session replaces the displayed invitation";
+  const teammate = await account();
+  await field.fill(teammate.email);
+  await issue.click();
+  await copied(3);
+  const [prior] = await pending();
+  const [replacement] = await owner.rpc("reissue_event_invitation", {
+    _invitation_id: prior.invitation_id,
+  });
+  await button("העתקה").click();
+  await text("הקישור כבר אינו פעיל.").waitFor();
+  const link = page.getByLabel("קישור הזמנה חדש", { exact: true });
+  assert.equal(await link.count(), 0);
+  assert.equal(await page.evaluate(() => window.copyState().count), 3);
+  assert.equal((await pending())[0].invitation_id, replacement.invitation_id);
+  await button("קישור חדש").click();
+  await copied(4);
+  const [joined] = await teammate.rpc("accept_event_invitation", {
+    _token: (await link.inputValue()).split("/").at(-1),
+  });
+  stage = "automatic refresh after acceptance";
+  const nextDraft = freshEmail();
+  await field.fill(nextDraft);
+  const role = page.getByLabel("תפקיד בהזמנה");
+  await role.selectOption("editor");
+  await page.clock.fastForward(61000);
+  await page.getByLabel("תפקיד עבור " + teammate.email).waitFor();
+  await text("אין הזמנות פתוחות.").waitFor();
+  assert.equal(await link.count(), 0);
+  assert.equal(await field.inputValue(), nextDraft);
+  assert.equal(await role.inputValue(), "editor");
+  await field.fill(teammate.email);
+  await issue.click();
+  await page.getByText(/המשתמש כבר חבר בסביבת העבודה/).waitFor();
+  assert.equal((await pending()).length, 0);
+  assert.equal(await page.evaluate(() => window.copyState().count), 4);
+  await owner.rpc("remove_event_member", { _member_id: joined.member_id });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await text("אין חברים משותפים עדיין.").waitFor();
+  console.log(
+    "PASS superseded link cannot copy, acceptance preserves draft, duplicate and focus refresh",
+  );
+
+  stage = "rotation before create response arrives";
+  let rotated = false;
+  const createRoute = rpc + "create_event_invitation";
+  await page.route(createRoute, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const response = await route.fetch({ maxRedirects: 0 });
+    const [first] = await response.json();
+    await owner.rpc("reissue_event_invitation", { _invitation_id: first.invitation_id });
+    rotated = true;
+    return route.fulfill({ response });
+  });
+  await field.fill(nextDraft);
+  await issue.click();
+  await text(nextDraft).waitFor();
+  await issue.and(page.locator(":enabled")).waitFor();
+  assert.ok(rotated);
+  assert.equal(await link.count(), 0);
+  assert.equal(await page.evaluate(() => window.copyState().count), 4);
+  await page.unroute(createRoute);
+  await revoke(nextDraft);
+  console.log("PASS replaced in-flight invite is never displayed or copied");
 
   stage = "failed membership refresh";
   const members = rpc + "list_workspace_members*";

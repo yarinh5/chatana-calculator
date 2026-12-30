@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Copy, Loader2, RefreshCw, Link as LinkIcon, Trash2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -16,6 +16,19 @@ type MemberRow = Database["public"]["Functions"]["list_workspace_members"]["Retu
 type InvitationRow =
   Database["public"]["Functions"]["list_pending_event_invitations"]["Returns"][number];
 type OwnerRow = Database["public"]["Functions"]["get_workspace_owner"]["Returns"][number];
+type GeneratedInvite = { id: string; link: string; expiresAt: string };
+
+function isCurrent(invite: GeneratedInvite, rows: InvitationRow[]) {
+  return (
+    Date.parse(invite.expiresAt) > Date.now() &&
+    rows.some(
+      (row) =>
+        row.invitation_id === invite.id &&
+        row.status === "pending" &&
+        row.expires_at === invite.expiresAt,
+    )
+  );
+}
 
 const roleLabels: Record<WorkspaceRole, string> = {
   editor: "עורך מלא",
@@ -40,9 +53,10 @@ function WorkspaceManagement({ userId, allowed }: { userId?: string; allowed: bo
   const subscription = useSubscription(activeEventId, { includeExpenseCount: false });
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<WorkspaceRole>("viewer");
-  const [createBusy, setCreateBusy] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [generated, setGenerated] = useState<{ id: string; link: string } | null>(null);
+  const [generated, setGenerated] = useState<GeneratedInvite | null>(null);
+  const [expiryTick, tick] = useState(0);
+  const actionInFlight = useRef(false);
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -54,12 +68,17 @@ function WorkspaceManagement({ userId, allowed }: { userId?: string; allowed: bo
   const workspaceQuery = useQuery({
     queryKey: ["workspace-management", userId, activeEventId],
     enabled: !!activeEventId && allowed,
-    queryFn: async () => {
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: "always",
+    retry: false,
+    queryFn: async ({ signal }) => {
       if (!activeEventId) return { owner: null, members: [], invitations: [] };
       const [ownerResult, membersResult, invitationsResult] = await Promise.all([
-        supabase.rpc("get_workspace_owner", { _event_id: activeEventId }),
-        supabase.rpc("list_workspace_members", { _event_id: activeEventId }),
-        supabase.rpc("list_pending_event_invitations", { _event_id: activeEventId }),
+        supabase.rpc("get_workspace_owner", { _event_id: activeEventId }).abortSignal(signal),
+        supabase.rpc("list_workspace_members", { _event_id: activeEventId }).abortSignal(signal),
+        supabase
+          .rpc("list_pending_event_invitations", { _event_id: activeEventId })
+          .abortSignal(signal),
       ]);
       if (ownerResult.error) throw ownerResult.error;
       if (membersResult.error) throw membersResult.error;
@@ -72,24 +91,48 @@ function WorkspaceManagement({ userId, allowed }: { userId?: string; allowed: bo
     },
   });
 
-  const reload = useCallback(async () => {
-    await Promise.all([workspaceQuery.refetch(), refresh()]);
-  }, [refresh, workspaceQuery]);
+  const { refetch } = workspaceQuery;
+  useEffect(() => {
+    if (!allowed || !activeEventId) return;
+    // TanStack listens for visibility changes, but a visible window can regain focus too.
+    const onFocus = () => {
+      if (!document.hidden) void refetch({ cancelRefetch: false });
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [activeEventId, allowed, refetch]);
 
-  const copyInvite = async (link: string) => {
-    if (!mounted.current) return;
-    try {
-      await navigator.clipboard.writeText(link);
-      if (mounted.current) toast.success("הקישור הועתק");
-    } catch {
-      if (mounted.current) toast.warning("הקישור נוצר, אך ההעתקה נכשלה — ניתן להעתיק אותו ידנית.");
+  const reload = useCallback(async () => {
+    await Promise.all([refetch(), refresh()]);
+  }, [refresh, refetch]);
+
+  const now = Date.now();
+  const invitations = (workspaceQuery.data?.invitations ?? []).filter(
+    (row) => row.status === "pending" && Date.parse(row.expires_at) > now,
+  );
+  const nextExpiry = invitations.reduce(
+    (nearest, row) => Math.min(nearest, Date.parse(row.expires_at)),
+    generated ? Date.parse(generated.expiresAt) : Infinity,
+  );
+  const current = generated && workspaceQuery.isSuccess && isCurrent(generated, invitations);
+  useEffect(() => {
+    if (
+      generated &&
+      (Date.parse(generated.expiresAt) <= Date.now() || (workspaceQuery.isSuccess && !current))
+    ) {
+      setGenerated(null);
     }
-  };
+    if (!Number.isFinite(nextExpiry)) return;
+    const delay = Math.min(2_147_483_647, Math.max(0, nextExpiry - Date.now()));
+    const timer = window.setTimeout(() => tick((value) => value + 1), delay);
+    return () => window.clearTimeout(timer);
+  }, [nextExpiry, expiryTick, generated, current, workspaceQuery.isSuccess]);
 
   const subscriptionUnavailable =
     !!subscription.error || (!subscription.loading && !subscription.subscription);
   const managementUnavailable = workspaceQuery.isLoading || workspaceQuery.isError;
-  const pending = createBusy || !!busyAction;
+  const createBusy = busyAction === "create";
+  const pending = !!busyAction;
   const canInvite = subscription.canEdit && !managementUnavailable && !pending;
   const requireEditableSubscription = () => {
     if (!mounted.current || managementUnavailable || pending) return false;
@@ -108,53 +151,76 @@ function WorkspaceManagement({ userId, allowed }: { userId?: string; allowed: bo
     return true;
   };
 
-  const createInvite = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!activeEventId || !email.trim()) return;
-    if (createBusy || !requireEditableSubscription()) return;
-    setCreateBusy(true);
-    try {
-      const { data, error: inviteError } = await supabase.rpc("create_event_invitation", {
-        _email: email.trim(),
-        _event_id: activeEventId,
-        _role: role,
-      });
-      if (!mounted.current) return;
-      const result = data?.[0];
-      if (inviteError || !result?.token || !result.invitation_id) {
-        toast.error("יצירת קישור הזמנה נכשלה");
-        await reload();
-        return;
-      }
-      const link = `${window.location.origin}/workspace/join/${result.token}`;
-      setGenerated({ id: result.invitation_id, link });
-      await copyInvite(link);
-      if (!mounted.current) return;
-      setEmail("");
-      toast.success("קישור ההזמנה נוצר");
-      await reload();
-    } catch {
-      if (mounted.current) toast.error("לא התקבל אישור. רעננו את רשימת ההזמנות לפני ניסיון נוסף.");
-    } finally {
-      if (mounted.current) setCreateBusy(false);
-    }
-  };
-
   const runAction = async (key: string, action: () => Promise<void>) => {
-    if (pending || managementUnavailable || !mounted.current) return;
+    if (pending || actionInFlight.current || managementUnavailable || !mounted.current) return;
+    actionInFlight.current = true;
     setBusyAction(key);
     try {
       await action();
+    } catch {
+      if (mounted.current) toast.error("לא התקבל אישור. רעננו את הרשימה לפני ניסיון נוסף.");
     } finally {
+      actionInFlight.current = false;
       if (mounted.current) setBusyAction(null);
     }
   };
 
-  const invitations = workspaceQuery.data?.invitations ?? [];
-  const generatedLink =
-    generated && invitations.some((row) => row.invitation_id === generated.id)
-      ? generated.link
-      : null;
+  const verifyAndCopy = async (invite: GeneratedInvite) => {
+    // A focus or interval read may have started before the mutation committed.
+    const fresh = await refetch({ cancelRefetch: true });
+    if (!mounted.current) return;
+    if (!fresh.isSuccess) {
+      // Keep the link in this component only. A successful retry must confirm it before display.
+      setGenerated(invite);
+      toast.error("לא הצלחנו לאמת את הקישור. לחצו על רענון כדי לבדוק שוב.");
+      return;
+    }
+    if (!isCurrent(invite, fresh.data.invitations)) {
+      setGenerated(null);
+      toast.warning("הקישור כבר אינו פעיל.");
+      return;
+    }
+    setGenerated(invite);
+    try {
+      await navigator.clipboard.writeText(invite.link);
+      if (mounted.current) toast.success("הקישור הועתק");
+    } catch {
+      if (mounted.current) toast.warning("ההעתקה נכשלה. ניתן להעתיק את הקישור ידנית.");
+    }
+  };
+
+  const issueInvite = async (invitationId?: string) => {
+    if (!activeEventId || (!invitationId && !email.trim()) || !requireEditableSubscription())
+      return;
+    await runAction(invitationId ? "reissue" : "create", async () => {
+      const { data, error: inviteError } = invitationId
+        ? await supabase.rpc("reissue_event_invitation", { _invitation_id: invitationId })
+        : await supabase.rpc("create_event_invitation", {
+            _email: email.trim(),
+            _event_id: activeEventId,
+            _role: role,
+          });
+      if (!mounted.current) return;
+      const result = data?.[0];
+      if (inviteError || !result?.token || !result.invitation_id || !result.expires_at) {
+        toast.error(
+          inviteError?.message.includes("WORKSPACE_ALREADY_MEMBER")
+            ? "המשתמש כבר חבר בסביבת העבודה. אפשר לשנות את התפקיד ברשימת החברים."
+            : "יצירת קישור הזמנה נכשלה",
+        );
+        await reload();
+        return;
+      }
+      if (!invitationId) setEmail("");
+      await verifyAndCopy({
+        id: result.invitation_id,
+        expiresAt: result.expires_at,
+        link: `${window.location.origin}/workspace/join/${result.token}`,
+      });
+    });
+  };
+
+  const generatedLink = current && !pending ? generated : null;
   const members = workspaceQuery.data?.members ?? [];
   const owner = workspaceQuery.data?.owner ?? null;
 
@@ -176,7 +242,7 @@ function WorkspaceManagement({ userId, allowed }: { userId?: string; allowed: bo
         <State
           title="לא הצלחנו לטעון את החברים וההזמנות."
           action={
-            <Button disabled={workspaceQuery.isFetching} onClick={() => void reload()}>
+            <Button disabled={pending || workspaceQuery.isFetching} onClick={() => void reload()}>
               רענון
             </Button>
           }
@@ -190,6 +256,7 @@ function WorkspaceManagement({ userId, allowed }: { userId?: string; allowed: bo
     loading,
     refresh,
     reload,
+    pending,
     workspaceQuery.isError,
     workspaceQuery.isFetching,
   ]);
@@ -207,7 +274,11 @@ function WorkspaceManagement({ userId, allowed }: { userId?: string; allowed: bo
                   {activeWorkspace?.event_name} · הזמנות והרשאות עבודה
                 </p>
               </div>
-              <Button variant="outline" onClick={() => void reload()}>
+              <Button
+                variant="outline"
+                disabled={pending || workspaceQuery.isFetching}
+                onClick={() => void reload()}
+              >
                 <RefreshCw size={15} /> רענון
               </Button>
             </header>
@@ -237,7 +308,10 @@ function WorkspaceManagement({ userId, allowed }: { userId?: string; allowed: bo
 
             <InvitationLinkNotice />
             <form
-              onSubmit={createInvite}
+              onSubmit={(event) => {
+                event.preventDefault();
+                void issueInvite();
+              }}
               className="grid gap-3 rounded-2xl bg-card p-4 ring-1 ring-border sm:grid-cols-[1fr_180px_auto]"
             >
               <input
@@ -282,13 +356,12 @@ function WorkspaceManagement({ userId, allowed }: { userId?: string; allowed: bo
                     readOnly
                     aria-label="קישור הזמנה חדש"
                     dir="ltr"
-                    value={generatedLink}
+                    value={generatedLink.link}
                     className="min-h-10 flex-1 rounded-lg border border-input bg-background px-3 text-xs"
                   />
                   <Button
-                    disabled={pending}
                     variant="outline"
-                    onClick={() => void copyInvite(generatedLink)}
+                    onClick={() => void runAction("copy", () => verifyAndCopy(generatedLink))}
                   >
                     <Copy size={14} /> העתקה
                   </Button>
@@ -426,29 +499,7 @@ function WorkspaceManagement({ userId, allowed }: { userId?: string; allowed: bo
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={async () => {
-                          if (!requireEditableSubscription()) return;
-                          await runAction(`reissue:${invitation.invitation_id}`, async () => {
-                            const { data, error: reissueError } = await supabase.rpc(
-                              "reissue_event_invitation",
-                              {
-                                _invitation_id: invitation.invitation_id,
-                              },
-                            );
-                            if (!mounted.current) return;
-                            const result = data?.[0];
-                            if (reissueError || !result?.token || !result.invitation_id) {
-                              toast.error("יצירת קישור חדש נכשלה");
-                              await reload();
-                              return;
-                            }
-                            const link = `${window.location.origin}/workspace/join/${result.token}`;
-                            setGenerated({ id: result.invitation_id, link });
-                            await copyInvite(link);
-                            if (!mounted.current) return;
-                            await reload();
-                          });
-                        }}
+                        onClick={() => void issueInvite(invitation.invitation_id)}
                         disabled={!canInvite}
                       >
                         <Copy size={14} /> קישור חדש
