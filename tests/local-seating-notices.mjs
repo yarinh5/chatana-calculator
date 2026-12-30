@@ -138,6 +138,89 @@ async function exercise(browser, mobile, viewer) {
     await heading.waitFor();
     assert.equal(await heading.textContent(), "שולחן 10");
     await close();
+
+    stage = "ordinary seating summary separates confirmed from all unseated people";
+    // Reloading the same URL preserves the notification's history state.
+    await page.goto(app + "/dashboard");
+    await page.goto(app + "/seating");
+    await page.getByText("8 אישרו הגעה וטרם שובצו", { exact: true }).waitFor();
+    assert.equal(await review.count(), 0, "ordinary visit should not carry a notice");
+    const summary = page.getByRole("region", { name: "סיכום הושבה", exact: true });
+    const panel = (name) =>
+      summary.locator("details").filter({ has: page.getByText(name, { exact: true }) });
+    const confirmed = panel("מאשרים שטרם שובצו");
+    const invited = panel("כל המוזמנים שטרם שובצו");
+    const show = async (section, count) => {
+      const toggle = section.locator("summary");
+      assert.equal(await toggle.count(), 1, "draft review is missing from the seating summary");
+      await toggle.waitFor();
+      assert.equal(await section.evaluate((el) => el.open), false);
+      await toggle.click();
+      await section.getByText("נותרו לשיבוץ בחלופה זו · " + count, { exact: true }).waitFor();
+    };
+    await show(invited, 34); // 40 invited minus six places, including one declined guest.
+    await invited.getByLabel("חיפוש לפי שם קבוצה").fill("פז");
+    await invited.getByText(/משפחת פז.*נותרו לשיבוץ 3/).waitFor();
+    await invited.locator("summary").click();
+    await show(confirmed, 8);
+    const search = confirmed.getByLabel("חיפוש לפי שם קבוצה");
+    const destination = confirmed.getByLabel("שולחן לשיבוץ");
+    await search.fill("פז");
+    await confirmed.getByText(/משפחת פז.*נותרו לשיבוץ 2/).waitFor();
+    await checkWidth();
+    if (viewer) {
+      assert.equal(await destination.count(), 0);
+      assert.equal(await button("מעבר לטופס השיבוץ", summary).count(), 0);
+    } else {
+      stage = "unsaved alternative seats only the two remaining confirmed places";
+      const layouts = page.getByRole("region", { name: "חלופות סקיצה" }).getByRole("combobox");
+      const activeId = await layouts.inputValue();
+      await destination.selectOption(tables[0].id);
+      await button("שכפל חלופה").click();
+      assert.notEqual(await layouts.inputValue(), activeId);
+      await show(confirmed, 8);
+      assert.equal(await search.inputValue(), "");
+      assert.equal(await destination.inputValue(), "");
+      assert.deepEqual(
+        await destination.locator("option").evaluateAll((options) => options.map((o) => o.value)),
+        ["", tables[0].id, tables[3].id],
+      );
+      await search.fill("פז");
+      await destination.selectOption(tables[0].id);
+      await button("מעבר לטופס השיבוץ", confirmed).click();
+      const field = page.locator("[data-seating-guest]:focus");
+      await field.waitFor();
+      assert.equal(await field.inputValue(), partial);
+      assert.equal(await page.getByLabel("הצגת מועמדים לשיבוץ").inputValue(), "confirmed");
+      assert.equal(await page.getByLabel("מספר אנשים מהקבוצה").inputValue(), "2");
+      stage = "leaving an unsubmitted assignment clears the group and quantity";
+      const copyId = await layouts.inputValue();
+      await close();
+      await layouts.selectOption(activeId);
+      await page.locator(`[data-seating-table-id="${tables[0].id}"]`).press("Enter");
+      assert.equal(await page.locator("[data-seating-guest]").inputValue(), "");
+      assert.equal(await page.getByLabel("מספר אנשים מהקבוצה").inputValue(), "1");
+      await close();
+      await layouts.selectOption(copyId);
+      await show(confirmed, 8);
+      await search.fill("פז");
+      await destination.selectOption(tables[0].id);
+      await button("מעבר לטופס השיבוץ", confirmed).click();
+      await field.waitFor();
+      await button("שבצו לשולחן").click();
+      await close();
+      await confirmed.getByText("נותרו לשיבוץ בחלופה זו · 6", { exact: true }).waitFor();
+      await confirmed.getByText("אין קבוצה מתאימה לחיפוש.").waitFor();
+      await layouts.selectOption(activeId);
+      await show(confirmed, 8);
+      assert.equal(await search.inputValue(), "");
+      assert.equal(await destination.inputValue(), "");
+      await checkWidth();
+      page.once("dialog", (dialog) => dialog.accept());
+    }
+    assert.equal(saves, 0);
+    assert.deepEqual(await owner.rpc("list_seating_layouts", args), [before]);
+
     stage = "notification center and unseated guests";
     await page.goto(app + "/notifications");
     await page
@@ -214,9 +297,14 @@ async function exercise(browser, mobile, viewer) {
       await review.getByText(/לא ניתן לבדוק את ההתראה כרגע/).waitFor({ timeout: 20000 });
       assert.equal(await review.getByRole("listitem").count(), 0);
       assert.equal(await review.getByText(/נותרו לשיבוץ/).count(), 0);
+      await confirmed.locator("summary").click();
+      await confirmed.getByText(/לא ניתן לבדוק את השיבוצים כרגע/).waitFor();
+      assert.equal(await confirmed.getByRole("listitem").count(), 0);
+      assert.equal(await destination.count(), 0);
       await page.unroute(replies);
       await button("רענון נתוני מוזמנים").click();
       await review.getByText("נותרו לשיבוץ בסקיצה הפעילה · 6").waitFor();
+      await confirmed.getByText("נותרו לשיבוץ בחלופה זו · 6").waitFor();
     }
     stage = "reload retains notice, ordinary navigation does not";
     await page.reload();

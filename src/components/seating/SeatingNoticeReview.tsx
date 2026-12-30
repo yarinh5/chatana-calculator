@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import type { SeatingNoticeFocus } from "@/lib/notifications";
 import {
   seatingTableLabel,
@@ -17,6 +18,7 @@ import type {
 import { seatingWarningTarget } from "@/lib/seating-warning-targets";
 
 type Props = {
+  source: "notice" | "summary";
   focus: SeatingNoticeFocus;
   plan: SeatingPlan;
   summary: SeatingSummary;
@@ -45,6 +47,10 @@ const title = {
   unassigned: "מוזמנים ללא שולחן",
   conflicts: "חריגות בסידורי ההושבה",
 };
+const summaryTitle = {
+  confirmed: "מאשרים שטרם שובצו",
+  unassigned: "כל המוזמנים שטרם שובצו",
+};
 const buttonStyle =
   "min-h-11 max-w-full rounded-xl border border-border bg-background px-3 py-2 text-start hover:bg-secondary disabled:opacity-50";
 
@@ -67,14 +73,17 @@ export function SeatingNoticeReview(props: Props) {
     onInspect,
     onPrepare,
   } = props;
+  const inSummary = props.source === "summary" && focus !== "conflicts";
+  const [expanded, setExpanded] = useState(!inSummary);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [tableId, setTableId] = useState("");
   const header = useRef<HTMLElement>(null);
   useEffect(() => {
+    if (inSummary) return;
     header.current?.focus({ preventScroll: true });
     header.current?.scrollIntoView({ block: "nearest" });
-  }, []);
+  }, [inSummary]);
 
   const needsReplies = focus !== "unassigned" && responses !== null;
   const incomplete =
@@ -184,7 +193,10 @@ export function SeatingNoticeReview(props: Props) {
           </p>
         ) : (
           <>
-            <p>נותרו לשיבוץ בסקיצה הפעילה · {missing.reduce((sum, row) => sum + row.count, 0)}</p>
+            <p>
+              {inSummary ? "נותרו לשיבוץ בחלופה זו" : "נותרו לשיבוץ בסקיצה הפעילה"} ·{" "}
+              {missing.reduce((sum, row) => sum + row.count, 0)}
+            </p>
             <div className="my-2 grid gap-3 sm:grid-cols-2">
               <label>
                 חיפוש לפי שם קבוצה
@@ -271,6 +283,34 @@ export function SeatingNoticeReview(props: Props) {
           </div>
         )}
       </>
+    );
+  }
+
+  if (inSummary) {
+    const remaining =
+      focus === "confirmed" ? reconciliation?.confirmedUnseated : summary.guests?.unseated;
+    return (
+      <details
+        name="seating-unseated-groups"
+        open={expanded}
+        onToggle={(event) => setExpanded(event.currentTarget.open)}
+        className="group px-3 text-sm [overflow-wrap:anywhere]"
+      >
+        <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 py-2 font-semibold [&::-webkit-details-marker]:hidden">
+          <span className="flex-1">{summaryTitle[focus]}</span>
+          {!message && remaining !== undefined && (
+            <span className="rounded-full bg-secondary px-2.5 py-1 text-xs tabular-nums text-primary-deep">
+              {remaining}
+            </span>
+          )}
+          <ChevronDown
+            aria-hidden
+            size={16}
+            className="shrink-0 text-muted-foreground group-open:rotate-180"
+          />
+        </summary>
+        {expanded && <div className="space-y-2 pb-3">{renderReview()}</div>}
+      </details>
     );
   }
 

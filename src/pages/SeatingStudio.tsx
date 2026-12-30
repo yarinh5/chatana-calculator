@@ -20,7 +20,7 @@ import {
 import { AppTopBar } from "@/components/AppTopBar";
 import { SeatDiagram } from "@/components/seating/SeatDiagram";
 import { SeatingNoticeReview } from "@/components/seating/SeatingNoticeReview";
-import { resolveSeatingNoticeTarget } from "@/lib/notifications";
+import { resolveSeatingNoticeTarget, type SeatingNoticeFocus } from "@/lib/notifications";
 import { TableSideEditor } from "@/components/seating/TableSideEditor";
 import { LargeTableSeatEditor } from "@/components/seating/LargeTableSeatEditor";
 import { GroupPlacesEditor } from "@/components/seating/GroupPlacesEditor";
@@ -1033,6 +1033,9 @@ function Studio({
     setSelectedObjectId(null);
     setMobileSheetOpen(false);
     setGroupPreview(null);
+    setSelectedGuestId("");
+    setGuestCount(1);
+    setSelectedMemberId("");
     setSelectedBulkGuestIds([]);
   }
 
@@ -1043,13 +1046,18 @@ function Studio({
     if (isMobile) setMobileSheetOpen(true);
   }
 
-  function prepareNoticeAssignment(
+  function prepareReviewAssignment(
     tableId: string,
     guestId: string,
     count: number,
     mode: "confirmed" | "unassigned",
   ) {
-    if (!canEdit || !guestDataReady || noticeFocus !== mode || (mode === "confirmed" && !rsvpReady))
+    if (
+      !canEdit ||
+      !guestDataReady ||
+      currentDraft.conflict ||
+      (mode === "confirmed" && !rsvpReady)
+    )
       return;
     setCandidateMode(mode);
     setSelectedGuestId(guestId);
@@ -2097,20 +2105,48 @@ function Studio({
     commit({ ...plan, assignments: plan.assignments.filter((item) => item.id !== assignmentId) });
   }
 
-  function seatingNoticeStatus() {
-    if (layoutLoading) return "טוענים את הסקיצה הפעילה…";
-    if (!layoutState.activeId) return "אין כרגע סקיצה פעילה לאירוע.";
-    if (currentDraft.id !== layoutState.activeId)
-      return "כדי לבדוק את ההתראה חזרו לסקיצה הפעילה בבחירת החלופות.";
-    const checkReplies = noticeFocus !== "unassigned" && canViewRsvp;
+  function seatingReviewStatus(focus: SeatingNoticeFocus, fromNotice: boolean) {
+    if (layoutLoading) return "טוענים את הסקיצה…";
+    if (fromNotice) {
+      if (!layoutState.activeId) return "אין כרגע סקיצה פעילה לאירוע.";
+      if (currentDraft.id !== layoutState.activeId)
+        return "כדי לבדוק את ההתראה חזרו לסקיצה הפעילה בבחירת החלופות.";
+    }
+    const checkReplies = focus !== "unassigned" && canViewRsvp;
     if (guestDataReady && (!checkReplies || rsvpReady)) return null;
     if (
       guestSource.error ||
       sourceRefreshFailed ||
       (checkReplies && (rsvpSource.error || rsvpSource.rowsRefreshError))
     )
-      return "לא ניתן לבדוק את ההתראה כרגע. נסו לרענן את נתוני המוזמנים.";
+      return fromNotice
+        ? "לא ניתן לבדוק את ההתראה כרגע. נסו לרענן את נתוני המוזמנים."
+        : "לא ניתן לבדוק את השיבוצים כרגע. נסו לרענן את נתוני המוזמנים.";
     return "בודקים את השיבוצים מול נתוני המוזמנים…";
+  }
+
+  function seatingReview(focus: SeatingNoticeFocus, source: "notice" | "summary") {
+    return (
+      <SeatingNoticeReview
+        key={JSON.stringify([location.key, currentDraft.id, focus])}
+        source={source}
+        focus={focus}
+        plan={plan}
+        summary={seatingSummary}
+        guests={guestSource.allGuests}
+        guestNames={guestNames}
+        assigned={assignedByGroup}
+        occupied={seated}
+        responses={canViewRsvp ? rsvpSource.rows : null}
+        reconciliation={rsvpReconciliation}
+        conflictTargets={conflictTargets}
+        warnings={warnings}
+        canEdit={canEdit}
+        status={seatingReviewStatus(focus, source === "notice")}
+        onInspect={inspectNoticeItem}
+        onPrepare={prepareReviewAssignment}
+      />
+    );
   }
 
   function layoutStatus() {
@@ -2180,26 +2216,10 @@ function Studio({
           </button>
         </div>
       )}
-      {noticeFocus && !layoutError && !currentDraft.conflict && (
-        <SeatingNoticeReview
-          key={location.key}
-          focus={noticeFocus}
-          plan={plan}
-          summary={seatingSummary}
-          guests={guestSource.allGuests}
-          guestNames={guestNames}
-          assigned={assignedByGroup}
-          occupied={seated}
-          responses={canViewRsvp ? rsvpSource.rows : null}
-          reconciliation={rsvpReconciliation}
-          conflictTargets={conflictTargets}
-          warnings={warnings}
-          canEdit={canEdit}
-          status={seatingNoticeStatus()}
-          onInspect={inspectNoticeItem}
-          onPrepare={prepareNoticeAssignment}
-        />
-      )}
+      {noticeFocus &&
+        !layoutError &&
+        !currentDraft.conflict &&
+        seatingReview(noticeFocus, "notice")}
       {layoutNotice && (
         <p
           role="status"
@@ -4286,6 +4306,12 @@ function Studio({
             </>
           )}
         </div>
+        {canViewGuests && !layoutError && !currentDraft.conflict && (
+          <div className="divide-y divide-border rounded-xl bg-card ring-1 ring-border">
+            {canViewRsvp && seatingReview("confirmed", "summary")}
+            {seatingReview("unassigned", "summary")}
+          </div>
+        )}
         {!seatingSummary.guests && (
           <p role="status" className="text-xs text-muted-foreground">
             {!canViewGuests

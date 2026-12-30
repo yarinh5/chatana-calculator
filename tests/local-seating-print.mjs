@@ -24,6 +24,7 @@ const privatePath = "/rsvp/qa-print-private";
 const member = "אורן שחר";
 const phone = "0500000133";
 const privateNote = "הערה אישית חסויה";
+const unseated = "משפחת טרם שובצה";
 const layout = "גן הזיתים";
 const renamed = "גן הזיתים בחלופה חדשה";
 const names = [
@@ -225,7 +226,7 @@ async function downloadPdf(page, paper, orientation, content, file = content, pe
     assert.ok(Math.abs(width - sides[0]) < 1 && Math.abs(height - sides[1]) < 1, file + " size");
   const normalize = (value) => value.replace(/[\s\u200e\u200f\u2066-\u2069]/gu, "");
   const labels = normalize(await page.evaluate(() => window.exportLabels()));
-  for (const value of [privateNote, phone, privatePath])
+  for (const value of [privateNote, phone, privatePath, unseated, "נותרו לשיבוץ בחלופה זו"])
     assert.ok(!labels.includes(normalize(value)), "Private data drawn in export");
   const expected = people.length ? people : [member, "משפחת שרון", "מושב 3"];
   for (const value of expected)
@@ -260,6 +261,8 @@ async function print(page, paper, orientation, content, dirty) {
     const sheet = page.locator(".seating-print-sheet");
     await sheet.waitFor();
     const text = await sheet.innerText();
+    assert.ok(!text.includes(unseated));
+    assert.ok(!(await page.locator("body").innerText()).includes(unseated));
     for (const value of [
       eventName,
       "2030",
@@ -686,6 +689,14 @@ async function run(browser) {
   try {
     checked(await owner.auth.signInWithPassword(credentials), "sign in");
     const eventId = await seed(user.id);
+    if (!touchTest) {
+      const [other] = await rpc("create_workspace_guest", {
+        _event_id: eventId,
+        _full_name: unseated,
+        _group_size: 2,
+      });
+      await rpc("set_guest_rsvp_state", { _guest_id: other.id, _status: "confirmed" });
+    }
     const [guest] = touchTest
       ? await rpc("create_workspace_guest", {
           _event_id: eventId,
@@ -751,6 +762,9 @@ async function run(browser) {
       .locator(".seating-print-table")
       .filter({ hasText: member })
       .waitFor({ state: "attached" });
+    const summary = page.getByRole("region", { name: "סיכום הושבה", exact: true });
+    await summary.getByText("מאשרים שטרם שובצו", { exact: true }).click();
+    await summary.getByText(unseated, { exact: true }).waitFor();
     await print(page, "A4", "landscape", "both", false);
     await print(page, "A3", "landscape", "map", false);
     if (downloadTest) {
