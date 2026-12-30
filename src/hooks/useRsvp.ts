@@ -11,7 +11,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
-import { calculateRsvpStats, type RsvpRow, type RsvpStatus } from "@/lib/rsvp";
+import { calculateRsvpStats, expectedRsvpReply, type RsvpRow, type RsvpStatus } from "@/lib/rsvp";
 import { loadCompleteRsvpRows } from "@/lib/rsvp-pagination";
 
 type RsvpSettings = {
@@ -73,29 +73,49 @@ export function useRsvp(eventId: string | null | undefined) {
     await Promise.all([rowsQuery.refetch(), settingsQuery.refetch()]);
   }, [eventId, rowsQuery, settingsQuery]);
 
+  const reloadReply = useCallback(
+    async (guestId: string) => {
+      if (!eventId || !userId) return null;
+      const [list, settings] = await Promise.all([rowsQuery.refetch(), settingsQuery.refetch()]);
+      if (
+        !list.isSuccess ||
+        !settings.isSuccess ||
+        list.fetchStatus !== "idle" ||
+        settings.fetchStatus !== "idle"
+      )
+        return null;
+      const row = list.data.find((item) => item.guest_id === guestId);
+      return row ? { row, collectDietary: settings.data.rsvp_collect_dietary } : null;
+    },
+    [eventId, userId, rowsQuery, settingsQuery],
+  );
+
   const setState = useCallback(
     async (args: {
-      guestId: string;
+      row: RsvpRow;
+      collectDietary: boolean;
       status: RsvpStatus;
       confirmedCount: number | null;
       note?: string | null;
       dietaryNotes?: string | null;
     }) => {
-      const { data, error } = await supabase.rpc("set_guest_rsvp_state", {
+      const { data, error } = await supabase.rpc("set_guest_rsvp_state_if_current", {
+        _expected: expectedRsvpReply(args.row, args.collectDietary),
         _confirmed_count: args.confirmedCount ?? undefined,
-        _dietary_notes: args.dietaryNotes ?? undefined,
-        _guest_id: args.guestId,
+        _dietary_notes: args.collectDietary ? (args.dietaryNotes ?? undefined) : undefined,
+        _guest_id: args.row.guest_id,
         _note: args.note ?? undefined,
         _status: args.status,
       });
-      if (error || !data?.[0]) {
+      if (error?.message === "RSVP_REPLY_CHANGED") return "conflict" as const;
+      if (error || data?.length !== 1 || data[0].guest_id !== args.row.guest_id) {
         toast.error("עדכון אישור ההגעה נכשל");
         await refresh();
-        return false;
+        return "failed" as const;
       }
       await invalidate();
       toast.success("אישור ההגעה עודכן");
-      return true;
+      return "saved" as const;
     },
     [invalidate, refresh],
   );
@@ -208,6 +228,7 @@ export function useRsvp(eventId: string | null | undefined) {
       rowsVerified:
         rowsQuery.isFetchedAfterMount && rowsQuery.isSuccess && rowsQuery.fetchStatus === "idle",
       refresh,
+      reloadReply,
       setState,
       markContact,
       markReminder,
@@ -225,6 +246,7 @@ export function useRsvp(eventId: string | null | undefined) {
       markContact,
       markReminder,
       refresh,
+      reloadReply,
       revokeLink,
       rows,
       rowsQuery.isFetching,

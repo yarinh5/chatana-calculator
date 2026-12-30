@@ -123,7 +123,7 @@ async function invitation() {
       ]);
       await page.getByText(/^נשמר:/).waitFor();
       assert.deepEqual(api.slice(1), [
-        "/rest/v1/rpc/submit_public_rsvp",
+        "/rest/v1/rpc/submit_public_rsvp_if_current",
         "/rest/v1/rpc/get_public_rsvp",
       ]);
       const [row] = await owner.rpc("list_workspace_rsvps", { _event_id: event_id });

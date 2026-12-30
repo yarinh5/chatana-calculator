@@ -19,6 +19,7 @@ import { toast } from "sonner";
 import { AppTopBar } from "@/components/AppTopBar";
 import { WeddingDetailControl } from "@/components/wedding/WeddingDetailControl";
 import { CampaignHistory } from "@/components/rsvp/CampaignHistory";
+import { RsvpReplyConflict } from "@/components/rsvp/RsvpReplyConflict";
 import { campaignReviewQA } from "@/lib/campaign-review-qa";
 import { RsvpCampaignDraft } from "@/components/rsvp/RsvpCampaignDraft";
 import { Button } from "@/components/ui/button";
@@ -333,23 +334,18 @@ function WorkspaceRsvp() {
         )}
       </main>
 
-      <RsvpEditDialog
-        row={editing}
-        collectDietary={rsvp.settings.rsvp_collect_dietary}
-        readOnly={readOnly}
-        onClose={() => setEditing(null)}
-        onBlocked={blockEdit}
-        onSubmit={async (row, draft) => {
-          const ok = await rsvp.setState({
-            guestId: row.guest_id,
-            status: draft.status,
-            confirmedCount: draft.confirmedCount,
-            note: draft.note,
-            dietaryNotes: rsvp.settings.rsvp_collect_dietary ? draft.dietaryNotes : null,
-          });
-          if (ok) setEditing(null);
-        }}
-      />
+      {canView && editing && (
+        <RsvpEditDialog
+          key={editing.guest_id}
+          initialRow={editing}
+          initialCollectDietary={rsvp.settings.rsvp_collect_dietary}
+          readOnly={readOnly}
+          onClose={() => setEditing(null)}
+          onBlocked={blockEdit}
+          onSubmit={rsvp.setState}
+          onReload={rsvp.reloadReply}
+        />
+      )}
       {linkGuest && (
         <RsvpLinkDialog
           key={`${linkGuest.guest_id}:${readOnly}`}
@@ -536,49 +532,64 @@ function RsvpCard(props: {
   );
 }
 
+function editDraft(row: RsvpRow): EditDraft {
+  return {
+    status: row.status,
+    confirmedCount: row.confirmed_count,
+    note: row.note ?? "",
+    dietaryNotes: row.dietary_notes ?? "",
+  };
+}
+
 function RsvpEditDialog({
-  row,
-  collectDietary,
+  initialRow,
+  initialCollectDietary,
   readOnly,
   onClose,
   onBlocked,
   onSubmit,
+  onReload,
 }: {
-  row: RsvpRow | null;
-  collectDietary: boolean;
+  initialRow: RsvpRow;
+  initialCollectDietary: boolean;
   readOnly: boolean;
   onClose: () => void;
   onBlocked: () => void;
-  onSubmit: (row: RsvpRow, draft: EditDraft) => Promise<void>;
+  onSubmit: ReturnType<typeof useRsvp>["setState"];
+  onReload: ReturnType<typeof useRsvp>["reloadReply"];
 }) {
-  const [draft, setDraft] = useState<EditDraft | null>(null);
+  const [baseline, setBaseline] = useState({
+    row: initialRow,
+    collectDietary: initialCollectDietary,
+  });
+  const { row, collectDietary } = baseline;
+  const [draft, setDraft] = useState(() => editDraft(initialRow));
+  const [conflict, setConflict] = useState(false);
   const [saving, setSaving] = useState(false);
+  const submitting = useRef(false);
 
-  useEffect(() => {
-    if (!row) {
-      setDraft(null);
-      setSaving(false);
-      return;
-    }
-    setDraft({
-      status: row.status,
-      confirmedCount: row.confirmed_count,
-      note: row.note ?? "",
-      dietaryNotes: row.dietary_notes ?? "",
-    });
-  }, [row]);
+  async function reload() {
+    const latest = await onReload(row.guest_id);
+    if (!latest) return false;
+    setBaseline(latest);
+    setDraft(editDraft(latest.row));
+    setConflict(false);
+    return true;
+  }
 
-  if (!row || !draft) return null;
   const validation = validateConfirmedCount(draft.status, row.group_size, draft.confirmedCount);
   const submit = async () => {
     if (readOnly) {
       onBlocked();
       return;
     }
-    if (validation || saving) return;
+    if (validation || conflict || submitting.current) return;
+    submitting.current = true;
     setSaving(true);
     try {
-      await onSubmit(row, {
+      const result = await onSubmit({
+        row,
+        collectDietary,
         ...draft,
         confirmedCount:
           draft.status === "confirmed"
@@ -589,7 +600,10 @@ function RsvpEditDialog({
                 ? draft.confirmedCount
                 : null,
       });
+      if (result === "conflict") setConflict(true);
+      if (result === "saved") onClose();
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
   };
@@ -604,12 +618,8 @@ function RsvpEditDialog({
           <Field label="סטטוס">
             <select
               value={draft.status}
-              onChange={(event) =>
-                setDraft((prev) =>
-                  prev ? { ...prev, status: event.target.value as RsvpStatus } : prev,
-                )
-              }
-              disabled={readOnly || saving}
+              onChange={(event) => setDraft({ ...draft, status: event.target.value as RsvpStatus })}
+              disabled={readOnly || saving || conflict}
               className="min-h-11 w-full rounded-xl border border-input bg-background px-3"
             >
               {RSVP_STATUSES.map((status) => (
@@ -633,11 +643,9 @@ function RsvpEditDialog({
                 max={Math.max(row.group_size - 1, 1)}
                 value={draft.confirmedCount ?? ""}
                 onChange={(event) =>
-                  setDraft((prev) =>
-                    prev ? { ...prev, confirmedCount: Number(event.target.value) || null } : prev,
-                  )
+                  setDraft({ ...draft, confirmedCount: Number(event.target.value) || null })
                 }
-                disabled={readOnly || saving}
+                disabled={readOnly || saving || conflict}
                 className="min-h-11 w-full rounded-xl border border-input bg-background px-3"
               />
             </Field>
@@ -650,10 +658,8 @@ function RsvpEditDialog({
           <Field label="הערה">
             <textarea
               value={draft.note}
-              onChange={(event) =>
-                setDraft((prev) => (prev ? { ...prev, note: event.target.value } : prev))
-              }
-              disabled={readOnly || saving}
+              onChange={(event) => setDraft({ ...draft, note: event.target.value })}
+              disabled={readOnly || saving || conflict}
               maxLength={1000}
               className="min-h-24 w-full rounded-xl border border-input bg-background p-3"
             />
@@ -662,10 +668,8 @@ function RsvpEditDialog({
             <Field label="הערות תזונתיות">
               <textarea
                 value={draft.dietaryNotes}
-                onChange={(event) =>
-                  setDraft((prev) => (prev ? { ...prev, dietaryNotes: event.target.value } : prev))
-                }
-                disabled={readOnly || saving}
+                onChange={(event) => setDraft({ ...draft, dietaryNotes: event.target.value })}
+                disabled={readOnly || saving || conflict}
                 maxLength={1000}
                 className="min-h-24 w-full rounded-xl border border-input bg-background p-3"
               />
@@ -675,8 +679,9 @@ function RsvpEditDialog({
             תגובה: {formatRsvpDate(row.responded_at)} · נשלח: {formatRsvpDate(row.sent_at)} · קשר:{" "}
             {formatRsvpDate(row.last_contact_at)}
           </div>
+          {conflict && <RsvpReplyConflict onReload={reload} />}
           <div className="flex flex-col gap-2 sm:flex-row">
-            <Button onClick={() => void submit()} disabled={saving || !!validation}>
+            <Button onClick={() => void submit()} disabled={saving || conflict || !!validation}>
               {saving ? <Loader2 className="animate-spin" /> : <Check />}
               שמירה
             </Button>

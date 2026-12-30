@@ -1,52 +1,13 @@
-// Start tests/local-browser-qa.mjs first, then run:
-// node tests/local-public-rsvp.mjs <wedding-os-qa directory> [Playwright package root] [--webkit]
+// Run after tests/local-browser-qa.mjs. See local-auth-fixture.mjs for allowed local stacks.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { resolve } from "node:path";
-import { createClient } from "@supabase/supabase-js";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const [, , directory, packageRoot] = process.argv.filter((arg) => arg !== "--webkit");
-if (
-  !directory ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
-    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )
-)
-  throw Error("Select the isolated wedding-os-qa workspace");
-
-function localKeys() {
-  try {
-    const status = execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    return JSON.parse(status);
-  } catch {
-    throw Error("Unable to read local Supabase status");
-  }
-}
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
-if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
-  throw Error("Local keys required");
-const app = "http://127.0.0.1:8097";
-const options = {
-  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
-};
-const admin = createClient(API_URL, SERVICE_ROLE_KEY, options).auth.admin;
-const owner = createClient(API_URL, ANON_KEY, options);
-const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
+const { API_URL, app, chromium, webkit, account, cleanupAccounts, checked } =
+  localAuthFixture(false);
 const engine = process.argv.includes("--webkit") ? "webkit" : "chromium";
-const browserType = require("playwright")[engine];
-
-function checked({ error, data }, action) {
-  if (error)
-    throw Error("Local fixture failed at " + action + " (" + (error.code ?? "unknown") + ")");
-  return data;
-}
+const browserType = engine === "webkit" ? webkit : chromium;
+let credentials;
+let owner;
 async function rpc(name, args) {
   return checked(await owner.rpc(name, args), name);
 }
@@ -62,7 +23,7 @@ async function invite(eventId, name, size) {
 }
 
 const read = "/rest/v1/rpc/get_public_rsvp";
-const submit = "/rest/v1/rpc/submit_public_rsvp";
+const submit = "/rest/v1/rpc/submit_public_rsvp_if_current";
 const unavailable = "הקישור אינו זמין או שפג תוקפו";
 const submission = (r) => r.url() === API_URL + submit && r.method() === "POST";
 
@@ -176,6 +137,16 @@ async function publicFlow(browser, eventId, mobile) {
     assert.equal(rejectNext, null);
     assert.equal(submissions, 3);
     assert.equal((await ownerRow(first)).confirmed_count, 4);
+    // The reply returned by the write must be a usable new baseline even
+    // if the read above failed. Confirm with another edit without reloading.
+    await note.fill("נגיע כולנו יחד");
+    await Promise.all([
+      page.waitForResponse((r) => submission(r.request()) && r.ok()),
+      save.click(),
+    ]);
+    await waitReady();
+    assert.equal((await ownerRow(first)).note, "נגיע כולנו יחד");
+    assert.equal(submissions, 4);
     await rpc("set_workspace_rsvp_settings", { _event_id: eventId, _rsvp_collect_dietary: false });
     const publicRead = page.waitForResponse(
       (r) => r.url() === API_URL + read && r.request().method() === "POST",
@@ -186,7 +157,7 @@ async function publicFlow(browser, eventId, mobile) {
     assert.equal(prefilled.rsvp_collect_dietary, false);
     assert.equal(prefilled.dietary_notes, null, "Disabled dietary data in public response");
     assert.equal(await dietary.count(), 0);
-    assert.equal(await note.inputValue(), "נגיע כולנו");
+    assert.equal(await note.inputValue(), "נגיע כולנו יחד");
 
     // Same document, new route. A hard navigation would discard every in-flight callback.
     await no.click();
@@ -204,7 +175,7 @@ async function publicFlow(browser, eventId, mobile) {
     assert.ok(written.ok());
     await written.finished();
     assert.equal((await ownerRow(first)).status, "declined");
-    assert.equal(submissions, 4);
+    assert.equal(submissions, 5);
     assert.ok(await partial.isDisabled());
     assert.ok(await save.isDisabled());
     assert.equal(await note.inputValue(), "");
@@ -244,7 +215,10 @@ async function hostEdit(browser, eventId, mobile) {
       const req = route.request();
       const url = new URL(req.url());
       if (url.origin !== app && url.origin !== API_URL) return route.abort();
-      if (req.method() === "POST" && url.pathname === "/rest/v1/rpc/set_guest_rsvp_state") {
+      if (
+        req.method() === "POST" &&
+        url.pathname === "/rest/v1/rpc/set_guest_rsvp_state_if_current"
+      ) {
         writes++;
         await hold.promise;
       }
@@ -279,7 +253,9 @@ async function hostEdit(browser, eventId, mobile) {
     await note.fill("עריכת מארחים");
     await dietary.fill("צמחוני");
     const request = page.waitForRequest(
-      (r) => r.method() === "POST" && r.url() === API_URL + "/rest/v1/rpc/set_guest_rsvp_state",
+      (r) =>
+        r.method() === "POST" &&
+        r.url() === API_URL + "/rest/v1/rpc/set_guest_rsvp_state_if_current",
     );
     await save.click();
     await request;
@@ -300,19 +276,13 @@ async function hostEdit(browser, eventId, mobile) {
   }
 }
 
-const credentials = {
-  email: "qa-public-rsvp-" + randomUUID() + "@example.test",
-  password: randomUUID() + randomUUID(),
-};
 const browser = await browserType.launch();
 console.log("Local QA", engine, browser.version());
-let userId;
 try {
-  userId = checked(await admin.createUser({ ...credentials, email_confirm: true }), "create user")
-    .user.id;
-  checked(await owner.auth.signInWithPassword(credentials), "sign in");
+  credentials = await account();
+  owner = credentials.client;
   const { id: eventId } = checked(
-    await owner.from("events").select("id").eq("owner_id", userId).single(),
+    await owner.from("events").select("id").eq("owner_id", credentials.id).single(),
     "event",
   );
   checked(
@@ -343,6 +313,6 @@ try {
   try {
     await browser.close();
   } finally {
-    if (userId) checked(await admin.deleteUser(userId), "remove local user");
+    await cleanupAccounts();
   }
 }

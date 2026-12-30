@@ -3,9 +3,11 @@ import { useParams } from "react-router-dom";
 import { Check, Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { RsvpReplyConflict } from "@/components/rsvp/RsvpReplyConflict";
 import { supabase } from "@/integrations/supabase/client";
 import {
   RSVP_STATUS_LABELS,
+  expectedRsvpReply,
   formatWeddingDate,
   invitationTitle,
   getConfirmedCountForStatus,
@@ -29,6 +31,7 @@ export default function PublicRsvp() {
   const [error, setError] = useState<Error | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<PublicDraft | null>(null);
+  const [conflict, setConflict] = useState(false);
   const requestIdRef = useRef(0);
   const tokenVersionRef = useRef(0);
   const submitInFlightRef = useRef(false);
@@ -58,6 +61,7 @@ export default function PublicRsvp() {
 
         setRsvp(nextRsvp);
         if (hydrateDraft) {
+          setConflict(false);
           setDraft(
             nextRsvp
               ? {
@@ -100,6 +104,7 @@ export default function PublicRsvp() {
     setRsvp(null);
     setDraft(null);
     setSaved(null);
+    setConflict(false);
     setError(null);
     setSaving(false);
     void loadRsvp({ hydrateDraft: true });
@@ -118,8 +123,8 @@ export default function PublicRsvp() {
             ...prev,
             status: latest.status,
             confirmedCount: latest.confirmed_count,
-            note: latest.note ?? prev.note,
-            dietaryNotes: latest.dietary_notes ?? prev.dietaryNotes,
+            note: latest.note ?? "",
+            dietaryNotes: latest.dietary_notes ?? "",
           }
         : prev,
     );
@@ -147,6 +152,7 @@ export default function PublicRsvp() {
       !rsvp ||
       !draft ||
       !rsvp.can_submit ||
+      conflict ||
       validation ||
       saving ||
       submitInFlightRef.current
@@ -166,25 +172,31 @@ export default function PublicRsvp() {
     submitInFlightRef.current = true;
     setSaving(true);
     try {
-      const { data, error } = await supabase.rpc("submit_public_rsvp", {
+      const { data, error } = await supabase.rpc("submit_public_rsvp_if_current", {
+        _expected: expectedRsvpReply(rsvp, rsvp.rsvp_collect_dietary),
         _confirmed_count: confirmedCount,
         _dietary_notes: rsvp.rsvp_collect_dietary ? draft.dietaryNotes : undefined,
         _note: draft.note,
         _token: currentToken,
       });
       const savedRow = data?.[0];
-      if (error || !savedRow) {
-        if (mountedRef.current && submitTokenVersion === tokenVersionRef.current) {
-          toast.error("לא הצלחנו לשמור את אישור ההגעה");
-        }
+      if (!mountedRef.current || submitTokenVersion !== tokenVersionRef.current) return;
+      if (error?.message === "RSVP_REPLY_CHANGED") {
+        setConflict(true);
+        setSaved(null);
         return;
       }
-      if (!mountedRef.current || submitTokenVersion !== tokenVersionRef.current) return;
+      if (error || !savedRow || data.length !== 1 || savedRow.confirmed_count !== confirmedCount) {
+        toast.error("לא הצלחנו לשמור את אישור ההגעה");
+        return;
+      }
       const savedDraft = {
-        ...draft,
         status: savedRow.status,
         confirmedCount: savedRow.confirmed_count,
+        note: savedRow.note ?? "",
+        dietaryNotes: savedRow.dietary_notes ?? "",
       };
+      setRsvp({ ...rsvp, ...savedRow });
       setDraft(savedDraft);
       setSaved(savedDraft);
       toast.success("אישור ההגעה נשמר");
@@ -226,7 +238,7 @@ export default function PublicRsvp() {
     );
   }
 
-  const formDisabled = !rsvp.can_submit || saving;
+  const formDisabled = !rsvp.can_submit || saving || conflict;
   return (
     <div className="min-h-screen bg-background px-4 py-6" dir="rtl">
       <main className="mx-auto max-w-xl">
@@ -345,6 +357,11 @@ export default function PublicRsvp() {
               </label>
             )}
 
+            {conflict && (
+              <RsvpReplyConflict
+                onReload={async () => !!(await loadRsvp({ hydrateDraft: true }))}
+              />
+            )}
             <Button
               className="min-h-12 w-full"
               onClick={() => void submit()}
