@@ -49,6 +49,11 @@ test("groups actual payments and capped open deposit/balance by calendar month",
   assert.deepEqual(timeline.months, [
     {
       month: "2026-10",
+      paidToDate: 100,
+      paidChange: null,
+      entries: [
+        { id: "p1", expenseId: "e1", date: "2026-10-31", kind: "paid", type: "מקדמה", amount: 100 },
+      ],
       paid: 100,
       paidCount: 1,
       future: 0,
@@ -58,6 +63,18 @@ test("groups actual payments and capped open deposit/balance by calendar month",
     },
     {
       month: "2026-11",
+      paidToDate: 100,
+      paidChange: null,
+      entries: [
+        {
+          id: "e1:deposit",
+          expenseId: "e1",
+          date: "2026-11-30",
+          kind: "due",
+          type: "מקדמה",
+          amount: 200,
+        },
+      ],
       paid: 0,
       paidCount: 0,
       future: 0,
@@ -67,6 +84,18 @@ test("groups actual payments and capped open deposit/balance by calendar month",
     },
     {
       month: "2026-12",
+      paidToDate: null,
+      paidChange: null,
+      entries: [
+        {
+          id: "e1:balance",
+          expenseId: "e1",
+          date: "2026-12-15",
+          kind: "due",
+          type: "יתרה",
+          amount: 700,
+        },
+      ],
       paid: 0,
       paidCount: 0,
       future: 0,
@@ -85,6 +114,34 @@ test("groups actual payments and capped open deposit/balance by calendar month",
   assert.equal(timeline.totalRemaining, 900);
   assert.equal(timeline.totalScheduled, 900);
   assert.equal(timeline.undatedRemaining, 0);
+});
+
+test("paid trend compares consecutive closed months only and keeps exact year-crossing totals", () => {
+  const rows = [
+    payment("f", "x", 45, "2026-11-30"),
+    payment("b", "x", 30.19, "2026-01-10"),
+    payment("c", "x", 30.2, "2026-02-15"),
+    payment("d", "x", 50.55, "2026-10-09"),
+    payment("a", "x", 100.2, "2025-12-09"),
+    payment("e", "x", 11.01, "2026-11-29"),
+  ];
+  const timeline = buildPaymentTimeline([expense("x", 400, rows)], rows);
+  assert.deepEqual(
+    timeline.months.map(({ month, paidToDate, paidChange }) => [month, paidToDate, paidChange]),
+    [
+      ["2025-12", 100.2, null],
+      ["2026-01", 130.39, -70.01],
+      ["2026-02", 160.59, 0.01],
+      ["2026-10", 211.14, null],
+      ["2026-11", 222.15, null],
+    ],
+  );
+  assert.equal(timeline.months.at(-1).paidToDate, timeline.totalPaid);
+  assert.equal(timeline.totalFuture, 45);
+  assert.deepEqual(
+    timeline.months.at(-1).entries.map((row) => row.id),
+    ["e", "f"],
+  );
 });
 
 test("30-day due total includes every open part in the window and excludes later dates", () => {
@@ -139,6 +196,34 @@ test("same-date parts share one month without doubling the actual remaining", ()
   assert.deepEqual(timeline.months, [
     {
       month: "2026-12",
+      paidToDate: null,
+      paidChange: null,
+      entries: [
+        {
+          id: "e1:deposit",
+          expenseId: "e1",
+          date: "2026-12-15",
+          kind: "due",
+          type: "מקדמה",
+          amount: 30,
+        },
+        {
+          id: "e1:balance",
+          expenseId: "e1",
+          date: "2026-12-15",
+          kind: "due",
+          type: "יתרה",
+          amount: 70,
+        },
+        {
+          id: "e2:balance",
+          expenseId: "e2",
+          date: "2026-12-15",
+          kind: "due",
+          type: "יתרה",
+          amount: 40,
+        },
+      ],
       paid: 0,
       paidCount: 0,
       future: 0,

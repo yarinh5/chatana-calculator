@@ -563,20 +563,23 @@ export function WeddingCalculator({
         : null,
     [paymentTimeline.timeline, today],
   );
+  const expenseNames = useMemo(
+    () => new Map(expenses.map((expense) => [expense.id, expense.name])),
+    [expenses],
+  );
   const upcomingPayments = useMemo(() => {
     if (!paymentTimeline.timeline) return [];
-    const names = new Map(expenses.map((expense) => [expense.id, expense.name]));
     return paymentTimeline.timeline.dueItems
       .filter((item) => daysBetween(today, item.dueDate) >= 0)
       .slice(0, 5)
       .map((item) => ({
         id: item.expenseId,
         part: item.part,
-        name: names.get(item.expenseId) ?? "הוצאה",
+        name: expenseNames.get(item.expenseId) ?? "הוצאה",
         amount: item.amount,
         date: item.dueDate,
       }));
-  }, [expenses, paymentTimeline.timeline, today]);
+  }, [expenseNames, paymentTimeline.timeline, today]);
 
   const openExpense = openExpenseId ? (expenses.find((e) => e.id === openExpenseId) ?? null) : null;
 
@@ -1149,7 +1152,10 @@ export function WeddingCalculator({
         )}
         {canOpenPayments && (
           <PaymentTimeline
+            key={`payments:${eventId}`}
             timeline={paymentTimeline.timeline}
+            expenseNames={expenseNames}
+            onOpenExpense={setOpenExpenseId}
             loading={loading || paymentsLoading || !paymentsLoaded}
             error={!!paymentsError || !!expensesLoadError || paymentTimeline.error}
           />

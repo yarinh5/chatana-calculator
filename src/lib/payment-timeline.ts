@@ -21,8 +21,22 @@ export type OpenPaymentDue = {
   amount: number;
 };
 
+type PaymentTimelineEntry = {
+  id: string;
+  expenseId: string;
+  date: string;
+  kind: "paid" | "future" | "due";
+  type: string;
+  amount: number;
+};
+
 export type PaymentTimelineMonth = {
   month: string;
+  entries: PaymentTimelineEntry[];
+  /** Cumulative cash paid at month end, or through today. Future months have no actuals. */
+  paidToDate: number | null;
+  /** Change in the monthly amount paid, only for two adjacent, completed months. */
+  paidChange: number | null;
   future: number;
   futureCount: number;
   paid: number;
@@ -32,6 +46,7 @@ export type PaymentTimelineMonth = {
 };
 
 export type PaymentTimeline = {
+  asOf: string;
   months: PaymentTimelineMonth[];
   dueItems: OpenPaymentDue[];
   totalPaid: number;
@@ -87,7 +102,7 @@ function checkDate(value: string | null, label: string): void {
   if (value !== null && !isPaymentDate(value)) throw new RangeError(`${label} is not a valid date`);
 }
 
-type MonthCents = Omit<PaymentTimelineMonth, "month">;
+type MonthCents = Omit<PaymentTimelineMonth, "month" | "paidToDate" | "paidChange">;
 
 /** A read-only projection from loaded payments and the calculator's effective expense finance. */
 export function buildPaymentTimeline(
@@ -95,6 +110,7 @@ export function buildPaymentTimeline(
   payments: readonly PaymentMovement[],
   today: string = todayISO(),
 ): PaymentTimeline {
+  checkDate(today, "today");
   const expenseIds = new Set<string>();
   const paymentIds = new Set<string>();
   const paidByExpense = new Map<string, number>();
@@ -110,6 +126,7 @@ export function buildPaymentTimeline(
     const existing = monthCents.get(key);
     if (existing) return existing;
     const created = {
+      entries: [],
       paid: 0,
       paidCount: 0,
       future: 0,
@@ -136,6 +153,14 @@ export function buildPaymentTimeline(
     const paid = cents(payment.amount, `payment ${payment.id}`, true);
     if (paid === 0) throw new RangeError(`payment ${payment.id} must be positive`);
     const bucket = month(payment.paymentDate.slice(0, 7));
+    bucket.entries.push({
+      id: payment.id,
+      expenseId: payment.expenseId,
+      date: payment.paymentDate,
+      kind: future ? "future" : "paid",
+      type: payment.paymentType,
+      amount: payment.amount,
+    });
     if (future) {
       totalFuture = add(totalFuture, paid);
       bucket.future = add(bucket.future, paid);
@@ -192,6 +217,14 @@ export function buildPaymentTimeline(
       const bucket = month(dueDate.slice(0, 7));
       bucket.openDue = add(bucket.openDue, allocated);
       bucket.openDueCount += 1;
+      bucket.entries.push({
+        id: `${expense.id}:${candidate.part}`,
+        expenseId: expense.id,
+        date: dueDate,
+        kind: "due",
+        type: candidate.part === "deposit" ? "מקדמה" : "יתרה",
+        amount: allocated / 100,
+      });
       dueItems.push({
         expenseId: expense.id,
         part: candidate.part,
@@ -209,18 +242,33 @@ export function buildPaymentTimeline(
       a.expenseId.localeCompare(b.expenseId) ||
       a.part.localeCompare(b.part),
   );
-  const months = [...monthCents]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, bucket]) => ({
+  const currentMonth = today.slice(0, 7);
+  const months: PaymentTimelineMonth[] = [];
+  let cumulativePaid = 0;
+  let previous: { index: number; paid: number } | null = null;
+  for (const [key, bucket] of [...monthCents].sort(([a], [b]) => a.localeCompare(b))) {
+    const [year, monthNumber] = key.split("-").map(Number);
+    const index = year * 12 + monthNumber;
+    cumulativePaid = add(cumulativePaid, bucket.paid);
+    months.push({
       month: key,
+      entries: bucket.entries.sort((a, b) => a.date.localeCompare(b.date)),
+      paidToDate: key <= currentMonth ? cumulativePaid / 100 : null,
+      paidChange:
+        key < currentMonth && previous && previous.index === index - 1
+          ? (bucket.paid - previous.paid) / 100
+          : null,
       paid: bucket.paid / 100,
       paidCount: bucket.paidCount,
       future: bucket.future / 100,
       futureCount: bucket.futureCount,
       openDue: bucket.openDue / 100,
       openDueCount: bucket.openDueCount,
-    }));
+    });
+    previous = { index, paid: bucket.paid };
+  }
   return {
+    asOf: today,
     months,
     dueItems,
     totalPaid: totalPaid / 100,
