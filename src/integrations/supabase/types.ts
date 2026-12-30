@@ -2421,6 +2421,45 @@ export type Database = {
           version: number;
         }[];
       };
+      save_workspace_guest_details: {
+        Args: {
+          _email?: string;
+          _event_id: string;
+          _expected_updated_at: string;
+          _full_name: string;
+          _group_category?: string;
+          _group_size: number;
+          _guest_id: string;
+          _needs_transport?: boolean;
+          _notes?: string;
+          _phone?: string;
+          _pickup_location?: string;
+          _relationship?: string;
+          _side?: string;
+        };
+        Returns: {
+          arrived: boolean;
+          arrived_count: number;
+          can_view_attendance: boolean;
+          can_view_gifts: boolean;
+          created_at: string;
+          email: string;
+          event_id: string;
+          full_name: string;
+          gift_amount: number;
+          group_category: string;
+          group_size: number;
+          id: string;
+          needs_transport: boolean;
+          notes: string;
+          payment_method: string;
+          phone: string;
+          pickup_location: string;
+          relationship: string;
+          side: string;
+          updated_at: string;
+        }[];
+      };
       save_workspace_recipient_names: {
         Args: { _changes: Json; _event_id: string };
         Returns: number;
