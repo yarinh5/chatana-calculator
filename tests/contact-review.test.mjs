@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { makeContactDraft, readContactDraft } from "../src/lib/contact-import-draft.ts";
 import {
   contactDuplicateOptions,
   getPendingInvitedContactIndexes,
@@ -7,6 +8,7 @@ import {
   prepareContactPreview,
   reviewContactSelection,
   rewindContactDecision,
+  separateContactNumbers,
   switchContactForPhone,
 } from "../src/lib/contact-import.ts";
 
@@ -67,7 +69,7 @@ test("a filtered-out duplicate still requires a manual decision for the first ro
 test("choosing a shared phone's other name needs a new decision and preserves separate undo", () => {
   const rows = sample();
   const before = structuredClone(rows);
-  const options = contactDuplicateOptions(
+  const { replacements: options } = contactDuplicateOptions(
     rows,
     new Map(),
     new Set(),
@@ -103,7 +105,7 @@ test("choosing a shared phone's other name needs a new decision and preserves se
     new Set(),
     next.choices,
     next.phones,
-  ).get(0);
+  ).replacements.get(0);
   assert.equal(back.previous, 2);
   const original = switchContactForPhone(
     next.rows,
@@ -130,7 +132,7 @@ test("shared contacts cannot take over saved, pending, existing or multiple edit
   ];
   const rows = prepareContactPreview(contacts, []);
   const options = (existing = new Map(), saved = new Set(), pending = new Set()) =>
-    contactDuplicateOptions(rows, existing, saved, pending, {}, {});
+    contactDuplicateOptions(rows, existing, saved, pending, {}, {}).replacements;
   assert.deepEqual([...options()], [[3, { previous: 0, phone: a }]]);
   assert.equal(options(new Map([[c, null]])).size, 0);
   assert.equal(options(new Map([[a, { id: "existing" }]])).size, 0);
@@ -144,7 +146,113 @@ test("shared contacts cannot take over saved, pending, existing or multiple edit
     [contacts[0], { fullName: "ה", phones: [b, c] }, contacts[3]],
     [{ id: "existing", phone: b }],
   );
-  assert.equal(contactDuplicateOptions(locked, new Map(), new Set(), new Set(), {}, {}).size, 0);
+  assert.equal(
+    contactDuplicateOptions(locked, new Map(), new Set(), new Set(), {}, {}).replacements.size,
+    0,
+  );
+});
+
+test("a shared home line does not displace an invitation on a different mobile", () => {
+  const home = "+97233331234",
+    first = "+972500123401",
+    second = "+972500123402";
+  const rows = prepareContactPreview(
+    [
+      { fullName: "דנה לוי", phones: ["03-3331234", first] },
+      { fullName: "גיל לוי", givenName: "שם קודם", phones: [home, second] },
+      { fullName: "יובל", phones: ["+972500123403"] },
+    ],
+    [],
+  );
+  const choices = { 0: "invite", 2: "maybe" },
+    phones = { 0: first };
+  const scope = { userId: "owner", eventId: "wedding" };
+  const before = structuredClone(rows);
+  const { separations, replacements } = contactDuplicateOptions(
+    rows,
+    new Map(),
+    new Set(),
+    new Set(),
+    choices,
+    phones,
+  );
+  const option = separations.get(1);
+  assert.deepEqual(option, { previous: 0, keep: first, alternatives: [home, second] });
+  assert.equal(replacements.size, 0);
+  assert.equal(separateContactNumbers(rows, phones, 1, option, first), null);
+  assert.equal(separateContactNumbers(rows, phones, 1, option, "+972500123499"), null);
+  const next = separateContactNumbers(rows, phones, 1, option, second);
+  assert.deepEqual(rows, before);
+  assert.deepEqual(next.phones, { 0: first, 1: second });
+  assert.deepEqual(
+    next.rows.map((r) => r.normalizedPhones),
+    [[first], [second], ["+972500123403"]],
+  );
+  assert.equal(next.rows[1].givenName, "");
+  assert.equal(next.rows[1].matchedPhone, undefined);
+  assert.equal(next.rows[2], rows[2]);
+  assert.deepEqual(getPendingInvitedContactIndexes(next.rows, choices, new Set()), [0]);
+  const draft = makeContactDraft({
+    ...scope,
+    ...next,
+    choices,
+    now: 1000,
+    groupSizes: { 0: "3" },
+    categoryIds: { 0: "family" },
+    sides: { 0: "חתן" },
+    requests: new Map(),
+    saved: new Set(),
+  });
+  assert.ok(readContactDraft(draft, scope, 1200));
+  assert.equal(draft.rows[0].categoryId, "family");
+  assert.equal(draft.rows[1].decision, undefined);
+  assert.deepEqual(
+    prepareContactPreview(draft.rows, []).map((r) => r.status),
+    ["ready", "ready", "ready"],
+  );
+  const other = separateContactNumbers(rows, phones, 1, option, home);
+  assert.deepEqual(
+    reviewContactSelection(other.rows, choices, new Set(), "", "undecided").eligible,
+    [],
+  );
+});
+
+test("only one locally editable invitation can be kept and both destinations must be distinct", () => {
+  const x = "+972500123411",
+    y = "+972500123412",
+    z = "+972500123413";
+  const a = { fullName: "יעל", phones: [x] },
+    b = { fullName: "נועה", phones: [x, y] };
+  const opts = ({
+    contacts = [a, b],
+    saved = [],
+    pending = [],
+    existing = [],
+    choices = { 0: "invite" },
+  } = {}) =>
+    contactDuplicateOptions(
+      prepareContactPreview(contacts, []),
+      new Map(existing),
+      new Set(saved),
+      new Set(pending),
+      choices,
+      {},
+    ).separations;
+  assert.deepEqual(opts().get(1), { previous: 0, keep: x, alternatives: [y] });
+  for (const input of [
+    { saved: [0] },
+    { pending: [0] },
+    { pending: [1] },
+    { saved: [1] },
+    { existing: [[x, null]] },
+    { existing: [[y, null]] },
+    { choices: { 0: "skip" } },
+    { choices: {} },
+    { contacts: [a, { ...b, phones: [x] }] },
+    { contacts: [a, { ...b, fullName: " יעל " }] },
+    { contacts: [a, { fullName: "גיל", phones: [z] }, { ...b, phones: [x, y, z] }] },
+  ])
+    assert.equal(opts(input).size, 0);
 });
 
 test("recompute shared numbers after each choice without canceling a different destination", () => {
@@ -155,7 +263,8 @@ test("recompute shared numbers after each choice without canceling a different d
     [],
   );
   const options = (contacts, choices, phones) =>
-    contactDuplicateOptions(contacts, new Map(), new Set(), new Set(), choices, phones);
+    contactDuplicateOptions(contacts, new Map(), new Set(), new Set(), choices, phones)
+      .replacements;
   const original = options(rows, { 0: "invite" }, { 0: y });
   assert.equal(original.has(1), false);
   assert.equal(original.get(3).phone, y);

@@ -130,7 +130,9 @@ export function sharedContactPhones(rows: readonly ContactPreview[]) {
   return shared;
 }
 
-/** A local duplicate can replace at most one editable record. Check all its
+type ContactSeparation = { previous: number; keep: string; alternatives: string[] };
+
+/** A local duplicate can affect at most one editable record. Check all its
  * numbers, including ones hidden by search or already reserved by the server. */
 export function contactDuplicateOptions(
   rows: readonly ContactPreview[],
@@ -156,7 +158,8 @@ export function contactDuplicateOptions(
     }
   });
   const unavailable = (phone: string) => existing.has(phone) || reserved.has(phone);
-  const options = new Map<number, { previous: number | null; phone: string }>();
+  const replacements = new Map<number, { previous: number | null; phone: string }>();
+  const separations = new Map<number, ContactSeparation>();
   rows.forEach((row, index) => {
     if (row.status !== "duplicate_import" || !row.matchedPhone) return;
     if (row.normalizedPhones.some(unavailable)) return;
@@ -165,7 +168,7 @@ export function contactDuplicateOptions(
     const shared = row.normalizedPhones.filter((phone) => owner.has(phone));
     const previous = owner.get(shared[0]);
     if (previous === undefined) {
-      options.set(index, { previous: null, phone: row.matchedPhone });
+      replacements.set(index, { previous: null, phone: row.matchedPhone });
       return;
     }
     if (
@@ -175,10 +178,51 @@ export function contactDuplicateOptions(
       return;
     const selected = phones[previous] ?? rows[previous].selectedPhone;
     const phone = selected && shared.includes(selected) ? selected : shared[0];
-    if (choices[previous] === "invite" && selected !== phone) return;
-    options.set(index, { previous, phone });
+    if (choices[previous] === "invite") {
+      // A family landline need not replace an invitation on a personal mobile.
+      // Never suggest two copies of the same contact or change the first choice.
+      if (selected && searchText(rows[previous].fullName) !== searchText(row.fullName)) {
+        const alternatives = row.normalizedPhones.filter((number) => number !== selected);
+        if (alternatives.length) separations.set(index, { previous, keep: selected, alternatives });
+      }
+      if (selected !== phone) return;
+    }
+    replacements.set(index, { previous, phone });
   });
-  return options;
+  return { replacements, separations };
+}
+
+/** Limit the two local records to the confirmed destinations. Keeping the
+ * overlap would classify the second as a duplicate again on draft restore. */
+export function separateContactNumbers(
+  rows: readonly ContactPreview[],
+  phones: Readonly<Record<number, string>>,
+  index: number,
+  { previous, keep, alternatives }: ContactSeparation,
+  number: string,
+) {
+  if (number === keep || !alternatives.includes(number)) return null;
+  const shared = sharedContactPhones(rows);
+  const next = [...rows];
+  for (const [i, phone] of [
+    [previous, keep],
+    [index, number],
+  ] as const) {
+    const row = rows[i];
+    if (!row.normalizedPhones.includes(phone)) return null;
+    const changed = phone !== (phones[i] ?? row.selectedPhone);
+    next[i] = {
+      ...row,
+      status: "ready",
+      phones: [phone],
+      normalizedPhones: [phone],
+      selectedPhone: phone,
+      matchedPhone: undefined,
+      sharedPhoneIndexes: shared.has(phone) ? [0] : undefined,
+      givenName: changed ? "" : row.givenName,
+    };
+  }
+  return { rows: next, phones: { ...phones, [previous]: keep, [index]: number } };
 }
 
 /** Switch the active identity, never its invitation decision or undo history. */

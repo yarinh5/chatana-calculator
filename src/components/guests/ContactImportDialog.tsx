@@ -63,6 +63,7 @@ import {
   prepareContactPreview,
   reviewContactSelection,
   rewindContactDecision,
+  separateContactNumbers,
   sharedContactPhones,
   switchContactForPhone,
   summarizeContactDecisions,
@@ -296,6 +297,64 @@ function ContactCorrectionForm({
         </p>
       )}
     </form>
+  );
+}
+
+function SeparateContact({
+  name,
+  first,
+  keep,
+  alternatives,
+  disabled,
+  onSeparate,
+}: {
+  name: string;
+  first: string;
+  keep: string;
+  alternatives: string[];
+  disabled: boolean;
+  onSeparate: (number: string) => void;
+}) {
+  const [number, setNumber] = useState("");
+  const valid = alternatives.includes(number);
+  return (
+    <div className="mt-2 space-y-2 border-t border-border pt-2">
+      <p className="break-words text-xs">
+        אלה אנשים שונים? אפשר להשאיר את {first} עם המספר{" "}
+        <bdi dir="ltr" className="tabular-nums">
+          {keep}
+        </bdi>{" "}
+        ולבחור מספר אחר עבור {name}.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label={`מספר נפרד עבור ${name}`}
+          value={valid ? number : ""}
+          onChange={(event) => setNumber(event.target.value)}
+          disabled={disabled}
+          dir={valid ? "ltr" : "rtl"}
+          className="min-h-11 min-w-0 flex-1 basis-40 rounded-lg border border-border bg-card px-2 text-base"
+        >
+          <option value="" disabled>
+            בחרו מספר נפרד
+          </option>
+          {alternatives.map((item) => (
+            <option key={item} value={item} dir="ltr">
+              {item}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          aria-label={`הפרדת אנשי הקשר · ${name}`}
+          disabled={disabled || !valid}
+          onClick={() => onSeparate(number)}
+          className="min-h-11 rounded-lg border border-border bg-card px-3 text-xs font-semibold text-primary-deep disabled:opacity-50"
+        >
+          הפרדת אנשי הקשר
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -812,7 +871,7 @@ export function ContactImportDialog({
     }
     return matches;
   }, [existingGuests, scopeId]);
-  const duplicateOptions = useMemo(
+  const { replacements: duplicateOptions, separations } = useMemo(
     () => contactDuplicateOptions(rows ?? [], existingByPhone, saved, uncertain, choices, phones),
     [rows, existingByPhone, saved, uncertain, choices, phones],
   );
@@ -882,10 +941,39 @@ export function ContactImportDialog({
     setChoices(next.choices);
     setHistory(next.history);
     setPhones(next.phones);
+    focusResolvedContact(index);
+  }
+
+  function separateDuplicate(index: number, number: string) {
+    const option = separations.get(index);
+    if (!rows || !option || saving || reading || readOnlyRef.current || saveInFlight.current)
+      return;
+    const { previous, keep } = option;
+    if ([previous, index].some((i) => confirmedRef.current.has(i) || requests.current.has(i)))
+      return;
+    const next = separateContactNumbers(rows, phones, index, option, number);
+    if (
+      !next ||
+      !window.confirm(
+        [
+          "להשאיר בטיוטה רק את המספרים האלה לשני אנשי הקשר?",
+          `${rows[previous].fullName} · \u2066${keep}\u2069`,
+          `${rows[index].fullName} · \u2066${number}\u2069`,
+          `הבחירה של ${rows[previous].fullName} תישמר. אחר כך תוכלו לבחור אם להזמין את ${rows[index].fullName}. לא יישלחו הודעות.`,
+        ].join("\n"),
+      )
+    )
+      return;
+    setRows(next.rows);
+    setPhones(next.phones);
+    focusResolvedContact(index, true);
+  }
+
+  function focusResolvedContact(index: number, separated = false) {
     setBulkMessage("");
     setCorrectedIndex(index);
-    // The newly available contact no longer matches the blocked-only filter.
-    if (reviewFilter === "blocked") {
+    // The old shared number may no longer be searchable after separating a pair.
+    if (reviewFilter === "blocked" || (separated && reviewSearch.trim())) {
       setReviewFilter("all");
       setReviewSearch("");
       setReviewPage(Math.floor(index / REVIEW_PAGE_SIZE));
@@ -2300,6 +2388,10 @@ export function ContactImportDialog({
                 const isSaved = saved.has(index);
                 const isAttempted = uncertain.has(index);
                 const blocked = row.status !== "ready";
+                const separation = separations.get(index);
+                const replacementLabel = separation
+                  ? "להחליף את איש הקשר שסומן"
+                  : "לבחור באיש הקשר הזה";
                 const displayedPhone =
                   duplicateOptions.get(index)?.phone ||
                   (blocked && row.matchedPhone) ||
@@ -2376,12 +2468,23 @@ export function ContactImportDialog({
                       <button
                         type="button"
                         disabled={saving || reading}
-                        aria-label={`לבחור באיש הקשר הזה · ${row.fullName}`}
+                        aria-label={`${replacementLabel} · ${row.fullName}`}
                         onClick={() => replaceDuplicate(index)}
                         className="mt-1 min-h-11 rounded-lg border border-border bg-card px-3 text-xs font-semibold text-primary-deep disabled:opacity-50"
                       >
-                        לבחור באיש הקשר הזה
+                        {replacementLabel}
                       </button>
+                    )}
+                    {separation && !readOnly && (
+                      <SeparateContact
+                        key={`${separation.previous}:${separation.keep}`}
+                        name={row.fullName}
+                        first={rows[separation.previous].fullName}
+                        keep={separation.keep}
+                        alternatives={separation.alternatives}
+                        disabled={saving || reading}
+                        onSeparate={(number) => separateDuplicate(index, number)}
+                      />
                     )}
                     {canCorrectContact(row) && !isSaved && !isAttempted && !readOnly && (
                       <ContactCorrectionForm

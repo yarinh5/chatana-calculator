@@ -12,6 +12,31 @@ const sharedPhone = "+972500015231";
 const secondary = "+972500015234";
 const both = "בית משפחת כהן";
 const released = "טלפון נוסף";
+const sibling = "אמיר כהן";
+const home = "+97235550100";
+const family = [
+  { name: [first], tel: ["03-555-0100", secondary] },
+  { name: [sibling], tel: [home, "050-001-5231"] },
+  { name: [existing], tel: ["0500015233", "0500015235"] },
+];
+const familyFile = {
+  name: "family.vcf",
+  mimeType: "text/vcard",
+  buffer: Buffer.from(
+    family
+      .map(({ name, tel }) =>
+        [
+          "BEGIN:VCARD",
+          "VERSION:3.0",
+          "FN:" + name[0],
+          "TEL;TYPE=HOME:" + tel[0],
+          "TEL;TYPE=CELL:" + tel[1],
+          "END:VCARD",
+        ].join("\r\n"),
+      )
+      .join("\r\n"),
+  ),
+};
 const file = {
   name: "contacts.vcf",
   mimeType: "text/vcard",
@@ -44,7 +69,71 @@ const expected = [
 const button = (root, name) => root.getByRole("button", { name, exact: true });
 let stage;
 
-async function exercise(browser, mobile) {
+async function separateFamily(page, dialog, decision, mobile) {
+  stage = "shared landline with distinct mobile numbers";
+  const search = dialog.getByLabel("חיפוש אנשי קשר לפי שם או טלפון");
+  if (mobile) {
+    await button(dialog, "השוואת אנשי הקשר עם המספר הזה").tap();
+    assert.equal(await search.inputValue(), home);
+  } else {
+    await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
+    await dialog.getByText(/המספר משויך לקבוצה משפחת שמיר/).waitFor();
+  }
+  const secondNumber = dialog.getByLabel("מספר נפרד עבור " + sibling, { exact: true });
+  const split = button(dialog, "הפרדת אנשי הקשר · " + sibling);
+  assert.equal(await split.count(), 0);
+  await decision(first).selectOption("invite");
+  const firstNumber = dialog.getByLabel(/^מספר להזמנה/);
+  await button(dialog, "להחליף את איש הקשר שסומן · " + sibling).waitFor();
+  await secondNumber.selectOption(sharedPhone);
+  await firstNumber.selectOption(secondary);
+  assert.equal(await secondNumber.inputValue(), "");
+  assert.ok(await split.isDisabled());
+  await secondNumber.selectOption(sharedPhone);
+  await split.waitFor();
+  assert.equal(await decision(existing).count(), 0);
+  assert.equal(await button(dialog, "הפרדת אנשי הקשר · " + existing).count(), 0);
+  const review = dialog.getByLabel("סקירת החלטות אנשי קשר", { exact: true });
+  assert.ok(
+    await review.evaluate(
+      (el) => getComputedStyle(el).direction === "rtl" && el.scrollWidth <= el.clientWidth,
+    ),
+  );
+  assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  const confirm = async (accept) => {
+    const prompt = page.waitForEvent("dialog").then(async (question) => {
+      if (accept) await question.accept();
+      else await question.dismiss();
+      assert.equal(question.type(), "confirm");
+      assert.ok(
+        [first, sibling, secondary, sharedPhone].every((value) =>
+          question.message().includes(value),
+        ),
+      );
+    });
+    await Promise.all([prompt, mobile ? split.tap() : split.click()]);
+  };
+  stage = "cancelling separation preserves the first decision";
+  await confirm(false);
+  assert.equal(await firstNumber.inputValue(), secondary);
+  assert.equal(await decision(first).inputValue(), "invite");
+  assert.equal(await decision(sibling).count(), 0);
+  stage = "separating contacts still needs a second explicit invitation";
+  await secondNumber.selectOption(sharedPhone);
+  await confirm(true);
+  await decision(sibling).waitFor();
+  assert.equal(await search.inputValue(), "");
+  assert.equal(await decision(first).inputValue(), "invite");
+  assert.equal(await decision(sibling).inputValue(), "");
+  await button(dialog, "שמור את המוזמן שנבחר").waitFor();
+  assert.equal(await button(dialog, "שמור 2 מוזמנים שנבחרו").count(), 0);
+  await decision(sibling).selectOption("invite");
+  assert.equal(await firstNumber.count(), 0);
+  assert.equal(await secondNumber.count(), 0);
+  assert.ok(!(await review.innerText()).includes(home));
+}
+
+async function exercise(browser, mobile, splitFamily = false) {
   stage = "local setup";
   const user = await account();
   const [{ event_id }] = await user.rpc("list_my_workspace_access");
@@ -111,12 +200,14 @@ async function exercise(browser, mobile) {
             },
           });
         },
-        [
-          { name: [first], tel: ["050-001-5231"] },
-          { name: [chosen], tel: [sharedPhone] },
-          { name: [separate], tel: ["0500015232"] },
-          { name: [existing], tel: ["0500015233"] },
-        ],
+        splitFamily
+          ? family
+          : [
+              { name: [first], tel: ["050-001-5231"] },
+              { name: [chosen], tel: [sharedPhone] },
+              { name: [separate], tel: ["0500015232"] },
+              { name: [existing], tel: ["0500015233"] },
+            ],
       );
     }
     const page = await context.newPage();
@@ -137,7 +228,51 @@ async function exercise(browser, mobile) {
     stage = "incoming shared phone and existing guest";
     await open.click();
     if (mobile) await button(dialog, "בחרו אנשי קשר מהמכשיר").tap();
-    else await dialog.getByLabel("בחירת קובצי אנשי קשר").setInputFiles(file);
+    else
+      await dialog
+        .getByLabel("בחירת קובצי אנשי קשר")
+        .setInputFiles(splitFamily ? familyFile : file);
+    async function savePair() {
+      assert.equal(blocked, 0);
+      assert.equal(imports.length, 0);
+      assert.equal((await guests()).length, 1);
+      stage = "explicit save of two selected invitation groups";
+      saving = true;
+      await save.click();
+      const prepare = button(dialog, "הכנת הודעה לקבוצות שנשמרו");
+      await prepare.waitFor();
+      saving = false;
+      assert.equal(blocked, 0);
+      assert.equal(imports.length, 1);
+      assert.equal(imports[0]._event_id, event_id);
+      const batch = imports[0]._contacts;
+      assert.equal(batch.length, 2);
+      const stored = await guests();
+      assert.equal(stored.length, 3);
+      const preserved = stored.find((row) => row.id === original.id);
+      assert.equal(preserved?.phone, original.phone);
+      assert.equal(preserved?.full_name, original.full_name);
+      return { batch, stored, prepare };
+    }
+    if (splitFamily) {
+      await separateFamily(page, dialog, decision, mobile);
+      const { batch, stored } = await savePair();
+      stage = "only the two distinct mobile numbers were saved";
+      for (const [name, phone] of [
+        [first, secondary],
+        [sibling, sharedPhone],
+      ]) {
+        const item = batch.find((row) => row._full_name === name);
+        assert.equal(item?._phone, phone);
+        assert.ok(!item._first_name || item._first_name === name.split(" ")[0]);
+        assert.equal(stored.find((row) => row.full_name === name)?.phone, phone);
+      }
+      const rsvps = await user.rpc("list_workspace_rsvps", scope);
+      assert.equal(rsvps.length, 3);
+      assert.ok(rsvps.every((r) => !r.link_active && !r.last_reminder_at));
+      assert.equal(blocked, 0);
+      return;
+    }
     stage = "compare just the shared number from the swipe card";
     const compare = button(dialog, "השוואת אנשי הקשר עם המספר הזה");
     if (mobile) await compare.tap();
@@ -199,7 +334,10 @@ async function exercise(browser, mobile) {
     await save.waitFor();
     if (!mobile) {
       stage = "recompute aliases when a second number becomes free";
-      await choose(both).waitFor();
+      const replaceBoth = button(dialog, "להחליף את איש הקשר שסומן · " + both);
+      const separateBoth = button(dialog, "הפרדת אנשי הקשר · " + both);
+      await replaceBoth.waitFor();
+      await separateBoth.waitFor();
       const confirm = page.waitForEvent("dialog").then(async (question) => {
         await question.accept();
         assert.ok(question.message().includes(secondary));
@@ -209,6 +347,8 @@ async function exercise(browser, mobile) {
       assert.equal(await decision(released).inputValue(), "");
       assert.equal(await decision(chosen).inputValue(), "invite");
       assert.equal(await choose(both).count(), 0);
+      assert.equal(await replaceBoth.count(), 0);
+      assert.equal(await separateBoth.count(), 0);
       await save.waitFor();
     }
     if (mobile) {
@@ -236,26 +376,8 @@ async function exercise(browser, mobile) {
       assert.equal(await decision(chosen).inputValue(), "invite");
       assert.equal(await dialog.getByText(first, { exact: true }).count(), 0);
     }
-    assert.equal(blocked, 0);
-    assert.equal(imports.length, 0);
-    assert.equal((await guests()).length, 1);
-
-    stage = "explicit save of two selected invitation groups";
-    saving = true;
-    await save.click();
-    const prepare = button(dialog, "הכנת הודעה לקבוצות שנשמרו");
-    await prepare.waitFor();
-    saving = false;
+    const { batch, stored, prepare } = await savePair();
     assert.equal(await choose(first).count(), 0);
-    assert.equal(imports.length, 1);
-    assert.equal(imports[0]._event_id, event_id);
-    const batch = imports[0]._contacts;
-    assert.equal(batch.length, 2);
-    const stored = await guests();
-    assert.equal(stored.length, 3);
-    const preserved = stored.find((row) => row.id === original.id);
-    assert.equal(preserved?.phone, original.phone);
-    assert.equal(preserved?.full_name, original.full_name);
     const names = await user.rpc("list_workspace_guest_recipient_names", scope);
     assert.equal(names.length, 2);
     const ids = new Map();
@@ -304,6 +426,12 @@ try {
     try {
       await exercise(browser, mobile);
       console.log("PASS contact replacement, explicit save and personal preview", engine, viewport);
+      await exercise(browser, mobile, true);
+      console.log(
+        "PASS confirmed landline separation and distinct mobile invitations",
+        engine,
+        viewport,
+      );
     } catch (error) {
       // Avoid logging names, phone numbers, credentials or browser request details.
       throw Error(engine + " " + viewport + " failed at " + stage + " (" + error.name + ")");
