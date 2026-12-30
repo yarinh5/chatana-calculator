@@ -2012,6 +2012,10 @@ export type Database = {
         Args: { _expected_version: number; _layout_id: string };
         Returns: boolean;
       };
+      delete_workspace_expenses: {
+        Args: { _event_id: string; _expenses: Json; _payments: Json };
+        Returns: number;
+      };
       delete_workspace_guest: { Args: { _guest_id: string }; Returns: boolean };
       delete_workspace_task: {
         Args: { _event_id: string; _expected_version: number; _task_id: string };

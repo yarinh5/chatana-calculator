@@ -8,8 +8,15 @@ import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 
 export function localAuthFixture(confirmationTest) {
-  const [, , directory, packageRoot] = process.argv.filter((arg) => arg !== "--webkit");
-  const project = confirmationTest ? "wedding-os-qa-auth" : "wedding-os-qa";
+  const sync = !confirmationTest && process.argv.includes("--realtime");
+  const [, , directory, packageRoot] = process.argv.filter(
+    (arg) => arg !== "--webkit" && arg !== "--realtime",
+  );
+  const project = confirmationTest
+    ? "wedding-os-qa-auth"
+    : sync
+      ? "wedding-os-qa-sync"
+      : "wedding-os-qa";
   if (
     !directory ||
     /^project_id\s*=\s*"([^"]+)"\s*$/m.exec(
@@ -32,7 +39,7 @@ export function localAuthFixture(confirmationTest) {
   }
   const { API_URL, ANON_KEY, PUBLISHABLE_KEY, SERVICE_ROLE_KEY, MAILPIT_URL } = localKeys();
   if (
-    API_URL !== (confirmationTest ? "http://127.0.0.1:45321" : "http://127.0.0.1:54321") ||
+    API_URL !== (confirmationTest || sync ? "http://127.0.0.1:45321" : "http://127.0.0.1:54321") ||
     !ANON_KEY ||
     !SERVICE_ROLE_KEY ||
     (confirmationTest && MAILPIT_URL !== "http://127.0.0.1:45324")
