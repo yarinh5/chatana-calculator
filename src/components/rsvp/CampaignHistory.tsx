@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { History, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CampaignDeliverySummary } from "./CampaignDeliverySummary";
+import { CampaignDeliveryDetails } from "./CampaignDeliveryDetails";
+import type { RsvpRow } from "@/lib/rsvp";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import {
@@ -12,7 +14,11 @@ import {
   type CampaignHistoryEntry,
 } from "@/lib/campaign-review";
 
-type Props = { eventId: string; canEdit: boolean };
+type Props = {
+  eventId: string;
+  canEdit: boolean;
+  rows: readonly Pick<RsvpRow, "guest_id" | "guest_name">[];
+};
 
 const blockingReasons = {
   draft: "הטיוטה השתנתה. התזמון הקודם לא יבוצע.",
@@ -28,7 +34,7 @@ export function CampaignHistory(props: Props) {
   );
 }
 
-function CampaignList({ eventId, canEdit }: Props) {
+function CampaignList({ eventId, canEdit, rows }: Props) {
   const [open, setOpen] = useState(false);
   const [entries, setEntries] = useState<CampaignHistoryEntry[]>([]);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -171,6 +177,7 @@ function CampaignList({ eventId, canEdit }: Props) {
               </p>
             )}
             <CampaignDeliverySummary status={status} />
+            {!busy && <CampaignDeliveryDetails eventId={eventId} entry={entry} rows={rows} />}
             {canEdit &&
               !status.claimed &&
               !status.cancelled &&

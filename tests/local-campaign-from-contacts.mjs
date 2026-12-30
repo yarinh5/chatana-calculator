@@ -810,6 +810,38 @@ async function run(browser, sender, large = false) {
         assert.equal(qa.deliveries.size, 1003);
       }
       assert.deepEqual(qa.calls, ["quote", "confirm", "status", "status"]);
+      stage = "one breakdown for the entire approved audience, including groups after row 1000";
+      await page.goto(app + "/rsvp");
+      await button(page, "מעקב קמפיינים").click();
+      const history = page.getByRole("region", { name: "מעקב קמפיינים" });
+      await button(history, "פירוט לפי קבוצה").click();
+      const details = history.getByRole("region", { name: "מסירה לפי קבוצה" });
+      await details.getByText("מוצגות 1–25 מתוך 1003", { exact: true }).waitFor();
+      assert.equal(await details.locator("li").count(), 25);
+      await button(details, "הבא").click();
+      await details.getByText("מוצגות 26–50 מתוך 1003", { exact: true }).waitFor();
+      const lookup = details.getByLabel("חיפוש קבוצת הזמנה", { exact: true });
+      await lookup.fill(recipients[1002].name);
+      await details.getByText(recipients[1002].name, { exact: true }).waitFor();
+      await details.locator("li").getByText("נקראו", { exact: true }).waitFor();
+      assert.equal(await details.locator("li").count(), 1);
+      await lookup.fill("");
+      await details.getByLabel("סינון לפי מצב מסירה").selectOption("delivered");
+      await details.getByText(recipients[0].name, { exact: true }).waitFor();
+      assert.equal(await details.locator("li").count(), 1);
+      assert.ok(await details.evaluate((el) => el.scrollWidth <= el.clientWidth));
+      assert.deepEqual(qa.calls, [
+        "quote",
+        "confirm",
+        "status",
+        "status",
+        "history",
+        "deliveryDetails",
+      ]);
+      assert.equal(qa.deliveries.size, 1003);
+      console.log(
+        "PASS one delivery lookup for 1003 groups, local pagination, search beyond 1000 and receipt filtering",
+      );
       console.log(
         "PASS",
         sender,

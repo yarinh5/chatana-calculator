@@ -240,7 +240,9 @@ function WorkspaceRsvp() {
                   <Button variant="outline" onClick={() => setShowCampaignDraft(true)}>
                     טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד
                   </Button>
-                  {campaignReviewQA && <CampaignHistory eventId={eventId} canEdit={canEdit} />}
+                  {campaignReviewQA && (
+                    <CampaignHistory eventId={eventId} canEdit={canEdit} rows={rsvp.rows} />
+                  )}
                 </>
               ))}
 

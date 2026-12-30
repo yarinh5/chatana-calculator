@@ -153,6 +153,7 @@ function reviewFixture(
   const senderId = randomUUID();
   const calls = [];
   const accepted = new Map();
+  let submissions = 0;
   const offers = new Map();
   let approvedQuoteId;
   let approvedCampaignId;
@@ -226,6 +227,7 @@ function reviewFixture(
       concurrency: 2,
       timeoutMs: 8000,
       async submit(m) {
+        submissions += 1;
         const person = people.find((p) => p.phone === m.phone);
         if (
           !person ||
@@ -330,6 +332,7 @@ function reviewFixture(
         confirm: "approval",
         status: "quoteId",
         cancel: "quoteId",
+        deliveryDetails: "quoteId",
       }[action];
       assert.ok(
         extra &&
@@ -339,7 +342,7 @@ function reviewFixture(
         "Invalid review request scope",
       );
     }
-    if (action === "cancel" || action === "status") {
+    if (action === "cancel" || action === "status" || action === "deliveryDetails") {
       assert.ok(
         payload.quoteId === approvedQuoteId && payload.draftVersion === offers.get(approvedQuoteId),
       );
@@ -384,6 +387,29 @@ function reviewFixture(
       }),
     );
     const data = await response.json();
+    if (action === "deliveryDetails") {
+      assert.ok(!scheduled && receipts);
+      assert.equal(response.status, 200);
+      assert.deepEqual(Object.keys(data), ["details"]);
+      assert.equal(data.details.length, people.length);
+      // A requested breakdown may include the current group ID, never a name, number,
+      // bearer link or provider ID. Check the mapping independently of row order.
+      for (const [index, { guestId }] of people.entries()) {
+        assert.deepEqual(
+          data.details.find((row) => row.guestId === guestId),
+          {
+            guestId,
+            state: index === 1 ? "read" : mobile ? "delivered" : "failed",
+            attempt: 1,
+          },
+        );
+      }
+      return route.fulfill({
+        status: response.status,
+        headers: Object.fromEntries(response.headers),
+        json: data,
+      });
+    }
     if (action === "previousInvitations") {
       assert.equal(response.status, 200);
       assert.deepEqual(Object.keys(data), ["excludedGuestIds"]);
@@ -484,6 +510,7 @@ function reviewFixture(
       ),
     );
     assert.equal(accepted.size, confirmed && !scheduled ? people.length : 0);
+    assert.equal(submissions, accepted.size, "No duplicate or unexpected delivery attempts");
     assert.equal(bound, accepted.size - (confirmed && missingAck ? 1 : 0));
   }
   async function editDraft() {
@@ -551,6 +578,66 @@ async function checkDelivery(root, received, expected) {
   }
 }
 
+async function checkDeliveryDetails(region, fixture, mobile, expected) {
+  const article = region.getByRole("article");
+  const open = button(article, "פירוט לפי קבוצה");
+  const details = article.getByRole("region", { name: "מסירה לפי קבוצה", exact: true });
+  const groups = details.locator("li");
+
+  // Real receipts have just arrived. The breakdown must not silently contradict
+  // the still-open summary that only showed two provider acknowledgements.
+  await open.click();
+  await region.getByRole("alert").waitFor();
+  assert.equal(await groups.count(), 0);
+  expected.push("deliveryDetails");
+  assert.deepEqual(fixture.calls, expected);
+  await button(region, "רענון מצב").click();
+  await region
+    .getByText(mobile ? "כל ההודעות נמסרו" : "חלק מההודעות נכשלו", { exact: true })
+    .waitFor();
+  await checkDelivery(
+    region,
+    mobile ? 2 : 1,
+    mobile ? { נקראו: 1, "נמסרו ללא אישור קריאה": 1 } : { נקראו: 1, נכשלו: 1 },
+  );
+  await details.waitFor({ state: "hidden" });
+  assert.equal(await region.getByRole("alert").count(), 0);
+  expected.push("history");
+  assert.deepEqual(fixture.calls, expected);
+
+  await open.click();
+  const first = groups.filter({ hasText: "משפחת שקד" });
+  const second = groups.filter({ hasText: "משפחת גפן" });
+  await first.getByText(mobile ? "נמסרו ללא אישור קריאה" : "נכשלו", { exact: true }).waitFor();
+  await second.getByText("נקראו", { exact: true }).waitFor();
+  assert.equal(await groups.count(), 2);
+  assert.ok(!/50100040|qa-provider-|\/rsvp\/|\$קישור/.test(await details.innerText()));
+  assert.ok(await region.evaluate((el) => el.scrollWidth <= el.clientWidth), "Details overflow");
+
+  const search = details.getByLabel("חיפוש קבוצת הזמנה", { exact: true });
+  const filter = details.getByLabel("סינון לפי מצב מסירה", { exact: true });
+  await search.fill("שקד");
+  await second.waitFor({ state: "hidden" });
+  await first.waitFor();
+  await filter.selectOption("read");
+  await first.waitFor({ state: "hidden" });
+  assert.equal(await groups.count(), 0);
+  await search.fill("");
+  await second.waitFor();
+  assert.equal(await groups.count(), 1);
+  await filter.selectOption(mobile ? "delivered" : "failed");
+  await first.waitFor();
+  assert.equal(await groups.count(), 1);
+  await filter.selectOption("all");
+  await second.waitFor();
+  assert.equal(await groups.count(), 2);
+  await button(article, "סגירת הפירוט").click();
+  await details.waitFor({ state: "hidden" });
+  expected.push("deliveryDetails");
+  assert.deepEqual(fixture.calls, expected, "Filtering and closing must stay local");
+  fixture.verifyQueue(true);
+}
+
 async function checkHistory(page, fixture, mobile) {
   const expected = [...fixture.calls];
   const region = page.getByRole("region", { name: "מעקב קמפיינים" });
@@ -576,17 +663,7 @@ async function checkHistory(page, fixture, mobile) {
     } else {
       await checkDelivery(region, 0, { "התקבלו אצל הספק": 2 });
       await fixture.recordReceipts();
-      await button(region, "רענון מצב").click();
-      await region
-        .getByText(mobile ? "כל ההודעות נמסרו" : "חלק מההודעות נכשלו", { exact: true })
-        .waitFor();
-      await checkDelivery(
-        region,
-        mobile ? 2 : 1,
-        mobile ? { נקראו: 1, "נמסרו ללא אישור קריאה": 1 } : { נקראו: 1, נכשלו: 1 },
-      );
-      expected.push("history");
-      assert.deepEqual(fixture.calls, expected);
+      await checkDeliveryDetails(region, fixture, mobile, expected);
     }
     return;
   }
@@ -944,5 +1021,5 @@ try {
 console.log(
   withoutProvider
     ? "PASS mobile and desktop unavailable pricing without review requests"
-    : "PASS mobile and desktop saved campaign review, stale recipient, quote invalidation, explicit approval, dropped response, one claim, scheduled cancellation, receipt totals, missing provider ACK and lookup recovery",
+    : "PASS mobile and desktop saved campaign review, stale recipient, quote invalidation, explicit approval, dropped response, one claim, scheduled cancellation, receipt totals, per-group delivery, stale summary, missing provider ACK and lookup recovery",
 );

@@ -1,18 +1,17 @@
-import type { CampaignStatus } from "@/lib/campaign-review";
+import {
+  deliveryCounts,
+  deliveryLabels,
+  type CampaignStatus,
+  type DeliveryState,
+} from "@/lib/campaign-review";
 
 export function CampaignDeliverySummary({ status }: { status: CampaignStatus }) {
   const { recipients, attempts, counts, queuedBreakdown } = status;
   const received = counts.delivered + counts.read;
-  const rows = [
-    ["ממתינות לביצוע", queuedBreakdown.scheduled],
-    ["ללא אישור מהספק", queuedBreakdown.unconfirmed],
-    ["התקבלו אצל הספק", queuedBreakdown.accepted],
-    ["נשלחו וממתינות למסירה", counts.sent],
-    ["נמסרו ללא אישור קריאה", counts.delivered],
-    ["נקראו", counts.read],
-    ["נכשלו", counts.failed],
-    ["בוטלו", counts.cancelled],
-  ] as const;
+  const totals = deliveryCounts(status);
+  const rows = (Object.keys(deliveryLabels) as DeliveryState[]).map(
+    (state) => [deliveryLabels[state], totals[state]] as const,
+  );
 
   return (
     <div className="space-y-2">
