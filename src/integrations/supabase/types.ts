@@ -1919,6 +1919,15 @@ export type Database = {
         Args: { _event_id: string; _image_id: string };
         Returns: boolean;
       };
+      change_guest_rsvp_link_if_current: {
+        Args: { _action: string; _expected: Json; _guest_id: string };
+        Returns: {
+          active_link_id: string;
+          expires_at: string;
+          guest_id: string;
+          token: string;
+        }[];
+      };
       complete_document_cleanup: {
         Args: { _object_path: string };
         Returns: boolean;
@@ -2316,6 +2325,30 @@ export type Database = {
       list_workspace_rsvps: {
         Args: { _event_id: string };
         Returns: {
+          confirmed_count: number;
+          dietary_notes: string;
+          group_size: number;
+          guest_email: string;
+          guest_id: string;
+          guest_name: string;
+          guest_phone: string;
+          last_contact_at: string;
+          last_reminder_at: string;
+          link_active: boolean;
+          link_expires_at: string;
+          link_last_used_at: string;
+          link_revoked_at: string;
+          note: string;
+          responded_at: string;
+          sent_at: string;
+          status: Database["public"]["Enums"]["rsvp_status"];
+          updated_at: string;
+        }[];
+      };
+      list_workspace_rsvps_with_link_id: {
+        Args: { _event_id: string };
+        Returns: {
+          active_link_id: string;
           confirmed_count: number;
           dietary_notes: string;
           group_size: number;
