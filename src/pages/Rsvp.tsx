@@ -221,7 +221,7 @@ function WorkspaceRsvp() {
                   rows={rsvp.rows}
                   rowsSourceReady={!rsvp.rowsRefreshError}
                   rowsRefreshing={!rsvp.rowsVerified && !rsvp.rowsRefreshError}
-                  onRetryRows={() => void rsvp.refresh()}
+                  onRetryRows={rsvp.refresh}
                   canEdit={canEdit}
                   canViewGuests={workspace.can("guests_view")}
                   weddingDate={workspace.activeWorkspace?.wedding_date ?? null}
@@ -787,7 +787,7 @@ function RsvpLinkDialog({
   readOnly: boolean;
   verified: boolean;
   refreshError: boolean;
-  onRefresh: () => Promise<void>;
+  onRefresh: () => Promise<boolean>;
   onClose: () => void;
   onBlocked: () => void;
   onIssue: (guestId: string) => Promise<{ guest_id: string; token: string; expires_at: string }>;

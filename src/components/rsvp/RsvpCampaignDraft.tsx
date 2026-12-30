@@ -109,6 +109,24 @@ function serializeCampaignDraft(draft: PersistedCampaignDraft): string {
   });
 }
 
+async function readCampaignDraft(eventId: string) {
+  const { data, error } = await supabase.rpc("get_workspace_rsvp_campaign_draft", {
+    _event_id: eventId,
+  });
+  if (error || !Array.isArray(data) || data.length > 1) throw Error("Draft unavailable");
+  if (!data.length) return null;
+  const row = data[0];
+  if (
+    !row ||
+    !Number.isSafeInteger(row.version) ||
+    row.version < 1 ||
+    !isPersistedCampaignDraft(row.draft)
+  ) {
+    throw Error("Invalid campaign draft");
+  }
+  return { version: row.version, draft: row.draft };
+}
+
 export function RsvpCampaignDraft({
   leaveGuard,
   importWarning,
@@ -144,7 +162,7 @@ export function RsvpCampaignDraft({
   rows: RsvpRow[];
   rowsSourceReady: boolean;
   rowsRefreshing?: boolean;
-  onRetryRows: () => void;
+  onRetryRows: () => Promise<boolean>;
   canEdit: boolean;
   canViewGuests: boolean;
   weddingDate: string | null;
@@ -158,6 +176,7 @@ export function RsvpCampaignDraft({
   // Apply a contact selection once, even if the first draft fetch needs a retry.
   // Reloading the saved version explicitly must restore its own recipients.
   const importSelection = useRef(importedGuestIds);
+  const keepImported = importReview?.keep;
   const [audienceKind, setSelectionKind] = useState<StoredAudienceKind>(defaultAudience.current);
   const selectionKind = isMainAudience(audienceKind) ? audienceKind : "manual";
   const manualFilter = manualFilterForKind(audienceKind) ?? "all";
@@ -214,7 +233,11 @@ export function RsvpCampaignDraft({
   const [senderSource, setSenderSource] = useState<"central" | "couple">("central");
   const [draftLoading, setDraftLoading] = useState(true);
   const [draftLoadError, setDraftLoadError] = useState(false);
-  const [draftRetry, setDraftRetry] = useState(0);
+  const [draftRequest, setDraftRequest] = useState<{
+    savedOnly: boolean;
+    refreshMetadata?: boolean;
+  }>({ savedOnly: false });
+  const [draftNotice, setDraftNotice] = useState<string | null>(null);
   const [draftVersion, setDraftVersion] = useState<number | null>(null);
   const [savedDraftJson, setSavedDraftJson] = useState<string | null>(null);
   // Opening from an import can preselect different groups without editing the saved draft.
@@ -348,29 +371,36 @@ export function RsvpCampaignDraft({
     };
   }, [eventId]);
 
+  const { refetch: refetchNames } = recipientNamesQuery;
+  const { refetch: refetchMetadata } = metadataQuery;
   useEffect(() => {
     let cancelled = false;
     const lifecycle = lifecycleRef.current;
     setDraftLoading(true);
     setDraftLoadError(false);
-    const imported = importSelection.current;
+    const imported = draftRequest.savedOnly ? undefined : importSelection.current;
     void (async () => {
-      const { data, error } = await supabase.rpc("get_workspace_rsvp_campaign_draft", {
-        _event_id: eventId,
-      });
+      const saved = await readCampaignDraft(eventId);
       if (cancelled || lifecycle !== lifecycleRef.current) return;
-      const saved = data?.[0];
-      if (
-        error ||
-        !Array.isArray(data) ||
-        data.length > 1 ||
-        (saved && !isPersistedCampaignDraft(saved.draft))
-      ) {
-        setDraftLoadError(true);
-        setDraftLoading(false);
-        return;
+      if (saved && !imported) {
+        // A partner can add a group and save it while our list is open.
+        // Never reconcile the new IDs against the list from before that save.
+        const [ready] = await Promise.all([
+          onRetryRows(),
+          draftRequest.savedOnly && refetchNames(),
+          draftRequest.refreshMetadata && refetchMetadata(),
+        ]);
+        if (cancelled || lifecycle !== lifecycleRef.current) return;
+        if (!ready) throw Error("Campaign recipients unavailable");
       }
-      const stored = saved ? (saved.draft as PersistedCampaignDraft) : null;
+      if (draftRequest.savedOnly) {
+        // A missing row is valid on first open only. Never replace imported
+        // recipients with the default event-wide audience on a failed reload.
+        if (!saved) throw Error("No saved campaign draft");
+        keepImported?.(null);
+        setLinks({});
+      }
+      const stored = saved?.draft ?? null;
       const draft: PersistedCampaignDraft = stored
         ? { ...stored }
         : {
@@ -402,17 +432,22 @@ export function RsvpCampaignDraft({
       setDraftVersion(saved?.version ?? null);
       setSavedDraftJson(stored ? serializeCampaignDraft(stored) : null);
       setInitialDraftJson(serializeCampaignDraft(draft));
+      setDraftNotice(null);
       setDraftLoading(false);
     })().catch(() => {
       if (!cancelled && lifecycle === lifecycleRef.current) {
-        setDraftLoadError(true);
+        if (draftRequest.savedOnly) {
+          setDraftNotice(
+            "לא הצלחנו לטעון את הגרסה השמורה. הנוסח והנמענים שבחרתם נשארו כאן. נסו לטעון שוב.",
+          );
+        } else setDraftLoadError(true);
         setDraftLoading(false);
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [eventId, draftRetry]);
+  }, [eventId, draftRequest, keepImported, onRetryRows, refetchNames, refetchMetadata]);
 
   const draftToSave: PersistedCampaignDraft = {
     selectionKind: audienceKind,
@@ -454,23 +489,18 @@ export function RsvpCampaignDraft({
 
   const reloadSavedDraft = () => {
     if (savingDraft || savingNames || issuingRef.current) return;
-    if (
-      importReview?.restricted &&
-      !window.confirm(
-        "טעינת הגרסה השמורה תבטל את הצמצום לקבוצות המאומתות ותחליף את השינויים בחלון הזה. הרשימה תיבדק מחדש. להמשיך?",
-      )
-    )
-      return;
-    if (
-      !importReview?.restricted &&
-      savedDraftJson !== currentDraftJson &&
-      !window.confirm("טעינת הגרסה השמורה תמחק שינויי תכנון שעדיין לא נשמרו. להמשיך?")
-    ) {
-      return;
+    if (importedGuestIds || draftNotice || savedDraftJson !== currentDraftJson) {
+      const warning = [
+        "הגרסה השמורה תחליף את הנוסח, הנמענים והגדרות הטיוטה בחלון הזה.",
+        importedGuestIds && "ייתכן שהיא כוללת קבוצות מחוץ לייבוא הנוכחי.",
+        importReview?.restricted && "הצמצום לקבוצות המאומתות יבוטל והרשימה תיבדק מחדש.",
+        "לטעון את הגרסה השמורה?",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      if (!window.confirm(warning)) return;
     }
-    importSelection.current = undefined;
-    importReview?.keep(null);
-    setDraftRetry((current) => current + 1);
+    setDraftRequest({ savedOnly: true, refreshMetadata: canViewGuests });
   };
 
   // Do not reselect groups that the host already unchecked, even after
@@ -536,32 +566,53 @@ export function RsvpCampaignDraft({
     setSavingDraft(true);
     const lifecycle = lifecycleRef.current;
     const submittedJson = currentDraftJson;
+    const nextVersion = (draftVersion ?? 0) + 1;
+    const acceptSave = () => {
+      setDraftVersion(nextVersion);
+      setSavedDraftJson(submittedJson);
+      setInitialDraftJson(submittedJson);
+      setDraftNotice(null);
+      toast.success("טיוטת הקמפיין נשמרה לאירוע.");
+    };
     try {
-      const { data, error } = await supabase.rpc("save_workspace_rsvp_campaign_draft", {
+      const { data, error, status } = await supabase.rpc("save_workspace_rsvp_campaign_draft", {
         _event_id: eventId,
         _expected_version: draftVersion as number,
         _draft: draftToSave,
       });
       if (lifecycle !== lifecycleRef.current) return;
-      if (error || data?.length !== 1) {
-        toast.error(
-          error?.code === "PT409"
-            ? "הטיוטה השתנתה במקום אחר. טענו את הגרסה השמורה לפני ניסיון נוסף."
-            : error?.message === "RSVP_CAMPAIGN_CATEGORY_UNAVAILABLE"
-              ? "הקטגוריה אינה זמינה. רעננו את הנמענים ובחרו קטגוריה אחרת."
-              : error?.message === "RSVP_CAMPAIGN_INVALID_TIME"
-                ? "המועד אינו חד־משמעי בשעון ישראל. בחרו שעה אחרת."
-                : "שמירת הטיוטה נכשלה. הפרטים שהזנתם נשארו במסך.",
+      if (error?.code === "PT409") {
+        setDraftNotice(
+          "הטיוטה השתנתה במקום אחר. העריכות שלכם נשארו כאן. בחרו ״טען גרסה שמורה״ לבדיקת הגרסה המשותפת לפני שמירה נוספת.",
         );
         return;
       }
-      setDraftVersion(data[0].version);
-      setSavedDraftJson(submittedJson);
-      setInitialDraftJson(submittedJson);
-      toast.success("טיוטת הקמפיין נשמרה לאירוע.");
+      if (error && status >= 400 && status < 500) {
+        toast.error(
+          error.message === "RSVP_CAMPAIGN_CATEGORY_UNAVAILABLE"
+            ? "הקטגוריה אינה זמינה. רעננו את הנמענים ובחרו קטגוריה אחרת."
+            : error.message === "RSVP_CAMPAIGN_INVALID_TIME"
+              ? "המועד אינו חד־משמעי בשעון ישראל. בחרו שעה אחרת."
+              : "שמירת הטיוטה נכשלה. הפרטים שהזנתם נשארו במסך.",
+        );
+        return;
+      }
+      if (error || data?.length !== 1 || data[0]?.version !== nextVersion)
+        throw Error("Draft save was not acknowledged");
+      acceptSave();
     } catch {
-      if (lifecycle === lifecycleRef.current)
-        toast.error("לא ניתן לאמת את שמירת הטיוטה. בדקו שוב לפני ניסיון נוסף.");
+      if (lifecycle !== lifecycleRef.current) return;
+      // A lost response may follow a committed write. Read once, never replay it.
+      // Confirm only the exact submitted plan and leave edits made in flight intact.
+      const saved = await readCampaignDraft(eventId).catch(() => null);
+      if (lifecycle !== lifecycleRef.current) return;
+      if (saved?.version === nextVersion && serializeCampaignDraft(saved.draft) === submittedJson) {
+        acceptSave();
+      } else {
+        setDraftNotice(
+          "לא ניתן לאמת את שמירת הטיוטה. הנוסח והנמענים נשארו כאן. אפשר לנסות לטעון את הגרסה השמורה.",
+        );
+      }
     } finally {
       draftSaveInFlight.current = false;
       if (lifecycle === lifecycleRef.current) setSavingDraft(false);
@@ -880,8 +931,9 @@ export function RsvpCampaignDraft({
 
   const issuedPreviews = result.preview.filter((recipient) => currentLinks[recipient.guestId]);
   const draftSummary = summarizeCampaignDraftRecipients(result.preflight);
-  const reviewBlock =
-    !reviewAvailable || savingDraft || savingNames || issuingGuestId
+  const reviewBlock = draftNotice
+    ? "טענו את הגרסה השמורה או שמרו את הטיוטה לפני קבלת הצעה."
+    : !reviewAvailable || savingDraft || savingNames || issuingGuestId
       ? "המתינו להשלמת העדכון של נתוני הקמפיין."
       : planningError || result.error
         ? "בדקו את פרטי הטיוטה לפני קבלת הצעה."
@@ -921,7 +973,7 @@ export function RsvpCampaignDraft({
           draftLoadError && (
             <button
               type="button"
-              onClick={() => setDraftRetry((current) => current + 1)}
+              onClick={() => setDraftRequest({ savedOnly: false })}
               className="rounded-lg border border-border px-3 py-2"
             >
               נסו שוב
@@ -1077,7 +1129,7 @@ export function RsvpCampaignDraft({
               savingDraft ||
               savingNames ||
               !!issuingGuestId ||
-              (!!importedGuestIds && draftVersion === null)
+              (!!importedGuestIds && draftVersion === null && !draftNotice)
             }
             onClick={reloadSavedDraft}
             className="rounded-lg border border-border px-3 py-2 text-sm disabled:opacity-50"
@@ -1094,12 +1146,18 @@ export function RsvpCampaignDraft({
           </button>
         </div>
       </div>
+      {draftNotice && (
+        <p role="alert" className="rounded-xl border border-gold/40 bg-gold/10 p-3 text-sm">
+          {draftNotice}
+        </p>
+      )}
       <p role="status" className="text-xs text-muted-foreground">
-        {savedDraftJson === null
-          ? "הטיוטה עדיין לא נשמרה."
-          : savedDraftJson === currentDraftJson
-            ? "כל שינויי התכנון נשמרו."
-            : "יש שינויי תכנון שלא נשמרו."}
+        {!draftNotice &&
+          (savedDraftJson === null
+            ? "הטיוטה עדיין לא נשמרה."
+            : savedDraftJson === currentDraftJson
+              ? "כל שינויי התכנון נשמרו."
+              : "יש שינויי תכנון שלא נשמרו.")}
         {hasNameEdits && " עריכות לשמות פנייה נשמרות בנפרד. בדקו אותן לפני סגירה."}
       </p>
       {importedGuestIds && savedDraftJson !== currentDraftJson && (

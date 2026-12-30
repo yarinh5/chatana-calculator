@@ -1,5 +1,5 @@
 // Run tests/local-browser-qa.mjs with --campaign-review on the isolated 46321 stack.
-// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--large]
+// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--large | --draft-recovery]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -11,7 +11,7 @@ import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign
 import { localCampaignStack } from "./campaign-local-stack.mjs";
 
 const [, , directory, packageRoot] = process.argv.filter(
-  (arg) => !["--webkit", "--large"].includes(arg),
+  (arg) => !["--webkit", "--large", "--draft-recovery"].includes(arg),
 );
 const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, db } = localCampaignStack(directory);
 assert.equal(API_URL, "http://127.0.0.1:46321");
@@ -552,6 +552,152 @@ async function largeImport(page, credentials, readRows) {
   return { recipients, dialog };
 }
 
+async function recoverDraft(page, dialog, owner, args, recipients, readRows, mobile) {
+  const readRpc = "get_workspace_rsvp_campaign_draft";
+  const writeRpc = "save_workspace_rsvp_campaign_draft";
+  const read = async () => checked(await owner.rpc(readRpc, args));
+  const text = dialog.getByRole("textbox", { name: "נוסח ההודעה", exact: true });
+  const picker = dialog.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
+  const ids = () => picker.locator("option").evaluateAll((rows) => rows.map((r) => r.value).sort());
+  const save = button(dialog, "שמור טיוטה");
+  const reload = button(dialog, "טען גרסה שמורה");
+  const current = "בדיקת ייבוא $שם_פרטי $קישור";
+  const everyone = recipients.map((p) => p.guestId).sort();
+  const remoteText = "גרסה שנשמרה במכשיר אחר $קישור";
+  const writeRequests = [];
+  stage = "new imported selection";
+  await picker.waitFor();
+  await text.fill(current);
+  assert.ok(await reload.isDisabled());
+  assert.deepEqual(await ids(), everyone);
+  assert.deepEqual(await read(), []);
+  await page.route(API_URL + "/rest/v1/rpc/" + writeRpc + "*", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const submitted = route.request().postDataJSON();
+    writeRequests.push(submitted._expected_version);
+    if (!mobile) return route.continue();
+    if (writeRequests.length === 2) {
+      // A different editor commits the expected version and text, but not our audience.
+      await owner.rpc(writeRpc, {
+        ...submitted,
+        _draft: { ...submitted._draft, manualGuestIds: [recipients[1].guestId] },
+      });
+      return route.abort("failed");
+    }
+    const response = await route.fetch();
+    assert.ok(response.ok());
+    await route.abort("failed");
+  });
+  if (mobile) {
+    stage = "a lost first save response verifies the committed selection without a second write";
+    await save.click();
+    await dialog.getByText("כל שינויי התכנון נשמרו.", { exact: true }).waitFor();
+    assert.deepEqual(await ids(), everyone);
+    const [saved] = await read();
+    assert.equal(saved.version, 1);
+    assert.equal(saved.draft.template, current);
+    assert.deepEqual([...saved.draft.manualGuestIds].sort(), everyone);
+    assert.ok(await save.isDisabled());
+    stage = "same version and text with different recipients cannot confirm a lost save";
+    const changed = "שינוי נפרד $שם_פרטי $קישור";
+    await text.fill(changed);
+    await save.click();
+    await dialog
+      .getByRole("alert")
+      .filter({ hasText: /לא ניתן לאמת את שמירת הטיוטה/ })
+      .waitFor();
+    assert.equal(await dialog.getByText("כל שינויי התכנון נשמרו.", { exact: true }).count(), 0);
+    assert.equal(await text.inputValue(), changed);
+    assert.deepEqual(await ids(), everyone);
+    const [other] = await read();
+    assert.equal(other.version, 2);
+    assert.equal(other.draft.template, changed);
+    assert.deepEqual(other.draft.manualGuestIds, [recipients[1].guestId]);
+  } else {
+    stage = "another session wins first save during import";
+    // This group is newer than the list loaded when the import editor opened.
+    const [{ id: partnerGroup }] = checked(
+      await owner.rpc("create_workspace_guest", {
+        ...args,
+        _full_name: "קבוצה נוספת",
+        _phone: "+972501000454",
+      }),
+    );
+    const partner = {
+      selectionKind: "manual",
+      manualGuestIds: [partnerGroup],
+      template: remoteText,
+      senderSource: "couple",
+      side: "משותף",
+      category: "",
+      venueName: "",
+      weddingDate: "",
+      coupleNames: "",
+    };
+    const [created] = checked(
+      await owner.rpc(writeRpc, { ...args, _draft: partner, _expected_version: null }),
+    );
+    assert.equal(created.version, 1);
+    const conflict = page.waitForResponse(
+      (res) => res.url().endsWith("/rpc/" + writeRpc) && res.status() === 409,
+    );
+    await Promise.all([conflict, save.click()]);
+    await page
+      .getByText(/הטיוטה השתנתה/)
+      .first()
+      .waitFor();
+    assert.equal(await text.inputValue(), current);
+    assert.deepEqual(await ids(), everyone);
+    stage = "reload available on first save conflict";
+    assert.ok(await reload.isEnabled());
+    const confirmReload = async (agree) => {
+      const prompt = page.waitForEvent("dialog").then(async (d) => {
+        const label = d.message();
+        if (agree) await d.accept();
+        else await d.dismiss();
+        assert.match(label, /נמענים/);
+      });
+      await Promise.all([prompt, reload.click()]);
+    };
+    stage = "cancel keeps local text and recipients";
+    await confirmReload(false);
+    assert.equal(await text.inputValue(), current);
+    assert.deepEqual(await ids(), everyone);
+    stage = "missing remote draft never falls back to the whole event";
+    await page.route(
+      API_URL + "/rest/v1/rpc/" + readRpc + "*",
+      (route) => route.fulfill({ json: [], headers: { "access-control-allow-origin": app } }),
+      { times: 1 },
+    );
+    await confirmReload(true);
+    await dialog
+      .getByRole("alert")
+      .filter({ hasText: /לא הצלחנו לטעון את הגרסה השמורה/ })
+      .waitFor();
+    assert.equal(await text.inputValue(), current);
+    assert.deepEqual(await ids(), everyone);
+    stage = "explicit retry loads exactly the saved audience";
+    await confirmReload(true);
+    await dialog.getByText("כל שינויי התכנון נשמרו.", { exact: true }).waitFor();
+    await picker.waitFor();
+    assert.equal(await text.inputValue(), remoteText);
+    assert.deepEqual(await ids(), [partnerGroup]);
+    assert.equal((await read())[0].version, 1);
+  }
+  assert.deepEqual(writeRequests, mobile ? [null, 1] : [null]);
+  assert.ok(
+    (await readRows()).every((row) => !row.link_active && !row.last_contact_at && !row.sent_at),
+  );
+  assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  console.log(
+    "PASS",
+    mobile
+      ? "mobile lost save, exact and mismatched audience"
+      : "desktop competing first save, cancel and retry",
+    "one save request per action, no links",
+  );
+}
+
 async function run(browser, sender, large = false) {
   stage = "create local owner";
   const credentials = {
@@ -598,6 +744,9 @@ async function run(browser, sender, large = false) {
       credentials,
       readRows,
     );
+    if (process.argv.includes("--draft-recovery")) {
+      return await recoverDraft(page, dialog, owner, args, recipients, readRows, mobile);
+    }
     stage = "expanding the imported audience requires an explicit choice";
     const manual = dialog.getByRole("group", { name: /^קבוצות הזמנה שנבחרו/ });
     const expand = manual.getByRole("button", { name: /^הוספת כל התוצאות לבחירה/ });

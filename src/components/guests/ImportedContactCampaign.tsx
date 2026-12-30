@@ -69,7 +69,7 @@ export default function ImportedContactCampaign({
             ? "בודקים את הקבוצות שנשמרו מול רשימת אישורי ההגעה…"
             : undefined
       }
-      onRetryRows={() => void rsvp.refresh()}
+      onRetryRows={rsvp.refresh}
       canEdit={!onRetrySubscription}
       onRetrySubscription={onRetrySubscription}
       canViewGuests

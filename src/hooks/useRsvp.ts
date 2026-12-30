@@ -68,10 +68,13 @@ export function useRsvp(eventId: string | null | undefined) {
     ]);
   }, [eventId, userId, queryClient]);
 
+  const { refetch: refetchRows } = rowsQuery;
+  const { refetch: refetchSettings } = settingsQuery;
   const refresh = useCallback(async () => {
-    if (!eventId) return;
-    await Promise.all([rowsQuery.refetch(), settingsQuery.refetch()]);
-  }, [eventId, rowsQuery, settingsQuery]);
+    if (!eventId || !userId) return false;
+    const [list] = await Promise.all([refetchRows(), refetchSettings()]);
+    return list.isSuccess && list.fetchStatus === "idle";
+  }, [eventId, userId, refetchRows, refetchSettings]);
 
   const reloadReply = useCallback(
     async (guestId: string) => {
@@ -274,7 +277,7 @@ async function guardedMarkContactMutation(
   pendingRef: MutableRefObject<Set<string>>,
   setPendingKeys: Dispatch<SetStateAction<Set<string>>>,
   invalidate: () => Promise<void>,
-  refresh: () => Promise<void>,
+  refresh: () => Promise<boolean>,
 ) {
   const key = contactActionKey(guestId, type);
   if (pendingRef.current.has(key)) return false;
