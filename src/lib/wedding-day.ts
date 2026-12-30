@@ -1,4 +1,4 @@
-import { compactPhoneInput, normalizePhone } from "./contact-import.ts";
+import { compactPhoneInput, contactSearch, normalizePhone } from "./contact-import.ts";
 import { rsvpMatchesGroup, RSVP_STATUS_LABELS, type RsvpStatus } from "./rsvp.ts";
 
 export function receptionRsvpLabel(
@@ -99,32 +99,33 @@ export function receptionSearchResult<T extends ReceptionGuest>(
   tableNamesByGuestId?: Readonly<Record<string, readonly string[]>>,
   openGuestId?: string | null,
   expectedOnly?: ReadonlyMap<string, number>,
+  keepCheckedIn = false,
 ): { rows: T[]; total: number } {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("Invalid reception page size");
   const text = term.trim().toLocaleLowerCase("he-IL");
   const tableNumber = tablesByGuestId ? tableSearchNumber(text) : null;
   const tableText = text.replace(/^(שולחן|שולחנות)\s+/u, "");
+  const match = contactSearch(text);
+  const matchTable = contactSearch(tableText);
   const digits = compactPhoneInput(text)?.replace(/^\+/, "") ?? "";
   const israeliPrefix = digits.length >= 3 ? israeliSearchPrefix(digits) : null;
+  // Keep local prefixes anchored and require three digits beyond an international dial prefix.
+  const searchPhones = !israeliPrefix && digits.replace(/^00/, "").length >= 3;
   const rows: T[] = [];
   let total = 0;
   for (const guest of guests) {
-    if (expectedOnly && !expectedOnly.has(guest.id) && (text || guest.id !== openGuestId)) continue;
+    // A completed check-in stays on screen for the gift, never in the outstanding headcount.
+    const keepOpen = guest.id === openGuestId && (!text || keepCheckedIn);
+    if (expectedOnly && !expectedOnly.has(guest.id) && !keepOpen) continue;
     const matches =
       tableNumber !== null
         ? (tablesByGuestId?.[guest.id] ?? []).includes(tableNumber)
         : text
-          ? guest.full_name.toLocaleLowerCase("he-IL").includes(text) ||
-            membersByGuestId?.[guest.id]?.some((name) =>
-              name.toLocaleLowerCase("he-IL").includes(text),
-            ) ||
-            tableNamesByGuestId?.[guest.id]?.some((name) =>
-              name.toLocaleLowerCase("he-IL").includes(tableText),
-            ) ||
-            (digits.length >= 3 &&
-              (israeliPrefix
-                ? (normalizePhone(guest.phone ?? "") ?? "").startsWith(`+${israeliPrefix}`)
-                : (guest.phone ?? "").replace(/\D/g, "").includes(digits)))
+          ? match(guest.full_name, searchPhones && guest.phone ? [guest.phone] : []) ||
+            membersByGuestId?.[guest.id]?.some((name) => match(name, [])) ||
+            tableNamesByGuestId?.[guest.id]?.some((name) => matchTable(name, [])) ||
+            (israeliPrefix &&
+              (normalizePhone(guest.phone ?? "") ?? "").startsWith(`+${israeliPrefix}`))
           : // Finish check-in on the same card. An explicit search still filters every group.
             guest.id === openGuestId ||
             guest.arrived !== true ||
@@ -132,8 +133,7 @@ export function receptionSearchResult<T extends ReceptionGuest>(
     if (!matches) continue;
     total += 1;
     if (rows.length < limit) rows.push(guest);
-    // Clearing a search must recover the open card even if it is past the first page.
-    else if (!text && limit > 0 && guest.id === openGuestId) rows[limit - 1] = guest;
+    else if (keepOpen && limit > 0) rows[limit - 1] = guest;
   }
   return { rows, total };
 }

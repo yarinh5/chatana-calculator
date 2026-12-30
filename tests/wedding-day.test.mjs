@@ -150,6 +150,70 @@ test("confirmed gaps filter before pagination, combine with table search and pre
   assert.equal(search("", "82").total, 3);
 });
 
+test("checking in the last match keeps its gift card only for the active search", () => {
+  const groups = Array.from({ length: 1003 }, (_, i) => ({
+    ...guests[1],
+    id: "g" + i,
+    full_name: "משפחת " + i,
+    phone: null,
+  }));
+  const target = groups.at(-1);
+  target.phone = "+972501234567";
+  const answers = groups.map(({ id }) => ({
+    guest_id: id,
+    group_size: 2,
+    status: "confirmed",
+    confirmed_count: 2,
+  }));
+  const search = (term, retain) => {
+    const report = receptionResponses(groups, answers).summary;
+    const result = receptionSearchResult(
+      groups,
+      term,
+      40,
+      { [target.id]: [7] },
+      undefined,
+      undefined,
+      target.id,
+      report.pending,
+      retain,
+    );
+    return { ...result, remaining: report.remaining };
+  };
+  const term = "050-123-4567";
+  assert.deepEqual(search(term, false), { rows: [target], total: 1, remaining: 2006 });
+  Object.assign(target, arrivalPatch(2, 2));
+  assert.deepEqual(search(term, true), { rows: [target], total: 1, remaining: 2004 });
+  assert.equal(search(term, false).total, 0);
+  assert.equal(search("#7", false).total, 0);
+  assert.equal(search("#8", true).total, 0);
+  assert.equal(search("משפחת", true).rows.length, 40);
+  assert.equal(search("משפחת", true).rows.at(-1).id, target.id);
+});
+
+test("reception matches imported international numbers and names with extra spaces", () => {
+  const group = { ...guests[1], full_name: "משפחת לוי", phone: "+442079460123" };
+  const search = (term) =>
+    receptionSearchResult(
+      [guests[0], group],
+      term,
+      40,
+      undefined,
+      { b: ["תמר שקד"] },
+      { b: ["צבעי חורף"] },
+    ).rows;
+  for (const term of [
+    "0044 20 7946 0123",
+    "+44 20 7946 0123",
+    "משפחת  לוי",
+    "תמר  שקד",
+    "שולחן צבעי  חורף",
+  ]) {
+    assert.deepEqual(search(term), [group], term);
+  }
+  assert.deepEqual(search("001"), []);
+});
+
 test("reception search matches name or digits despite phone punctuation", () => {
   assert.deepEqual(
     receptionSearch(guests, "כהן").map((guest) => guest.id),

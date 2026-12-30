@@ -1,11 +1,11 @@
 // Run with tests/local-browser-qa.mjs on the isolated wedding-os-qa stack.
-// node tests/local-reception-expected.mjs <qa-directory> [Playwright package root]
+// node tests/local-reception-expected.mjs <qa-directory> [Playwright package root] [--realtime] [--webkit]
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const { API_URL, ANON_KEY, app, account, checked, service, chromium, cleanupAccounts } =
+const { API_URL, ANON_KEY, app, account, checked, service, chromium, webkit, cleanupAccounts } =
   localAuthFixture(false);
 const anonymous = createClient(API_URL, ANON_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
@@ -13,6 +13,7 @@ const anonymous = createClient(API_URL, ANON_KEY, {
 });
 const button = (root, name) => root.getByRole("button", { name, exact: true });
 const family = "משפחת נרקיס";
+const dial = "0044 20 7946 0123";
 const declined = "משפחת תמר";
 const unanswered = "משפחת אורן";
 let stage = "setup";
@@ -38,6 +39,7 @@ async function setup(user) {
       ...args,
       _full_name: name,
       _group_size: size,
+      _phone: name === family ? "+442079460123" : undefined,
     });
     if (status) await user.rpc("set_guest_rsvp_state", { _guest_id: id, _status: status });
     await user.rpc("update_workspace_guest_attendance", {
@@ -103,12 +105,16 @@ async function setup(user) {
   assert.equal(original[0].plan.assignments[0].count, 3);
   return {
     reply,
-    async verify(expected) {
+    async verify(expected, arrivals = 2, gift = null) {
       const guest = (await user.rpc("list_workspace_guests", args)).find((g) => g.id === guestId);
       const response = (await user.rpc("list_workspace_rsvps", args)).find(
         (r) => r.guest_id === guestId,
       );
-      assert.equal(guest.arrived_count, 2);
+      assert.equal(guest.arrived_count, arrivals);
+      if (gift !== null) {
+        assert.equal(guest.gift_amount, gift);
+        assert.equal(guest.payment_method, "מזומן");
+      }
       assert.equal(response.confirmed_count, expected);
       assert.deepEqual(await layouts(), original);
     },
@@ -132,7 +138,9 @@ async function exercise(browser, mobile) {
         ? route.continue()
         : route.abort(),
     );
-    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321|45321)\/)/, (ws) =>
+      ws.close(),
+    );
     const page = await context.newPage();
     page.setDefaultTimeout(12000);
     stage = "reception sign-in";
@@ -209,8 +217,48 @@ async function exercise(browser, mobile) {
     await target.getByText("אישרו חלקית · 2 מתוך 4").waitFor();
     await target.getByText("2 מתוך 4 הגיעו").waitFor();
     await fixture.verify(2);
+
+    stage = "international phone and spaced name in the expected-only list";
+    await fixture.reply(3);
+    await refresh.click();
+    await count(1);
+    await filter.click();
+    await search.fill(unanswered);
+    await target.waitFor({ state: "hidden" });
+    await search.fill("משפחת  נרקיס");
+    await target.waitFor();
+    await search.fill(unanswered);
+    await target.waitFor({ state: "hidden" });
+    await search.fill(dial);
+    await target.waitFor();
+
+    stage = "keep the matching card for a gift after the last expected arrival";
+    const arrivals = mobile ? 3 : 4;
+    if (mobile) {
+      await button(target, "הגעה חלקית / מתנה").click();
+      await target.getByLabel("מספר אנשים שהגיעו").fill(String(arrivals));
+      await button(target, "שמור הגעה חלקית").click();
+    } else {
+      await button(target, "סמן את כל קבוצת " + family + " כהגיעה").click();
+    }
+    await count(0);
+    await target.getByText(arrivals + " מתוך 4 הגיעו").waitFor();
+    assert.equal(await filter.getAttribute("aria-pressed"), "true");
+    assert.equal(await search.inputValue(), dial);
+    await target.getByLabel("סכום מתנה").fill("318");
+    await target.getByLabel("אמצעי תשלום").selectOption("מזומן");
+    await button(target, "שמור מתנה").click();
+    await page.getByText("318 ₪", { exact: true }).waitFor();
+    await fixture.verify(3, arrivals, 318);
+
+    stage = "a new search must exclude the already checked-in group";
+    await search.fill("נרקיס");
+    await target.waitFor({ state: "hidden" });
+    await search.fill(dial);
+    assert.equal(await cards.count(), 0);
+    await count(0);
     console.log(
-      "PASS reception confirmed gap 3 → 1 → 0, filter, outage and unchanged seats",
+      "PASS reception confirmed gap, outage, unchanged seats, filtered check-in and gift",
       mobile ? "mobile" : "desktop",
     );
   } finally {
@@ -218,7 +266,7 @@ async function exercise(browser, mobile) {
   }
 }
 
-const browser = await chromium.launch();
+const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 try {
   for (const mobile of [false, true]) {
     try {

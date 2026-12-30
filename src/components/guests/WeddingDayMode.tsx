@@ -13,6 +13,7 @@ import type { AssignReceptionPlaces } from "@/hooks/useActiveSeatingLayout";
 import type { ReceptionTarget } from "@/lib/reception-assignment";
 import { Check, Gift, Search, X } from "lucide-react";
 import { formatILS } from "@/lib/wedding-data";
+import { contactSearch } from "@/lib/contact-import";
 import {
   arrivalCount,
   arrivalPatch,
@@ -85,8 +86,8 @@ export function WeddingDayMode({
   receptionReport: ReturnType<typeof receptionResponses> | null;
   responsesLoading: boolean;
 }) {
-  const [term, setTerm] = useState("");
-  const [onlyExpected, setOnlyExpected] = useState(false);
+  const [filter, setFilter] = useState({ term: "", onlyExpected: false });
+  const { term, onlyExpected } = filter;
   const [visibleLimit, setVisibleLimit] = useState(40);
   const [mapCheck, setMapCheck] = useState<ReceptionMapCheck | null>(null);
   const mapTrigger = useRef<HTMLButtonElement | null>(null);
@@ -95,7 +96,10 @@ export function WeddingDayMode({
   const targetGuest = target ? guests.find((guest) => guest.id === target.guestId) : null;
   const searchInput = useRef<HTMLInputElement | null>(null);
   const openCard = useRef<HTMLElement | null>(null);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [details, setDetails] = useState<{ id: string; checkedInWith?: typeof filter } | null>(
+    null,
+  );
+  const openId = details?.id;
   const [arrivalDraft, setArrivalDraft] = useState<string | null>(null);
   const [giftDraft, setGiftDraft] = useState<GiftDraft | null>(null);
   const [draftRevision, setDraftRevision] = useState<string | null>(null);
@@ -150,11 +154,16 @@ export function WeddingDayMode({
 
   const hasRsvp = receptionReport !== null;
   useEffect(() => {
-    if (!hasRsvp) setOnlyExpected(false);
+    if (!hasRsvp)
+      setFilter((current) =>
+        current.onlyExpected ? { ...current, onlyExpected: false } : current,
+      );
   }, [hasRsvp]);
   const expected = !refreshing && !receptionConflicts.size ? receptionReport?.summary : null;
   const filteringExpected = hasRsvp && onlyExpected;
   const pendingGroups = filteringExpected ? (expected?.pending ?? EMPTY_PENDING) : undefined;
+  // A search or filter change, even while saving, starts a new check-in context.
+  const keepCheckedIn = filteringExpected && !!expected && details?.checkedInWith === filter;
 
   const tableSearch = useMemo(() => {
     if (seating.kind !== "ready") return null;
@@ -177,11 +186,12 @@ export function WeddingDayMode({
         tableSearch?.names,
         openId,
         pendingGroups,
+        keepCheckedIn,
       ),
-    [guests, term, visibleLimit, tableSearch, memberNames, openId, pendingGroups],
+    [guests, term, visibleLimit, tableSearch, memberNames, openId, pendingGroups, keepCheckedIn],
   );
   const results = search.rows;
-  const normalizedTerm = term.trim().toLocaleLowerCase("he-IL");
+  const memberMatch = term.trim() ? contactSearch(term) : null;
   const calculated = useMemo(() => receptionSummary(guests), [guests]);
   const arrivedCount = calculated.arrived;
   const invitedCount = calculated.invited;
@@ -234,7 +244,7 @@ export function WeddingDayMode({
 
   function showDetails(guest: Guest) {
     if (pendingRef.current || refreshRef.current || !confirmLeave()) return;
-    setOpenId((current) => (current === guest.id ? null : guest.id));
+    setDetails((current) => (current?.id === guest.id ? null : { id: guest.id }));
     setArrivalDraft(null);
     setGiftDraft(null);
     setErrors((current) => ({ ...current, [guest.id]: "" }));
@@ -286,7 +296,7 @@ export function WeddingDayMode({
       if (kind === "attendance") {
         setArrivalDraft(null);
         if (openId !== guest.id) setGiftDraft(null);
-        setOpenId(guest.id);
+        setDetails({ id: guest.id, checkedInWith: filter });
       } else {
         setGiftDraft(null);
       }
@@ -363,7 +373,7 @@ export function WeddingDayMode({
         return;
       }
       // An open draft may contain counts from before another operator's update.
-      setOpenId(null);
+      setDetails(null);
       setArrivalDraft(null);
       setGiftDraft(null);
       setErrors({});
@@ -461,7 +471,7 @@ export function WeddingDayMode({
             aria-pressed={filteringExpected}
             disabled={!filteringExpected && !expected}
             onClick={() => {
-              setOnlyExpected(!filteringExpected);
+              setFilter({ term, onlyExpected: !filteringExpected });
               setVisibleLimit(40);
             }}
             className="inline-flex min-h-11 items-center gap-2 rounded-full border border-border px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground"
@@ -524,7 +534,7 @@ export function WeddingDayMode({
             ref={searchInput}
             value={term}
             onChange={(event) => {
-              setTerm(event.target.value);
+              setFilter({ term: event.target.value, onlyExpected });
               setVisibleLimit(40);
             }}
             placeholder={
@@ -543,8 +553,7 @@ export function WeddingDayMode({
             type="button"
             className="min-h-11 font-medium text-primary-deep underline"
             onClick={() => {
-              setTerm("");
-              setOnlyExpected(false);
+              setFilter({ term: "", onlyExpected: false });
               setVisibleLimit(40);
               requestAnimationFrame(() => {
                 openCard.current?.focus({ preventScroll: true });
@@ -579,10 +588,8 @@ export function WeddingDayMode({
                 })
               : null;
           const busy = pendingId === guest.id;
-          const matchingNames = normalizedTerm
-            ? memberNames[guest.id]?.filter((name) =>
-                name.toLocaleLowerCase("he-IL").includes(normalizedTerm),
-              )
+          const matchingNames = memberMatch
+            ? memberNames[guest.id]?.filter((name) => memberMatch(name, []))
             : undefined;
           const currentCount = arrivalCount(guest);
           const stillExpected = expected?.pending.get(guest.id);
