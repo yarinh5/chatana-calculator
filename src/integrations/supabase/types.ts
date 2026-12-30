@@ -1282,6 +1282,7 @@ export type Database = {
           name: string;
           notes: string | null;
           rotation: number;
+          seats_by_side: Json | null;
           shape: string;
           table_number: number;
           width_m: number | null;
@@ -1299,6 +1300,7 @@ export type Database = {
           name?: string;
           notes?: string | null;
           rotation: number;
+          seats_by_side?: Json | null;
           shape: string;
           table_number: number;
           width_m?: number | null;
@@ -1315,6 +1317,7 @@ export type Database = {
           name?: string;
           notes?: string | null;
           rotation?: number;
+          seats_by_side?: Json | null;
           shape?: string;
           table_number?: number;
           width_m?: number | null;
