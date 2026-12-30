@@ -87,11 +87,12 @@ async function exercise(browser) {
     const decision = (name) => dialog.getByLabel("החלטה עבור " + name, { exact: true });
     const save = button(dialog, "שמור 3 מוזמנים שנבחרו");
     const selected = "+972500015942";
+    let legacyRequest;
     await dialog.getByLabel("בחירת קובצי אנשי קשר").setInputFiles({
       name: "contacts.csv",
       mimeType: "text/csv",
       buffer: Buffer.from(
-        "שם פרטי,טלפון,טלפון 2\r\nדנה,0500015941,0500015942\r\nיעל,0500015943,\r\nאיתן,0500015944,",
+        "שם פרטי,שם משפחה,טלפון,טלפון 2\r\n\u200fדנה\u200f,,0500015941,0500015942\r\n,יעל,0500015943,\r\nאיתן,,0500015944,",
       ),
     });
     await tab("סקירה ושמירה").click();
@@ -107,6 +108,42 @@ async function exercise(browser) {
       await dialog.getByText(/לחצו שוב על שמירה/).waitFor();
       await button(dialog, "סגור ושמור טיוטה במכשיר").click();
       await dialog.waitFor({ state: "hidden" });
+      // Simulate a draft saved by a previous version before display names were
+      // cleaned. A retry must carry its original ID and payload, including marks.
+      legacyRequest = imports[0].map((row) =>
+        row._full_name === "יעל" ? { ...row, _full_name: "\u200fיעל\u200f" } : row,
+      );
+      const prior = legacyRequest.find((row) => row._full_name === "\u200fיעל\u200f");
+      assert.ok(prior);
+      await page.evaluate(
+        ({ _full_name, _request_id }) =>
+          new Promise((resolve, reject) => {
+            const open = indexedDB.open("wb-contact-import-drafts");
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+              const db = open.result;
+              const tx = db.transaction("drafts", "readwrite");
+              tx.oncomplete = () => {
+                db.close();
+                resolve();
+              };
+              tx.onabort = () => {
+                db.close();
+                reject(tx.error);
+              };
+              const store = tx.objectStore("drafts");
+              const read = store.getAll();
+              read.onsuccess = () => {
+                const [draft] = read.result;
+                const target = draft?.rows.find((row) => row.request?._request_id === _request_id);
+                if (!target) return tx.abort();
+                target.fullName = target.request._full_name = _full_name;
+                store.put(draft);
+              };
+            };
+          }),
+        prior,
+      );
     }
 
     stage = "partner imports selected number and creates shared family groups";
@@ -136,6 +173,13 @@ async function exercise(browser) {
       await open.click();
       await button(dialog, "המשך טיוטה שמורה במכשיר").click();
       await save.waitFor();
+      await button(dialog, "סגור ושמור טיוטה במכשיר").click();
+      await dialog.waitFor({ state: "hidden" });
+      stage = "legacy retry survives re-saving a restored draft";
+      await page.reload();
+      await open.click();
+      await button(dialog, "המשך טיוטה שמורה במכשיר").click();
+      await save.waitFor();
       assert.ok(await decision("דנה").isDisabled());
       assert.equal(await dialog.getByLabel("מספר להזמנה").inputValue(), selected);
     }
@@ -149,7 +193,10 @@ async function exercise(browser) {
     assert.doesNotMatch(await dialog.innerText(), /מספר אחר|בית ראשון|בית שני|500015941/);
     assert.equal(await dialog.getByText("כבר ברשימת המוזמנים", { exact: true }).count(), 2);
     assert.equal(imports.length, mobile ? 2 : 1);
-    if (mobile) assert.deepEqual(imports[1], imports[0]);
+    // Changing the target number clears the previously suggested greeting.
+    assert.equal(imports[0].find((row) => row._full_name === "דנה")?._first_name, null);
+    assert.equal(imports[0].find((row) => row._full_name === "יעל")?._first_name, null);
+    if (mobile) assert.deepEqual(imports[1], legacyRequest);
     const guests = await owner.rpc("list_workspace_guests", event);
     assert.equal(guests.length, 5);
     assert.equal(guests.find((row) => row.id === result.imported_guest_id)?.full_name, "משפחת כהן");

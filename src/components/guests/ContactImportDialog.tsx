@@ -704,6 +704,8 @@ export function ContactImportDialog({
         // A lost response can make an already committed import look like a
         // duplicate after reload. Only a frozen request is eligible to replay.
         nextRequests.set(index, row.request);
+        // Keep the original spelling for requests frozen before direction marks were stripped.
+        restoredRows[index].fullName = row.fullName;
         restoredRows[index].status = "ready";
       }
     });

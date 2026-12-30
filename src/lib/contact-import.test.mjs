@@ -719,6 +719,66 @@ test("suggests greetings only in review, preserving structured names and deliber
   assert.equal(contactGreetingSuggestion({ ...row, fullName: "אורי" }), "אורי");
 });
 
+test("direction marks cannot hide the usable picker name or make an empty contact eligible", () => {
+  const contacts = fromPickedContacts([
+    { name: ["\u200f\u200e", "\u2067ג׳ורג׳ לוי\u2069"], tel: ["0501112221"] },
+    { name: ["\u061c \u202a\u202c"], tel: ["0501112222"] },
+  ]);
+  assert.deepEqual(
+    contacts.map((item) => item.fullName),
+    ["ג׳ורג׳ לוי", ""],
+  );
+  const rows = prepareContactPreview(
+    [...contacts, { fullName: "\u200f", phones: ["0501112223"] }],
+    [],
+  );
+  assert.deepEqual(
+    rows.map((row) => row.status),
+    ["ready", "missing_name", "missing_name"],
+  );
+  assert.equal(contactGreetingSuggestion(rows[0]), "ג׳ורג׳");
+  assert.deepEqual(reviewContactSelection(rows, {}, new Set(), "", "all").eligible, [0]);
+});
+
+test("a structured family name alone is not a personal greeting in files or pasted tables", () => {
+  const familyOnly = "Last Name,Phone\nSmith,0501112222";
+  const family = [{ fullName: "Smith", phones: ["0501112222"], givenName: "" }];
+  assert.deepEqual(parseContactCsv(familyOnly), family);
+  assert.deepEqual(parsePastedContacts(familyOnly), { ok: true, contacts: family });
+  const csv = [
+    "Name,First Name,Last Name,Phone",
+    ",,כהן,0501112221",
+    "SMITH,,Smith,0501112222",
+    "דנה לוי,,לוי,0501112223",
+    "אורי בר,,,0501112224",
+  ].join("\n");
+  const contacts = parseContactCsv(csv);
+  assert.deepEqual(parsePastedContacts(csv), { ok: true, contacts });
+  const cards = parseVCardContacts(
+    [
+      "BEGIN:VCARD",
+      "N:דה לוי;;;;",
+      "TEL:0501112225",
+      "END:VCARD",
+      "BEGIN:VCARD",
+      "N:כהן;;;;",
+      "FN:\u200fכהן",
+      "TEL:0501112226",
+      "END:VCARD",
+      "BEGIN:VCARD",
+      "N:לוי;\u200fג׳ורג׳\u200f;;;",
+      "TEL:0501112227",
+      "END:VCARD",
+    ].join("\r\n"),
+  );
+  const rows = prepareContactPreview([...contacts, ...cards], []);
+  assert.deepEqual(
+    rows.map((row) => row.fullName),
+    ["כהן", "SMITH", "דנה לוי", "אורי בר", "דה לוי", "כהן", "ג׳ורג׳ לוי"],
+  );
+  assert.deepEqual(rows.map(contactGreetingSuggestion), ["", "", "דנה", "אורי", "", "", "ג׳ורג׳"]);
+});
+
 test("does not suggest a name for ambiguous contacts or unselectable numbers", () => {
   const [row] = prepareContactPreview([{ fullName: "דנה כהן", phones: ["0501234567"] }], []);
   for (const fullName of [

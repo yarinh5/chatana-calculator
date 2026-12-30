@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   canCorrectContact,
+  contactGreetingSuggestion,
   correctContactPreview,
   getPendingInvitedContactIndexes,
   inviteContactSelection,
+  parseContactCsv,
   prepareContactPreview,
   reviewContactSelection,
 } from "../src/lib/contact-import.ts";
@@ -12,6 +14,43 @@ import { makeContactDraft, readContactDraft } from "../src/lib/contact-import-dr
 import { contactImportPayload } from "../src/lib/contact-import-request.ts";
 
 const input = { fullName: "נועה לוי", phone: "050-123-4567" };
+
+test("a correction needs a visible name and keeps a surname-only greeting empty through resume", () => {
+  const rows = prepareContactPreview(
+    [
+      { fullName: "\u200f", phones: ["0501112221"] },
+      ...parseContactCsv("First Name,Last Name,Phone\n,כהן,"),
+    ],
+    [],
+  );
+  assert.deepEqual(correctContactPreview(rows, 0, { ...input, fullName: "\u2067 \u2069" }, []), {
+    ok: false,
+    reason: "missing_name",
+  });
+  const name = correctContactPreview(rows, 0, { ...input, fullName: "\u200fנועה לוי\u200f" }, []);
+  const number = correctContactPreview(rows, 1, input, []);
+  assert.ok(name.ok && number.ok);
+  assert.equal(name.row.fullName, input.fullName);
+  assert.equal(number.row.fullName, "כהן");
+  assert.equal(contactGreetingSuggestion(number.row), "");
+  const scope = { eventId: "event", userId: "user" };
+  const draft = makeContactDraft({
+    ...scope,
+    now: 1000,
+    rows: [name.row, number.row],
+    choices: { 0: "invite", 1: "invite" },
+    phones: {},
+    groupSizes: {},
+    categoryIds: {},
+    sides: {},
+    requests: new Map(),
+    saved: new Set(),
+  });
+  const restored = prepareContactPreview(readContactDraft(draft, scope, 1001).rows, []);
+  assert.deepEqual(restored.map(contactGreetingSuggestion), ["נועה", ""]);
+  assert.equal(contactImportPayload({}, restored[1].givenName)._first_name, null);
+  assert.equal(contactGreetingSuggestion({ ...restored[1], givenName: "יעל" }), "יעל");
+});
 
 test("only incomplete rows can be corrected, including when a missing name hides a guest match", () => {
   const guests = [{ id: "guest", phone: "+972521111111" }];

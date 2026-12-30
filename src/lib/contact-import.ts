@@ -3,7 +3,7 @@ import { SIDES, type GuestSide } from "./guest-domain.ts";
 export type RawContact = {
   fullName: string;
   phones: string[];
-  /** Structured or explicitly reviewed. An empty string records a deliberate omission. */
+  /** Structured or reviewed. Empty suppresses first-name guesses, including surname-only cards. */
   givenName?: string;
   photo?: Blob;
 };
@@ -13,6 +13,11 @@ export type PickedContact = {
   tel?: readonly string[];
   icon?: readonly Blob[];
 };
+
+function contactName(value = "") {
+  // Direction controls can wrap a real name or be the entire value shared by a picker.
+  return value.replace(/\p{Bidi_Control}/gu, "").trim();
+}
 
 export function normalizeRecipientFirstName(value: string | null): string | null {
   const name = value?.trim().replace(/\s+/gu, " ").normalize("NFC") ?? "";
@@ -39,7 +44,7 @@ export function fromPickedContacts(
           icon.type !== "image/svg+xml",
       );
     return {
-      fullName: contact.name?.find((name) => name.trim())?.trim() ?? "",
+      fullName: contact.name?.map(contactName).find(Boolean) ?? "",
       phones: (contact.tel ?? []).map((phone) => phone.trim()).filter(Boolean),
       ...(photo ? { photo } : {}),
     };
@@ -97,6 +102,10 @@ export type ContactReviewFilter = "all" | "undecided" | "blocked" | ContactDecis
 
 function searchText(value: string) {
   return value.normalize("NFC").trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
+function isFamilyNameOnly(fullName: string, familyName: string) {
+  return !!familyName && searchText(fullName) === searchText(familyName);
 }
 
 /** Match imported numbers and saved RSVP destinations with the same phone conventions. */
@@ -504,12 +513,13 @@ export function buildInvitedContactDraft(
   categoryName: string | null,
   side: GuestSide = "משותף",
 ) {
-  if (row.status !== "ready" || !row.fullName.trim()) throw new Error("Contact is not eligible");
+  const fullName = contactName(row.fullName);
+  if (row.status !== "ready" || !fullName) throw new Error("Contact is not eligible");
   if (!phone || !row.normalizedPhones.includes(phone)) throw new Error("Phone was not selected");
   if (!Number.isSafeInteger(groupSize) || groupSize < 1) throw new Error("Invalid group size");
   if (!SIDES.includes(side)) throw new Error("Invalid guest side");
   return {
-    full_name: row.fullName.trim(),
+    full_name: fullName,
     phone,
     group_size: groupSize,
     group_category: categoryName?.trim() || null,
@@ -651,14 +661,16 @@ function contactColumns(header: readonly string[]) {
     const field = /^phone\s*(\d+)\s*-\s*value$/.exec(key);
     return [{ index, label: field ? labels.get(field[1]) : undefined }];
   });
-  if ((nameColumn < 0 && firstNameColumn < 0) || !phoneColumns.length) return null;
+  if ((nameColumn < 0 && firstNameColumn < 0 && lastNameColumn < 0) || !phoneColumns.length)
+    return null;
 
   return (row: string[]): RawContact => {
-    const givenName = row[firstNameColumn]?.trim();
-    const displayName = row[nameColumn]?.trim();
-    const structuredName = [givenName, row[lastNameColumn]?.trim()].filter(Boolean).join(" ");
+    const givenName = contactName(row[firstNameColumn]);
+    const familyName = contactName(row[lastNameColumn]);
+    const fullName =
+      contactName(row[nameColumn]) || [givenName, familyName].filter(Boolean).join(" ");
     return {
-      fullName: displayName || structuredName,
+      fullName,
       phones: phoneColumns
         .flatMap(({ index, label }) => {
           const values = (row[index] ?? "").split(":::");
@@ -673,7 +685,7 @@ function contactColumns(header: readonly string[]) {
         })
         .map((phone) => phone.trim())
         .filter(Boolean),
-      ...(givenName ? { givenName } : {}),
+      ...(givenName || isFamilyNameOnly(fullName, familyName) ? { givenName } : {}),
     };
   };
 }
@@ -911,6 +923,7 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
     if (/^END:VCARD$/i.test(line)) {
       if (!card) throw new Error(VCARD_BOUNDARY_ERROR);
       card.fullName ||= [card.givenName, familyName].filter(Boolean).join(" ");
+      if (!card.givenName && isFamilyNameOnly(card.fullName, familyName)) card.givenName = "";
       if (strictPaste && !card.fullName && !card.phones.some(Boolean))
         throw new Error(VCARD_BOUNDARY_ERROR);
       contacts.push(card);
@@ -947,11 +960,11 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
     parts.push(part);
     const value = decodeVCardValue(parts.join(""), quoted);
     if (value.includes("\uFFFD") || value.includes("\0")) throw new Error(VCARD_ENCODING_ERROR);
-    if (key === "FN") card.fullName ||= unescapeVCard(value).trim();
+    if (key === "FN") card.fullName ||= contactName(unescapeVCard(value));
     if (key === "N" && !card.givenName && !familyName) {
       const [family, given = ""] = vCardNameFields(value);
-      familyName = unescapeVCard(family).trim();
-      const name = unescapeVCard(given).trim();
+      familyName = contactName(unescapeVCard(family));
+      const name = contactName(unescapeVCard(given));
       if (name) card.givenName = name;
     }
     if (key === "TEL") card.phones.push(value.replace(/^tel:/i, "").trim());
@@ -973,6 +986,7 @@ export function prepareContactPreview(
   const seen = new Set<string>();
 
   return contacts.map((contact) => {
+    const fullName = contactName(contact.fullName);
     const normalizedPhones = [
       ...new Set(
         contact.phones.map(normalizePhone).filter((phone): phone is string => Boolean(phone)),
@@ -985,7 +999,7 @@ export function prepareContactPreview(
     const existingGuestId = primary?.guestId;
     const matchedPhone = primary?.phone ?? normalizedPhones.find((phone) => seen.has(phone));
     let status: ContactPreviewStatus = "ready";
-    if (!contact.fullName.trim()) status = "missing_name";
+    if (!fullName) status = "missing_name";
     else if (!contact.phones.length) status = "missing_phone";
     else if (!normalizedPhones.length) status = "invalid_phone";
     else if (existingGuestId) status = "existing_guest";
@@ -996,6 +1010,7 @@ export function prepareContactPreview(
 
     return {
       ...contact,
+      fullName,
       normalizedPhones,
       selectedPhone: normalizedPhones[0] ?? null,
       status,
@@ -1031,7 +1046,7 @@ export function correctContactPreview(
 ): ContactCorrection {
   const original = rows[index];
   if (!original || !canCorrectContact(original)) return { ok: false, reason: "locked" };
-  const fullName = original.fullName.trim() || input.fullName.trim();
+  const fullName = contactName(original.fullName) || contactName(input.fullName);
   if (!fullName) return { ok: false, reason: "missing_name" };
   const keepPhones = original.normalizedPhones.length > 0;
   const [candidate] = prepareContactPreview(
@@ -1040,7 +1055,7 @@ export function correctContactPreview(
         fullName,
         phones: keepPhones ? original.phones : [input.phone.trim()],
         // Never carry a greeting to a different destination.
-        ...(keepPhones && original.givenName !== undefined
+        ...(original.givenName === "" || (keepPhones && original.givenName !== undefined)
           ? { givenName: original.givenName }
           : {}),
         ...(original.photo ? { photo: original.photo } : {}),
