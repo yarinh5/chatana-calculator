@@ -1,0 +1,73 @@
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { supabase } from "@/integrations/supabase/client";
+
+/** Signals only. All displayed data must come from the capability-checked list RPCs. */
+export function useReceptionSync(
+  eventId: string | null,
+  canViewGifts: boolean,
+  onRead: (signal: AbortSignal) => Promise<void>,
+) {
+  // Keep the current read guards without reconnecting the channel on each render.
+  const read = useRef(onRead);
+  useLayoutEffect(() => {
+    read.current = onRead;
+  }, [onRead]);
+
+  useEffect(() => {
+    if (!eventId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let scheduled: number | undefined;
+    let reading = false;
+    let missedChange = false;
+    const active = () =>
+      !signal.aborted && document.visibilityState === "visible" && navigator.onLine;
+
+    async function sync() {
+      scheduled = undefined;
+      if (!active()) return;
+      reading = true;
+      try {
+        await read.current(signal);
+      } finally {
+        reading = false;
+        if (missedChange) {
+          missedChange = false;
+          schedule();
+        }
+      }
+    }
+
+    function schedule() {
+      if (!active()) return;
+      if (reading) missedChange = true;
+      else if (scheduled === undefined) scheduled = window.setTimeout(sync, 250);
+    }
+
+    // guests SELECT requires gift access. Restricted stations must only use the
+    // masked RPC. Periodic reads also cover deletes, ledger-only changes and dropouts.
+    const timer = window.setInterval(schedule, canViewGifts ? 60_000 : 15_000);
+    document.addEventListener("visibilitychange", schedule);
+    window.addEventListener("online", schedule);
+    const scope = { schema: "public", table: "guests", filter: `event_id=eq.${eventId}` };
+    const channel = canViewGifts
+      ? supabase
+          .channel(`reception_${eventId}`)
+          .on("postgres_changes", { ...scope, event: "INSERT" }, schedule)
+          .on("postgres_changes", { ...scope, event: "UPDATE" }, schedule)
+          .on("system", {}, ({ extension, status }) => {
+            if (extension === "postgres_changes" && status === "ok") schedule();
+          })
+          .subscribe()
+      : null;
+    schedule();
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.clearTimeout(scheduled);
+      document.removeEventListener("visibilitychange", schedule);
+      window.removeEventListener("online", schedule);
+      if (channel) void supabase.removeChannel(channel);
+    };
+  }, [eventId, canViewGifts]);
+}

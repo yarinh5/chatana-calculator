@@ -6,6 +6,7 @@ import { allOverviewRows } from "@/lib/dashboard-overview";
 type RpcError = { code?: string; message: string };
 type RpcResult = { data: unknown; error: RpcError | null; count: number | null; status: number };
 type RpcCall = PromiseLike<RpcResult> & {
+  abortSignal: (signal: AbortSignal) => RpcCall;
   range: (from: number, to: number) => PromiseLike<RpcResult>;
   order: (column: string, options: { ascending: boolean }) => RpcCall;
 };
@@ -108,55 +109,68 @@ export function useGuestGifts(eventId: string | null) {
     };
   }, [eventId]);
 
-  const readLedger = useCallback(async (): Promise<GuestGift[] | null> => {
-    const version = versionRef.current;
-    const request = ++requestRef.current;
-    if (!eventId) {
-      setLoading(false);
-      return null;
-    }
-    setRefreshing(true);
-    try {
-      const rows = await allOverviewRows<GuestGift>(async (from, to) => {
-        const response = await giftClient
-          .rpc("list_guest_gifts", { _event_id: eventId }, { count: "exact" })
-          .order("id", { ascending: true })
-          .range(from, to);
-        if (version !== versionRef.current || request !== requestRef.current) {
-          throw new Error("Gift request is no longer active");
-        }
-        if (!Array.isArray(response.data)) throw new Error("Invalid gift response");
-        return { data: response.data as GuestGift[], error: response.error, count: response.count };
-      }, PAGE_SIZE);
-      if (
-        rows.some(
-          (row, index) =>
-            row.event_id !== eventId || !row.id || (index > 0 && row.id <= rows[index - 1].id),
-        )
-      ) {
-        throw new Error("Invalid gift event or page order");
-      }
-      if (version !== versionRef.current || request !== requestRef.current) return null;
-      setEntries(rows);
-      setLoadedEventId(eventId);
-      setError(null);
-      return rows;
-    } catch {
-      if (version !== versionRef.current || request !== requestRef.current) return null;
-      setError("לא הצלחנו לטעון את פירוט המתנות. נסו שוב.");
-      return null;
-    } finally {
-      if (version === versionRef.current && request === requestRef.current) {
-        // A fast read can batch both refreshing updates. Refresh the cash view even
-        // then, and even if a successful write was followed by a failed ledger read.
-        setLedgerRevision(request);
+  const readLedger = useCallback(
+    async (background?: AbortSignal): Promise<GuestGift[] | null> => {
+      const version = versionRef.current;
+      const request = ++requestRef.current;
+      if (!eventId) {
         setLoading(false);
-        setRefreshing(false);
+        return null;
       }
-    }
-  }, [eventId]);
+      if (!background) setRefreshing(true);
+      const current = () =>
+        !background?.aborted && version === versionRef.current && request === requestRef.current;
+      try {
+        const rows = await allOverviewRows<GuestGift>(async (from, to) => {
+          const query = giftClient
+            .rpc("list_guest_gifts", { _event_id: eventId }, { count: "exact" })
+            .order("id", { ascending: true });
+          const response = await (background ? query.abortSignal(background) : query).range(
+            from,
+            to,
+          );
+          if (!current()) throw new Error("Gift request is no longer active");
+          if (!Array.isArray(response.data)) throw new Error("Invalid gift response");
+          return {
+            data: response.data as GuestGift[],
+            error: response.error,
+            count: response.count,
+          };
+        }, PAGE_SIZE);
+        if (
+          rows.some(
+            (row, index) =>
+              row.event_id !== eventId || !row.id || (index > 0 && row.id <= rows[index - 1].id),
+          )
+        ) {
+          throw new Error("Invalid gift event or page order");
+        }
+        if (!current()) return null;
+        setEntries(rows);
+        setLoadedEventId(eventId);
+        setError(null);
+        return rows;
+      } catch {
+        if (!current()) return null;
+        setError("לא הצלחנו לטעון את פירוט המתנות. נסו שוב.");
+        return null;
+      } finally {
+        if (current()) {
+          // A fast read can batch both refreshing updates. Refresh the cash view even
+          // then, and even if a successful write was followed by a failed ledger read.
+          setLedgerRevision(request);
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [eventId],
+  );
 
-  const refresh = useCallback(async () => (await readLedger()) !== null, [readLedger]);
+  const refresh = useCallback(
+    async (background?: AbortSignal) => (await readLedger(background)) !== null,
+    [readLedger],
+  );
 
   useEffect(() => {
     void refresh();

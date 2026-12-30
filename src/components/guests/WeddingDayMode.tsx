@@ -209,17 +209,19 @@ export function WeddingDayMode({
     !!giftDraft &&
     (giftDraft.amount !== storedGiftDraftAmount(openGuest.gift_amount) ||
       giftDraft.method !== (openGuest.payment_method ?? ""));
-  const hasChanges = arrivalChanged || giftChanged;
+  const missingDraft = hasDraft && !!openId && !openGuest;
+  const hasChanges = arrivalChanged || giftChanged || missingDraft;
 
   const confirmLeave = useCallback(() => {
     if (pendingRef.current) return window.confirm("השמירה עדיין מתבצעת. לצאת לפני קבלת אישור?");
+    if (missingDraft) return window.confirm("הקבוצה כבר לא ברשימה. להמשיך ולוותר על הטיוטה?");
     return (
       !hasChanges ||
       window.confirm(
         `יש שינויים שעדיין לא נשמרו בקבוצה ״${openGuest?.full_name}״. להמשיך ולוותר עליהם?`,
       )
     );
-  }, [hasChanges, openGuest?.full_name]);
+  }, [hasChanges, missingDraft, openGuest?.full_name]);
 
   // The parent can ask before navigation without holding any gift details.
   useImperativeHandle(leaveGuard, () => confirmLeave, [confirmLeave]);
@@ -396,7 +398,7 @@ export function WeddingDayMode({
             רשימת המוזמנים לא התעדכנה. העריכה חסומה עד לרענון מוצלח.
           </span>
         ) : (
-          <span>מפעילים אחרים עשויים לעדכן הגעה. רעננו את הרשימה לפני סימון נוסף.</span>
+          <span>רשימת המוזמנים מתעדכנת אוטומטית. אפשר לרענן גם ידנית.</span>
         )}
         <button
           type="button"
@@ -407,7 +409,12 @@ export function WeddingDayMode({
           {refreshing ? "מרעננים..." : listError ? "נסה שוב" : "רענון רשימת המוזמנים"}
         </button>
       </div>
-      {!listError && refreshStatus === "success" && (
+      {missingDraft && (
+        <p role="alert" className="text-sm text-destructive">
+          הקבוצה אינה ברשימה העדכנית. הטיוטה לא נשמרה. כדי לוותר עליה, רעננו את הרשימה.
+        </p>
+      )}
+      {!listError && !missingDraft && refreshStatus === "success" && (
         <p role="status" className="text-xs text-success">
           הרשימה עודכנה. פרטים פתוחים נסגרו כדי למנוע עריכה של נתונים ישנים.
         </p>

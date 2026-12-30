@@ -17,6 +17,7 @@ import { GuestTable } from "@/components/guests/GuestTable";
 import { GiftCashBalance } from "@/components/guests/GiftCashBalance";
 import { GuestGiftDetails } from "@/components/guests/GuestGiftDetails";
 import { useGuestGifts } from "@/hooks/useGuestGifts";
+import { useReceptionSync } from "@/hooks/useReceptionSync";
 import { AddGuestModal } from "@/components/guests/AddGuestModal";
 import { ImportGuestModal } from "@/components/guests/ImportGuestModal";
 import { ContactImportDialog } from "@/components/guests/ContactImportDialog";
@@ -299,6 +300,16 @@ export default function GuestList({
     keepReceptionOpen &&
     !!guestEventId;
   const canViewSeating = inReception && workspace.can("seating_view");
+  useReceptionSync(
+    inReception && !receptionPaused ? guestEventId : null,
+    canViewGifts,
+    async (signal) => {
+      // Explicit refresh validates the operator's corrections. Never supersede it
+      // or let a background read dismiss a conflict on the operator's behalf.
+      if (loading || refreshingGuests || guestGifts.loading || guestGifts.refreshing) return;
+      await Promise.all([reloadGuests(false, signal), canViewGifts && guestGifts.refresh(signal)]);
+    },
+  );
   const canViewResponses = inReception && workspace.can("rsvp_view");
   const seating = useActiveSeatingLayout(guestEventId, userId, canViewSeating);
   const identities = useReceptionMembers(inReception ? guestEventId : null, userId);

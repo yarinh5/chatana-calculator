@@ -60,7 +60,7 @@ export function useGuests(
   }, [eventId]);
 
   const loadGuests = useCallback(
-    async (reviewConflicts = false): Promise<boolean> => {
+    async (reviewConflicts = false, background?: AbortSignal): Promise<boolean> => {
       const requestId = ++loadSeq.current;
       const version = contextVersion.current;
       if (!eventId) {
@@ -70,30 +70,31 @@ export function useGuests(
         setRefreshing(false);
         return false;
       }
-      setRefreshing(true);
+      if (!background) setRefreshing(true);
+      const current = () =>
+        !background?.aborted && requestId === loadSeq.current && version === contextVersion.current;
       try {
         const rows = await loadCompleteGuestRows<WorkspaceGuestRow>((from, to) => {
-          if (requestId !== loadSeq.current || version !== contextVersion.current) {
-            throw new Error("Guest request is no longer active");
-          }
-          return supabase
+          if (!current()) throw new Error("Guest request is no longer active");
+          const query = supabase
             .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
             .order("id")
             .range(from, to);
+          return background ? query.abortSignal(background) : query;
         });
-        if (requestId !== loadSeq.current || version !== contextVersion.current) return false;
+        if (!current()) return false;
         setGuests(rows.map(rowToGuest));
         // Background reloads from categories, import and the ledger must not unlock older drafts.
         if (reviewConflicts) setReceptionConflicts(new Set());
         setError(null);
         return true;
       } catch {
-        if (requestId !== loadSeq.current || version !== contextVersion.current) return false;
-        toast.error("שגיאה בטעינת רשימת המוזמנים");
+        if (!current()) return false;
+        if (!background) toast.error("שגיאה בטעינת רשימת המוזמנים");
         setError("שגיאה בטעינת רשימת המוזמנים");
         return false;
       } finally {
-        if (requestId === loadSeq.current && version === contextVersion.current) {
+        if (current() && !background) {
           setLoading(false);
           setRefreshing(false);
         }
