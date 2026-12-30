@@ -34,7 +34,7 @@ try {
     if (origin !== API_URL || pathname.startsWith("/functions/")) return route.abort();
     if (req.method() !== "OPTIONS" && pathname.startsWith("/rest/v1/")) {
       const rpc = pathname.split("/").at(-1);
-      if (rpc === "list_workspace_rsvps" && hold) await hold.promise;
+      if (rpc === "list_workspace_rsvps_with_link_id" && hold) await hold.promise;
       if (rpc === listNames) {
         confirmations++;
         if (fault === "stale") {

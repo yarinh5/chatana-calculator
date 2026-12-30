@@ -12,7 +12,7 @@ const anonymous = createClient(API_URL, ANON_KEY, {
 });
 const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 const button = (root, name) => root.getByRole("button", { name, exact: true });
-const issuePath = API_URL + "/rest/v1/rpc/issue_guest_rsvp_link";
+const issuePath = API_URL + "/rest/v1/rpc/change_guest_rsvp_link_if_current";
 let stage = "setup";
 
 async function checkPublicLink(link, expectedGuest) {
@@ -57,6 +57,7 @@ async function exercise(mobile) {
       const request = route.request();
       if (![app, API_URL].includes(new URL(request.url()).origin)) return route.abort();
       if (request.url() !== issuePath || request.method() !== "POST") return route.continue();
+      if (request.postDataJSON()._action !== "issue") return route.continue();
       issues++;
       if (issues === 1) {
         // Hold the reply only after the first group's link has been created by the real RPC.
@@ -177,7 +178,15 @@ async function exercise(mobile) {
     const secondGuest = (await owner.rpc("list_workspace_rsvps", { _event_id: event_id })).find(
       (row) => row.guest_name === second,
     );
-    await owner.rpc("issue_guest_rsvp_link", { _guest_id: secondGuest.guest_id });
+    const guest = { _guest_id: secondGuest.guest_id };
+    const issueElsewhere = async (expiresAt) => {
+      const [{ token }] = await owner.rpc("issue_guest_rsvp_link", {
+        ...guest,
+        _expires_at: expiresAt,
+      });
+      return app + "/rsvp/" + token;
+    };
+    const sameExpiryLink = await issueElsewhere(secondGuest.link_expires_at);
     const refreshed = page.waitForResponse(
       (response) =>
         response.url().includes("/rpc/list_workspace_rsvps") &&
@@ -191,8 +200,30 @@ async function exercise(mobile) {
     assert.equal(await button(dialog, "העתק קישור").count(), 0);
     assert.equal(await button(dialog, "פתיחת WhatsApp").count(), 0);
     await checkPublicLink(oldLink, null);
+    await checkPublicLink(sameExpiryLink, second);
+
+    stage = "a stale revoke cannot invalidate another editor's next link";
+    const nextLink = await issueElsewhere(secondGuest.link_expires_at);
+    await confirm(revoke, true);
+    const conflict = dialog.getByRole("alert").filter({ hasText: "הקישור או פרטי הקבוצה השתנו" });
+    await conflict.waitFor();
+    await enabled(revoke);
+    await checkPublicLink(nextLink, second);
     await confirm(revoke, true);
     await enabled(create);
+    await checkPublicLink(nextLink, null);
+
+    stage = "issuing on a stale empty state never silently replaces a new link";
+    const newLink = await issueElsewhere();
+    await create.click();
+    await conflict.waitFor();
+    await enabled(replace);
+    assert.equal(await input.count(), 0);
+    await confirm(replace, false);
+    await checkPublicLink(newLink, second);
+    await confirm(revoke, true);
+    await enabled(create);
+    await checkPublicLink(newLink, null);
     const rows = await owner.rpc("list_workspace_rsvps", { _event_id: event_id });
     assert.equal(rows.length, 2);
     assert.equal(rows.find((row) => row.guest_name === first).link_active, true);
@@ -202,6 +233,57 @@ async function exercise(mobile) {
       assert.equal(row.last_contact_at, null);
       assert.equal(row.last_reminder_at, null);
     }
+
+    stage = "campaign preview compares the same recipient and active link revision";
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await button(page, "טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד").click();
+    await page
+      .getByRole("textbox", { name: "נוסח ההודעה", exact: true })
+      .fill("בואו לחגוג איתנו $קישור");
+    const choices = page.locator("details").filter({ hasText: "בדיקת קישור אמיתי לקבוצה" });
+    await choices.locator("summary").click();
+    const previews = page
+      .locator("details")
+      .filter({ hasText: "הודעות עם קישורים אמיתיים שהופקו" });
+    await previews.locator("summary").click();
+    const issue = button(choices, "הפקת קישור אישי");
+    await issue.waitFor();
+    const elsewhere = await issueElsewhere();
+    await issue.click();
+    await page
+      .getByText(/הקישור או פרטי הקבוצה השתנו/)
+      .first()
+      .waitFor();
+    await checkPublicLink(elsewhere, second);
+    assert.equal(await previews.locator("pre").count(), 0);
+    const groupActions = choices.locator("div.flex").filter({ hasText: second });
+    await confirm(button(groupActions, "הפקת קישור חדש"), true);
+    const body = previews.locator("pre");
+    await body.waitFor();
+    const link = (await body.innerText()).trim().split(/\s+/).at(-1);
+    await checkPublicLink(link, second);
+    await checkPublicLink(elsewhere, null);
+    stage = "a phone change after issuance hides the retained personal link";
+    await owner.rpc("update_workspace_guest_details", {
+      ...guest,
+      _phone: "+12025550171",
+      _side: "משותף",
+    });
+    await button(page, "רענן נמענים וקטגוריות לפני בדיקת הקמפיין").click();
+    await previews.getByText(/אין קישורים פעילים שהופקו כאן/).waitFor();
+    assert.equal(await body.count(), 0);
+    await checkPublicLink(link, second);
+    const [after] = (
+      await owner.rpc("list_workspace_rsvps_with_link_id", { _event_id: event_id })
+    ).filter((row) => row.guest_id === guest._guest_id);
+    assert.equal(after.last_contact_at, null);
+    assert.equal(after.last_reminder_at, null);
+    assert.equal(after.status, "not_sent");
+    console.log(
+      "PASS stale link changes, same expiry, campaign preview and changed number",
+      mobile ? "mobile" : "desktop",
+    );
   } finally {
     release.resolve();
     await context.close();

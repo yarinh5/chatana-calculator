@@ -793,10 +793,31 @@ test("a link issued for another guest cannot make a recipient ready", () => {
 });
 
 test("a reissued, revoked or expired link cannot make a campaign message ready", () => {
-  const issued = { expiresAt: "2027-01-15T10:00:00+00:00" };
+  const issued = {
+    expiresAt: "2027-01-15T10:00:00+00:00",
+    linkId: "version-1",
+    issuedForGuestId: "group",
+    phone: "0501000451",
+    guestName: "משפחת לוי",
+  };
   const now = Date.parse("2027-01-01T00:00:00Z");
-  const current = { link_active: true, link_expires_at: issued.expiresAt };
+  const current = {
+    link_active: true,
+    link_expires_at: issued.expiresAt,
+    active_link_id: "version-1",
+    guest_id: "group",
+    guest_phone: "0501000451",
+    guest_name: "משפחת לוי",
+  };
   assert.equal(matchesCurrentRsvpLink(issued, current, now), true);
+  for (const changed of [
+    { active_link_id: "version-2" },
+    { active_link_id: null },
+    { guest_id: "other-group" },
+    { guest_phone: "0501000452" },
+    { guest_name: "קבוצה אחרת" },
+  ])
+    assert.equal(matchesCurrentRsvpLink(issued, { ...current, ...changed }, now), false);
   assert.equal(
     matchesCurrentRsvpLink(
       issued,

@@ -274,13 +274,41 @@ export function reconcileCampaignDate(
   return current === (previousWorkspaceDate ?? "") ? (nextWorkspaceDate ?? "") : current;
 }
 
-/** A token held in a draft remains usable only while the server reports that issue as active. */
+export type IssuedRsvpLink = {
+  issuedForGuestId: string;
+  linkId: string;
+  guestName: string | null;
+  phone: string | null;
+  expiresAt: string;
+  url: string;
+};
+
+/** An expiry is not a revision. Never pair a held link with a different group or destination. */
 export function matchesCurrentRsvpLink(
-  issued: { expiresAt: string } | null | undefined,
-  row: { link_active: boolean; link_expires_at: string | null } | null | undefined,
+  issued: IssuedRsvpLink | null | undefined,
+  row:
+    | {
+        guest_id: string;
+        guest_name: string | null;
+        guest_phone: string | null;
+        active_link_id: string | null;
+        link_active: boolean;
+        link_expires_at: string | null;
+      }
+    | null
+    | undefined,
   nowMs = Date.now(),
 ): boolean {
-  if (!issued || !row?.link_active || !row.link_expires_at) return false;
+  if (
+    !issued?.linkId ||
+    !row?.link_active ||
+    !row.link_expires_at ||
+    issued.linkId !== row.active_link_id ||
+    issued.issuedForGuestId !== row.guest_id ||
+    issued.guestName !== row.guest_name ||
+    issued.phone !== row.guest_phone
+  )
+    return false;
   const expiryMs = Date.parse(issued.expiresAt);
   return Number.isFinite(expiryMs) && expiryMs > nowMs && issued.expiresAt === row.link_expires_at;
 }

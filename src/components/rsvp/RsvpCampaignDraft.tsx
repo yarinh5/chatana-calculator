@@ -36,8 +36,9 @@ import {
   type CampaignCandidate,
   type CampaignNameEdit,
   type CampaignSelection,
+  type IssuedRsvpLink,
 } from "@/lib/rsvp-campaign";
-import { isUnansweredRsvp, type RsvpRow } from "@/lib/rsvp";
+import { isUnansweredRsvp, RSVP_LINK_CONFLICT, type RsvpRow } from "@/lib/rsvp";
 import { RsvpCampaignRecipientList } from "./RsvpCampaignRecipientList";
 import { CampaignRecipientNames } from "./CampaignRecipientNames";
 import { CampaignReview } from "./CampaignReview";
@@ -175,7 +176,7 @@ export function RsvpCampaignDraft({
   canViewGuests: boolean;
   weddingDate: string | null;
   linkMutationVersion: number;
-  onIssueLink: (guestId: string) => Promise<{ token: string; expires_at: string } | null>;
+  onIssueLink: (guest: RsvpRow) => Promise<IssuedRsvpLink>;
   onClose: () => void;
 }) {
   const { user } = useAuth();
@@ -229,9 +230,7 @@ export function RsvpCampaignDraft({
   );
   const [exampleGuestId, setExampleGuestId] = useState("");
   const [showLinkOptions, setShowLinkOptions] = useState(false);
-  const [links, setLinks] = useState<
-    Record<string, NonNullable<CampaignCandidate["rsvpLink"]> & { expiresAt: string }>
-  >({});
+  const [links, setLinks] = useState<Record<string, IssuedRsvpLink>>({});
   const [linkClock, setLinkClock] = useState(() => Date.now());
   const [issuingGuestId, setIssuingGuestId] = useState<string | null>(null);
   const [savingNames, setSavingNames] = useState(false);
@@ -630,31 +629,29 @@ export function RsvpCampaignDraft({
     }
   };
 
-  const issueLinkForPreview = async (guestId: string, hasActiveLink: boolean) => {
-    if (!selectionSourceReady) {
+  const issueLinkForPreview = async (guestId: string) => {
+    const row = rowByGuest.get(guestId);
+    if (!selectionSourceReady || !row) {
       toast.error("נתוני הנמענים אינם מעודכנים. נסו לרענן לפני הפקת קישור.");
       return;
     }
     if (issuingRef.current) return;
-    if (hasActiveLink && !window.confirm("יצירת קישור חדש תבטל את הקישור הפעיל הקיים. להמשיך?"))
+    if (row.link_active && !window.confirm("יצירת קישור חדש תבטל את הקישור הפעיל הקיים. להמשיך?"))
       return;
     issuingRef.current = true;
     setIssuingGuestId(guestId);
     const version = lifecycleRef.current;
     try {
-      const issued = await onIssueLink(guestId);
-      if (version !== lifecycleRef.current || !issued?.token) return;
-      setLinks((current) => ({
-        ...current,
-        [guestId]: {
-          issuedForGuestId: guestId,
-          url: `${window.location.origin}/rsvp/${encodeURIComponent(issued.token)}`,
-          expiresAt: issued.expires_at,
-        },
-      }));
-    } catch {
+      const issued = await onIssueLink(row);
+      if (version !== lifecycleRef.current) return;
+      setLinks((current) => ({ ...current, [guestId]: issued }));
+    } catch (cause) {
       if (version === lifecycleRef.current) {
-        toast.error("לא ניתן לאמת את יצירת הקישור. בדקו את מצב הקבוצה לפני ניסיון נוסף.");
+        toast.error(
+          cause instanceof Error && cause.message === RSVP_LINK_CONFLICT
+            ? RSVP_LINK_CONFLICT
+            : "לא ניתן לאמת את יצירת הקישור. בדקו את מצב הקבוצה לפני ניסיון נוסף.",
+        );
       }
     } finally {
       issuingRef.current = false;
@@ -1711,12 +1708,7 @@ export function RsvpCampaignDraft({
                   <button
                     type="button"
                     disabled={!selectionSourceReady || !!issuingGuestId}
-                    onClick={() =>
-                      void issueLinkForPreview(
-                        candidate.guestId,
-                        !!row?.link_active || !!currentLinks[candidate.guestId],
-                      )
-                    }
+                    onClick={() => void issueLinkForPreview(candidate.guestId)}
                     className="min-h-10 rounded-lg border border-border bg-background px-3 text-xs hover:bg-secondary disabled:opacity-50"
                   >
                     {issuingGuestId === candidate.guestId

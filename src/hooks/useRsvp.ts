@@ -11,7 +11,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
-import { calculateRsvpStats, expectedRsvpReply, type RsvpRow, type RsvpStatus } from "@/lib/rsvp";
+import {
+  calculateRsvpStats,
+  expectedRsvpReply,
+  RSVP_LINK_CONFLICT,
+  type RsvpRow,
+  type RsvpStatus,
+} from "@/lib/rsvp";
+import type { IssuedRsvpLink } from "@/lib/rsvp-campaign";
 import { loadCompleteRsvpRows } from "@/lib/rsvp-pagination";
 
 type RsvpSettings = {
@@ -39,7 +46,7 @@ export function useRsvp(eventId: string | null | undefined) {
       if (!eventId) return [];
       return loadCompleteRsvpRows<RsvpRow>((from, to) =>
         supabase
-          .rpc("list_workspace_rsvps", { _event_id: eventId }, { count: "exact" })
+          .rpc("list_workspace_rsvps_with_link_id", { _event_id: eventId }, { count: "exact" })
           .order("guest_id", { ascending: true })
           .range(from, to),
       );
@@ -149,19 +156,35 @@ export function useRsvp(eventId: string | null | undefined) {
     [invalidate, refresh],
   );
 
-  const issueLink = useCallback(
-    async (guestId: string) => {
-      const { data, error } = await supabase.rpc("issue_guest_rsvp_link", { _guest_id: guestId });
+  const changeLink = useCallback(
+    async (guest: RsvpRow, action: "issue" | "revoke") => {
+      const { data, error } = await supabase.rpc("change_guest_rsvp_link_if_current", {
+        _guest_id: guest.guest_id,
+        _action: action,
+        _expected: {
+          active_link_id: guest.active_link_id ?? null,
+          guest_name: guest.guest_name ?? null,
+          guest_phone: guest.guest_phone ?? null,
+        },
+      });
       const row = data?.[0];
       if (
         error ||
         data?.length !== 1 ||
-        !row?.token ||
-        row.guest_id !== guestId ||
-        !row.expires_at
+        row?.guest_id !== guest.guest_id ||
+        (action === "issue"
+          ? !row.token ||
+            !row.expires_at ||
+            !row.active_link_id ||
+            row.active_link_id === guest.active_link_id
+          : row.active_link_id !== null || row.token !== null || row.expires_at !== null)
       ) {
         await refresh();
-        throw new Error("Unable to verify issued RSVP link");
+        throw new Error(
+          error?.message === "RSVP_LINK_CHANGED"
+            ? RSVP_LINK_CONFLICT
+            : "Unverified RSVP link change",
+        );
       }
       await invalidate();
       return row;
@@ -169,19 +192,25 @@ export function useRsvp(eventId: string | null | undefined) {
     [invalidate, refresh],
   );
 
-  const revokeLink = useCallback(
-    async (guestId: string) => {
-      const { data, error } = await supabase.rpc("revoke_guest_rsvp_link", {
-        _guest_id: guestId,
-      });
-      if (error || data !== true) {
-        await refresh();
-        return false;
-      }
-      await invalidate();
-      return true;
+  const issueLink = useCallback(
+    async (guest: RsvpRow): Promise<IssuedRsvpLink> => {
+      const result = await changeLink(guest, "issue");
+      return {
+        issuedForGuestId: guest.guest_id,
+        guestName: guest.guest_name,
+        phone: guest.guest_phone,
+        linkId: result.active_link_id,
+        url: `${window.location.origin}/rsvp/${encodeURIComponent(result.token)}`,
+        expiresAt: result.expires_at,
+      };
     },
-    [invalidate, refresh],
+    [changeLink],
+  );
+  const revokeLink = useCallback(
+    async (guest: RsvpRow) => {
+      await changeLink(guest, "revoke");
+    },
+    [changeLink],
   );
 
   const updateSettings = useCallback(

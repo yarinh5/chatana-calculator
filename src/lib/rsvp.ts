@@ -5,7 +5,11 @@ import { containsPersonalRsvpLink } from "./rsvp-campaign.ts";
 
 export type RsvpStatus = Database["public"]["Enums"]["rsvp_status"];
 
-export type RsvpRow = Database["public"]["Functions"]["list_workspace_rsvps"]["Returns"][number];
+export type RsvpRow =
+  Database["public"]["Functions"]["list_workspace_rsvps_with_link_id"]["Returns"][number];
+
+export const RSVP_LINK_CONFLICT =
+  "הקישור או פרטי הקבוצה השתנו, או שמתבצע עדכון במקביל. בדקו את הפרטים לפני ניסיון נוסף.";
 
 export type PublicRsvp = Database["public"]["Functions"]["get_public_rsvp"]["Returns"][number];
 

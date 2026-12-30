@@ -112,7 +112,8 @@ async function exercise(mobile, host) {
       stage = "failed reload must keep draft and conflict";
       const path = (url) =>
         url.origin === API_URL &&
-        url.pathname === "/rest/v1/rpc/" + (host ? "list_workspace_rsvps" : "get_public_rsvp");
+        url.pathname ===
+          "/rest/v1/rpc/" + (host ? "list_workspace_rsvps_with_link_id" : "get_public_rsvp");
       const reject = (route) =>
         route.request().method() === "POST"
           ? route.fulfill({ status: 503, json: { message: "QA_READ_FAILED" } })

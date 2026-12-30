@@ -34,11 +34,16 @@ import { UpgradeDialog } from "@/components/subscription/UpgradeDialog";
 import { useRsvp } from "@/hooks/useRsvp";
 import { useAuth } from "@/hooks/use-auth";
 import { contactSearch } from "@/lib/contact-import";
-import { matchesCurrentRsvpLink, nextCampaignLinkExpiryDelay } from "@/lib/rsvp-campaign";
+import {
+  matchesCurrentRsvpLink,
+  nextCampaignLinkExpiryDelay,
+  type IssuedRsvpLink,
+} from "@/lib/rsvp-campaign";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import {
   RSVP_STATUS_LABELS,
+  RSVP_LINK_CONFLICT,
   RSVP_STATUS_VARIANTS,
   RSVP_STATUSES,
   buildWhatsappMessage,
@@ -433,15 +438,14 @@ function WorkspaceRsvp() {
           readOnly={readOnly}
           onClose={() => setLinkGuestId(null)}
           onBlocked={blockEdit}
-          onIssue={async (guestId) => {
-            const issued = await rsvp.issueLink(guestId);
-            if (issued) setLinkMutationVersion((current) => current + 1);
+          onIssue={async (row) => {
+            const issued = await rsvp.issueLink(row);
+            setLinkMutationVersion((current) => current + 1);
             return issued;
           }}
-          onRevoke={async (guestId) => {
-            const revoked = await rsvp.revokeLink(guestId);
-            if (revoked) setLinkMutationVersion((current) => current + 1);
-            return revoked;
+          onRevoke={async (row) => {
+            await rsvp.revokeLink(row);
+            setLinkMutationVersion((current) => current + 1);
           }}
         />
       )}
@@ -795,12 +799,10 @@ function RsvpLinkDialog({
   onRefresh: () => Promise<boolean>;
   onClose: () => void;
   onBlocked: () => void;
-  onIssue: (guestId: string) => Promise<{ guest_id: string; token: string; expires_at: string }>;
-  onRevoke: (guestId: string) => Promise<boolean>;
+  onIssue: (guest: RsvpRow) => Promise<IssuedRsvpLink>;
+  onRevoke: (guest: RsvpRow) => Promise<void>;
 }) {
-  const [issued, setIssued] = useState<{ guestId: string; url: string; expiresAt: string } | null>(
-    null,
-  );
+  const [issued, setIssued] = useState<IssuedRsvpLink | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef(false);
@@ -826,11 +828,7 @@ function RsvpLinkDialog({
   // The raw URL exists only in this guest's open dialog. Reuse the campaign
   // check so replacement or revocation in another session invalidates it too.
   const link =
-    !busy &&
-    verified &&
-    !readOnly &&
-    issued?.guestId === row.guest_id &&
-    matchesCurrentRsvpLink(issued, row)
+    !busy && verified && !readOnly && issued && matchesCurrentRsvpLink(issued, row)
       ? issued.url
       : null;
   const message = link ? buildWhatsappMessage({ guestName: row.guest_name, eventName, link }) : "";
@@ -851,27 +849,22 @@ function RsvpLinkDialog({
     setError("");
     try {
       if (action === "revoke") {
-        const revoked = await onRevoke(row.guest_id);
+        await onRevoke(row);
         if (!mounted.current) return;
-        if (!revoked) {
-          setError("לא הצלחנו לאמת את ביטול הקישור. בדקו את מצב הקבוצה לפני ניסיון נוסף.");
-          return;
-        }
         setIssued(null);
         toast.success("הקישור בוטל");
       } else {
-        const result = await onIssue(row.guest_id);
+        const result = await onIssue(row);
         if (!mounted.current) return;
-        if (result.guest_id !== row.guest_id) throw new Error("Unexpected RSVP recipient");
-        setIssued({
-          guestId: result.guest_id,
-          url: `${window.location.origin}/rsvp/${encodeURIComponent(result.token)}`,
-          expiresAt: result.expires_at,
-        });
+        setIssued(result);
       }
-    } catch {
-      if (mounted.current)
-        setError("לא הצלחנו לאמת את השינוי. בדקו את מצב הקבוצה לפני ניסיון נוסף.");
+    } catch (cause) {
+      if (!mounted.current) return;
+      setError(
+        cause instanceof Error && cause.message === RSVP_LINK_CONFLICT
+          ? RSVP_LINK_CONFLICT
+          : "לא הצלחנו לאמת את השינוי. בדקו את מצב הקבוצה לפני ניסיון נוסף.",
+      );
     } finally {
       pending.current = false;
       if (mounted.current) setBusy(false);
