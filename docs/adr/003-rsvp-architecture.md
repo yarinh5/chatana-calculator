@@ -40,6 +40,16 @@ from at least 32 random bytes and returned once by the issue/reissue RPC. A
 reissue revokes the previous active link in the same transaction before creating
 the new one.
 
+The editor loads `list_workspace_rsvps_with_link_id` and supplies the observed
+active link UUID, group name and phone to `change_guest_rsvp_link_if_current`.
+The UUID cannot open a public invitation. Expiry alone cannot identify a link
+because two issues can share an expiry. After locking the guest, the function
+checks edit permissions again and takes the link lock without waiting for a
+legacy public reply that may hold the locks in reverse order. A conflict
+returns HTTP 409 and requires a fresh user action. The original RPCs remain
+available for existing clients. A changed phone suppresses a cached sharing
+preview on refresh. Revocation of the group's public URL remains explicit.
+
 ## Access Model
 
 Workspace management reads require `rsvp_view`. Workspace writes require
