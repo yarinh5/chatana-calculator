@@ -40,6 +40,7 @@ import { cn } from "@/lib/utils";
 import { useGuests } from "@/hooks/useGuests";
 import { useGuestSettings, type GuestSettings } from "@/hooks/useGuestSettings";
 import { useExpensePayments } from "@/hooks/useExpensePayments";
+import { useFinancialPlans } from "@/hooks/useFinancialPlans";
 import { useVendors } from "@/hooks/useVendors";
 import { FinancialPlanPreview } from "@/components/wedding/FinancialPlanPreview";
 import { PaymentTimeline } from "@/components/wedding/PaymentTimeline";
@@ -127,6 +128,18 @@ type ExpenseRowDB = {
 
 type LoadedExpenseRowDB = ExpenseRowDB & { event_id: string; position: number; created_at: string };
 type ExpenseSource = "manual" | "market";
+
+type ExpenseDeletion = {
+  context: LifecycleContext;
+  reset: boolean;
+  expenses: {
+    id: string;
+    updated_at: string;
+    target_version: number | null;
+    target_updated_at: string | null;
+  }[];
+  payments: { id: string; expense_id: string; updated_at: string }[];
+};
 
 type LifecycleContext = {
   eventId: string;
@@ -218,13 +231,14 @@ export function WeddingCalculator({
   const queryClient = useQueryClient();
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [showMarket, setShowMarket] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
+  const [deletion, setDeletion] = useState<ExpenseDeletion | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [expensesLoading, setLoading] = useState(true);
   const [expensesDataEventId, setExpensesDataEventId] = useState<string | null>(null);
   const [expensesLoadError, setExpensesLoadError] = useState(false);
   const [expensesRetryKey, setExpensesRetryKey] = useState(0);
   const [guestSyncRetrying, setGuestSyncRetrying] = useState(false);
-  const resetInFlightRef = useRef<LifecycleContext | null>(null);
+  const deleting = useRef<LifecycleContext | null>(null);
   const [pendingExpenses, setPendingExpenses] = useState<
     Partial<Record<ExpenseSource, ExpenseAttempt>>
   >({});
@@ -409,6 +423,11 @@ export function WeddingCalculator({
     updatePayment,
     deletePayment,
   } = useExpensePayments(canOpenPayments ? eventId : null);
+  const plans = useFinancialPlans(
+    eventId,
+    canEditBudget && !effectiveReadOnly,
+    canViewBudget && canViewExpenses && expensesDataEventId === eventId && !expensesLoadError,
+  );
   const [openExpenseId, setOpenExpenseId] = useState<string | null>(null);
   const [paymentNoticeUnavailable, setPaymentNoticeUnavailable] = useState(false);
   const handledPaymentNoticeRef = useRef<string | null>(null);
@@ -416,7 +435,8 @@ export function WeddingCalculator({
   useEffect(() => {
     setShowMarket(false);
     setPendingExpenses({});
-    setConfirmReset(false);
+    setDeletion(null);
+    setDeleteBusy(false);
     setUpgradeReason(null);
     setOpenExpenseId(null);
     setPaymentNoticeUnavailable(false);
@@ -857,85 +877,95 @@ export function WeddingCalculator({
     return true;
   }
 
-  async function deleteExpense({ id, updatedAt }: Expense): Promise<boolean> {
-    if (!canEditExpenses) {
-      toast.error("אין לך הרשאה למחוק הוצאות באירוע הזה");
-      return false;
-    }
-    if (!ensureEditable()) return false;
-    const requestContext = createLifecycleContext();
-    const requestEventId = eventId;
-    const { data, error } = await supabase
-      .from("expenses")
-      .delete()
-      .eq("id", id)
-      .eq("event_id", requestEventId)
-      .eq("updated_at", updatedAt)
-      .select("id")
-      .maybeSingle();
-    if (!isLifecycleActive(requestContext)) return false;
-    if (error || data?.id !== id) {
-      if (error) mapMutationError(error.message);
-      else toast.error("ההוצאה השתנתה או אינה זמינה. רעננו את התקציב לפני מחיקה.");
-      return false;
-    }
-    setExpenses((cur) => cur.filter((expense) => expense.id !== id));
-    refreshBudgetHealth(requestEventId);
-    return refreshSubscription(
-      requestContext,
-      "ההוצאה נמחקה, אבל רענון מצב המנוי נכשל. נסו לרענן ידנית.",
-    );
-  }
-
-  async function resetAll() {
-    setConfirmReset(false);
-    if (!canEditExpenses) {
-      toast.error("אין לך הרשאה לאפס הוצאות באירוע הזה");
-      return;
-    }
-    if (!ensureEditable()) return;
-    const requestContext = createLifecycleContext();
-    if (resetInFlightRef.current && isLifecycleActive(resetInFlightRef.current)) return;
-    const requestEventId = eventId;
-    const visibleIds = expenses.map((expense) => expense.id);
-    if (visibleIds.length === 0) {
+  function askDelete(expense?: Expense) {
+    if (!canEditExpenses || !ensureEditable()) return;
+    const selected = expense ? [expense] : expenses;
+    if (!selected.length) {
       toast.info("אין הוצאות לאיפוס");
       return;
     }
-    resetInFlightRef.current = requestContext;
-    setLoading(true);
-    let changed = false;
+    if (plans.loading || plans.error || (canOpenPayments && (!paymentsLoaded || paymentsError))) {
+      toast.error("כדי לאשר מחיקה צריך להשלים את טעינת היעדים והתשלומים.");
+      return;
+    }
+    // Freeze the confirmation, including children. A live update must never
+    // silently change what the user is about to delete.
+    setDeletion({
+      context: createLifecycleContext(),
+      reset: !expense,
+      expenses: selected.map(({ id, updatedAt }) => {
+        const target = plans.plan.expenses.get(id);
+        return {
+          id,
+          updated_at: updatedAt,
+          target_version: target?.version ?? null,
+          target_updated_at: target?.updatedAt ?? null,
+        };
+      }),
+      payments: selected.flatMap(({ id }) =>
+        (byExpense.get(id) ?? []).map((payment) => ({
+          id: payment.id,
+          expense_id: id,
+          updated_at: payment.updatedAt,
+        })),
+      ),
+    });
+  }
+
+  async function confirmDeletion() {
+    if (
+      !deletion ||
+      !isLifecycleActive(deletion.context) ||
+      (deleting.current && isLifecycleActive(deleting.current))
+    )
+      return;
+    if (!canEditExpenses || !ensureEditable()) {
+      setDeletion(null);
+      return;
+    }
+    const { context, reset, expenses: selected, payments: linkedPayments } = deletion;
+    deleting.current = context;
+    setDeleteBusy(true);
     try {
-      for (let offset = 0; offset < visibleIds.length; offset += 100) {
-        const ids = visibleIds.slice(offset, offset + 100);
-        const { error, count } = await supabase
-          .from("expenses")
-          .delete({ count: "exact" })
-          .eq("event_id", requestEventId)
-          .in("id", ids);
-        if (!isLifecycleActive(requestContext)) return;
-        if (error || count !== ids.length) {
-          toast.error("לא ניתן לאמת את איפוס כל ההוצאות שהוצגו. טוענים מחדש את המצב השמור.");
-          setExpensesRetryKey((current) => current + 1);
-          return;
+      const { data, error } = await supabase.rpc("delete_workspace_expenses", {
+        _event_id: context.eventId,
+        _expenses: selected,
+        _payments: linkedPayments,
+      });
+      if (!isLifecycleActive(context)) return;
+      if (error || data !== selected.length) {
+        if (error?.code === "PT409") {
+          toast.error(
+            "פרטי הוצאה, תשלום או יעד תכנון השתנו. לא נמחק דבר. בדקו את הנתונים המעודכנים.",
+          );
+        } else if (error?.code === "42501") {
+          toast.error("אין הרשאה למחוק את ההוצאות וכל הנתונים המקושרים אליהן.");
+        } else {
+          toast.error("לא ניתן לאמת את המחיקה. טוענים מחדש את המצב השמור.");
         }
-        changed = true;
-      }
-      if (!isLifecycleActive(requestContext)) return;
-      setExpensesRetryKey((current) => current + 1);
-      const stillActive = await refreshSubscription(
-        requestContext,
-        "ההוצאות אופסו, אבל רענון מצב המנוי נכשל. נסו לרענן ידנית.",
-      );
-      if (stillActive) toast.success("ההוצאות שהוצגו אופסו. הרשימה נטענת מחדש.");
-    } catch {
-      if (isLifecycleActive(requestContext)) {
-        toast.error("איפוס ההוצאות נקטע. טוענים מחדש את המצב השמור.");
         setExpensesRetryKey((current) => current + 1);
+        return;
       }
+      if (reset) {
+        setExpensesRetryKey((current) => current + 1);
+        toast.success("ההוצאות שאישרתם נמחקו. הרשימה נטענת מחדש.");
+      } else {
+        setExpenses((current) => current.filter((item) => item.id !== selected[0].id));
+      }
+    } catch {
+      if (!isLifecycleActive(context)) return;
+      toast.error("לא ניתן לאמת את המחיקה. טוענים מחדש את המצב השמור.");
+      setExpensesRetryKey((current) => current + 1);
     } finally {
-      if (changed) refreshBudgetHealth(requestEventId);
-      if (resetInFlightRef.current === requestContext) resetInFlightRef.current = null;
+      if (deleting.current === context) deleting.current = null;
+      if (isLifecycleActive(context)) {
+        setDeleteBusy(false);
+        setDeletion(null);
+        refreshBudgetHealth(context.eventId);
+        if (canOpenPayments) void reloadPayments();
+        void plans.refresh().catch(() => undefined);
+        void refreshSubscription(context, "מצב המנוי לא התעדכן. נסו לרענן ידנית.");
+      }
     }
   }
 
@@ -1167,6 +1197,7 @@ export function WeddingCalculator({
           expensesDataEventId === eventId && (
             <FinancialPlanPreview
               key={eventId}
+              plans={plans}
               today={today}
               eventId={eventId}
               canEditPlan={canEditBudget && !effectiveReadOnly}
@@ -1291,7 +1322,7 @@ export function WeddingCalculator({
           expectedGuests={expectedGuests}
           mealGuestCount={totalGuestsForCost}
           onUpdate={updateExpense}
-          onDelete={deleteExpense}
+          onDelete={askDelete}
           totalExpenses={totalExpenses}
           costPerGuest={costPerGuest}
           readOnly={effectiveReadOnly || !canEditExpenses}
@@ -1315,7 +1346,7 @@ export function WeddingCalculator({
         />
 
         <ActionButtons
-          onReset={() => setConfirmReset(true)}
+          onReset={() => askDelete()}
           onPrint={() => window.print()}
           onExport={exportJSON}
           readOnly={effectiveReadOnly || !canEditExpenses}
@@ -1391,13 +1422,32 @@ export function WeddingCalculator({
         />
       )}
 
-      {confirmReset && (
+      {deletion && isLifecycleActive(deletion.context) && (
         <ConfirmDialog
-          title="לאפס את כל ההוצאות?"
-          message="פעולה זו תמחק את כל ההוצאות שהוזנו. הגדרות האורחים יישמרו."
-          confirmLabel="כן, אפס הכל"
-          onConfirm={resetAll}
-          onCancel={() => setConfirmReset(false)}
+          title={deletion.reset ? "לאפס את כל ההוצאות?" : "למחוק את ההוצאה?"}
+          message={
+            <>
+              {deletion.reset && (
+                <span className="block">
+                  מספר הוצאות למחיקה: {deletion.expenses.length}. הגדרות האורחים יישמרו.
+                </span>
+              )}
+              {deletion.payments.length > 0 && (
+                <span className="block">תשלומים מקושרים: {deletion.payments.length}</span>
+              )}
+              {deletion.expenses.some((item) => item.target_version !== null) && (
+                <span className="block">
+                  יעדי תכנון:{" "}
+                  {deletion.expenses.filter((item) => item.target_version !== null).length}
+                </span>
+              )}
+              התשלומים ויעדי התכנון של ההוצאות יימחקו איתן. לא ניתן לבטל את הפעולה.
+            </>
+          }
+          confirmLabel={deletion.reset ? "כן, אפס הכל" : "מחק"}
+          busy={deleteBusy}
+          onConfirm={confirmDeletion}
+          onCancel={() => setDeletion(null)}
         />
       )}
       <UpgradeDialog
@@ -2051,7 +2101,7 @@ function ExpensesTable({
   expectedGuests: number;
   mealGuestCount: number;
   onUpdate: (id: string, patch: Partial<Expense>) => Promise<boolean>;
-  onDelete: (expense: Expense) => Promise<boolean>;
+  onDelete: (expense: Expense) => void;
   totalExpenses: number;
   costPerGuest: number;
   readOnly?: boolean;
@@ -2063,8 +2113,6 @@ function ExpensesTable({
   canViewVendors?: boolean;
   canEditVendorLink?: boolean;
 }) {
-  const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
-
   return (
     <>
       {/* Desktop / tablet table */}
@@ -2104,7 +2152,7 @@ function ExpensesTable({
                     mealGuestCount={mealGuestCount}
                     pricePerGuest={expectedGuests > 0 ? effective / expectedGuests : 0}
                     onUpdate={(patch) => onUpdate(e.id, patch)}
-                    onAskDelete={() => setDeleteTarget(e)}
+                    onAskDelete={() => onDelete(e)}
                     readOnly={readOnly}
                     finance={financeById?.get(e.id)}
                     vendors={vendors}
@@ -2157,7 +2205,7 @@ function ExpensesTable({
               mealGuestCount={mealGuestCount}
               pricePerGuest={expectedGuests > 0 ? effective / expectedGuests : 0}
               onUpdate={(patch) => onUpdate(e.id, patch)}
-              onAskDelete={() => setDeleteTarget(e)}
+              onAskDelete={() => onDelete(e)}
               readOnly={readOnly}
               finance={financeById?.get(e.id)}
               vendors={vendors}
@@ -2183,19 +2231,6 @@ function ExpensesTable({
           </div>
         )}
       </div>
-
-      {deleteTarget && (
-        <ConfirmDialog
-          title="למחוק את ההוצאה?"
-          message="לא ניתן לבטל את הפעולה."
-          confirmLabel="מחק"
-          onConfirm={async () => {
-            const ok = await onDelete(deleteTarget);
-            if (ok) setDeleteTarget((current) => (current === deleteTarget ? null : current));
-          }}
-          onCancel={() => setDeleteTarget(null)}
-        />
-      )}
     </>
   );
 }
@@ -2799,27 +2834,30 @@ function ActionButtons({
 
 function ConfirmDialog({
   title,
+  busy,
   message,
   confirmLabel,
   onConfirm,
   onCancel,
 }: {
   title: string;
-  message: string;
+  busy: boolean;
+  message: ReactNode;
   confirmLabel: string;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 }) {
   useEffect(() => {
+    if (busy) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  }, [onCancel, busy]);
 
   return (
     <div
       className="no-print fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4 backdrop-blur-sm"
-      onClick={onCancel}
+      onClick={busy ? undefined : onCancel}
     >
       <div
         className="w-full max-w-sm rounded-2xl bg-card p-6 shadow-xl ring-1 ring-border"
@@ -2829,12 +2867,14 @@ function ConfirmDialog({
         <p className="mt-2 text-sm text-muted-foreground">{message}</p>
         <div className="mt-5 flex justify-start gap-2">
           <button
+            disabled={busy}
             onClick={() => void onConfirm()}
             className="rounded-lg bg-destructive px-4 py-2 text-sm font-semibold text-destructive-foreground hover:opacity-90"
           >
-            {confirmLabel}
+            {busy ? "מוחקים..." : confirmLabel}
           </button>
           <button
+            disabled={busy}
             onClick={onCancel}
             className="rounded-lg border border-border bg-card px-4 py-2 text-sm hover:bg-secondary"
           >

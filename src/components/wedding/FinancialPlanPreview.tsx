@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
-import { useFinancialPlans, type SavedPlanTarget } from "@/hooks/useFinancialPlans";
+import type { useFinancialPlans, SavedPlanTarget } from "@/hooks/useFinancialPlans";
 import { editPlanDraft, planDraftChanged, type PlanDraft } from "@/lib/financial-plan-draft";
 import {
   buildPlanPreviewSnapshot,
@@ -16,6 +16,7 @@ import type { AdvisorContext } from "@/lib/advisor-analysis";
 
 type Props = {
   eventId: string;
+  plans: ReturnType<typeof useFinancialPlans>;
   today: string;
   canEditPlan: boolean;
   expenses: readonly (PlanPreviewExpense & { name: string })[];
@@ -33,6 +34,7 @@ function currentText(target: SavedPlanTarget | null) {
 
 export function FinancialPlanPreview({
   eventId,
+  plans,
   today,
   canEditPlan,
   expenses,
@@ -43,10 +45,7 @@ export function FinancialPlanPreview({
   advisor,
   advisorBasis,
 }: Props) {
-  const { plan, loading, refreshing, error, refresh, saveEvent, saveExpense } = useFinancialPlans(
-    eventId,
-    canEditPlan,
-  );
+  const { plan, loading, refreshing, error, refresh, saveEvent, saveExpense } = plans;
   const [eventDraft, setEventDraft] = useState<PlanDraft | null>(null);
   const [expenseDrafts, setExpenseDrafts] = useState<Record<string, PlanDraft>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);

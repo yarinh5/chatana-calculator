@@ -138,14 +138,14 @@ async function exercise(browser, mobile) {
     stage = layout + " reject stale deletion after a link change";
     await page.reload();
     await button("מחק").click();
-    const confirm = page
-      .getByRole("heading", { name: "למחוק את ההוצאה?" })
-      .locator("..")
-      .getByRole("button", { name: "מחק", exact: true });
+    const heading = page.getByRole("heading", { name: "למחוק את ההוצאה?" });
+    const confirm = heading.locator("..").getByRole("button", { name: "מחק", exact: true });
     await confirm.waitFor();
     await changeLink(b, 4010.3);
     await confirm.click();
-    await Promise.race([warning.waitFor(), confirm.waitFor({ state: "hidden" })]);
+    // The confirm button changes its name while the request is still pending.
+    await heading.waitFor({ state: "hidden" });
+    await warning.waitFor();
     const remaining = checked(
       await scoped(user.client.from("expenses").select("vendor_id,price")),
       "verify stale delete",
@@ -157,7 +157,7 @@ async function exercise(browser, mobile) {
       await page.reload();
       await button("מחק").click();
       await confirm.click();
-      await confirm.waitFor({ state: "hidden" });
+      await heading.waitFor({ state: "hidden" });
       assert.equal(
         checked(await scoped(user.client.from("expenses").select("id")), "verify fresh delete")
           .length,

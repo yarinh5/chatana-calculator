@@ -4,21 +4,25 @@ import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 
-export type SavedPlanTarget = { amount: number; version: number };
+export type SavedPlanTarget = { amount: number; version: number; updatedAt?: string };
 type PlanState = {
   event: SavedPlanTarget | null;
   expenses: ReadonlyMap<string, SavedPlanTarget>;
 };
 
 type TargetRow = { amount: number; version: number };
-type ExpenseTargetRow = TargetRow & { expense_id: string; expenses: { event_id: string } };
+type ExpenseTargetRow = TargetRow & {
+  expense_id: string;
+  updated_at: string;
+  expenses: { event_id: string };
+};
 
 const EMPTY_PLAN: PlanState = { event: null, expenses: new Map() };
 
 const queryKey = (userId: string | null, eventId: string | null) =>
   ["financial-plans", userId ?? "anonymous", eventId ?? "none"] as const;
 
-export function useFinancialPlans(eventId: string, canEdit: boolean) {
+export function useFinancialPlans(eventId: string, canEdit: boolean, enabled = true) {
   const { user } = useAuth();
   const userId = user?.id ?? null;
   const queryClient = useQueryClient();
@@ -52,7 +56,7 @@ export function useFinancialPlans(eventId: string, canEdit: boolean) {
 
   const query = useQuery<PlanState, Error>({
     queryKey: queryKey(userId, eventId),
-    enabled: !!eventId && !!userId,
+    enabled: enabled && !!eventId && !!userId,
     refetchOnWindowFocus: true,
     queryFn: async () => {
       const [{ data: eventRow, error: eventError }, expenseRows] = await Promise.all([
@@ -61,27 +65,34 @@ export function useFinancialPlans(eventId: string, canEdit: boolean) {
           .select("event_id,amount,version")
           .eq("event_id", eventId)
           .maybeSingle(),
-        loadCompleteFinanceRows<{ id: string; amount: number; version: number; eventId: string }>(
-          async (from, to) => {
-            const { data, count, error } = await supabase
-              .from("expense_budget_targets")
-              .select("expense_id,amount,version,expenses!inner(event_id)", { count: "exact" })
-              .eq("expenses.event_id", eventId)
-              .order("expense_id", { ascending: true })
-              .range(from, to);
-            return {
-              data:
-                (data as ExpenseTargetRow[] | null)?.map((row) => ({
-                  id: row.expense_id,
-                  amount: row.amount,
-                  version: row.version,
-                  eventId: row.expenses.event_id,
-                })) ?? null,
-              count,
-              error,
-            };
-          },
-        ),
+        loadCompleteFinanceRows<{
+          id: string;
+          amount: number;
+          version: number;
+          updatedAt: string;
+          eventId: string;
+        }>(async (from, to) => {
+          const { data, count, error } = await supabase
+            .from("expense_budget_targets")
+            .select("expense_id,amount,version,updated_at,expenses!inner(event_id)", {
+              count: "exact",
+            })
+            .eq("expenses.event_id", eventId)
+            .order("expense_id", { ascending: true })
+            .range(from, to);
+          return {
+            data:
+              (data as ExpenseTargetRow[] | null)?.map((row) => ({
+                id: row.expense_id,
+                updatedAt: row.updated_at,
+                amount: row.amount,
+                version: row.version,
+                eventId: row.expenses.event_id,
+              })) ?? null,
+            count,
+            error,
+          };
+        }),
       ]);
       if (eventError) throw eventError;
       if (eventRow && eventRow.event_id !== eventId) throw new Error("יעד האירוע אינו תואם");
@@ -90,7 +101,10 @@ export function useFinancialPlans(eventId: string, canEdit: boolean) {
       return {
         event: eventRow ? { amount: eventRow.amount, version: eventRow.version } : null,
         expenses: new Map(
-          expenseRows.map((row) => [row.id, { amount: row.amount, version: row.version }]),
+          expenseRows.map((row) => [
+            row.id,
+            { amount: row.amount, version: row.version, updatedAt: row.updatedAt },
+          ]),
         ),
       };
     },
@@ -104,7 +118,7 @@ export function useFinancialPlans(eventId: string, canEdit: boolean) {
     async (
       key: string,
       amount: number | null,
-      write: () => Promise<{ amount: number; version: number } | null>,
+      write: () => Promise<SavedPlanTarget | null>,
     ): Promise<boolean> => {
       if (!canEdit || !userId || !eventId || !query.data) return false;
       if (pending.current.has(key)) return false;
@@ -203,10 +217,12 @@ export function useFinancialPlans(eventId: string, canEdit: boolean) {
               .eq("expense_id", expenseId)
               .eq("version", current.version)
           : supabase.from("expense_budget_targets").insert({ expense_id: expenseId, amount });
-        const { data, error } = await request.select("expense_id,amount,version").maybeSingle();
+        const { data, error } = await request
+          .select("expense_id,amount,version,updated_at")
+          .maybeSingle();
         if (error || !data || data.expense_id !== expenseId)
           throw error ?? new Error("היעד השתנה או שאין הרשאה לשמור אותו");
-        return { amount: data.amount, version: data.version };
+        return { amount: data.amount, version: data.version, updatedAt: data.updated_at };
       });
     },
     [save],
