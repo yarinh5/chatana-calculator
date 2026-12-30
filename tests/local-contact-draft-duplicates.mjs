@@ -1,8 +1,9 @@
 // node tests/local-contact-draft-duplicates.mjs <wedding-os-qa directory> [Playwright package root]
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const { API_URL, app, account, chromium, cleanupAccounts } = localAuthFixture(false);
+const { API_URL, app, account, chromium, webkit, cleanupAccounts } = localAuthFixture(false);
 const shared = "איילה גלעד";
 const unique = "ניצן הררי";
 const csv = {
@@ -11,9 +12,9 @@ const csv = {
   buffer: Buffer.from(
     [
       "שם,טלפון,טלפון 2",
-      shared + ",050-001-5123,",
+      shared + ",050\u2011001\u20115123,",
       "גלעד משפחה,0500015125,+972500015123",
-      unique + ",0500015124,",
+      unique + ",\u2066+972500015124\u2069,",
       "איש קשר קיים,0500015126,+972500015127",
     ].join("\r\n"),
   ),
@@ -26,9 +27,26 @@ async function exercise(browser, mobile) {
   await user.rpc("create_workspace_guest", {
     _event_id: event_id,
     _full_name: "משפחת שקד",
-    _phone: "0500015127",
+    _phone: "050\u05be001\u05be5127",
     _group_category: "חברים מהצבא",
   });
+  stage = "direct batch duplicate against a previously entered formatted number";
+  const [duplicate] = await user.rpc("import_workspace_contacts", {
+    _event_id: event_id,
+    _contacts: [
+      {
+        _event_id: event_id,
+        _request_id: randomUUID(),
+        _full_name: "כפילות לבדיקה",
+        _phone: "+972500015127",
+        _group_size: 1,
+        _first_name: "בדיקה",
+        _group_category: null,
+      },
+    ],
+  });
+  assert.equal(duplicate.outcome, "duplicate");
+  assert.equal(duplicate.imported_guest_id, null);
   const context = await browser.newContext({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
     isMobile: mobile,
@@ -58,7 +76,9 @@ async function exercise(browser, mobile) {
       }
       return route.continue();
     });
-    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321|45321)\/)/, (ws) =>
+      ws.close(),
+    );
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
     const button = (root, name) => root.getByRole("button", { name, exact: true });
@@ -132,14 +152,16 @@ async function exercise(browser, mobile) {
   }
 }
 
-const browser = await chromium.launch();
+const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 try {
   for (const mobile of [false, true]) {
     try {
       stage = "isolated local account";
       await exercise(browser, mobile);
-    } catch {
-      throw Error("Contact draft QA failed at " + stage + (mobile ? " (mobile)" : " (desktop)"));
+    } catch (error) {
+      throw Error("Contact draft QA failed at " + stage + (mobile ? " (mobile)" : " (desktop)"), {
+        cause: error,
+      });
     }
   }
 } finally {

@@ -50,6 +50,31 @@ test("normalizes Israeli and international phone numbers without inventing missi
   assert.equal(normalizePhone("0501234567 ext 4"), null);
 });
 
+test("picker, vCard and pasted RTL numbers match the same invitation despite phone formatting", () => {
+  const saved = [{ id: "family", phone: "050\u05be001\u05be5123" }];
+  const entries = [
+    ...fromPickedContacts([{ name: ["איילה"], tel: ["050\u2011001\u20115123"] }]),
+    ...parseVCardContacts(
+      "BEGIN:VCARD\r\nFN:איילה\r\nTEL;VALUE=uri:tel:+972\u202f50\u00a0001\u20075123\r\nEND:VCARD",
+    ),
+    { fullName: "איילה", phones: ["\u2066+972500015123\u2069"] },
+  ];
+  const preview = prepareContactPreview(entries, saved);
+  assert.equal(preview.length, 3);
+  for (const row of preview) {
+    assert.equal(row.status, "existing_guest");
+    assert.equal(row.existingGuestId, "family");
+    assert.equal(row.matchedPhone, "+972500015123");
+  }
+  assert.deepEqual(
+    prepareContactPreview(entries, []).map((row) => row.status),
+    ["ready", "duplicate_import", "duplicate_import"],
+  );
+  assert.equal(normalizePhone("\u061c+1 (415) 555\u20102671"), "+14155552671");
+  assert.equal(normalizePhone("050\u2011001\u20115123;ext=1"), null);
+  assert.equal(normalizePhone("0500015123/0500015124"), null);
+});
+
 test("classifies horizontal touch swipes without taking over vertical scrolling", () => {
   assert.equal(classifyContactSwipe(90, 8, "touch"), "invite");
   assert.equal(classifyContactSwipe(-90, 8, "touch"), "decline");

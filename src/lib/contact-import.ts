@@ -403,7 +403,12 @@ type ExistingGuestPhone = { id: string; phone: string | null | undefined };
 
 /** Allow partial phone searches without treating digits inside names as a number. */
 export function compactPhoneInput(input: string): string | null {
-  const compact = input.replace(/[\s\u200e\u200f\u202a-\u202e().-]/g, "");
+  // Match private.contact_phone_key for Hebrew punctuation, non-breaking
+  // hyphens and bidi isolates. Keep extensions and extra numbers invalid.
+  const compact = input.replace(
+    /[\s\u05be\u061c\u200e\u200f\u2010-\u2013\u202a-\u202e\u2066-\u2069().-]/g,
+    "",
+  );
   return /^\+?\d+$/.test(compact) ? compact : null;
 }
 
