@@ -298,7 +298,7 @@ export function useExpensePayments(eventId: string | null | undefined) {
       mutate(`payment:${target.id}`, async (version, requestEventId) => {
         const { id, expenseId, updatedAt } = target;
         if (!isCurrentPayment(snapshotRef.current, version, target)) return false;
-        const { data, error } = await supabase
+        const { data, error, status } = await supabase
           .from("expense_payments")
           .update({
             amount: patch.amount,
@@ -313,11 +313,27 @@ export function useExpensePayments(eventId: string | null | undefined) {
           .select(paymentFields)
           .single();
         if (!isActive(version, requestEventId)) return false;
-        if (error || !data || data.id !== id || data.expense_id !== expenseId) {
+        const requested = { id, expenseId, ...patch };
+        if (status === 0 || status >= 500) {
+          // The PATCH may have committed. Only a fresh revision with every requested
+          // field can confirm the outcome, even if the submitted values were unchanged.
+          const refreshed = await reload();
+          if (!refreshed || !isActive(version, requestEventId)) return false;
+          const current = snapshotRef.current.rows.find((row) => row.id === id);
+          if (
+            !current?.updatedAt ||
+            current.updatedAt === updatedAt ||
+            !matchesPayment(current, requested)
+          )
+            return false;
+          toast.success("פרטי התשלום אומתו בהיסטוריה");
+          return true;
+        }
+        const saved = data && toPayment(data);
+        if (error || !saved || !matchesPayment(saved, requested)) {
           void reload();
           return false;
         }
-        const saved = toPayment(data);
         applyWrite(version, requestEventId, (rows) =>
           rows.map((row) => (row.id === id && row.updatedAt === updatedAt ? saved : row)),
         );

@@ -1,4 +1,4 @@
-// node tests/local-finance-sync.mjs <isolated wedding-os-qa-sync> [Playwright root] --realtime [--webkit] [--trial-poll]
+// node tests/local-finance-sync.mjs <isolated wedding-os-qa-sync> [Playwright root] --realtime [--webkit] [--trial-poll | --payment-edits]
 import assert from "node:assert/strict";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 
@@ -7,6 +7,157 @@ const { API_URL, app, account, checked, service, cleanupAccounts, chromium, webk
   localAuthFixture(false);
 const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 let stage = "setup";
+const paymentEdits = process.argv.includes("--payment-edits");
+
+async function checkPaymentEdits(page, mobile, peer, expenseId, checkTotals, eventId) {
+  stage = "locate workspace picker";
+  const picker = page.getByLabel("בחירת Workspace");
+  await picker.waitFor();
+  const personalId = await picker
+    .locator("option")
+    .evaluateAll(
+      (options, shared) => options.find((option) => option.value !== shared)?.value,
+      eventId,
+    );
+  assert.ok(personalId);
+  stage = "select shared workspace";
+  await picker.selectOption(eventId);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  stage = "payment summary for shared workspace";
+  await checkTotals(480, 100);
+  stage = "open payment history";
+  await (
+    mobile ? button("ניהול תשלומים") : page.getByTitle("ניהול תשלומים", { exact: true })
+  ).click();
+  const history = page.getByRole("heading", { name: "היסטוריית תשלומים", exact: true });
+  const dialog = history.locator("xpath=ancestor::div[.//button[@aria-label='סגור']][1]");
+  const amount = dialog.getByLabel("סכום", { exact: true });
+  const note = dialog.getByLabel("הערה", { exact: true });
+  const failure = dialog.getByRole("alert").filter({ hasText: "העדכון לא אושר" });
+  const payments = () => peer.client.from("expense_payments");
+  const pattern = API_URL + "/rest/v1/expense_payments?*";
+  let mode;
+  let blockRead = false;
+  const pending = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let writes = 0;
+  await page.route(pattern, async (route) => {
+    if (mode === "switch" && route.request().method() === "GET") {
+      const response = await route.fetch({ maxRedirects: 0 });
+      pending.resolve(true);
+      await release.promise;
+      return route.fulfill({ response });
+    }
+    if (blockRead && route.request().method() === "GET")
+      return route.fulfill({ status: 403, json: { message: "unavailable" } });
+    if (route.request().method() !== "PATCH") return route.continue();
+    writes++;
+    if (mode === "normal") return route.continue();
+    if (mode === "unchanged") return route.fulfill({ status: 503, json: { message: "offline" } });
+    if (mode === "stale") {
+      checked(
+        await payments()
+          .update({ amount: 200.75, note: "תיקון" })
+          .eq("expense_id", expenseId)
+          .select("id")
+          .single(),
+        "peer edits first",
+      );
+      return route.continue();
+    }
+    const response = await route.fetch({ maxRedirects: 0 });
+    assert.equal(response.status(), 200);
+    if (mode === "unverified") blockRead = true;
+    if (mode === "concurrent") {
+      checked(
+        await payments()
+          .update({ note: "גרסת שותף" })
+          .eq("expense_id", expenseId)
+          .select("id")
+          .single(),
+        "peer edits last",
+      );
+    }
+    if (mode === "gateway") return route.fulfill({ status: 502, json: { message: "gateway" } });
+    return route.abort("failed");
+  });
+  for (const [scenario, paid, success] of [
+    ["normal", 110.5, true],
+    ["lost", 125.25, true],
+    ["unchanged", 125.25, false],
+    ["gateway", 150.5, true],
+    ["concurrent", 180, false],
+    ["stale", 200.75, false],
+    ["unverified", 215.25, false],
+  ]) {
+    stage = "payment " + scenario;
+    mode = scenario;
+    await button("ערוך תשלום").click();
+    await amount.fill(String(paid));
+    await note.fill("תיקון");
+    const before = writes;
+    await button("עדכן תשלום").click();
+    if (mode === "unverified") {
+      await failure.waitFor();
+      blockRead = false;
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    }
+    await checkTotals(480, paid);
+    const record = checked(
+      await payments().select("amount,note").eq("expense_id", expenseId).single(),
+      "one saved record",
+    );
+    assert.equal(record.amount, paid);
+    assert.equal(record.note, mode === "concurrent" ? "גרסת שותף" : "תיקון");
+    stage += " database paid=" + record.amount + ", form result";
+    if (success) {
+      await amount.waitFor({ state: "hidden", timeout: 3000 });
+      assert.equal(await failure.count(), 0);
+    } else {
+      await failure.waitFor();
+      assert.equal(await amount.inputValue(), String(paid));
+      assert.equal(await note.inputValue(), "תיקון");
+      await dialog.getByRole("button", { name: "ביטול", exact: true }).click();
+    }
+    assert.equal(writes, before + 1);
+    await dialog
+      .getByText("נותר", { exact: true })
+      .locator("..")
+      .getByText(480 - paid + " ₪", { exact: true })
+      .waitFor();
+  }
+  stage = "switch workspace during verification";
+  await page
+    .locator("[data-sonner-toast]")
+    .filter({ hasText: "פרטי התשלום אומתו" })
+    .first()
+    .waitFor({ state: "hidden" });
+  await button("ערוך תשלום").click();
+  await amount.fill("245");
+  mode = "switch";
+  try {
+    await button("עדכן תשלום").click();
+    assert.equal(await Promise.race([pending.promise, page.waitForTimeout(6000)]), true);
+    await picker.selectOption(personalId);
+    await history.waitFor({ state: "hidden" });
+  } finally {
+    release.resolve();
+  }
+  mode = "done";
+  await picker.selectOption(eventId);
+  await checkTotals(480, 245);
+  assert.equal(await history.count(), 0);
+  assert.equal(
+    await page.locator("[data-sonner-toast]").filter({ hasText: "פרטי התשלום אומתו" }).count(),
+    0,
+  );
+  assert.equal(writes, 8);
+  console.log(
+    "PASS payment edits",
+    mobile ? "mobile" : "desktop",
+    "normal, lost PATCH, unchanged version, 502, conflicting note, stale write, failed verification, balances, workspace switch",
+  );
+}
 
 async function exercise(mobile, trial = false) {
   const owner = await account();
@@ -48,6 +199,21 @@ async function exercise(mobile, trial = false) {
       "add shared expense",
     ).id;
   const id = await add("צילום זוגי", 480);
+  if (paymentEdits) {
+    checked(
+      await peer.client
+        .from("expense_payments")
+        .insert({
+          expense_id: id,
+          amount: 100,
+          payment_date: "2026-01-02",
+          payment_type: "מקדמה",
+        })
+        .select("id")
+        .single(),
+      "seed payment",
+    );
+  }
   if (trial) for (const name of ["פרחים", "טבעות", "הזמנות"]) await add(name, 20);
   const change = async (patch) =>
     checked(
@@ -83,7 +249,11 @@ async function exercise(mobile, trial = false) {
     await context.route("**/*", (r) =>
       [API_URL, app].includes(new URL(r.request().url()).origin) ? r.continue() : r.abort(),
     );
-    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|45321)\/)/, (ws) => ws.close());
+    // Exercise recovery without a Realtime subscription or a refresh from another tab.
+    await context.routeWebSocket(
+      paymentEdits ? /.*/ : /^wss?:\/\/(?!127\.0\.0\.1:(8097|45321)\/)/,
+      (ws) => ws.close(),
+    );
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
     let writes = 0;
@@ -111,10 +281,13 @@ async function exercise(mobile, trial = false) {
       page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
     stage = "login";
     await page.goto(app + "/login");
-    await page.locator('input[type="email"]').fill(owner.email);
-    await page.locator('input[type="password"]').fill(owner.password);
+    const actor = paymentEdits ? peer : owner;
+    await page.locator('input[type="email"]').fill(actor.email);
+    await page.locator('input[type="password"]').fill(actor.password);
     await button("התחבר").click();
     await page.waitForURL(app + "/dashboard");
+    if (paymentEdits)
+      return await checkPaymentEdits(page, mobile, owner, id, checkTotals, event_id);
     if (trial) {
       stage = "Trial count before remote change";
       const counter = (n) => page.getByText(n + " מתוך 5", { exact: true });
