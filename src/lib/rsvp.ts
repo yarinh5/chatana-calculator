@@ -8,6 +8,19 @@ export type RsvpRow = Database["public"]["Functions"]["list_workspace_rsvps"]["R
 
 export type PublicRsvp = Database["public"]["Functions"]["get_public_rsvp"]["Returns"][number];
 
+// Both forms compare only the answer they saw. Contact timestamps and tokens
+// are not reply data. The public form treats all unanswered states alike.
+export function expectedRsvpReply(row: RsvpRow | PublicRsvp, collectDietary: boolean) {
+  return {
+    group_size: row.group_size,
+    status: !("guest_id" in row) && row.confirmed_count == null ? null : row.status,
+    confirmed_count: row.confirmed_count ?? null,
+    note: row.note ?? null,
+    rsvp_collect_dietary: collectDietary,
+    dietary_notes: collectDietary ? (row.dietary_notes ?? null) : null,
+  };
+}
+
 export const RSVP_STATUSES: RsvpStatus[] = [
   "not_sent",
   "sent",

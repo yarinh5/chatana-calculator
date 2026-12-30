@@ -2522,6 +2522,19 @@ export type Database = {
           updated_at: string;
         }[];
       };
+      set_guest_rsvp_state_if_current: {
+        Args: {
+          _confirmed_count?: number;
+          _dietary_notes?: string;
+          _expected: Json;
+          _guest_id: string;
+          _note?: string;
+          _status: Database["public"]["Enums"]["rsvp_status"];
+        };
+        Returns: {
+          guest_id: string;
+        }[];
+      };
       set_workspace_guest_reception: {
         Args: {
           _arrived_count?: number;
@@ -2596,6 +2609,21 @@ export type Database = {
           confirmed_count: number;
           message: string;
           responded_at: string;
+          status: Database["public"]["Enums"]["rsvp_status"];
+        }[];
+      };
+      submit_public_rsvp_if_current: {
+        Args: {
+          _confirmed_count: number;
+          _dietary_notes?: string;
+          _expected: Json;
+          _note?: string;
+          _token: string;
+        };
+        Returns: {
+          confirmed_count: number;
+          dietary_notes: string;
+          note: string;
           status: Database["public"]["Enums"]["rsvp_status"];
         }[];
       };
