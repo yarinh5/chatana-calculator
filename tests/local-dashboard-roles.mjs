@@ -242,6 +242,10 @@ async function checkBar(root, name, now, max) {
 async function checkOverview(page, withManagement) {
   const panel = overview(page);
   await panel.getByRole("heading", { name: "האירוע במבט אחד" }).waitFor();
+  assert.equal(
+    await panel.getByRole("button", { name: /^(הגדרת|עריכת) תאריך החתונה$/ }).count(),
+    0,
+  );
   const card = panel.locator('a[href="/guests"]').filter({ hasText: "מוזמנים" });
   await card.getByText("2 קבוצות הזמנה").waitFor();
   await card.getByText("5", { exact: true }).waitFor();

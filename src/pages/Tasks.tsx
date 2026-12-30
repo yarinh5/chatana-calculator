@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
+import { WeddingDateControl } from "@/components/wedding/WeddingDateControl";
 import { useAuth } from "@/hooks/use-auth";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useTaskAssignees } from "@/hooks/useTaskAssignees";
@@ -22,7 +23,7 @@ import {
   useWorkspaceLinkOptions,
   type WorkspacePaymentOption,
 } from "@/hooks/useWorkspaceLinkOptions";
-import { israelToday } from "@/lib/dashboard-overview";
+import { useIsraelToday } from "@/hooks/useIsraelToday";
 import { newSecureUuid } from "@/lib/secure-uuid";
 import type { TaskAssigneeOption } from "@/lib/task-assignees";
 import {
@@ -82,6 +83,7 @@ export default function Tasks() {
         eventId={workspace.activeEventId!}
         weddingDate={workspace.activeWorkspace.wedding_date}
         eventName={workspace.activeWorkspace.event_name}
+        canEditDate={workspace.can("event_edit") && subscription.canEdit}
         canEditPermission={workspace.can("tasks_edit") && subscription.canEdit}
         canViewVendor={canViewVendors}
         canViewPayment={canViewPaymentSources}
@@ -127,6 +129,7 @@ function TaskPlanner({
   eventId,
   weddingDate,
   eventName,
+  canEditDate,
   canEditPermission,
   canViewVendor,
   canViewPayment,
@@ -149,6 +152,7 @@ function TaskPlanner({
   eventId: string;
   weddingDate: string | null;
   eventName: string;
+  canEditDate: boolean;
   canEditPermission: boolean;
   canViewVendor: boolean;
   canViewPayment: boolean;
@@ -205,15 +209,12 @@ function TaskPlanner({
   const pendingCreateRef = useRef<WeddingTask | null>(null);
   const checklistIdsRef = useRef(new Map<string, string>());
   const mountedRef = useRef(true);
-  const [today, setToday] = useState(israelToday);
+  const today = useIsraelToday();
   const [month, setMonth] = useState(() => today.slice(0, 7));
   useEffect(() => {
     mountedRef.current = true;
-    const refreshDay = () => setToday(israelToday());
-    const timer = window.setInterval(refreshDay, 60_000);
     return () => {
       mountedRef.current = false;
-      window.clearInterval(timer);
     };
   }, []);
   const daysToWedding = daysUntilDate(weddingDate, today);
@@ -435,15 +436,22 @@ function TaskPlanner({
           <p className="text-sm text-muted-foreground">{eventName}</p>
           <h1 className="font-display text-3xl">משימות וציר זמן</h1>
         </div>
-        <p className="text-sm font-semibold">
-          {daysToWedding === null
-            ? "הוסיפו תאריך חתונה כדי לראות ספירה לאחור"
-            : daysToWedding < 0
-              ? "יום החתונה חלף"
-              : daysToWedding === 0
-                ? "החתונה היום!"
-                : `${daysToWedding} ימים לחתונה`}
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-sm font-semibold" aria-live="polite">
+            {daysToWedding === null
+              ? canEditDate
+                ? "בחרו תאריך כדי להתחיל את הספירה לאחור"
+                : "טרם נקבע תאריך לחתונה"
+              : daysToWedding < 0
+                ? "יום החתונה חלף"
+                : daysToWedding === 0
+                  ? "החתונה היום!"
+                  : daysToWedding === 1
+                    ? "מחר החתונה!"
+                    : `${daysToWedding} ימים לחתונה`}
+          </p>
+          <WeddingDateControl editable={canEditDate} />
+        </div>
       </div>
       <div role="status" className="mb-5 rounded-2xl border border-gold/40 bg-gold/10 p-4 text-sm">
         המשימות נשמרות בסביבת העבודה ומשותפות לחבריה לפי הרשאותיהם.

@@ -37,6 +37,11 @@ type WorkspaceState = {
   can: (capability: WorkspaceCapability) => boolean;
   selectWorkspace: (eventId: string) => void;
   refresh: () => Promise<void>;
+  saveWeddingDate: (
+    original: string | null,
+    next: string | null,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
   refreshAndSelectWorkspace: (eventId: string) => Promise<boolean>;
   clearSelection: () => void;
 };
@@ -132,6 +137,47 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     await queryClient.invalidateQueries({ queryKey: queryKey(userId) });
   }, [queryClient, userId]);
 
+  const saveWeddingDate = useCallback(
+    async (original: string | null, next: string | null, signal: AbortSignal) => {
+      if (
+        !userId ||
+        !activeWorkspace?.effective_capabilities.includes("event_edit") ||
+        signal.aborted
+      )
+        return false;
+      const eventId = activeWorkspace.event_id;
+      const key = queryKey(userId);
+      try {
+        // Compare only the date the editor opened, allowing unrelated changes to the event.
+        const update = supabase.from("events").update({ wedding_date: next }).eq("id", eventId);
+        const scoped =
+          original === null ? update.is("wedding_date", null) : update.eq("wedding_date", original);
+        const { data, error } = await scoped
+          .select("id,wedding_date")
+          .abortSignal(signal)
+          .maybeSingle();
+        if (error) throw error;
+        if (signal.aborted || !data || data.id !== eventId || data.wedding_date !== next)
+          return false;
+
+        // A list refresh started before the write must not restore the old countdown.
+        await queryClient.cancelQueries({ queryKey: key, exact: true });
+        if (signal.aborted) return false;
+        queryClient.setQueryData<WorkspaceAccess[]>(key, (rows) =>
+          rows?.map((row) =>
+            row.event_id === eventId && row.wedding_date === original
+              ? { ...row, wedding_date: next }
+              : row,
+          ),
+        );
+        return true;
+      } finally {
+        void queryClient.invalidateQueries({ queryKey: key, exact: true });
+      }
+    },
+    [activeWorkspace, queryClient, userId],
+  );
+
   const refreshAndSelectWorkspace = useCallback(
     async (eventId: string) => {
       if (!userId) return false;
@@ -164,6 +210,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       can: (capability) => capabilities.has(capability),
       selectWorkspace,
       refresh,
+      saveWeddingDate,
       refreshAndSelectWorkspace,
       clearSelection,
     };
@@ -174,6 +221,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     query.isFetching,
     query.isLoading,
     refresh,
+    saveWeddingDate,
     refreshAndSelectWorkspace,
     selectWorkspace,
     clearSelection,

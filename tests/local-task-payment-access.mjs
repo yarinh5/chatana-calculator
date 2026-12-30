@@ -110,6 +110,8 @@ try {
 
   // Owner promotes the collaborator between opening and saving. No workspace refetch yet.
   await reopen();
+  const setDate = button("הגדרת תאריך החתונה");
+  assert.equal(await setDate.count(), 0, "Task access alone cannot change the wedding date");
   assert.ok(await linked.isDisabled());
   await changeRole("editor");
   await rename("לברר שעות צילום", payment.id);
@@ -117,6 +119,7 @@ try {
 
   await page.reload();
   await reopen();
+  await setDate.waitFor();
   await linked.locator("option[value='" + payment.id + "']").waitFor({ state: "attached" });
   assert.equal(await linked.inputValue(), payment.id);
   await changeRole("event_manager");
