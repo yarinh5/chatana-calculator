@@ -84,9 +84,25 @@ const layout = {
   ],
 };
 
+const versions = new Map([
+  ["member-a", "v1"],
+  ["member-b", "v2"],
+]);
+
+test("map verification tracks only assigned member revisions and never uses names", () => {
+  const signature = (known) => receptionMapPlaces(layout, "group", "table-b", known);
+  const current = signature(versions);
+  assert.equal(typeof current, "string");
+  assert.equal(signature(new Map([...versions, ["other", "v3"]])), current);
+  assert.notEqual(signature(new Map([...versions, ["member-a", "v3"]])), current);
+  assert.equal(signature(new Map([["member-a", "v1"]])), null);
+  assert.equal(signature(null), null);
+  assert.equal(typeof receptionMapPlaces(layout, "group", "table-a", null), "string");
+});
+
 test("the selected group's table stays current through unrelated changes but not a member or seat move", () => {
   const target = (assignments) =>
-    receptionMapPlaces({ ...layout, assignments }, "group", "table-b");
+    receptionMapPlaces({ ...layout, assignments }, "group", "table-b", versions);
   const initial = target(layout.assignments);
   const [named, elsewhere, anonymous, sibling, unrelated] = layout.assignments;
   assert.doesNotMatch(initial, /private|יעל|חברים/);
@@ -126,7 +142,7 @@ test("rotated sides guide just the selected group and changed directions invalid
     ),
   });
   const directions = (angle) => receptionSeatDirections(rotated(angle), "group", "table-b");
-  const places = (angle) => receptionMapPlaces(rotated(angle), "group", "table-b");
+  const places = (angle) => receptionMapPlaces(rotated(angle), "group", "table-b", versions);
   assert.deepEqual(directions(90), [
     { seat: 1, angle: 90, direction: "מימין" },
     { seat: 4, angle: 270, direction: "משמאל" },
@@ -149,6 +165,7 @@ test("split groups see their own seats, counts and names with whole-table occupa
       count: 2,
       overCapacity: false,
       invalidSeats: false,
+      hasMembers: false,
       places: [{ count: 2, seatNumber: null, memberName: null }],
     },
     {
@@ -160,6 +177,7 @@ test("split groups see their own seats, counts and names with whole-table occupa
       count: 3,
       overCapacity: false,
       invalidSeats: false,
+      hasMembers: true,
       places: [
         { count: 1, seatNumber: 1, memberName: null },
         { count: 1, seatNumber: 4, memberName: "יעל" },
@@ -176,6 +194,9 @@ test("split groups see their own seats, counts and names with whole-table occupa
 
 test("missing member access leaves seat numbers visible with no identities", () => {
   const result = receptionTables(layout, groups, null);
+  assert.equal(result.group[0].hasMembers, false);
+  assert.equal(result.group[1].hasMembers, true);
+  assert.equal(result.other[0].hasMembers, false);
   assert.deepEqual(
     result.group[1].places.map((p) => p.seatNumber),
     [1, 4, null],

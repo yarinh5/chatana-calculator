@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
@@ -13,6 +14,48 @@ export type GuestMemberUpdate = Omit<
   Database["public"]["Tables"]["guest_members"]["Update"],
   "guest_id" | "id" | "created_at" | "updated_at"
 >;
+
+// Reception needs current identities, not dietary, age or accessibility details.
+type ReceptionMember = Pick<GuestMember, "id" | "guest_id" | "full_name" | "updated_at">;
+
+export function useReceptionMembers(eventId: string | null, userId: string | null) {
+  const active = !!eventId && !!userId;
+  const query = useQuery({
+    queryKey: ["reception-members", userId, eventId],
+    enabled: active,
+    refetchInterval: active ? 60_000 : false,
+    refetchOnWindowFocus: true,
+    retry: false,
+    gcTime: 0,
+    queryFn: ({ signal }) => {
+      if (!eventId || !userId) throw new Error("אין אירוע פעיל");
+      return loadCompleteGuestRows<ReceptionMember>((from, to) =>
+        supabase
+          .rpc("list_workspace_guest_members", { _event_id: eventId }, { count: "exact" })
+          .select("id,guest_id,full_name,updated_at")
+          .order("id")
+          .range(from, to)
+          .abortSignal(signal),
+      );
+    },
+  });
+  const members = active && query.isSuccess && query.fetchStatus === "idle" ? query.data : null;
+  const versions = useMemo(
+    () => members && new Map(members.map((row) => [row.id, row.updated_at])),
+    [members],
+  );
+  return {
+    members,
+    versions,
+    refreshing: query.isFetching,
+    unavailable: active && !members && !query.isFetching,
+    refresh: async () => {
+      if (!active) return false;
+      const updated = await query.refetch();
+      return updated.isSuccess && updated.fetchStatus === "idle";
+    },
+  };
+}
 
 export function useGuestMembers(eventId: string | null) {
   const [members, setMembers] = useState<GuestMember[]>([]);

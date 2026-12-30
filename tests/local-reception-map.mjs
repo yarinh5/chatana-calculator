@@ -8,6 +8,7 @@ const { API_URL, app, account, checked, service, chromium, webkit, cleanupAccoun
   localAuthFixture(false);
 const family = "משפחת שדה";
 const member = "נטע שדה";
+const renamed = "מור לוין";
 const secret = "הערה פרטית לבדיקה";
 const button = (root, name) => root.getByRole("button", { name, exact: true });
 let stage;
@@ -33,14 +34,34 @@ async function seed(owner) {
     _group_size: 3,
     _notes: secret,
   });
-  const { id: memberId } = checked(
+  const { id: memberId, updated_at: originalVersion } = checked(
     await owner.client
       .from("guest_members")
       .insert({ guest_id: guestId, full_name: member, position: 0, dietary_notes: secret })
-      .select("id")
+      .select("id, updated_at")
       .single(),
     "named guest",
   );
+  const [{ id: otherGroup }] = await owner.rpc("create_workspace_guest", {
+    _event_id: event_id,
+    _full_name: "משפחת בר",
+    _group_size: 1,
+  });
+  const { id: otherId } = checked(
+    await owner.client
+      .from("guest_members")
+      .insert({ guest_id: otherGroup, full_name: "גיל בר", position: 0 })
+      .select("id")
+      .single(),
+    "unrelated member",
+  );
+  const editor = await account();
+  const [invitation] = await owner.rpc("create_event_invitation", {
+    _event_id: event_id,
+    _email: editor.email,
+    _role: "editor",
+  });
+  await editor.rpc("accept_event_invitation", { _token: invitation.token });
   const layout = randomUUID();
   const tables = [2, 8].map((number, i) => ({
     id: randomUUID(),
@@ -83,14 +104,34 @@ async function seed(owner) {
     assert.equal(saved.id, layout);
     version = saved.version;
   }
+  let memberVersion = originalVersion;
+  async function rename(full_name, other = false) {
+    const changed = checked(
+      await editor.client
+        .from("guest_members")
+        .update({ full_name })
+        .eq("id", other ? otherId : memberId)
+        .eq("guest_id", other ? otherGroup : guestId)
+        .select("id, full_name, updated_at")
+        .single(),
+      "editor renames guest",
+    );
+    assert.ok(changed.id === (other ? otherId : memberId) && changed.full_name === full_name);
+    if (!other) {
+      assert.notEqual(changed.updated_at, memberVersion);
+      memberVersion = changed.updated_at;
+    }
+    const [current] = await owner.rpc("list_seating_layouts", { _event_id: event_id });
+    assert.ok(current.id === layout && current.is_active && current.version === version);
+  }
   await save(tables[0], 3);
-  return { save, tables };
+  return { save, tables, rename };
 }
 
 async function exercise(browser, mobile) {
   stage = "local setup";
   const owner = await account();
-  const { save, tables } = await seed(owner);
+  const { save, tables, rename } = await seed(owner);
   const context = await browser.newContext({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
     isMobile: mobile,
@@ -145,7 +186,7 @@ async function exercise(browser, mobile) {
     };
     const checkPrivacy = async () => {
       const html = await dialog.innerHTML();
-      assert.ok([family, member, secret].every((value) => !html.includes(value)));
+      assert.ok([family, member, renamed, secret].every((value) => !html.includes(value)));
       assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
     };
     const unavailable = async () => {
@@ -155,11 +196,12 @@ async function exercise(browser, mobile) {
       await close();
     };
     const focus = () => page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
-    const heldCheck = async (action, closeEarly = false) => {
-      const rpc = API_URL + "/rest/v1/rpc/list_seating_layouts*";
+    const rpc = API_URL + "/rest/v1/rpc/list_seating_layouts*";
+    const membersRpc = API_URL + "/rest/v1/rpc/list_workspace_guest_members*";
+    const heldCheck = async (action, closeEarly = false, target = rpc) => {
       const gate = Promise.withResolvers();
       await page.route(
-        rpc,
+        target,
         async (route) => {
           await gate.promise;
           await route.continue();
@@ -167,15 +209,21 @@ async function exercise(browser, mobile) {
         { times: 1 },
       );
       try {
-        const started = page.waitForRequest(rpc, { timeout: 6000 });
+        const started = page.waitForRequest(target, { timeout: 6000 });
         await action();
+        let request;
         try {
-          await started;
+          request = await started;
         } catch {
           if (await dialog.getByRole("img").isVisible())
             stage = "outdated seating map visible without a new read";
           throw Error("Expected a fresh seating read");
         }
+        if (target === membersRpc)
+          assert.equal(
+            new URL(request.url()).searchParams.get("select"),
+            "id,guest_id,full_name,updated_at",
+          );
         await dialog.getByText(/בודקים את השיבוץ המעודכן/).waitFor();
         assert.equal(await dialog.getByRole("img").count(), 0);
         await checkPrivacy();
@@ -212,7 +260,6 @@ async function exercise(browser, mobile) {
       .getByText(member + " · מושב 4")
       .waitFor();
     stage = "read failure hides the cached map and a new read restores it";
-    const rpc = API_URL + "/rest/v1/rpc/list_seating_layouts*";
     await page.route(rpc, (route) => route.fulfill({ status: 403, json: { message: "denied" } }));
     await show(8).click();
     const retry = button(dialog, "בדקו שוב את השיבוץ");
@@ -234,6 +281,71 @@ async function exercise(browser, mobile) {
     await finished;
     await show(8).waitFor();
     assert.equal(await dialog.count(), 0);
+
+    // The member can change independently of the layout, even at the same numbered place.
+    const search = page.getByRole("textbox", { name: /חיפוש מהיר/ });
+    const verifyIdentity = async (current, previous) => {
+      const seat = placement(8).getByText(current + " · מושב 4", { exact: true });
+      await seat.waitFor();
+      assert.ok(!(await card.innerText()).includes(previous));
+      await search.fill(previous);
+      await card.waitFor({ state: "hidden" });
+      await search.fill(current);
+      await seat.waitFor();
+      await search.fill("");
+    };
+    stage = "rename before opening at unchanged layout revision";
+    await rename(renamed);
+    await heldCheck(() => show(8).click(), false, membersRpc);
+    await unavailable();
+    await verifyIdentity(renamed, member);
+    await show(8).click();
+    await image.waitFor();
+    await checkPrivacy();
+
+    stage = "editor renames someone in another group";
+    await rename("שחר בר", true);
+    await heldCheck(focus, false, membersRpc);
+    await image.waitFor();
+    await checkPrivacy();
+
+    stage = "rename at unchanged seat while map is open";
+    await rename(member);
+    await heldCheck(focus, false, membersRpc);
+    await unavailable();
+    await verifyIdentity(member, renamed);
+
+    stage = "missing name verification blocks directions until retry";
+    await page.route(membersRpc, (route) =>
+      route.fulfill({ status: 403, json: { message: "denied" } }),
+    );
+    await show(8).click();
+    await retry.waitFor({ timeout: 18000 });
+    assert.equal(await dialog.getByRole("img").count(), 0);
+    await checkPrivacy();
+    await page.unroute(membersRpc);
+    await heldCheck(() => retry.click(), false, membersRpc);
+    await image.waitFor();
+    await checkPrivacy();
+    await close();
+    stage = "missing member data blocks only named placements before opening";
+    await page.route(membersRpc, (route) =>
+      route.fulfill({ status: 403, json: { message: "denied" } }),
+    );
+    await focus();
+    await page.getByText(/שמות המשתתפים אינם זמינים/).waitFor();
+    await show(8).waitFor();
+    assert.ok(await show(8).isDisabled());
+    await show(2).click();
+    await dialog.getByRole("img", { name: "סקיצת האולם · שולחן 2 מודגש" }).waitFor();
+    await checkPrivacy();
+    await close();
+    await page.unroute(membersRpc);
+    await button(page, "רענון רשימת המוזמנים").click();
+    await placement(8)
+      .getByText(member + " · מושב 4")
+      .waitFor();
+    assert.ok(await show(8).isEnabled());
     assert.equal(blockedWrites, 0);
   } finally {
     await context.close();
@@ -248,7 +360,7 @@ try {
     try {
       await exercise(browser, mobile);
       console.log(
-        "PASS split-group map, member move, unrelated save, seat change",
+        "PASS split-group map, member move, unrelated save, seat change, name change and retry",
         engine,
         viewport,
       );

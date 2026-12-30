@@ -24,6 +24,8 @@ export type ReceptionSeating =
       version: number;
       layoutName: string;
       byGuestId: Record<string, ReceptionTable[]>;
+      memberVersions: ReadonlyMap<string, string> | null;
+      checkingMembers: boolean;
     };
 
 function MapTable({ table, focus }: { table: SeatingTable; focus: boolean }) {
@@ -158,14 +160,28 @@ export function ReceptionMapDialog({
 }) {
   if (seating.kind === "hidden") return null;
   const { selection, version } = check;
-  const unavailable = seating.kind === "unavailable" || version === "failed";
-  const checking = version === "checking" || seating.kind === "loading";
+  const currentPlaces =
+    seating.kind === "ready"
+      ? receptionMapPlaces(
+          seating.plan,
+          selection.guestId,
+          selection.tableId,
+          seating.memberVersions,
+        )
+      : undefined;
+  const checking =
+    version === "checking" ||
+    seating.kind === "loading" ||
+    (seating.kind === "ready" && currentPlaces === null && seating.checkingMembers);
+  const unavailable =
+    seating.kind === "unavailable" || version === "failed" || (currentPlaces === null && !checking);
   const table =
     seating.kind === "ready" &&
     seating.layoutId === selection.layoutId &&
     typeof version === "number" &&
     seating.version >= version &&
-    receptionMapPlaces(seating.plan, selection.guestId, selection.tableId) === selection.places
+    currentPlaces !== null &&
+    currentPlaces === selection.places
       ? seating.byGuestId[selection.guestId]?.find(
           (item) => item.id === selection.tableId && item.number === selection.tableNumber,
         )
@@ -258,6 +274,7 @@ export function ReceptionPlacements({
       )}
       {tables.map((table) => {
         const label = seatingTableLabel(table);
+        const needsVerification = table.hasMembers && !seating.memberVersions;
         const details = table.places.filter(
           (place) => place.memberName || place.seatNumber !== null,
         );
@@ -278,21 +295,34 @@ export function ReceptionPlacements({
                 type="button"
                 aria-haspopup="dialog"
                 aria-label={`הצגת שולחן ${table.number} בסקיצה`}
-                onClick={(event) =>
+                disabled={needsVerification}
+                onClick={(event) => {
+                  const places = receptionMapPlaces(
+                    seating.plan,
+                    guestId,
+                    table.id,
+                    seating.memberVersions,
+                  );
+                  if (places === null) return;
                   showMap(
                     {
                       layoutId: seating.layoutId,
                       guestId,
                       tableId: table.id,
                       tableNumber: table.number,
-                      places: receptionMapPlaces(seating.plan, guestId, table.id),
+                      places,
                     },
                     event.currentTarget,
-                  )
-                }
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-semibold hover:bg-secondary"
+                  );
+                }}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-semibold enabled:hover:bg-secondary disabled:text-muted-foreground"
               >
-                <MapPin aria-hidden="true" size={16} /> הצגה בסקיצה
+                <MapPin aria-hidden="true" size={16} />
+                {needsVerification
+                  ? seating.checkingMembers
+                    ? "בודקים שמות…"
+                    : "רעננו את הרשימה להצגת המפה"
+                  : "הצגה בסקיצה"}
               </button>
             </div>
             {details.length > 0 && (

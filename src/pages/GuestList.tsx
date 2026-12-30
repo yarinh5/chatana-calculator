@@ -7,7 +7,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { AppTopBar } from "@/components/AppTopBar";
 import { useGuests, type GuestFilter } from "@/hooks/useGuests";
-import { useGuestMembers } from "@/hooks/useGuestMembers";
+import { useGuestMembers, useReceptionMembers } from "@/hooks/useGuestMembers";
 import { useGuestCategories } from "@/hooks/useGuestCategories";
 import { useActiveSeatingLayout } from "@/hooks/useActiveSeatingLayout";
 import { useSubscription } from "@/hooks/useSubscription";
@@ -216,7 +216,7 @@ export default function GuestList({
     void loadEvent();
   }, [loadEvent]);
 
-  const guestMembers = useGuestMembers(eventId);
+  const guestMembers = useGuestMembers(dayMode && !adminView ? null : eventId);
   const memberDataReady =
     !!eventId &&
     guestMembers.loadedEventId === eventId &&
@@ -304,6 +304,7 @@ export default function GuestList({
   const canViewSeating = inReception && workspace.can("seating_view");
   const canViewResponses = inReception && workspace.can("rsvp_view");
   const seating = useActiveSeatingLayout(guestEventId, userId, canViewSeating);
+  const identities = useReceptionMembers(inReception ? guestEventId : null, userId);
   const responses = usePlanningRsvp(guestEventId, userId, canViewResponses);
   const responsesLoading =
     canViewResponses && (responses.isFetching || loading || refreshingGuests);
@@ -348,7 +349,9 @@ export default function GuestList({
         version: seating.activeLayout.version,
         layoutName: name,
         plan,
-        byGuestId: receptionTables(plan, allGuests, memberDataReady ? guestMembers.members : null),
+        byGuestId: receptionTables(plan, allGuests, identities.members),
+        memberVersions: identities.versions,
+        checkingMembers: identities.refreshing,
       };
     } catch {
       return { kind: "unavailable" };
@@ -363,18 +366,19 @@ export default function GuestList({
     seating.available,
     seating.refreshing,
     seating.loading,
-    memberDataReady,
-    guestMembers.members,
+    identities.members,
+    identities.versions,
+    identities.refreshing,
   ]);
   const receptionMembers = useMemo(() => {
     const names: Record<string, string[]> = Object.create(null);
-    if (inReception && memberDataReady && !guestsError) {
-      for (const member of guestMembers.members) {
+    if (identities.members && !guestsError) {
+      for (const member of identities.members) {
         if (member.full_name?.trim()) (names[member.guest_id] ??= []).push(member.full_name.trim());
       }
     }
     return names;
-  }, [guestMembers.members, memberDataReady, inReception, guestsError]);
+  }, [identities.members, guestsError]);
   const guestListReadOnly = effectiveReadOnly || !!guestsError;
   const canManageCategories =
     !!guestEventId && !adminView && !guestListReadOnly && (workspace.isOwner || isAdmin);
@@ -721,7 +725,7 @@ export default function GuestList({
                 await Promise.all([
                   refreshReceptionGuests(),
                   canViewSeating ? seating.refresh() : true,
-                  guestMembers.refresh(),
+                  identities.refresh(),
                   canViewResponses ? responses.refetch().then((result) => result.isSuccess) : true,
                   canViewGifts ? guestGifts.refresh() : true,
                 ]);
@@ -738,7 +742,10 @@ export default function GuestList({
             giftMethods={giftMethods}
             detailedGiftGuestIds={detailedGiftGuestIds}
             seating={receptionSeating}
-            onRefreshLayout={seating.refreshLayout}
+            onRefreshLayout={async () => {
+              const [layout] = await Promise.all([seating.refreshLayout(), identities.refresh()]);
+              return layout;
+            }}
             onRetryAssignmentAccess={
               receptionPaused &&
               canViewSeating &&
@@ -758,7 +765,7 @@ export default function GuestList({
                 : undefined
             }
             memberNames={receptionMembers}
-            memberError={!!guestMembers.error}
+            memberError={identities.unavailable}
             receptionReport={receptionReport}
             responsesLoading={responsesLoading}
           />

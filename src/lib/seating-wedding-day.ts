@@ -35,14 +35,21 @@ export function receptionSeatDirections(plan: SeatingPlan, guestId: string, tabl
 // For an open reception map, a family still using the same table is not enough:
 // one person may have moved while a sibling remained. Ignore changes to other
 // groups and the order in which the server returns the assignments.
-export function receptionMapPlaces(plan: SeatingPlan, guestId: string, tableId: string) {
-  return JSON.stringify([
-    receptionSeatDirections(plan, guestId, tableId),
-    plan.assignments
-      .filter((row) => row.guestId === guestId && row.tableId === tableId)
-      .map(({ memberId, seatNumber, count }) => JSON.stringify([memberId, seatNumber, count]))
-      .sort(),
-  ]);
+export function receptionMapPlaces(
+  plan: SeatingPlan,
+  guestId: string,
+  tableId: string,
+  memberVersions: ReadonlyMap<string, string> | null,
+) {
+  const places: string[] = [];
+  for (const row of plan.assignments) {
+    if (row.guestId !== guestId || row.tableId !== tableId) continue;
+    // Renaming someone does not change the layout version. Keep revisions, never names.
+    const version = row.memberId ? memberVersions?.get(row.memberId) : null;
+    if (row.memberId && !version) return null;
+    places.push(JSON.stringify([row.memberId, version, row.seatNumber, row.count]));
+  }
+  return JSON.stringify([receptionSeatDirections(plan, guestId, tableId), places.sort()]);
 }
 
 export type ReceptionTable = {
@@ -54,6 +61,7 @@ export type ReceptionTable = {
   capacity: number;
   overCapacity: boolean;
   invalidSeats: boolean;
+  hasMembers: boolean;
   places: { count: number; seatNumber: number | null; memberName: string | null }[];
 };
 
@@ -102,7 +110,8 @@ export function receptionTables(
     if (!positiveInteger(table.capacity) || typeof table.name !== "string")
       throw new Error("נתוני השולחנות אינם תקינים");
   }
-  const byGuest = new Map<string, Map<string, Pick<ReceptionTable, "count" | "places">>>();
+  type Allocation = Pick<ReceptionTable, "count" | "places" | "hasMembers">;
+  const byGuest = new Map<string, Map<string, Allocation>>();
   const occupancy = new Map<
     string,
     { occupied: number; seats: Set<number>; invalidSeats: boolean }
@@ -150,9 +159,9 @@ export function receptionTables(
     if (!Number.isSafeInteger(usage.occupied)) throw new Error("תפוסת השולחן אינה תקינה");
     occupancy.set(tableId, usage);
 
-    const group =
-      byGuest.get(guestId) ?? new Map<string, Pick<ReceptionTable, "count" | "places">>();
-    const allocation = group.get(tableId) ?? { count: 0, places: [] };
+    const group = byGuest.get(guestId) ?? new Map<string, Allocation>();
+    const allocation = group.get(tableId) ?? { count: 0, places: [], hasMembers: false };
+    allocation.hasMembers ||= memberId !== null;
     allocation.count += count;
     allocation.places.push({ count, seatNumber, memberName });
     group.set(tableId, allocation);
@@ -162,7 +171,7 @@ export function receptionTables(
   const result: Record<string, ReceptionTable[]> = Object.create(null);
   for (const [guestId, group] of byGuest) {
     const placements: ReceptionTable[] = [];
-    for (const [id, { count, places }] of group) {
+    for (const [id, { count, places, hasMembers }] of group) {
       const { number, name, capacity } = tables.get(id)!;
       const { occupied, invalidSeats } = occupancy.get(id)!;
       places.sort((a, b) => (a.seatNumber ?? Infinity) - (b.seatNumber ?? Infinity));
@@ -175,6 +184,7 @@ export function receptionTables(
         capacity,
         overCapacity: occupied > capacity,
         invalidSeats,
+        hasMembers,
         places,
       });
     }
