@@ -148,6 +148,7 @@ function reviewFixture(
   { userId, eventId, people, capacityId, version, owner, scheduledAtMs, draft },
   mobile,
   missingAck,
+  dateReview,
 ) {
   const scheduled = scheduledAtMs !== null;
   const senderId = randomUUID();
@@ -156,6 +157,7 @@ function reviewFixture(
   // Only the simulated recipient gets the invitation from the outgoing message.
   let recipientToken;
   let submissions = 0;
+  let priceRequests = 0;
   const offers = new Map();
   let approvedQuoteId;
   let approvedCampaignId;
@@ -169,6 +171,9 @@ function reviewFixture(
     request.guestIds.length === people.length &&
     people.every((person) => request.guestIds.includes(person.guestId)) &&
     ((request.template === original && request.draftVersion === version) ||
+      (dateReview &&
+        request.template === "ניפגש ב־$תאריך_החתונה! $קישור" &&
+        request.draftVersion === version + 1) ||
       (mobile && request.template === changed && request.draftVersion === version + 1));
   const store = createCampaignStore(service, publicOrigin);
   const handler = createCampaignReviewHandler({
@@ -177,6 +182,8 @@ function reviewFixture(
     store,
     pricing: {
       async quote(request) {
+        priceRequests++;
+        assert.ok(!("eventWeddingDate" in request), "The workspace date is internal review data");
         if (!allowed(request)) throw Error("Unknown synthetic audience");
         const quoteId = randomUUID();
         offers.set(quoteId, request.draftVersion);
@@ -366,7 +373,7 @@ function reviewFixture(
     calls.push(action);
     // Change a greeting without changing the number of groups or the draft
     // version. The request must be rejected before asking for a price.
-    const stale = action === "quote" && !mobile && !scheduled && calls.length === 1;
+    const stale = action === "quote" && (!mobile || dateReview) && !scheduled && calls.length === 1;
     const rename = async (name) =>
       checked(
         await owner.rpc("set_workspace_guest_recipient_name", {
@@ -377,7 +384,7 @@ function reviewFixture(
         }),
         "edit greeting",
       );
-    if (stale) await rename("לירז");
+    if (stale && !dateReview) await rename("לירז");
     const response = await handler(
       new Request(request.url(), {
         method: "POST",
@@ -449,8 +456,9 @@ function reviewFixture(
     }
     if (stale) {
       assert.equal(response.status, 409);
+      assert.equal(priceRequests, 0);
       assert.equal(offers.size, 0);
-      await rename(people[0].name);
+      if (!dateReview) await rename(people[0].name);
       return route.fulfill({
         status: response.status,
         headers: Object.fromEntries(response.headers),
@@ -622,6 +630,9 @@ function reviewFixture(
   }
   return {
     calls,
+    get priceRequests() {
+      return priceRequests;
+    },
     replyFromGuest,
     async recordLateReply() {
       checked(
@@ -1209,6 +1220,51 @@ async function reviewWeddingDate(page, credentials, seedData, fixture) {
     .filter({ hasText: /בחרתם להשתמש בתאריך שבטיוטה/ })
     .waitFor();
   assert.ok(await price.isEnabled());
+  // Only the workspace date changes. The custom greeting, draft version and
+  // recipients stay identical. The server must detect a stale review before pricing.
+  const move = async (day) =>
+    checked(
+      await owner
+        .from("events")
+        .update({ wedding_date: "2028-04-" + day })
+        .eq("id", eventId)
+        .select("id")
+        .single(),
+      "concurrent change to the date",
+    );
+  await move(19);
+  await price.click();
+  await discrepancy.filter({ hasText: "19/04/2028" }).waitFor();
+  assert.equal(fixture.priceRequests, 0);
+  assert.ok(await price.isDisabled());
+  await button(page, "שימוש בתאריך שבטיוטה").click();
+  await price.click();
+  await page.getByText("עלות כוללת ל־2 קבוצות", { exact: true }).waitFor();
+  assert.equal(fixture.priceRequests, 1);
+  const choices = page.locator("details").filter({ hasText: "בדיקת קישור אמיתי לקבוצה" });
+  await choices.locator("summary").click();
+  const issue = button(choices, "הפקת קישור אישי").first();
+  await issue.click();
+  const replace = button(choices, "הפקת קישור חדש");
+  await replace.waitFor();
+  const links = async () =>
+    checked(
+      await owner.rpc("list_workspace_rsvps_with_link_id", { _event_id: eventId }),
+      "check live links",
+    )
+      .filter((row) => row.active_link_id)
+      .map((row) => row.active_link_id);
+  const before = await links();
+  assert.equal(before.length, 1);
+  await move(20);
+  page.once("dialog", (dialog) => dialog.accept());
+  await replace.click();
+  await discrepancy.filter({ hasText: "20/04/2028" }).waitFor();
+  assert.ok(await replace.isDisabled());
+  assert.deepEqual(await links(), before);
+  await move(18);
+  await page.getByRole("button", { name: /רענן נמענים .*לפני בדיקת הקמפיין/ }).click();
+  await discrepancy.filter({ hasText: "18/04/2028" }).waitFor();
   await open();
   await discrepancy.waitFor();
   assert.ok(await price.isDisabled());
@@ -1224,7 +1280,7 @@ async function reviewWeddingDate(page, credentials, seedData, fixture) {
   assert.ok(saved.version > older.version);
   assert.equal(saved.draft.weddingDate, "2028-04-18");
   assert.equal(saved.draft.template, stored.template);
-  // Simulate a legacy row accepted by the current shape-only storage check.
+  // Simulate a legacy row saved before the calendar check in the RPC.
   sql(
     `update public.rsvp_campaign_drafts set draft=jsonb_set(draft,'{weddingDate}','"2027-02-29"') where event_id='${eventId}'`,
   );
@@ -1240,10 +1296,14 @@ async function reviewWeddingDate(page, credentials, seedData, fixture) {
   await button(page, "ניקוי תאריך החתונה").click();
   assert.equal(await date.inputValue(), "");
   assert.ok(await price.isDisabled());
+  await choices.locator("summary").click();
+  await replace.waitFor();
+  assert.ok((await replace.isDisabled()) && (await issue.isDisabled()));
+  assert.deepEqual(await links(), before);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  assert.deepEqual(fixture.calls, []);
+  assert.deepEqual(fixture.calls, ["quote", "quote"]);
   console.log(
-    "PASS restored custom date, acknowledgement reset, reschedule, invalid date, no provider calls",
+    "PASS dated preview detects concurrent rescheduling before pricing or link replacement, one reviewed quote, missing date blocked",
   );
 }
 async function run(browser, mobile, scheduled = false, missingAck = false, dateReview = false) {
@@ -1258,7 +1318,7 @@ async function run(browser, mobile, scheduled = false, missingAck = false, dateR
   let context;
   try {
     const seedData = await seed(user.id, credentials, scheduled);
-    const fixture = reviewFixture(seedData, mobile, missingAck);
+    const fixture = reviewFixture(seedData, mobile, missingAck, dateReview);
     context = await browser.newContext({
       viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
       isMobile: mobile,

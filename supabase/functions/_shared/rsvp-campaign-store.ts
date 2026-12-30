@@ -63,6 +63,7 @@ type DraftScope = Pick<PendingBatch, "eventId" | "actorId"> & { draftVersion: nu
 type DraftInputs = DraftScope &
   Pick<CampaignChecks, "senderSource" | "template" | "variables"> & {
     scheduledAtMs: number;
+    eventWeddingDate: string | null;
     audienceDigest: string;
     recipients: (Omit<PendingInputs["recipients"][number], "revision"> & {
       fullName: string;
@@ -87,7 +88,10 @@ type StoredOffer = OfferTerms & {
 /** Trusted pricing adapter, not a browser-supplied quote. No default price or sender. */
 export type CampaignPricingPolicy = {
   quote(
-    request: Omit<DraftInputs, "audienceDigest" | "recipients"> & { guestIds: readonly string[] },
+    request: DraftScope &
+      Pick<DraftInputs, "senderSource" | "template" | "variables" | "scheduledAtMs"> & {
+        guestIds: readonly string[];
+      },
   ): Promise<OfferTerms>;
 };
 
@@ -538,8 +542,15 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
   ) {
     const { actorId, eventId, draftVersion } = request;
     const args = { actorId, eventId, draftVersion };
-    const { senderSource, template, variables, scheduledAtMs, recipients, audienceDigest } =
-      await draftInputs(args);
+    const {
+      senderSource,
+      template,
+      variables,
+      scheduledAtMs,
+      recipients,
+      audienceDigest,
+      eventWeddingDate,
+    } = await draftInputs(args);
     const display = messageVariables(variables);
     const guestIds = recipients.map((r) => internalId(r.guestId));
     const previews = prepareSelectedCampaignPreview(
@@ -558,12 +569,16 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
       throw Error("Campaign requires recipient or template review");
 
     if (expectedPreview !== undefined) {
+      const dated = campaignTemplateTokens(template).includes("$תאריך_החתונה");
+      if (dated && eventWeddingDate !== null && typeof eventWeddingDate !== "string")
+        throw Error("Missing event date snapshot");
       const current = reviewedSelection(
         previews.map((row, i) => ({
           ...row,
           fullName: recipients[i].fullName,
           groupSize: recipients[i].groupSize,
         })),
+        dated ? eventWeddingDate : undefined,
       );
       if ((await previewDigest(current)) !== expectedPreview)
         throw Error("Campaign preview changed");

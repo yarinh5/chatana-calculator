@@ -258,6 +258,7 @@ declare
   draft_data jsonb;
   people jsonb;
   fingerprint bytea;
+  reviewed_date date;
   proposed bigint;
   offer private.rsvp_campaign_offers;
   available integer;
@@ -288,8 +289,8 @@ begin
   ) then
     raise exception 'CAMPAIGN_DRAFT_ALREADY_RESERVED' using errcode = 'PT409';
   end if;
-  fingerprint := sha256(convert_to(jsonb_build_array(people,
-    private.campaign_event_date(_event_id,draft_data))::text,'UTF8'));
+  reviewed_date := private.campaign_event_date(_event_id,draft_data);
+  fingerprint := sha256(convert_to(jsonb_build_array(people,reviewed_date)::text,'UTF8'));
   if _quote_id is not null then
     select o.* into offer from private.rsvp_campaign_offers o
     where o.quote_id = _quote_id and o.event_id = _event_id and o.actor_id = _actor_id
@@ -308,7 +309,7 @@ begin
       'weddingDate',draft_data->>'weddingDate'
     ),
     'scheduledAtMs',coalesce(offer.scheduled_ms,proposed,now_ms),
-    'recipients',people,'audienceDigest',encode(fingerprint,'hex'),
+    'recipients',people,'audienceDigest',encode(fingerprint,'hex'),'eventWeddingDate',reviewed_date,
     'offer',case when _quote_id is not null then jsonb_build_object(
       'quoteId',offer.quote_id,'campaignId',offer.campaign_id,'capacityId',offer.capacity_id,
       'senderId',offer.sender_id,'expiresAtMs',offer.expires_ms,'remainingMessages',available,

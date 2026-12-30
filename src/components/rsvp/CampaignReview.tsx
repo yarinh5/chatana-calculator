@@ -20,6 +20,7 @@ import { CampaignDeliverySummary } from "./CampaignDeliverySummary";
 
 type Props = {
   eventId: string;
+  eventWeddingDate?: string | null;
   draftVersion: number | null;
   senderSource: CampaignOffer["senderSource"];
   plannedInstant: number | null;
@@ -106,6 +107,7 @@ export function CampaignReview(props: Props) {
 type Action = "quote" | "confirm" | "status";
 function ReviewActions({
   eventId,
+  eventWeddingDate,
   draftVersion,
   senderSource,
   plannedInstant,
@@ -117,6 +119,7 @@ function ReviewActions({
 }: Props) {
   const snapshot = reviewedSelection(
     recipients.map((r) => ({ ...r, groupSize: rows.get(r.guestId)?.group_size ?? 0 })),
+    eventWeddingDate,
   );
   const [offer, setOffer] = useState<CampaignOffer | null>(null);
   const [agreed, setAgreed] = useState(false);
@@ -251,6 +254,7 @@ function ReviewActions({
       }
     } catch {
       if (mounted.current && (action !== "quote" || revision.current === requesting)) {
+        if (action === "quote" && eventWeddingDate !== undefined) void onRefreshRows();
         if (action === "status") setStatus(null);
         setMessage(
           action === "quote"

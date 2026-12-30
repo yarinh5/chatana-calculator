@@ -36,14 +36,16 @@ type Preview = Pick<RecipientPreview, "guestId" | "normalizedPhone" | "message" 
   groupSize: number;
 };
 // Construct in memory only. Neither a pricing request nor a cache key contains the preview.
-export function reviewedSelection(rows: readonly Preview[]) {
+export function reviewedSelection(rows: readonly Preview[], eventWeddingDate?: string | null) {
+  const recipients = rows
+    .map(
+      ({ guestId, fullName, groupSize, normalizedPhone, message }) =>
+        [guestId, fullName, groupSize, normalizedPhone, message] as const,
+    )
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  // Undefined means an undated message. Null means the organizer saw no event date.
   return JSON.stringify(
-    rows
-      .map(
-        ({ guestId, fullName, groupSize, normalizedPhone, message }) =>
-          [guestId, fullName, groupSize, normalizedPhone, message] as const,
-      )
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    eventWeddingDate === undefined ? recipients : [eventWeddingDate, recipients],
   );
 }
 

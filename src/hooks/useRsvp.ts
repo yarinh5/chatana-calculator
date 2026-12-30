@@ -14,6 +14,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   calculateRsvpStats,
   expectedRsvpReply,
+  RSVP_DATE_CONFLICT,
   RSVP_LINK_CONFLICT,
   type RsvpReplyDraft,
   type RsvpRow,
@@ -150,7 +151,7 @@ export function useRsvp(eventId: string | null | undefined) {
   );
 
   const changeLink = useCallback(
-    async (guest: RsvpRow, action: "issue" | "revoke") => {
+    async (guest: RsvpRow, action: "issue" | "revoke", eventWeddingDate?: string | null) => {
       const { data, error } = await supabase.rpc("change_guest_rsvp_link_if_current", {
         _guest_id: guest.guest_id,
         _action: action,
@@ -158,6 +159,7 @@ export function useRsvp(eventId: string | null | undefined) {
           active_link_id: guest.active_link_id ?? null,
           guest_name: guest.guest_name ?? null,
           guest_phone: guest.guest_phone ?? null,
+          ...(eventWeddingDate !== undefined ? { event_wedding_date: eventWeddingDate } : {}),
         },
       });
       const row = data?.[0];
@@ -172,6 +174,7 @@ export function useRsvp(eventId: string | null | undefined) {
             row.active_link_id === guest.active_link_id
           : row.active_link_id !== null || row.token !== null || row.expires_at !== null)
       ) {
+        if (error?.message === "RSVP_CAMPAIGN_DATE_CHANGED") throw new Error(RSVP_DATE_CONFLICT);
         await refresh();
         throw new Error(
           error?.message === "RSVP_LINK_CHANGED"
@@ -186,8 +189,8 @@ export function useRsvp(eventId: string | null | undefined) {
   );
 
   const issueLink = useCallback(
-    async (guest: RsvpRow): Promise<IssuedRsvpLink> => {
-      const result = await changeLink(guest, "issue");
+    async (guest: RsvpRow, eventWeddingDate?: string | null): Promise<IssuedRsvpLink> => {
+      const result = await changeLink(guest, "issue", eventWeddingDate);
       return {
         issuedForGuestId: guest.guest_id,
         guestName: guest.guest_name,

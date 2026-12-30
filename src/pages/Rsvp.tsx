@@ -1,4 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useLocation } from "react-router-dom";
 import { isUnansweredNotice } from "@/lib/notifications";
 import {
@@ -79,6 +87,12 @@ function WorkspaceRsvp() {
   const subscription = useSubscription(eventId, { includeExpenseCount: false });
   const canView = !!workspace.activeWorkspace && workspace.can("rsvp_view");
   const rsvp = useRsvp(canView ? eventId : null);
+  const { refresh: refreshRsvp } = rsvp;
+  const { refresh: refreshEvent } = workspace;
+  const refreshWithEvent = useCallback(async () => {
+    const [ready] = await Promise.all([refreshRsvp(), refreshEvent()]);
+    return ready;
+  }, [refreshRsvp, refreshEvent]);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const listStart = useRef<HTMLDivElement>(null);
@@ -185,7 +199,7 @@ function WorkspaceRsvp() {
           <div className="space-y-5">
             <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1">
               <h1 className="font-display text-2xl text-foreground sm:text-3xl">אישורי הגעה</h1>
-              <Button variant="outline" onClick={() => void rsvp.refresh()}>
+              <Button variant="outline" onClick={() => void refreshWithEvent()}>
                 <RefreshCw size={15} className={rsvp.refreshing ? "animate-spin" : ""} />
                 רענון
               </Button>
@@ -230,7 +244,7 @@ function WorkspaceRsvp() {
                   rows={rsvp.rows}
                   rowsSourceReady={!rsvp.rowsRefreshError}
                   rowsRefreshing={!rsvp.rowsVerified && !rsvp.rowsRefreshError}
-                  onRetryRows={rsvp.refresh}
+                  onRetryRows={refreshWithEvent}
                   canEdit={canEdit}
                   canViewGuests={workspace.can("guests_view")}
                   weddingDate={workspace.activeWorkspace?.wedding_date ?? null}

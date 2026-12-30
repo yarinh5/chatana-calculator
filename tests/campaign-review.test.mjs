@@ -147,6 +147,20 @@ test("different recipient, greeting, group size, number or wording invalidates a
     assert.notEqual(await digest({ ...guest, ...patch }), initial);
   }
 });
+test("a dated preview also binds the event date seen by the organizer even for a custom greeting", () => {
+  const row = {
+    guestId: "one",
+    fullName: "משפחת טל",
+    normalizedPhone: "+972501234567",
+    groupSize: 2,
+    message: "ניפגש ב־15/04/2028",
+  };
+  const before = reviewedSelection([row], "2028-04-18");
+  assert.notEqual(before, reviewedSelection([row], "2028-04-19"));
+  assert.notEqual(before, reviewedSelection([row], null));
+  assert.notEqual(reviewedSelection([row], null), reviewedSelection([row]));
+  assert.equal(reviewedSelection([row], undefined), reviewedSelection([row]));
+});
 test("totals preserve exact minor units and cannot include another price, invalid count or a token", () => {
   for (const [currency, amount, price] of [
     ["ILS", 123, "1.23"],

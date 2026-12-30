@@ -40,7 +40,7 @@ import {
   type CampaignSelection,
   type IssuedRsvpLink,
 } from "@/lib/rsvp-campaign";
-import { isUnansweredRsvp, RSVP_LINK_CONFLICT, type RsvpRow } from "@/lib/rsvp";
+import { isUnansweredRsvp, RSVP_LINK_CONFLICT, RSVP_DATE_CONFLICT, type RsvpRow } from "@/lib/rsvp";
 import { RsvpCampaignRecipientList } from "./RsvpCampaignRecipientList";
 import { CampaignRecipientNames } from "./CampaignRecipientNames";
 import { CampaignReview } from "./CampaignReview";
@@ -181,7 +181,7 @@ export function RsvpCampaignDraft({
   canViewGuests: boolean;
   weddingDate: string | null;
   linkMutationVersion: number;
-  onIssueLink: (guest: RsvpRow) => Promise<IssuedRsvpLink>;
+  onIssueLink: (guest: RsvpRow, eventWeddingDate?: string | null) => Promise<IssuedRsvpLink>;
   onClose: () => void;
 }) {
   const { user } = useAuth();
@@ -235,12 +235,10 @@ export function RsvpCampaignDraft({
   const [acceptedDates, setAcceptedDates] = useState<string | null>(null);
   const invalidDate = partialDate || (date !== "" && !isCampaignDate(date));
   const eventDate = weddingDate && isCampaignDate(weddingDate) ? weddingDate : null;
+  const needsWeddingDate = campaignTemplateTokens(template).includes("$תאריך_החתונה");
+  const reviewedDate = needsWeddingDate ? eventDate : undefined;
   const dateChoice =
-    !invalidDate &&
-    date &&
-    eventDate &&
-    date !== eventDate &&
-    campaignTemplateTokens(template).includes("$תאריך_החתונה")
+    !invalidDate && date && eventDate && date !== eventDate && needsWeddingDate
       ? `${eventId}:${eventDate}:${date}`
       : null;
   const datePending = dateChoice !== null && acceptedDates !== dateChoice;
@@ -678,7 +676,7 @@ export function RsvpCampaignDraft({
   };
 
   const issueLinkForPreview = async (guestId: string) => {
-    if (dateBlock) return;
+    if (dateBlock || !canEdit || !previewableIds.has(guestId)) return;
     const row = rowByGuest.get(guestId);
     if (!selectionSourceReady || !row) {
       toast.error("נתוני הנמענים אינם מעודכנים. נסו לרענן לפני הפקת קישור.");
@@ -691,11 +689,16 @@ export function RsvpCampaignDraft({
     setIssuingGuestId(guestId);
     const version = lifecycleRef.current;
     try {
-      const issued = await onIssueLink(row);
+      const issued = await onIssueLink(row, reviewedDate);
       if (version !== lifecycleRef.current) return;
       setLinks((current) => ({ ...current, [guestId]: issued }));
     } catch (cause) {
       if (version === lifecycleRef.current) {
+        if (cause instanceof Error && cause.message === RSVP_DATE_CONFLICT) {
+          toast.error(RSVP_DATE_CONFLICT);
+          void onRetryRows();
+          return;
+        }
         toast.error(
           cause instanceof Error && cause.message === RSVP_LINK_CONFLICT
             ? RSVP_LINK_CONFLICT
@@ -1040,6 +1043,8 @@ export function RsvpCampaignDraft({
               ? "שמרו את הטיוטה כדי לשמור את בחירת הנמענים ואת הנוסח."
               : null;
   const examples = result.preflight.filter((recipient) => recipient.problems.length === 0);
+  // Replacing a link invalidates the active one. Require a usable preview for this group.
+  const previewableIds = new Set(examples.map((recipient) => recipient.guestId));
   const draftExample =
     examples.find((recipient) => recipient.guestId === exampleGuestId) ?? examples[0];
 
@@ -1804,6 +1809,7 @@ export function RsvpCampaignDraft({
       <CampaignReview
         key={JSON.stringify([user?.id, eventId, draftVersion])}
         eventId={eventId}
+        eventWeddingDate={reviewedDate}
         draftVersion={draftVersion}
         senderSource={senderSource}
         plannedInstant={plannedInstant}
@@ -1840,6 +1846,7 @@ export function RsvpCampaignDraft({
             selectionSourceReady &&
             selectedCandidates.map((candidate) => {
               const row = rowByGuest.get(candidate.guestId);
+              const canPreview = previewableIds.has(candidate.guestId);
               return (
                 <div key={candidate.guestId} className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="min-w-0 flex-1">
@@ -1847,13 +1854,26 @@ export function RsvpCampaignDraft({
                     {!row?.link_active && !currentLinks[candidate.guestId]
                       ? " · אין קישור פעיל"
                       : ""}
+                    {!canPreview && (
+                      <span className="block text-xs text-destructive">
+                        {needsWeddingDate && !date
+                          ? "השלימו את תאריך החתונה בהודעה לפני הפקת קישור."
+                          : "בדקו את נוסח ההודעה ופרטי הקבוצה לפני הפקת קישור."}
+                      </span>
+                    )}
                   </span>
                   {currentLinks[candidate.guestId] ? (
                     <span className="text-xs text-success">קישור הופק לקבוצה זו</span>
                   ) : null}
                   <button
                     type="button"
-                    disabled={!!dateBlock || !selectionSourceReady || !!issuingGuestId}
+                    disabled={
+                      !canEdit ||
+                      !canPreview ||
+                      !!dateBlock ||
+                      !selectionSourceReady ||
+                      !!issuingGuestId
+                    }
                     onClick={() => void issueLinkForPreview(candidate.guestId)}
                     className="min-h-10 rounded-lg border border-border bg-background px-3 text-xs hover:bg-secondary disabled:opacity-50"
                   >
