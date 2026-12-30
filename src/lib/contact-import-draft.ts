@@ -85,7 +85,9 @@ export function makeContactDraft(
   const shared = sharedContactPhones(input.rows);
   input.rows.forEach((row, index) => {
     if ((row.status !== "ready" && !input.requests.has(index)) || input.saved.has(index)) return;
-    const givenName = normalizeRecipientFirstName(row.givenName ?? null);
+    // Only a missing first-name field allows a display-name guess after resume.
+    const givenName =
+      row.givenName === undefined ? undefined : (normalizeRecipientFirstName(row.givenName) ?? "");
     const sharedPhoneIndexes = row.normalizedPhones.flatMap((phone, i) =>
       shared.has(phone) ? [i] : [],
     );
@@ -93,7 +95,7 @@ export function makeContactDraft(
       fullName: row.fullName,
       phones: [...row.normalizedPhones],
       ...(sharedPhoneIndexes.length ? { sharedPhoneIndexes } : {}),
-      ...(row.givenName === "" ? { givenName: "" } : givenName ? { givenName } : {}),
+      ...(givenName === undefined ? {} : { givenName }),
       ...(input.choices[index] ? { decision: input.choices[index] } : {}),
       ...(input.phones[index] ? { selectedPhone: input.phones[index] } : {}),
       ...(input.groupSizes[index] !== undefined ? { groupSize: input.groupSizes[index] } : {}),

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { prepareContactPreview, reviewContactSelection } from "./contact-import.ts";
+import {
+  contactGreetingSuggestion,
+  parseVCardContacts,
+  prepareContactPreview,
+  reviewContactSelection,
+} from "./contact-import.ts";
 import {
   makeContactDraft,
   readContactDraft,
@@ -184,6 +189,36 @@ test("an unfinished group size never drops earlier receipts or changes an empty 
     assert.deepEqual(resumed.rows[0].request, request);
     assert.deepEqual(resumed.receipts, [firstReceipt]);
   }
+});
+
+test("resuming a card with an unusable given name never promotes its surname to a greeting", () => {
+  const contacts = parseVCardContacts(
+    "BEGIN:VCARD\r\nFN:כהן\r\nN:כהן;דנה 😊;;;\r\nTEL:0541234567\r\nEND:VCARD",
+  );
+  const rows = prepareContactPreview(
+    [...contacts, { fullName: "רוני לוי", phones: ["0541234568"] }],
+    [],
+  );
+  assert.deepEqual(rows.map(contactGreetingSuggestion), ["", "רוני"]);
+  const draft = makeContactDraft({
+    ...scope,
+    now: 1_000,
+    rows,
+    choices: {},
+    phones: {},
+    groupSizes: {},
+    categoryIds: {},
+    sides: {},
+    requests: new Map(),
+    saved: new Set(),
+  });
+  assert.doesNotMatch(JSON.stringify(draft), /דנה/);
+  const restored = readContactDraft(structuredClone(draft), scope, 1_001);
+  assert.ok(restored);
+  assert.deepEqual(prepareContactPreview(restored.rows, []).map(contactGreetingSuggestion), [
+    "",
+    "רוני",
+  ]);
 });
 
 test("a deliberately cleared greeting stays empty after restoring the device draft", () => {
