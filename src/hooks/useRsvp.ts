@@ -205,6 +205,7 @@ export function useRsvp(eventId: string | null | undefined) {
 
   const rows = rowsQuery.data ?? EMPTY_RSVP_ROWS;
   const hasRowsData = !!rowsQuery.data;
+  const rowsLoadedHere = rowsQuery.isFetchedAfterMount && rowsQuery.isSuccess;
   const hasSettingsData = !!settingsQuery.data;
   const fatalError =
     (rowsQuery.error && !hasRowsData) || (settingsQuery.error && !hasSettingsData)
@@ -227,9 +228,10 @@ export function useRsvp(eventId: string | null | undefined) {
         (rowsQuery.isFetching && hasRowsData) || (settingsQuery.isFetching && hasSettingsData),
       error: fatalError,
       rowsRefreshError: rowsQuery.error,
-      // A cached list can predate an import. The editor must see this mount's full response.
-      rowsVerified:
-        rowsQuery.isFetchedAfterMount && rowsQuery.isSuccess && rowsQuery.fetchStatus === "idle",
+      // A pre-import cache is not enough. A successful list from this mount can
+      // stay on screen during a refresh, but actions must await the new result.
+      rowsLoadedHere,
+      rowsVerified: rowsLoadedHere && rowsQuery.fetchStatus === "idle",
       refresh,
       reloadReply,
       setState,
@@ -254,8 +256,7 @@ export function useRsvp(eventId: string | null | undefined) {
       rows,
       rowsQuery.isFetching,
       rowsQuery.isLoading,
-      rowsQuery.isFetchedAfterMount,
-      rowsQuery.isSuccess,
+      rowsLoadedHere,
       rowsQuery.fetchStatus,
       rowsQuery.error,
       setState,

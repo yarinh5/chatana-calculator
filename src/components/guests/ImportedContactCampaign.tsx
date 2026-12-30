@@ -33,8 +33,8 @@ export default function ImportedContactCampaign({
   );
   const ids = useMemo(() => scope.map((row) => row.guestId), [scope]);
   const matched = useMemo(
-    () => rsvp.rowsVerified && matchImportedRecipients(scope, rsvp.rows),
-    [scope, rsvp.rows, rsvp.rowsVerified],
+    () => rsvp.rowsLoadedHere && matchImportedRecipients(scope, rsvp.rows),
+    [scope, rsvp.rows, rsvp.rowsLoadedHere],
   );
   const conflict = useMemo(
     () => (rsvp.rowsVerified && !matched ? reviewImportedRecipients(scope, rsvp.rows) : null),
@@ -60,6 +60,7 @@ export default function ImportedContactCampaign({
       }}
       rows={rows}
       rowsSourceReady={!!matched}
+      rowsRefreshing={!!matched && !rsvp.rowsVerified}
       rowsWarning={
         rsvp.rowsVerified && !matched
           ? conflict
