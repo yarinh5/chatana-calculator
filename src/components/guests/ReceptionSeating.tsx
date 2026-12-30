@@ -1,4 +1,5 @@
-import { ArrowUp, MapPin } from "lucide-react";
+import { useState } from "react";
+import { ArrowUp, Map as MapIcon, MapPin, ZoomIn } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
   hallCanvasSize,
@@ -11,6 +12,7 @@ import {
 } from "@/lib/seating-domain";
 import {
   receptionMapPlaces,
+  receptionMapFrame,
   receptionSeatDirections,
   type ReceptionTable,
 } from "@/lib/seating-wedding-day";
@@ -28,8 +30,9 @@ export type ReceptionSeating =
       checkingMembers: boolean;
     };
 
-function MapTable({ table, focus }: { table: SeatingTable; focus: boolean }) {
+function MapTable({ table, focusRadius }: { table: SeatingTable; focusRadius?: number }) {
   const { width, height } = tableDimensions(table);
+  const focus = focusRadius !== undefined;
   const fill = focus ? "var(--primary-deep)" : "var(--secondary)";
   const stroke = focus ? "var(--accent-foreground)" : "var(--muted-foreground)";
   const size = Math.min(height * 0.54, (width * 0.96) / String(table.number).length, 35);
@@ -37,12 +40,13 @@ function MapTable({ table, focus }: { table: SeatingTable; focus: boolean }) {
     <g transform={`translate(${table.x} ${table.y})`}>
       {focus && (
         <circle
-          r={Math.max(width, height) * 0.78}
+          r={focusRadius}
           fill="var(--primary)"
           fillOpacity={0.16}
           stroke="var(--primary-deep)"
           strokeDasharray="6 4"
-          strokeWidth={4}
+          strokeWidth={2}
+          vectorEffect="non-scaling-stroke"
         />
       )}
       <g transform={`rotate(${table.rotation})`} fill={fill} stroke={stroke} strokeWidth={3}>
@@ -67,7 +71,17 @@ function MapTable({ table, focus }: { table: SeatingTable; focus: boolean }) {
 }
 
 // Read-only floor plan. Use the studio's units and transforms without rendering notes or names.
-function ReceptionMap({ plan, tableId }: { plan: SeatingPlan; tableId: string }) {
+function ReceptionMap({
+  plan,
+  tableId,
+  closeUp,
+  onChangeView,
+}: {
+  plan: SeatingPlan;
+  tableId: string;
+  closeUp: boolean;
+  onChangeView: (close: boolean) => void;
+}) {
   const hall = hallForPlan(plan);
   const { width, height } = hallCanvasSize(hall);
   const selected = plan.tables.find((table) => table.id === tableId);
@@ -77,57 +91,86 @@ function ReceptionMap({ plan, tableId }: { plan: SeatingPlan; tableId: string })
         מיקום השולחן חורג מגבולות האולם. בדקו את הסקיצה לפני ההכוונה.
       </p>
     );
+  const frame = receptionMapFrame(hall, selected, closeUp);
+  const control =
+    "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium text-muted-foreground hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm focus-visible:outline-2 focus-visible:outline-primary-deep";
   return (
-    <svg
-      role="img"
-      aria-label={`סקיצת האולם · שולחן ${selected.number} מודגש`}
-      viewBox={`-16 -16 ${width + 32} ${height + 32}`}
-      className="block max-h-[58dvh] w-full rounded-xl bg-secondary/50 p-2"
-    >
-      <g fill="var(--card)" stroke="var(--muted-foreground)" strokeWidth={3}>
-        {hall.shape === "rectangle" ? (
-          <rect width={width} height={height} rx={8} />
-        ) : (
-          <ellipse cx={width / 2} cy={height / 2} rx={width / 2} ry={height / 2} />
-        )}
-      </g>
-      {plan.objects.map((item) => (
-        <g
-          key={item.id}
-          transform={`translate(${item.x} ${item.y}) rotate(${item.rotation} ${item.width / 2} ${item.height / 2})`}
+    <div className="min-w-0 space-y-3">
+      {frame.canMagnify && (
+        <div
+          role="group"
+          aria-label="תצוגת המפה"
+          className="mx-auto grid w-full max-w-sm grid-cols-2 rounded-xl bg-secondary/70 p-1"
         >
-          <rect
-            width={item.width}
-            height={item.height}
-            rx={6}
-            fill={item.kind === "zone" ? "var(--cat-rings)" : "var(--cat-transport)"}
-            stroke="var(--muted-foreground)"
-            strokeWidth={2}
-          />
-          {item.kind !== "wall" && (
-            <text
-              x={item.width / 2}
-              y={item.height / 2}
-              direction="rtl"
-              textAnchor="middle"
-              dominantBaseline="central"
-              fontSize={Math.min(
-                25,
-                item.height * 0.55,
-                (item.width * 1.5) / Math.max(item.label.length, 1),
-              )}
-              fill="var(--foreground)"
-            >
-              {item.label}
-            </text>
+          <button
+            type="button"
+            className={control}
+            aria-pressed={!closeUp}
+            onClick={() => onChangeView(false)}
+          >
+            <MapIcon aria-hidden="true" size={17} /> כל האולם
+          </button>
+          <button
+            type="button"
+            className={control}
+            aria-pressed={closeUp}
+            onClick={() => onChangeView(true)}
+          >
+            <ZoomIn aria-hidden="true" size={17} /> תקריב לשולחן
+          </button>
+        </div>
+      )}
+      <svg
+        role="img"
+        aria-label={`סקיצת האולם · שולחן ${selected.number} מודגש`}
+        viewBox={`${frame.x} ${frame.y} ${frame.width} ${frame.height}`}
+        className="block aspect-[4/3] max-h-[54dvh] w-full rounded-xl bg-secondary/50 p-2"
+      >
+        <g fill="var(--card)" stroke="var(--muted-foreground)" strokeWidth={3}>
+          {hall.shape === "rectangle" ? (
+            <rect width={width} height={height} rx={8} />
+          ) : (
+            <ellipse cx={width / 2} cy={height / 2} rx={width / 2} ry={height / 2} />
           )}
         </g>
-      ))}
-      {plan.tables.map(
-        (table) => table.id !== tableId && <MapTable key={table.id} table={table} focus={false} />,
-      )}
-      <MapTable table={selected} focus />
-    </svg>
+        {plan.objects.map((item) => (
+          <g
+            key={item.id}
+            transform={`translate(${item.x} ${item.y}) rotate(${item.rotation} ${item.width / 2} ${item.height / 2})`}
+          >
+            <rect
+              width={item.width}
+              height={item.height}
+              rx={6}
+              fill={item.kind === "zone" ? "var(--cat-rings)" : "var(--cat-transport)"}
+              stroke="var(--muted-foreground)"
+              strokeWidth={2}
+            />
+            {item.kind !== "wall" && (
+              <text
+                x={item.width / 2}
+                y={item.height / 2}
+                direction="rtl"
+                textAnchor="middle"
+                dominantBaseline="central"
+                fontSize={Math.min(
+                  25,
+                  item.height * 0.55,
+                  (item.width * 1.5) / Math.max(item.label.length, 1),
+                )}
+                fill="var(--foreground)"
+              >
+                {item.label}
+              </text>
+            )}
+          </g>
+        ))}
+        {plan.tables.map(
+          (table) => table.id !== tableId && <MapTable key={table.id} table={table} />,
+        )}
+        <MapTable table={selected} focusRadius={frame.radius} />
+      </svg>
+    </div>
   );
 }
 
@@ -158,6 +201,7 @@ export function ReceptionMapDialog({
   onClose: () => void;
   restoreFocus: () => void;
 }) {
+  const [closeUp, setCloseUp] = useState(false);
   if (seating.kind === "hidden") return null;
   const { selection, version } = check;
   const currentPlaces =
@@ -224,28 +268,61 @@ export function ReceptionMapDialog({
         )}
         {table && seating.kind === "ready" && (
           <>
-            <ReceptionMap plan={seating.plan} tableId={table.id} />
-            <div className="flex flex-wrap justify-center gap-2 empty:hidden">
-              {receptionSeatDirections(seating.plan, selection.guestId, table.id).map(
-                ({ seat, angle, direction }) => (
-                  <span
-                    key={seat}
-                    className="inline-flex items-center gap-2 rounded-lg bg-secondary px-3 py-2 text-sm"
-                  >
-                    <ArrowUp
-                      aria-hidden="true"
-                      size={16}
-                      style={{ transform: `rotate(${angle}deg)` }}
-                    />
-                    מושב {seat} · {direction} במפה
-                  </span>
-                ),
-              )}
-            </div>
+            <ReceptionMap
+              plan={seating.plan}
+              tableId={table.id}
+              closeUp={closeUp}
+              onChangeView={setCloseUp}
+            />
+            <GroupSeats table={table} plan={seating.plan} guestId={selection.guestId} />
           </>
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function GroupSeats({
+  table,
+  plan,
+  guestId,
+}: {
+  table: ReceptionTable;
+  plan: SeatingPlan;
+  guestId: string;
+}) {
+  const directions = new Map(
+    receptionSeatDirections(plan, guestId, table.id).map((item) => [item.seat, item]),
+  );
+  return (
+    <div className="flex flex-wrap justify-center gap-2 empty:hidden">
+      {table.places.map(({ seatNumber }) => {
+        if (seatNumber === null) return null;
+        if (seatNumber > table.capacity)
+          return (
+            <span key={seatNumber} role="alert" className="text-sm text-destructive">
+              מושב {seatNumber} חורג מקיבולת השולחן
+            </span>
+          );
+        const side = directions.get(seatNumber);
+        return (
+          <span
+            key={seatNumber}
+            className="inline-flex items-center gap-2 rounded-lg bg-secondary px-3 py-2 text-sm"
+          >
+            {side && (
+              <ArrowUp
+                aria-hidden="true"
+                size={16}
+                style={{ transform: `rotate(${side.angle}deg)` }}
+              />
+            )}
+            מושב {seatNumber}
+            {side && ` · ${side.direction} במפה`}
+          </span>
+        );
+      })}
+    </div>
   );
 }
 

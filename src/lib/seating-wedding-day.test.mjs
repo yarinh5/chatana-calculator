@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   guestTableLabel,
   guestTableNumbers,
+  receptionMapFrame,
   receptionMapPlaces,
   receptionSeatDirections,
   receptionTables,
@@ -88,6 +89,54 @@ const versions = new Map([
   ["member-a", "v1"],
   ["member-b", "v2"],
 ]);
+
+test("the reception close-up keeps the selected table and its ring inside the frame at hall edges", () => {
+  const hall = { widthMeters: 50, lengthMeters: 30, shape: "rectangle", unit: "m" };
+  for (const [x, y] of [
+    [50, 50],
+    [2450, 1450],
+    [2450, 50],
+    [50, 1450],
+    [1250, 750],
+  ]) {
+    const table = { x, y, rotation: 0, shape: "round" };
+    const full = receptionMapFrame(hall, table, false);
+    const close = receptionMapFrame(hall, table, true);
+    assert.ok(full.canMagnify && close.canMagnify);
+    assert.ok(
+      full.x < 0 && full.y < 0 && full.x + full.width > 2500 && full.y + full.height > 1500,
+    );
+    assert.ok(close.width < full.width / 3 && close.height < full.height / 3);
+    for (const { x: left, y: top, width, height, radius } of [full, close]) {
+      assert.ok(radius > 48);
+      assert.ok(left < x - radius && left + width > x + radius);
+      assert.ok(top < y - radius && top + height > y + radius);
+    }
+  }
+});
+
+test("map bounds follow custom dimensions, rotation and the latest table position", () => {
+  const hall = { widthMeters: 24, lengthMeters: 26, shape: "oval", unit: "m" };
+  const table = {
+    x: 600,
+    y: 650,
+    widthMeters: 2,
+    depthMeters: 4,
+    shape: "rectangle",
+    rotation: 45,
+  };
+  const detail = receptionMapFrame(hall, table, true);
+  assert.equal(detail.x + detail.width / 2, table.x);
+  assert.equal(detail.y + detail.height / 2, table.y);
+  assert.ok(detail.radius > Math.hypot(50, 100));
+  assert.ok(detail.height > 2 * detail.radius && detail.width > 2 * detail.radius);
+  const moved = receptionMapFrame(hall, { ...table, x: 680 }, true);
+  assert.equal(moved.x, detail.x + 80);
+  const small = { ...hall, widthMeters: 3, lengthMeters: 3 };
+  const only = { x: 75, y: 75, shape: "square", rotation: 45 };
+  assert.equal(receptionMapFrame(small, only, false).canMagnify, false);
+  assert.deepEqual(receptionMapFrame(small, only, true), receptionMapFrame(small, only, false));
+});
 
 test("map verification tracks only assigned member revisions and never uses names", () => {
   const signature = (known) => receptionMapPlaces(layout, "group", "table-b", known);

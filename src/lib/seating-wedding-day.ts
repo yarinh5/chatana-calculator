@@ -1,9 +1,45 @@
 import {
   TABLE_SIDES,
+  hallCanvasSize,
   seatSideRanges,
+  tableDimensions,
+  type SeatingHall,
   type SeatingPlan,
   type SeatingTable,
 } from "./seating-domain.ts";
+
+/** Keep the locator in frame at an outer wall. A close-up shows the table
+ * and nearby landmarks without changing the studio's hall coordinates. */
+export function receptionMapFrame(hall: SeatingHall, table: SeatingTable, closeUp: boolean) {
+  const room = hallCanvasSize(hall);
+  const size = tableDimensions(table);
+  const span = Math.max(size.width, size.height);
+  const viewWidth = closeUp ? Math.min(room.width, 4 * span) : room.width;
+  const viewHeight = closeUp ? Math.min(room.height, 3 * span) : room.height;
+  const radius = Math.max(span * 0.78, Math.max(viewWidth, viewHeight) * 0.04);
+  const margin = radius + Math.max(8, radius * 0.25);
+
+  function axis(center: number, length: number, extent: number) {
+    const start = Math.min(-16, center - margin);
+    const end = Math.max(length + 16, center + margin);
+    const visible =
+      extent === length ? end - start : Math.min(end - start, Math.max(extent, 2 * margin));
+    return {
+      start: Math.max(start, Math.min(center - visible / 2, end - visible)),
+      size: visible,
+    };
+  }
+  const horizontal = axis(table.x, room.width, viewWidth);
+  const vertical = axis(table.y, room.height, viewHeight);
+  return {
+    x: horizontal.start,
+    y: vertical.start,
+    width: horizontal.size,
+    height: vertical.size,
+    radius,
+    canMagnify: room.width > 4 * span || room.height > 3 * span,
+  };
+}
 
 /** Describe just this group's numbered seats, relative to the displayed floor plan. */
 export function receptionSeatDirections(plan: SeatingPlan, guestId: string, tableId: string) {
