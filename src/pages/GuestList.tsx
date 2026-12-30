@@ -469,7 +469,7 @@ export default function GuestList({
   const handleUpdateGuest = async (
     id: string,
     updates: Partial<Guest>,
-    onReceptionCommitted?: (revision: string) => void,
+    onCommitted?: (revision: string) => void,
   ) => {
     if (blockStaleGuestList()) return false;
     const touchesAttendance = updates.arrived !== undefined || updates.arrived_count !== undefined;
@@ -490,7 +490,7 @@ export default function GuestList({
       toast.error("לקבוצה יש מתנות מפורטות. ערכו אותן באזור ׳מתנות מפורטות׳ בהמשך העמוד.");
       return false;
     }
-    const saved = await updateGuest(id, updates, onReceptionCommitted);
+    const saved = await updateGuest(id, updates, onCommitted);
     if (saved && touchesGift) void guestGifts.refresh();
     return saved;
   };
@@ -1073,6 +1073,8 @@ export default function GuestList({
         />
       )}
       <GuestDetailsDialog
+        key={selectedGuest?.id}
+        canViewAttendance={canViewAttendance}
         canViewGifts={canViewGifts}
         categories={guestCategories.categories}
         categoriesAvailable={categoriesAvailable}

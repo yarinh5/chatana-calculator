@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -27,6 +27,7 @@ type MemberDraft = {
 };
 
 type Props = {
+  canViewAttendance: boolean;
   canViewGifts: boolean;
   categories: readonly import("@/hooks/useGuestCategories").GuestCategory[];
   categoriesAvailable: boolean;
@@ -38,7 +39,11 @@ type Props = {
   membersError?: string | null;
   onRetryMembers?: () => void;
   onClose: () => void;
-  onUpdateGuest: (id: string, updates: Partial<Guest>) => boolean | Promise<boolean>;
+  onUpdateGuest: (
+    id: string,
+    updates: Partial<Guest>,
+    onCommitted: (revision: string) => void,
+  ) => Promise<boolean>;
   onAddMember: (guestId: string, values: NewGuestMember) => Promise<boolean>;
   onUpdateMember: (id: string, updates: GuestMemberUpdate) => Promise<boolean>;
   onDeleteMember: (id: string) => Promise<boolean>;
@@ -67,6 +72,7 @@ function toMemberPayload(draft: MemberDraft): NewGuestMember {
 }
 
 export function GuestDetailsDialog({
+  canViewAttendance,
   canViewGifts,
   categories,
   categoriesAvailable,
@@ -98,15 +104,11 @@ export function GuestDetailsDialog({
   const [newMember, setNewMember] = useState<MemberDraft>(toDraft());
   const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, MemberDraft>>({});
-  const initializedGuestId = useRef<string | null>(null);
+  const [draftRevision, setDraftRevision] = useState<string | null>(null);
+  const savingRef = useRef(false);
 
-  useEffect(() => {
-    if (!open || !guest) {
-      initializedGuestId.current = null;
-      return;
-    }
-    if (initializedGuestId.current === guest.id) return;
-    initializedGuestId.current = guest.id;
+  const loadGroup = useCallback((guest: Guest) => {
+    setDraftRevision(guest.updated_at);
     setFullName(guest.full_name);
     setGroupSize(guest.group_size || 1);
     setSide(guest.side ?? "משותף");
@@ -118,8 +120,13 @@ export function GuestDetailsDialog({
     setPickupLocation(guest.pickup_location ?? "");
     setNotes(guest.notes ?? "");
     setGroupError("");
-    setNewMember(toDraft());
-  }, [guest, open]);
+  }, []);
+
+  useEffect(() => {
+    // The parent keys the dialog by guest. Never rebase an open draft on a background read.
+    if (!open || !guest) setDraftRevision(null);
+    else if (draftRevision === null) loadGroup(guest);
+  }, [guest, open, draftRevision, loadGroup]);
 
   useEffect(() => {
     setDrafts(
@@ -131,7 +138,19 @@ export function GuestDetailsDialog({
   }, [members]);
 
   const memberLimitReached = !!guest && members.length >= guest.group_size;
-  const canSaveGroup = Boolean(fullName.trim()) && groupSize >= members.length && !savingGroup;
+  const arrivedCount = canViewAttendance ? (guest?.arrived_count ?? 0) : 0;
+  const groupMinimum = Math.max(1, members.length, arrivedCount);
+  const sizeError =
+    groupSize < arrivedCount
+      ? `כבר הגיעו ${arrivedCount} אנשים. מספר המוזמנים בקבוצה חייב להיות לפחות ${arrivedCount}.`
+      : groupSize < members.length
+        ? `אי אפשר להקטין את הקבוצה לפחות מ־${members.length} משתתפים שכבר פורטו.`
+        : !Number.isInteger(groupSize) || groupSize < 1
+          ? "הזינו מספר שלם של מוזמנים, לפחות אחד."
+          : "";
+  const needsReview = draftRevision !== null && draftRevision !== guest?.updated_at;
+  const canSaveGroup =
+    Boolean(draftRevision && fullName.trim()) && !sizeError && !needsReview && !savingGroup;
 
   const sortedMembers = useMemo(
     () =>
@@ -142,7 +161,7 @@ export function GuestDetailsDialog({
   );
 
   const saveGroup = async () => {
-    if (!guest || readOnly || !canSaveGroup) return;
+    if (!guest || !draftRevision || readOnly || !canSaveGroup || savingRef.current) return;
     if (
       groupCategory &&
       groupCategory !== (guest.group_category ?? "") &&
@@ -154,30 +173,33 @@ export function GuestDetailsDialog({
       setGroupError("הקטגוריה שנבחרה אינה זמינה באירוע הזה. רעננו את הקטגוריות ונסו שוב.");
       return;
     }
-    if (groupSize < members.length) {
-      setGroupError(`אי אפשר להקטין את הקבוצה לפחות מ-${members.length} משתתפים שכבר פורטו.`);
-      return;
-    }
+    savingRef.current = true;
     setSavingGroup(true);
     setGroupError("");
     try {
-      const ok = await onUpdateGuest(guest.id, {
-        full_name: fullName.trim(),
-        group_size: Math.max(1, groupSize || 1),
-        side,
-        phone: phone.trim() || null,
-        email: email.trim() || null,
-        group_category: groupCategory.trim() || null,
-        relationship: relationship.trim() || null,
-        needs_transport: needsTransport,
-        pickup_location: needsTransport ? pickupLocation.trim() || null : null,
-        notes: notes.trim() || null,
-      });
+      const ok = await onUpdateGuest(
+        guest.id,
+        {
+          updated_at: draftRevision,
+          full_name: fullName.trim(),
+          group_size: groupSize,
+          side,
+          phone: phone.trim() || null,
+          email: email.trim() || null,
+          group_category: groupCategory.trim() || null,
+          relationship: relationship.trim() || null,
+          needs_transport: needsTransport,
+          pickup_location: needsTransport ? pickupLocation.trim() || null : null,
+          notes: notes.trim() || null,
+        },
+        setDraftRevision,
+      );
       if (ok) toast.success("פרטי הקבוצה נשמרו");
-      else setGroupError("שמירת פרטי הקבוצה נכשלה. הפרטים שהזנתם נשארו בטופס; נסו שוב.");
+      else setGroupError("לא התקבל אישור לשמירה. הטיוטה נשמרה בטופס.");
     } catch {
-      setGroupError("שמירת פרטי הקבוצה נכשלה. הפרטים שהזנתם נשארו בטופס; נסו שוב.");
+      setGroupError("לא התקבל אישור לשמירה. הטיוטה נשמרה בטופס.");
     } finally {
+      savingRef.current = false;
       setSavingGroup(false);
     }
   };
@@ -247,18 +269,15 @@ export function GuestDetailsDialog({
                 <span className="mb-1 block text-muted-foreground">מספר מוזמנים</span>
                 <input
                   type="number"
-                  min={Math.max(1, members.length)}
+                  min={groupMinimum}
+                  aria-invalid={!!sizeError}
                   className={field}
                   value={groupSize}
                   disabled={readOnly}
                   onChange={(event) => {
                     const next = Number(event.target.value) || 1;
                     setGroupSize(next);
-                    setGroupError(
-                      next < members.length
-                        ? `אי אפשר להקטין את הקבוצה לפחות מ-${members.length} משתתפים שכבר פורטו.`
-                        : "",
-                    );
+                    setGroupError("");
                   }}
                 />
               </label>
@@ -369,10 +388,25 @@ export function GuestDetailsDialog({
               </div>
             </details>
 
-            {groupError && (
-              <div role="alert" className="text-sm text-destructive">
-                {groupError}
+            {needsReview && !readOnly ? (
+              <div role="alert" className="space-y-2 text-sm text-destructive">
+                פרטי הקבוצה השתנו מאז פתיחת הטופס. הטיוטה שלכם נשארה כאן. העתיקו ממנה את השינויים
+                שתרצו לשמור לפני טעינה מחדש.
+                <button
+                  className="block min-h-10 rounded-lg border border-border px-3 text-foreground"
+                  type="button"
+                  disabled={savingGroup}
+                  onClick={() => loadGroup(guest)}
+                >
+                  ויתור על הטיוטה וטעינת הפרטים העדכניים
+                </button>
               </div>
+            ) : (
+              (sizeError || groupError) && (
+                <div role="alert" className="text-sm text-destructive">
+                  {sizeError || groupError}
+                </div>
+              )
             )}
             {!readOnly && (
               <div className="flex justify-end">

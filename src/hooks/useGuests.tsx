@@ -289,7 +289,7 @@ export function useGuests(
   const updateGuest = async (
     id: string,
     updates: Partial<Guest>,
-    onReceptionCommitted?: (revision: string) => void,
+    onCommitted?: (revision: string) => void,
   ): Promise<boolean> => {
     if (!eventId || guard()) return false;
     const version = contextVersion.current;
@@ -301,25 +301,15 @@ export function useGuests(
       updates.gift_amount !== undefined ||
       updates.payment_method !== undefined
     ) {
-      return updateReception(current, updates, version, onReceptionCommitted);
+      return updateReception(current, updates, version, onCommitted);
     }
+    if (!updates.updated_at || updates.updated_at !== current.updated_at) return false;
     const next = { ...current, ...updates };
-    setGuests((prev) => prev.map((g) => (g.id === id ? { ...g, ...updates } : g)));
     try {
-      let updated: Guest | null = null;
-      if (
-        updates.full_name !== undefined ||
-        updates.group_size !== undefined ||
-        updates.phone !== undefined ||
-        updates.email !== undefined ||
-        updates.notes !== undefined ||
-        updates.side !== undefined ||
-        updates.group_category !== undefined ||
-        updates.relationship !== undefined ||
-        updates.needs_transport !== undefined ||
-        updates.pickup_location !== undefined
-      ) {
-        const { data, error } = await supabase.rpc("update_workspace_guest_details", {
+      const { data, error } = await supabase
+        .rpc("save_workspace_guest_details", {
+          _event_id: eventId,
+          _expected_updated_at: updates.updated_at,
           _email: next.email ?? undefined,
           _full_name: next.full_name,
           _group_category: next.group_category ?? undefined,
@@ -331,20 +321,21 @@ export function useGuests(
           _pickup_location: next.pickup_location ?? undefined,
           _relationship: next.relationship ?? undefined,
           _side: next.side ?? undefined,
-        });
-        if (version !== contextVersion.current) return false;
-        if (error) throw error;
-        updated = rowToGuest((data ?? [])[0]);
-      }
-      if (updated && version === contextVersion.current) {
-        setGuests((prev) =>
-          version === contextVersion.current ? prev.map((g) => (g.id === id ? updated : g)) : prev,
-        );
-      }
-      return version === contextVersion.current;
-    } catch (cause) {
+        })
+        .single();
       if (version !== contextVersion.current) return false;
-      toast.error("העדכון נכשל");
+      if (error || !data || data.id !== id || data.event_id !== eventId || !data.updated_at)
+        throw error ?? new Error("Guest mismatch");
+      const updated = rowToGuest(data);
+      loadSeq.current += 1;
+      setRefreshing(false);
+      setGuests((prev) =>
+        version === contextVersion.current ? prev.map((g) => (g.id === id ? updated : g)) : prev,
+      );
+      onCommitted?.(updated.updated_at);
+      return true;
+    } catch {
+      if (version !== contextVersion.current) return false;
       await loadGuests();
       return false;
     }
