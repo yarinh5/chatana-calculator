@@ -1,14 +1,24 @@
 import { useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useOutletContext } from "react-router-dom";
+import { useAuth } from "@/hooks/use-auth";
+import { redirectParam, safeReturnPage } from "@/lib/safe-redirect";
 import { supabase } from "@/integrations/supabase/client";
 import { AuthShell } from "@/components/auth/AuthShell";
 
 export default function ForgotPassword() {
+  const { session, loading } = useAuth();
+  const { invite } = useOutletContext<{ invite: string | null }>();
+  const returnPage = safeReturnPage(useLocation().state);
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [sentTo, setSentTo] = useState("");
   const [error, setError] = useState("");
   const pending = useRef(false);
+  const otherAccount =
+    !!invite &&
+    !!session &&
+    (!sentTo || session.user.email?.toLowerCase() !== sentTo.toLowerCase());
+  const resume = invite && !loading && session && sentTo && !otherAccount ? invite : null;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -86,14 +96,38 @@ export default function ForgotPassword() {
           </button>
         </form>
       )}
-      <div className="mt-4 text-center text-sm">
-        <Link
-          to="/login"
-          className="inline-flex min-h-11 items-center text-muted-foreground hover:text-rose"
-        >
-          חזרה להתחברות
-        </Link>
-      </div>
+      {invite && sentTo && (
+        <p className="mt-4 rounded-xl bg-secondary p-3 text-sm">
+          {otherAccount
+            ? "הדפדפן מחובר לחשבון אחר. פתחו מחדש את ההזמנה בחשבון שאליו נשלחה."
+            : "לאחר עדכון הסיסמה חזרו ללשונית הזו להמשך ההצטרפות. אם סגרתם או רעננתם אותה, פתחו שוב את ההזמנה המקורית."}
+        </p>
+      )}
+      {!busy && !loading && (
+        <div className="mt-4 text-center text-sm">
+          {invite && sentTo && !session ? (
+            // Opening the recovery email signs in all tabs. A login redirect here
+            // would redeem the invitation before the user updates the password.
+            <a
+              href="/login"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-11 items-center text-muted-foreground hover:text-rose"
+            >
+              התחברות בלשונית חדשה
+            </a>
+          ) : (
+            <Link
+              to={resume ?? (otherAccount ? "/dashboard" : `/login${redirectParam(invite)}`)}
+              state={returnPage}
+              replace={!!invite}
+              className="inline-flex min-h-11 items-center text-muted-foreground hover:text-rose"
+            >
+              {resume ? "המשך להזמנה" : otherAccount ? "מעבר לחשבון המחובר" : "חזרה להתחברות"}
+            </Link>
+          )}
+        </div>
+      )}
     </AuthShell>
   );
 }

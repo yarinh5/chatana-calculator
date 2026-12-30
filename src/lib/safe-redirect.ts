@@ -1,20 +1,29 @@
-const INVITE_PREFIX = "/workspace/join/";
-
 export function safeInviteRedirect(value: string | null | undefined): string | null {
-  if (!value) return null;
-  const trimmed = value.trim();
-  if (!trimmed.startsWith(INVITE_PREFIX)) return null;
-  if (trimmed.startsWith("//")) return null;
-  if (trimmed.includes("\\")) return null;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null;
-  try {
-    const parsed = new URL(trimmed, window.location.origin);
-    if (parsed.origin !== window.location.origin) return null;
-    if (!parsed.pathname.startsWith(INVITE_PREFIX)) return null;
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
-  } catch {
-    return null;
-  }
+  const path = value?.trim();
+  return path && /^\/workspace\/join\/[a-zA-Z0-9_-]+$/.test(path) ? path : null;
+}
+
+// Router state may carry a destination page only. Never copy a previous
+// workspace, search parameters, a fragment or an invitation into history state.
+const protectedPages = new Set([
+  "/dashboard",
+  "/guests",
+  "/workspace",
+  "/rsvp",
+  "/vendors",
+  "/seating",
+  "/tasks",
+  "/documents",
+  "/transport",
+  "/notifications",
+  "/market-prices",
+  "/scenarios",
+  "/admin/market-prices",
+  "/admin",
+]);
+
+export function safeReturnPage(value: unknown): string | null {
+  return typeof value === "string" && protectedPages.has(value) ? value : null;
 }
 
 export function authFallbackPath(isAdmin?: boolean) {

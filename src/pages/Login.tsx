@@ -1,11 +1,22 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import {
+  Link,
+  useLocation,
+  useNavigate,
+  useOutletContext,
+  useSearchParams,
+} from "react-router-dom";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { GoogleButton, AuthDivider } from "@/components/auth/GoogleButton";
-import { authFallbackPath, redirectParam, safeInviteRedirect } from "@/lib/safe-redirect";
+import {
+  authFallbackPath,
+  redirectParam,
+  safeInviteRedirect,
+  safeReturnPage,
+} from "@/lib/safe-redirect";
 import { GOOGLE_OAUTH_ENABLED } from "@/lib/auth-features";
 
 export default function Login() {
@@ -14,13 +25,16 @@ export default function Login() {
   const [params] = useSearchParams();
   const reason = params.get("reason") ?? "";
   const safeRedirect = safeInviteRedirect(params.get("redirect"));
+  const returnPage = safeReturnPage(useLocation().state);
+  const { setInvite } = useOutletContext<{ setInvite: (path: string | null) => void }>();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!loading && session) navigate(safeRedirect || authFallbackPath(isAdmin), { replace: true });
-  }, [session, isAdmin, loading, navigate, safeRedirect]);
+    if (!loading && session)
+      navigate(safeRedirect ?? returnPage ?? authFallbackPath(isAdmin), { replace: true });
+  }, [session, isAdmin, loading, navigate, safeRedirect, returnPage]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -45,11 +59,16 @@ export default function Login() {
       )}
       <form onSubmit={submit} className="space-y-4">
         <div>
-          <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
+          <label
+            htmlFor="login-email"
+            className="mb-1.5 block text-xs font-medium text-muted-foreground"
+          >
             כתובת מייל
           </label>
           <input
             type="email"
+            id="login-email"
+            autoComplete="email"
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -58,9 +77,16 @@ export default function Login() {
           />
         </div>
         <div>
-          <label className="mb-1.5 block text-xs font-medium text-muted-foreground">סיסמא</label>
+          <label
+            htmlFor="login-password"
+            className="mb-1.5 block text-xs font-medium text-muted-foreground"
+          >
+            סיסמא
+          </label>
           <input
             type="password"
+            id="login-password"
+            autoComplete="current-password"
             required
             value={password}
             onChange={(e) => setPassword(e.target.value)}
@@ -83,10 +109,20 @@ export default function Login() {
         </>
       )}
       <div className="mt-5 flex justify-between text-xs text-muted-foreground">
-        <Link to="/forgot-password" className="hover:text-rose">
+        <Link
+          to="/forgot-password"
+          state={returnPage}
+          replace={!!safeRedirect}
+          onClick={() => setInvite(safeRedirect)}
+          className="hover:text-rose"
+        >
           שכחת סיסמא?
         </Link>
-        <Link to={`/register${redirectParam(safeRedirect)}`} className="hover:text-rose">
+        <Link
+          to={`/register${redirectParam(safeRedirect)}`}
+          state={returnPage}
+          className="hover:text-rose"
+        >
           עדיין אין לך חשבון? הירשם
         </Link>
       </div>

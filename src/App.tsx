@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   createBrowserRouter,
   createRoutesFromElements,
@@ -7,9 +7,11 @@ import {
   Navigate,
   Link,
   Outlet,
+  useLocation,
 } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
+import { safeReturnPage } from "@/lib/safe-redirect";
 
 const WorkspaceLayout = lazy(() => import("./WorkspaceLayout"));
 const Landing = lazy(() => import("@/pages/Landing"));
@@ -43,10 +45,25 @@ function FullPageLoader() {
   );
 }
 
+// The original tab can resume the invitation after resetting in a mail tab.
+// Leaving these two pages or reloading discards the invitation.
+function LoginFlow() {
+  const [invite, setInvite] = useState<string | null>(null);
+  return <Outlet context={{ invite, setInvite }} />;
+}
+
 function ProtectedRoute({ adminOnly }: { adminOnly?: boolean }) {
   const { session, isAdmin, loading } = useAuth();
+  const { pathname } = useLocation();
+  // The auth event can redirect before the top bar finishes signing out.
+  // Only an anonymous arrival should supply a destination to the next login.
+  const [hadSession, setHadSession] = useState(!!session);
+  useEffect(() => {
+    if (session) setHadSession(true);
+  }, [session]);
   if (loading) return <FullPageLoader />;
-  if (!session) return <Navigate to="/login" replace />;
+  if (!session)
+    return <Navigate to="/login" state={hadSession ? null : safeReturnPage(pathname)} replace />;
   if (adminOnly && !isAdmin) return <Navigate to="/dashboard" replace />;
   return <Outlet />;
 }
@@ -91,9 +108,11 @@ const router = createBrowserRouter(
         }
       >
         <Route path="/" element={<Landing />} />
-        <Route path="/login" element={<Login />} />
+        <Route element={<LoginFlow />}>
+          <Route path="/login" element={<Login />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+        </Route>
         <Route path="/register" element={<Register />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route element={<WorkspaceLayout />}>
           <Route path="/pricing" element={<Pricing />} />

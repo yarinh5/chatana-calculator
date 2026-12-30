@@ -1,11 +1,12 @@
 // With tests/local-browser-qa.mjs running against wedding-os-qa-auth:
-// node tests/local-password-recovery.mjs <QA directory> [Playwright package root]
+// node tests/local-password-recovery.mjs <QA directory> [Playwright package root] [--webkit]
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const { app, API_URL, account, readLink, chromium, cleanupAccounts } = localAuthFixture(true);
-const browser = await chromium.launch();
+const { app, API_URL, account, readLink, chromium, webkit, cleanupAccounts } =
+  localAuthFixture(true);
+const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 let stage = "starting";
 const submitTwice = (form) => {
   form.requestSubmit();

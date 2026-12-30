@@ -1,18 +1,19 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { GoogleButton, AuthDivider } from "@/components/auth/GoogleButton";
 import { GOOGLE_OAUTH_ENABLED } from "@/lib/auth-features";
-import { redirectParam, safeInviteRedirect } from "@/lib/safe-redirect";
+import { redirectParam, safeInviteRedirect, safeReturnPage } from "@/lib/safe-redirect";
 
 export default function Register() {
   const navigate = useNavigate();
   const { session, loading } = useAuth();
   const [params] = useSearchParams();
   const safeRedirect = safeInviteRedirect(params.get("redirect"));
+  const returnPage = safeReturnPage(useLocation().state);
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -26,8 +27,8 @@ export default function Register() {
   useEffect(() => {
     // A sign-in broadcast from the email tab must not redeem the same invitation here.
     if (loading || busy || !session || confirmation) return;
-    navigate(safeRedirect ?? "/dashboard", { replace: true });
-  }, [session, loading, busy, confirmation, navigate, safeRedirect]);
+    navigate(safeRedirect ?? returnPage ?? "/dashboard", { replace: true });
+  }, [session, loading, busy, confirmation, navigate, safeRedirect, returnPage]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -101,6 +102,7 @@ export default function Register() {
         </div>
         <Link
           to={`/login${redirectParam(confirmation.invite)}`}
+          state={returnPage}
           className="mt-5 inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-rose px-4 text-sm font-semibold text-primary-foreground hover:bg-primary-deep"
         >
           חזרה להתחברות
@@ -198,7 +200,11 @@ export default function Register() {
       )}
       <div className="mt-5 text-center text-xs text-muted-foreground">
         כבר רשום?{" "}
-        <Link to={`/login${redirectParam(safeRedirect)}`} className="text-rose hover:underline">
+        <Link
+          to={`/login${redirectParam(safeRedirect)}`}
+          state={returnPage}
+          className="text-rose hover:underline"
+        >
           התחבר
         </Link>
       </div>
