@@ -1,5 +1,6 @@
 // node tests/local-existing-contact-campaign.mjs <qa-dir> [Playwright root] --realtime [--webkit]
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 
 assert.ok(process.argv.includes("--realtime"), "Use the isolated wedding-os-qa-sync stack");
@@ -8,6 +9,7 @@ const mobile = process.argv.includes("--webkit");
 const browser = await (mobile ? webkit : chromium).launch();
 const button = (root, name) => root.getByRole("button", { name, exact: true });
 const saveDraft = "save_workspace_rsvp_campaign_draft";
+const saveNames = "save_workspace_recipient_names";
 const importContacts = "import_workspace_contacts";
 const listRsvp = "list_workspace_rsvps_with_link_id";
 let stage = "seed local guest groups";
@@ -52,6 +54,7 @@ try {
   });
   page.setDefaultTimeout(12000);
   const writes = [];
+  let savingNames = false;
   await page.routeWebSocket(/.*/, (ws) => ws.close());
   await page.route("**/*", (route) => {
     const req = route.request();
@@ -62,7 +65,8 @@ try {
       const rpc = pathname.split("/").at(-1);
       if (!/^(list|get|is|has|can)_/.test(rpc)) {
         writes.push(rpc);
-        if (rpc !== importContacts && rpc !== saveDraft) return route.abort();
+        if (rpc !== importContacts && rpc !== saveDraft && !(savingNames && rpc === saveNames))
+          return route.abort();
       }
     }
     return route.continue();
@@ -93,11 +97,11 @@ try {
     });
     await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
   }
-  async function verifyRecipients(expected) {
+  async function verifyRecipients(expected, selectedCount = Object.keys(expected).length) {
     await preview.waitFor();
     const ids = Object.keys(expected);
     await dialog
-      .getByRole("group", { name: "קבוצות הזמנה שנבחרו: " + ids.length, exact: true })
+      .getByRole("group", { name: "קבוצות הזמנה שנבחרו: " + selectedCount, exact: true })
       .waitFor();
     const values = await preview
       .locator("option")
@@ -235,6 +239,176 @@ try {
   console.log(
     "PASS new-only default, explicit mixed audience, saved draft and changed number blocked",
   );
+
+  stage = "review missing greetings for existing groups only";
+  const structured = await add("משפחת גפן", "+972501000820");
+  const inferred = await add("משפחת סלע", "+972501000821");
+  const manual = await add("משפחת שמש", "+972501000822");
+  const ambiguous = await add("משפחת ניר", "+972501000823");
+  const beforeNames = await names();
+  const beforeGroups = await guests();
+  await page.reload();
+  await review(
+    [
+      "כינוי גפן,דנה לי,0501000820",
+      "עדי סלע,,0501000821",
+      "דור שמש,דור,0501000822",
+      "גל ניר,גל,0501000823",
+      "תום ניר,תום,+972501000823",
+      "כינוי שונה,אור,0501000810",
+    ],
+    "שם,שם פרטי,טלפון",
+  );
+  await button(dialog, "בחירת כל הקבוצות הקיימות (5)").click();
+  await selected.click();
+  const editor = dialog
+    .locator("details")
+    .filter({ has: page.locator("summary", { hasText: "שמות פנייה אישיים" }) });
+  await editor.locator("summary").click();
+  const input = (group) =>
+    editor.getByText(group.full_name, { exact: true }).locator("..").getByLabel("שם פרטי לפנייה");
+  await button(editor, "מילוי שמות מאנשי הקשר (3)").waitFor();
+  for (const group of [structured, inferred, manual, ambiguous])
+    assert.equal(await input(group).inputValue(), "");
+  assert.equal(await input(multi).inputValue(), "שחר");
+  stage = "bulk fill preserves manual and saved names and skips conflicting cards";
+  await input(manual).fill("דורון");
+  await button(editor, "מילוי שמות מאנשי הקשר (2)").click();
+  const edits = { [structured.id]: "דנה לי", [inferred.id]: "עדי", [manual.id]: "דורון" };
+  await verifyRecipients({ ...edits, [multi.id]: "שחר" }, 5);
+  assert.equal(await input(ambiguous).inputValue(), "");
+  assert.deepEqual(writes, [importContacts, saveDraft]);
+  assert.deepEqual(await names(), beforeNames);
+
+  stage = "explicit names save persists only the three local edits";
+  savingNames = true;
+  await button(editor, "שמרו את כל השמות (3)").click();
+  await button(editor, "שמרו את כל השמות (0)").waitFor();
+  savingNames = false;
+  assert.deepEqual(writes, [importContacts, saveDraft, saveNames]);
+  const afterNames = await names();
+  assert.equal(afterNames.length, beforeNames.length + 3);
+  for (const prior of beforeNames)
+    assert.deepEqual(
+      afterNames.find((row) => row.guest_id === prior.guest_id),
+      prior,
+    );
+  for (const [id, expected] of Object.entries(edits))
+    assert.equal(afterNames.find((row) => row.guest_id === id)?.first_name, expected);
+  assert.deepEqual(await guests(), beforeGroups);
+  assert.deepEqual(await draft(), saved);
+  console.log("PASS existing contact suggestions, explicit local fill, preview and separate save");
+
+  stage = "one bulk action spans three pages and only the selected existing groups";
+  const large = Array.from({ length: 101 }, (_, index) => ({
+    ...event,
+    _request_id: randomUUID(),
+    _full_name: "קבוצה קיימת " + (index + 1),
+    _phone: "+97250" + (3100000 + index),
+    _side: "משותף",
+    _group_size: 1,
+    _first_name: null,
+    _group_category: null,
+  }));
+  const existingIds = [];
+  for (let start = 0; start < large.length; start += 100) {
+    const batch = await owner.rpc(importContacts, {
+      ...event,
+      _contacts: large.slice(start, start + 100),
+    });
+    for (const row of batch) {
+      assert.equal(row.outcome, "created");
+      existingIds.push(row.imported_guest_id);
+    }
+  }
+  const greetingAt = (index) => ["אביב", "רותם", "ספיר"][index % 3];
+  await page.reload();
+  await review(large.map(({ _phone }, index) => greetingAt(index) + "," + _phone));
+  await button(dialog, "בחירת כל הקבוצות הקיימות (101)").click();
+  await selected.click();
+  await editor.locator("summary").click();
+  await editor.getByText("עמוד 1 מתוך 3", { exact: true }).waitFor();
+  await button(editor, "מילוי שמות מאנשי הקשר (101)").click();
+  await preview.waitFor();
+  assert.equal(await preview.locator("option").count(), 101);
+  for (const i of [0, 50, 100]) {
+    await preview.selectOption(existingIds[i]);
+    await dialog
+      .locator("pre")
+      .filter({ hasText: "היי " + greetingAt(i) + "," })
+      .waitFor();
+  }
+  assert.deepEqual(await names(), afterNames);
+  assert.deepEqual(writes, [importContacts, saveDraft, saveNames]);
+  savingNames = true;
+  await button(editor, "שמרו את כל השמות (101)").click();
+  await button(editor, "שמרו את כל השמות (0)").waitFor();
+  savingNames = false;
+  assert.deepEqual(writes, [importContacts, saveDraft, saveNames, saveNames]);
+  const checkedNames = new Map((await names()).map((row) => [row.guest_id, row.first_name]));
+  assert.equal(checkedNames.size, afterNames.length + 101);
+  existingIds.forEach((id, i) => assert.equal(checkedNames.get(id), greetingAt(i)));
+  console.log(
+    "PASS one local fill, one explicit save, 101 distinct existing groups across three pages",
+  );
+
+  stage = "simulated device selection, filtered suggestions and phone normalization";
+  const left = await add("בית הדר", "050-100-0830");
+  const right = await add("בית כרמל", "+972501000831");
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "contacts", {
+      value: {
+        async getProperties() {
+          return ["name", "tel"];
+        },
+        async select(fields, options) {
+          if (fields.join() !== "name,tel" || !options.multiple) throw Error("Unexpected picker");
+          return [
+            { name: ["נעמה הדר"], tel: ["+972501000830"] },
+            { name: ["תמר כרמל"], tel: ["0501000831"] },
+          ];
+        },
+      },
+    });
+  });
+  await page.reload();
+  await button(page, "ייבוא אנשי קשר מהטלפון").click();
+  await button(dialog, "בחרו אנשי קשר מהמכשיר").click();
+  await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
+  await button(dialog, "בחירת כל הקבוצות הקיימות (2)").click();
+  await selected.click();
+  await editor.locator("summary").click();
+  const nameSearch = editor.getByLabel("חיפוש שמות פנייה");
+  await nameSearch.fill("הדר");
+  await button(editor, "מילוי שמות מאנשי הקשר (1)").click();
+  await nameSearch.fill("");
+  assert.equal(await input(left).inputValue(), "נעמה");
+  assert.equal(await input(right).inputValue(), "");
+  await button(editor, "מילוי שמות מאנשי הקשר (1)").click();
+  await verifyRecipients({ [left.id]: "נעמה", [right.id]: "תמר" });
+  assert.deepEqual(writes, [importContacts, saveDraft, saveNames, saveNames]);
+
+  stage = "a concurrent saved greeting stops the whole suggestion batch";
+  await owner.rpc("set_workspace_guest_recipient_name", {
+    ...event,
+    _guest_id: right.id,
+    _expected_phone: right.phone,
+    _first_name: "רות",
+  });
+  savingNames = true;
+  await button(editor, "שמרו את כל השמות (2)").click();
+  await button(editor, "השתמשו בשם השמור").waitFor();
+  savingNames = false;
+  const finalNames = await names();
+  assert.equal(finalNames.find((item) => item.guest_id === right.id)?.first_name, "רות");
+  assert.equal(
+    finalNames.some((item) => item.guest_id === left.id),
+    false,
+  );
+  assert.equal(await input(left).inputValue(), "נעמה");
+  assert.deepEqual(writes, [importContacts, saveDraft, saveNames, saveNames, saveNames]);
+  assert.deepEqual(await draft(), saved);
+  console.log("PASS simulated contact picker, filtered hints and concurrent edit protection");
 } catch (error) {
   // Never print account details, group identifiers or phone numbers from browser traces.
   const line = error.stack?.match(/local-existing-contact-campaign\.mjs:(\d+)/)?.[1];

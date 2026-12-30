@@ -165,6 +165,7 @@ export function RsvpCampaignDraft({
   importedGuestIds?: readonly string[];
   importReview?: {
     restricted: boolean;
+    greetingHints?: ReadonlyMap<string, CampaignNameEdit>;
     conflict: { ids: readonly string[] } | null;
     keep: (ids: ReadonlySet<string> | null) => void;
   };
@@ -827,6 +828,34 @@ export function RsvpCampaignDraft({
     matchesCampaignSelection(candidate, selection),
   );
   const nameReview = campaignNameChanges(selectedCandidates, firstNames, recipientNames);
+  const suggestions = new Map<string, PendingCampaignName>();
+  if (
+    needsFirstName &&
+    selectionSourceReady &&
+    namesReady &&
+    !draftRequest.savedOnly &&
+    importReview?.greetingHints
+  ) {
+    for (const { guestId, phone } of selectedCandidates) {
+      if (!phone || recipientNames[guestId] || firstNames[guestId]) continue;
+      const name = campaignNameForPhone(phone, importReview.greetingHints.get(guestId));
+      // Preserve the current raw phone for the same optimistic check as a typed edit.
+      if (name)
+        suggestions.set(guestId, { phone_snapshot: phone, first_name: name, expected_name: null });
+    }
+  }
+  const fillSuggestions = (ids: string[]) => {
+    if (!canEdit || !selectionSourceReady || !namesReady || nameSaveInFlight.current) return;
+    setNameNotice(null);
+    setFirstNames((current) => {
+      const next = { ...current };
+      for (const id of ids) {
+        const hint = suggestions.get(id);
+        if (hint && !next[id]) next[id] = hint;
+      }
+      return next;
+    });
+  };
   const editName = (candidate: CampaignCandidate, value: string | null) => {
     if (!canEdit || !selectionSourceReady || nameSaveInFlight.current) return;
     const { guestId, phone } = candidate;
@@ -1559,6 +1588,8 @@ export function RsvpCampaignDraft({
       {needsFirstName && (
         <CampaignRecipientNames
           recipients={selectedCandidates}
+          suggestions={suggestions}
+          onFill={fillSuggestions}
           saved={recipientNames}
           review={nameReview}
           ready={selectionSourceReady && namesReady}

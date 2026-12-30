@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { prepareContactPreview, sharedContactPhones } from "./contact-import.ts";
 import {
   newContactImportRequestId,
   contactImportPayload,
   verifiedContactOutcomes,
   existingCampaignOptions,
+  existingCampaignGreetings,
   matchImportedRecipients,
   reviewImportedRecipients,
 } from "./contact-import-request.ts";
@@ -149,6 +151,40 @@ test("existing groups require a unique current match and never replace receipts 
   assert.equal(
     existingCampaignOptions(contacts, current, [{ guestId: "different", phone }]).has(0),
     false,
+  );
+});
+
+test("greeting hints are scoped to explicitly chosen unique contacts, including hidden aliases", () => {
+  const contacts = [
+    { fullName: "דנה כהן", phones: ["0501234500"] },
+    { fullName: "כינוי", phones: ["0501234501"], givenName: "דנה לי" },
+    { fullName: "אורי", phones: ["0501234502"] },
+    { fullName: "יואב", phones: ["0501234503"], givenName: "יואב" },
+    { fullName: "שני", phones: ["0501234504", "0501234514"], givenName: "שני" },
+    { fullName: "משפחת שמש", phones: ["0501234505"] },
+    { fullName: "רון", phones: ["0501234506"], givenName: "" },
+    { fullName: "גל", phones: ["0501234507"] },
+    { fullName: "רות", phones: ["0501234508"] },
+    { fullName: "עדי", phones: ["0501234509"] },
+  ];
+  const groups = contacts.map((_, i) => ({ id: "g" + i, phone: "+97250123450" + i }));
+  const rows = prepareContactPreview(
+    [...contacts, { fullName: "כינוי נוסף", phones: ["+972501234503"] }],
+    groups,
+  );
+  rows[7].sharedPhoneIndexes = [0];
+  const selected = new Map(
+    groups.map(({ id, phone }) => [id, { guestId: id, phone, existing: true }]),
+  );
+  selected.delete("g2");
+  selected.get("g8").phone = "+972501111111";
+  selected.get("g9").guestId = "replacement";
+  assert.deepEqual(
+    [...existingCampaignGreetings(rows, selected, sharedContactPhones(rows))],
+    [
+      ["g0", { phone_snapshot: groups[0].phone, first_name: "דנה" }],
+      ["g1", { phone_snapshot: groups[1].phone, first_name: "דנה לי" }],
+    ],
   );
 });
 

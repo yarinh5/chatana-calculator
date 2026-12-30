@@ -30,6 +30,7 @@ import {
   newContactImportRequestId,
   CONTACT_BATCH_SIZE,
   contactImportPayload,
+  existingCampaignGreetings,
   existingCampaignOptions,
   verifiedContactOutcomes,
   type ContactRequest,
@@ -869,6 +870,13 @@ export function ContactImportDialog({
   );
   const current = currentIndex >= 0 ? rows?.[currentIndex] : null;
   const sharedPhones = useMemo(() => sharedContactPhones(rows ?? []), [rows]);
+  const greetingHints = useMemo(
+    () =>
+      preparing && selectedExisting.size
+        ? existingCampaignGreetings(rows ?? [], selectedExisting, sharedPhones)
+        : undefined,
+    [preparing, rows, selectedExisting, sharedPhones],
+  );
   const currentPhone = phones[currentIndex] ?? current?.selectedPhone;
   const sharedDestination = !!currentPhone && sharedPhones.has(currentPhone);
   const existingByPhone = useMemo(() => {
@@ -1550,6 +1558,7 @@ export function ContactImportDialog({
               importWarning={exitWarning || null}
               eventId={scopeId}
               imported={preparing}
+              greetingHints={greetingHints}
               weddingDate={weddingDate}
               onClose={() => {
                 setPreparing(null);

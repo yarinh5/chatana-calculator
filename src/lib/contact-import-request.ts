@@ -2,6 +2,7 @@ import { newSecureUuid } from "./secure-uuid.ts";
 import {
   normalizePhone,
   normalizeRecipientFirstName,
+  suggestContactFirstName,
   type ContactPreview,
 } from "./contact-import.ts";
 import type { Database } from "../integrations/supabase/types.ts";
@@ -84,6 +85,33 @@ export function existingCampaignOptions(
     options.set(index, { guestId: guest.id, phone, existing: true });
   });
   return options;
+}
+
+// Only the selected, unambiguous card can supply a hint. Keep this map out
+// of import receipts, device storage and the shared campaign draft.
+export function existingCampaignGreetings(
+  rows: readonly ContactPreview[],
+  selected: ReadonlyMap<string, ImportedContact>,
+  sharedPhones: ReadonlySet<string>,
+) {
+  const suggestions = new Map<string, { phone_snapshot: string; first_name: string }>();
+  for (const row of rows) {
+    const id = row.existingGuestId;
+    if (row.status !== "existing_guest" || !id || row.normalizedPhones.length !== 1) continue;
+    const [phone] = row.normalizedPhones;
+    const group = selected.get(id);
+    if (
+      !group?.existing ||
+      group.guestId !== id ||
+      group.phone !== phone ||
+      row.matchedPhone !== phone ||
+      sharedPhones.has(phone)
+    )
+      continue;
+    const name = suggestContactFirstName(row);
+    if (name) suggestions.set(id, { phone_snapshot: phone, first_name: name });
+  }
+  return suggestions;
 }
 
 export function matchImportedRecipients(

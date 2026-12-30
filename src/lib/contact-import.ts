@@ -69,6 +69,11 @@ export type ContactPreview = RawContact & {
 /** A local hint for the optional review. Never use this as a saved identity without approval. */
 export function contactGreetingSuggestion(row: ContactPreview): string {
   if (row.status !== "ready") return "";
+  return suggestContactFirstName(row);
+}
+
+/** Call only after checking eligibility for the particular contact review. */
+export function suggestContactFirstName(row: ContactPreview): string {
   if (row.givenName !== undefined) return normalizeRecipientFirstName(row.givenName) ?? "";
   if (row.normalizedPhones.length !== 1) return "";
   const name = normalizeRecipientFirstName(row.fullName);

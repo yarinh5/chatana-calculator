@@ -10,6 +10,8 @@ import {
 
 type Props = {
   recipients: readonly CampaignCandidate[];
+  suggestions: ReadonlyMap<string, CampaignNameEdit>;
+  onFill: (ids: string[]) => void;
   saved: Record<string, CampaignNameEdit>;
   review: ReturnType<typeof campaignNameChanges>;
   ready: boolean;
@@ -23,6 +25,8 @@ const PAGE_SIZE = 50;
 
 export function CampaignRecipientNames({
   recipients,
+  suggestions,
+  onFill,
   saved,
   review,
   ready,
@@ -58,12 +62,15 @@ export function CampaignRecipientNames({
   );
   const last = Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1);
   const current = Math.min(page, last);
+  const suggestedIds = filtered.map((r) => r.guestId).filter((id) => suggestions.has(id));
   const disabled = !ready || saving;
 
   return (
     <details className="min-w-0 rounded-xl border border-border p-3">
       <summary className="cursor-pointer font-semibold">
         שמות פנייה אישיים · {recipients.filter(requiresReview).length} דורשים בדיקה
+        {suggestions.size === 1 && " · הצעה אחת מאנשי הקשר"}
+        {suggestions.size > 1 && ` · ${suggestions.size} הצעות מאנשי הקשר`}
       </summary>
       <p className="mt-2 text-xs text-muted-foreground">
         שם פרטי שיובא מאיש קשר מופיע כשהמספר תואם. בדקו למי שייך כל מספר לפני השמירה. השמות נשמרים
@@ -93,6 +100,21 @@ export function CampaignRecipientNames({
           רק שמות שדורשים בדיקה
         </label>
       </div>
+      {suggestedIds.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-secondary/50 p-3">
+          <p className="min-w-0 flex-1 basis-48 text-xs leading-relaxed text-muted-foreground">
+            המילוי חל על שמות חסרים בכל עמודי התוצאות. בדקו את השמות לפני השמירה לאירוע.
+          </p>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onFill(suggestedIds)}
+            className="min-h-11 rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium hover:bg-secondary disabled:opacity-50"
+          >
+            מילוי שמות מאנשי הקשר ({suggestedIds.length})
+          </button>
+        </div>
+      )}
       <p role="status" className="mt-2 text-xs text-muted-foreground">
         {filtered.length
           ? `מוצגות ${filtered.length} מתוך ${recipients.length} קבוצות`
@@ -102,6 +124,7 @@ export function CampaignRecipientNames({
         {filtered.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map((recipient) => {
           const { guestId, fullName, phone, firstName } = recipient;
           const prior = campaignNameForPhone(phone, saved[guestId]);
+          const suggestion = suggestions.get(guestId)?.first_name;
           const conflict = conflicts.has(guestId);
           const bad = invalid.has(guestId);
           const validPhone = !!normalizePhone(phone ?? "");
@@ -112,6 +135,11 @@ export function CampaignRecipientNames({
                 <bdi className="ms-2 text-muted-foreground" dir="ltr">
                   {phone}
                 </bdi>
+              )}
+              {suggestion && (
+                <p className="mt-1 break-words text-muted-foreground">
+                  הצעה מאנשי הקשר · <bdi className="font-medium text-foreground">{suggestion}</bdi>
+                </p>
               )}
               <label className="mt-1 block text-muted-foreground">
                 שם פרטי לפנייה

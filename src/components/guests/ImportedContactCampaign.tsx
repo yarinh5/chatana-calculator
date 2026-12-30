@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { DraftLeaveGuard } from "@/components/DraftExitGuard";
 import { RsvpCampaignDraft } from "@/components/rsvp/RsvpCampaignDraft";
 import { useRsvp } from "@/hooks/useRsvp";
+import type { CampaignNameEdit } from "@/lib/rsvp-campaign";
 import {
   matchImportedRecipients,
   reviewImportedRecipients,
@@ -11,6 +12,7 @@ import {
 export default function ImportedContactCampaign({
   eventId,
   imported,
+  greetingHints,
   leaveGuard,
   importWarning,
   onRetrySubscription,
@@ -19,6 +21,7 @@ export default function ImportedContactCampaign({
 }: {
   eventId: string;
   imported: readonly ImportedContact[];
+  greetingHints?: ReadonlyMap<string, CampaignNameEdit>;
   leaveGuard: DraftLeaveGuard;
   importWarning: string | null;
   onRetrySubscription?: () => Promise<void>;
@@ -55,6 +58,7 @@ export default function ImportedContactCampaign({
       importedGuestIds={ids}
       importReview={{
         conflict,
+        greetingHints: matched ? greetingHints : undefined,
         restricted: retained !== null,
         keep: setRetained,
       }}
