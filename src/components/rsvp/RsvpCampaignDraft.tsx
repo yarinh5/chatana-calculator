@@ -1702,6 +1702,7 @@ export function RsvpCampaignDraft({
         countAvailable={reviewAvailable && !result.error}
         refreshing={reviewAvailable && !selectionSourceReady}
         rows={rowByGuest}
+        onRefreshRows={onRetryRows}
         blocked={reviewBlock}
       />
       {rowsSourceReady && (

@@ -153,6 +153,8 @@ function reviewFixture(
   const senderId = randomUUID();
   const calls = [];
   const accepted = new Map();
+  // Only the simulated recipient gets the invitation from the outgoing message.
+  let recipientToken;
   let submissions = 0;
   const offers = new Map();
   let approvedQuoteId;
@@ -254,6 +256,7 @@ function reviewFixture(
           throw Error("Misrouted or repeated public link");
         const providerMessageId = "qa-provider-" + randomUUID();
         accepted.set(person.guestId, providerMessageId);
+        if (person === people[1] && !missingAck) recipientToken = token;
         if (missingAck && person === people[0]) throw Error("Lost provider acknowledgement");
         return { kind: "accepted", providerMessageId };
       },
@@ -554,8 +557,72 @@ function reviewFixture(
       "change destination after scheduling",
     );
   }
+  async function replyFromGuest(browser) {
+    assert.ok(receipts && recipientToken);
+    const context = await browser.newContext({
+      viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
+      isMobile: mobile,
+      hasTouch: mobile,
+      serviceWorkers: "block",
+      reducedMotion: "reduce",
+    });
+    let submissions = 0;
+    let step = "opening the invitation";
+    try {
+      await context.route("**/*", (route) => {
+        const request = route.request();
+        const { origin, pathname } = new URL(request.url());
+        if (origin === app) return route.continue();
+        if (
+          origin !== API_URL ||
+          !["/rest/v1/rpc/get_public_rsvp", "/rest/v1/rpc/submit_public_rsvp_if_current"].includes(
+            pathname,
+          )
+        )
+          return route.abort();
+        if (request.method() === "POST" && pathname.endsWith("/submit_public_rsvp_if_current"))
+          submissions++;
+        return route.continue();
+      });
+      await context.routeWebSocket("**/*", (ws) => ws.close());
+      const guest = await context.newPage();
+      guest.setDefaultTimeout(9000);
+      await guest.goto(app + "/rsvp/" + recipientToken);
+      await guest.getByText(people[1].fullName, { exact: true }).waitFor();
+      assert.equal(await guest.getByText(people[0].fullName).count(), 0);
+      step = "saving a partial reply";
+      await button(guest, "חלקית").click();
+      await guest.getByRole("spinbutton").fill("1");
+      await button(guest, "שמירת אישור הגעה").click();
+      await guest.getByText(/^נשמר: אישרו חלקית/).waitFor();
+      assert.equal(submissions, 1);
+      step = "checking browser storage";
+      assert.ok(
+        await guest.evaluate(() => {
+          const token = location.pathname.split("/").pop();
+          return (
+            token &&
+            ![localStorage, sessionStorage].some((area) => JSON.stringify(area).includes(token))
+          );
+        }),
+      );
+    } catch {
+      // Playwright errors can include the personal URL.
+      throw Error("Public campaign RSVP failed while " + step);
+    } finally {
+      recipientToken = undefined;
+      await context.close();
+    }
+    const { jobs } = await store.load(eventId, approvedCampaignId);
+    assert.equal(jobs.find((job) => job.guestId === people[1].guestId)?.status, "read");
+    assert.equal(
+      jobs.find((job) => job.guestId === people[0].guestId)?.status,
+      mobile ? "delivered" : "failed",
+    );
+  }
   return {
     calls,
+    replyFromGuest,
     routeReview,
     verifyQueue,
     scheduled,
@@ -904,6 +971,22 @@ async function exercise(page, credentials, mobile, fixture) {
   await result.getByText(/^האישור נקלט/).waitFor();
   if (fixture.scheduled) await result.getByText(/הקמפיין מתוזמן/).waitFor();
   await result.getByText(/קבוצות שאושרו 2/).waitFor();
+  if (!fixture.scheduled && mobile) {
+    await button(page, "קישור").first().click();
+    await page
+      .getByRole("dialog")
+      .getByText(/^הקישור פעיל עד/)
+      .waitFor({ timeout: 4000 });
+    await page.keyboard.press("Escape");
+  } else if (!fixture.scheduled) {
+    for (const name of ["משפחת שקד", "משפחת גפן"]) {
+      await page
+        .getByRole("row")
+        .filter({ hasText: name })
+        .getByText("פעיל", { exact: true })
+        .waitFor({ timeout: 4000 });
+    }
+  }
   await checkDelivery(
     result,
     0,
@@ -990,6 +1073,29 @@ async function exercise(page, credentials, mobile, fixture) {
   await gefen.uncheck();
   await filter.selectOption("all");
   await countIs(2);
+  if (!fixture.scheduled && !fixture.missingAck) {
+    const stats = page.getByRole("region", { name: "סיכום אישורי הגעה" });
+    await stats.getByText("0/2 קבוצות", { exact: true }).waitFor();
+    await fixture.replyFromGuest(page.context().browser());
+    await button(page.locator("main header"), "רענון").click();
+    await stats.getByText("1/2 קבוצות", { exact: true }).waitFor();
+    await stats.getByText("50%", { exact: true }).waitFor();
+    await filter.selectOption("awaiting_only");
+    await countIs(1);
+    const preview = page.getByRole("combobox", { name: /תצוגה מקדימה לפי קבוצת הזמנה/ });
+    const names = await preview.locator("option").allTextContents();
+    assert.ok(
+      names.length === 1 && names[0].includes("משפחת שקד"),
+      "Exclude partial replies from nonrespondents",
+    );
+    await filter.selectOption("unanswered");
+    await countIs(2);
+    assert.equal(await preview.locator("option").count(), 2);
+    console.log(
+      "PASS personal invitation, independent public reply, delivery state and reminder audience",
+      mobile ? "mobile" : "desktop",
+    );
+  }
   assert.equal(fixture.calls.filter((action) => action === "confirm").length, 1);
   fixture.verifyQueue(true);
   console.log("PASS first invitations", mobile ? "mobile retry" : "desktop", eligible, "eligible");

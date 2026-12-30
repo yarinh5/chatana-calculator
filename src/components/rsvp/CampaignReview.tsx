@@ -25,6 +25,7 @@ type Props = {
   plannedInstant: number | null;
   recipients: readonly RecipientPreview[];
   rows: ReadonlyMap<string, RsvpRow>;
+  onRefreshRows: () => Promise<boolean>;
   countAvailable: boolean;
   refreshing: boolean;
   blocked: string | null;
@@ -110,6 +111,7 @@ function ReviewActions({
   plannedInstant,
   recipients,
   rows,
+  onRefreshRows,
   blocked,
   refreshing,
 }: Props) {
@@ -240,7 +242,11 @@ function ReviewActions({
       }
     } finally {
       busy.current = false;
-      if (mounted.current) setPending(null);
+      if (mounted.current) {
+        setPending(null);
+        // Personal links may already exist even when the approval response was lost.
+        if (action !== "quote") void onRefreshRows();
+      }
     }
   }
 
