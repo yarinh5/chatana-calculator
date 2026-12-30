@@ -1,5 +1,5 @@
 // Run tests/local-browser-qa.mjs with --campaign-review on the isolated 46321 stack.
-// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--large | --draft-recovery | --reminder | --template | --sender]
+// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--large | --draft-recovery | --reminder | --late-reply | --template | --sender]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -14,9 +14,15 @@ import { localCampaignStack } from "./campaign-local-stack.mjs";
 
 const [, , directory, packageRoot] = process.argv.filter(
   (arg) =>
-    !["--webkit", "--large", "--draft-recovery", "--reminder", "--template", "--sender"].includes(
-      arg,
-    ),
+    ![
+      "--webkit",
+      "--large",
+      "--draft-recovery",
+      "--reminder",
+      "--late-reply",
+      "--template",
+      "--sender",
+    ].includes(arg),
 );
 const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, db } = localCampaignStack(directory);
 assert.equal(API_URL, "http://127.0.0.1:46321");
@@ -33,6 +39,7 @@ const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
 const button = (root, name) => root.getByRole("button", { name, exact: true });
 const message = "היי $שם פרטי, נשמח לראותך! $קישור";
 const reminderMode = process.argv.includes("--reminder");
+const lateReply = process.argv.includes("--late-reply");
 const templateMode = process.argv.includes("--template");
 const senderMode = process.argv.includes("--sender");
 const registryMode = templateMode || senderMode;
@@ -187,20 +194,32 @@ function bridge(scope, recipients, senderSource, source) {
     eligibility: {
       async canResolveLinks(request) {
         source.checks++;
-        assert.deepEqual(request, {
-          eventId,
-          links: [{ guestId: recipients[0].guestId, linkId: source.id }],
-        });
+        const expected = recipients.map(({ guestId }) => ({
+          guestId,
+          linkId: source.links?.get(guestId)?.id ?? source.id,
+        }));
+        const byGuest = (a, b) => a.guestId.localeCompare(b.guestId);
+        assert.deepEqual(
+          { ...request, links: [...request.links].sort(byGuest) },
+          { eventId, links: expected.sort(byGuest) },
+        );
         return source.available;
       },
       async resolveLink(request) {
         source.lookups++;
+        if (source.links) {
+          const link = source.links.get(request.guestId);
+          assert.equal(request.eventId, eventId);
+          assert.equal(request.linkId, link.id);
+          return linkOrigin + link.path;
+        }
         assert.deepEqual(request, { eventId, guestId: recipients[0].guestId, linkId: source.id });
         return linkOrigin + source.path;
       },
       async verify(request) {
         verifyScope(request);
         assert.ok(request.quoteId === quoteId && request.senderId === senderId);
+        await source?.onVerify?.();
         return {
           quoteId,
           senderId,
@@ -298,7 +317,11 @@ function bridge(scope, recipients, senderSource, source) {
       }),
     );
     const body = await response.text();
-    if (!preflight && !registry.ready && ["quote", "confirm"].includes(calls.at(-1))) {
+    if (!preflight && source?.changed && calls.at(-1) === "confirm") {
+      stage = "late reply confirmation returned HTTP " + response.status;
+      assert.equal(response.status, 409);
+      assert.deepEqual(JSON.parse(body), { error: "campaign_offer_changed" });
+    } else if (!preflight && !registry.ready && ["quote", "confirm"].includes(calls.at(-1))) {
       assert.equal(response.status, 409);
       assert.deepEqual(JSON.parse(body), {
         error: senderMode ? "campaign_sender_unavailable" : "campaign_template_unavailable",
@@ -532,10 +555,16 @@ async function sendReminder(page, person, qa, source, activeId) {
     [2, 1, 1, 1],
   );
   stage = "guest still answers on original invitation";
+  await answerInvitation(page, person, source.path);
+  await page.goto(app + "/rsvp");
+  await page.getByText("2/3 קבוצות", { exact: true }).waitFor();
+}
+
+async function answerInvitation(page, person, path) {
   const guest = await localContext(page.context().browser(), true, true);
   try {
     const reply = await guest.newPage();
-    await reply.goto(app + source.path);
+    await reply.goto(app + path);
     await reply.getByText(person.name, { exact: true }).waitFor();
     await button(reply, "מגיעים").click();
     await button(reply, "שמירת אישור הגעה").click();
@@ -543,8 +572,97 @@ async function sendReminder(page, person, qa, source, activeId) {
   } finally {
     await guest.close();
   }
+}
+
+async function lateReminder(page, owner, args, recipients, original, sender, switchBridge) {
+  stage = "prepare reminders for delivered groups only";
+  assert.equal(await original.markDelivered(), true);
+  const links = async () =>
+    checked(await owner.rpc("list_workspace_rsvps_with_link_id", args))
+      .map((r) => [r.guest_id, r.active_link_id])
+      .sort();
+  const before = await links();
+  const current = new Map(before);
+  const all = sender === "central";
+  const selected = all ? recipients : [recipients[1]];
+  const [answered, pending] = selected;
+  const getLink = ({ guestId }) => ({
+    id: current.get(guestId),
+    path: original.deliveries.get(guestId).path,
+  });
   await page.goto(app + "/rsvp");
-  await page.getByText("2/3 קבוצות", { exact: true }).waitFor();
+  await button(page, "מעקב קמפיינים").click();
+  await button(page, "פירוט לפי קבוצה").click();
+  const details = page.getByRole("region", { name: "מסירה לפי קבוצה", exact: true });
+  if (!all) await details.getByLabel("סינון לפי מצב מסירה").selectOption("read");
+  await button(details, `הכנת תזכורת (${selected.length})`).click();
+  await page.getByRole("textbox", { name: "נוסח ההודעה", exact: true }).fill(reminderMessage);
+  await button(page, "שמור טיוטה").click();
+  await page.getByText("כל שינויי התכנון נשמרו.", { exact: true }).waitFor();
+  const [saved] = checked(await owner.rpc("get_workspace_rsvp_campaign_draft", args));
+  assert.equal(saved.draft.selectionKind, "manual_awaiting_only");
+  const region = page.getByRole("region", { name: "עלות ואישור הקמפיין" });
+  const price = button(region, "בדיקת עלות לכל הנמענים");
+  const approve = button(region, "אישור הקמפיין");
+  const agree = region.getByRole("checkbox", { name: /בדקתי את הנמענים/ });
+  const answer = () => answerInvitation(page, answered, getLink(answered).path);
+  const source = {
+    links: new Map(selected.map((p) => [p.guestId, getLink(p)])),
+    available: true,
+    changed: true,
+    checks: 0,
+    prices: 0,
+    lookups: 0,
+    onVerify: all ? undefined : answer,
+  };
+  const first = switchBridge(saved.version, selected, source);
+  await price.click();
+  await agree.check();
+  stage = all ? "public reply after quote" : "public reply during verification";
+  if (all) await answer();
+  await approve.click();
+  await region.getByRole("alert").filter({ hasText: "הצעת המחיר כבר אינה תקפה" }).waitFor();
+  await page
+    .getByText(`מתאימות כעת ${selected.length - 1} מתוך ${selected.length} קבוצות שבחרתם.`)
+    .waitFor();
+  assert.deepEqual(first.calls, ["quote", "confirm"]);
+  assert.equal(await first.status(), null);
+  assert.equal(source.lookups, all ? 0 : 1);
+  assert.equal(first.registry.credentials, 0);
+  assert.equal(first.registry.sends, 0);
+  assert.deepEqual(await links(), before);
+  await button(region, "חזרה לבדיקת עלות").click();
+  assert.equal(await approve.count(), 0);
+  if (pending) {
+    stage = "new quote only for the remaining group and explicit fresh consent";
+    const next = switchBridge(saved.version, [pending], {
+      ...getLink(pending),
+      available: true,
+      checks: 0,
+      prices: 0,
+      lookups: 0,
+    });
+    await price.click();
+    await region.getByText("עלות כוללת ל־1 קבוצות", { exact: true }).waitFor();
+    assert.ok(!(await agree.isChecked()) && (await approve.isDisabled()));
+    await agree.check();
+    await approve.click();
+    await region.getByText(/^האישור נקלט/).waitFor();
+    assert.deepEqual([...next.deliveries.keys()], [pending.guestId]);
+    assert.ok(next.deliveries.get(pending.guestId).path === getLink(pending).path);
+  } else {
+    assert.ok(await price.isDisabled());
+    assert.equal(await agree.count(), 0);
+  }
+  assert.deepEqual(await links(), before);
+  assert.deepEqual(checked(await owner.rpc("get_workspace_rsvp_campaign_draft", args)), [saved]);
+  console.log(
+    "PASS",
+    sender,
+    all
+      ? "late reply before confirmation, fresh consent for remaining group"
+      : "last reply during confirmation blocks the entire reminder",
+  );
 }
 
 async function checkCampaignResponses(page, owner, args, recipients, saved, partial) {
@@ -1130,6 +1248,16 @@ async function run(browser, sender, large = false) {
         sender,
         "one local approval, 1003 unique personalized handoffs and links, excluded prior guest, 1002 then 1003 confirmed deliveries after duplicate receipts",
       );
+      return;
+    }
+    if (lateReply) {
+      await Promise.race([
+        lateReminder(page, owner, args, recipients, qa, sender, (draftVersion, people, source) => {
+          qa = bridge({ eventId, actorId: user.id, draftVersion }, people, sender, source);
+          return qa;
+        }),
+        failed.promise,
+      ]);
       return;
     }
     // Keep full confirmation on desktop. On mobile, more people arrive than confirmed.

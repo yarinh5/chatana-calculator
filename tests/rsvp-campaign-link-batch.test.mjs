@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { createCampaignDispatcher } from "../supabase/functions/_shared/rsvp-campaign-dispatch.ts";
-import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
+import {
+  CampaignOfferChanged,
+  createCampaignStore,
+} from "../supabase/functions/_shared/rsvp-campaign-store.ts";
 
 const origin = "https://example.test";
 const originDigest = createHash("sha256").update(origin).digest("hex");
@@ -144,7 +147,16 @@ function fixture(t, { size = 8, concurrency = 4, timeoutMs = 8000, issueFirst = 
     throw Error("Unexpected mock RPC");
   }
   const store = createCampaignStore(
-    { rpc: async (name, args) => ({ data: rpc(name, args), error: null }) },
+    {
+      async rpc(name, args) {
+        if (mock.reject?.name === name) {
+          const { error, thrown, data = null } = mock.reject;
+          if (thrown) throw error;
+          return { data, error };
+        }
+        return { data: rpc(name, args), error: null };
+      },
+    },
     origin,
   );
   const dispatch = createCampaignDispatcher(
@@ -190,6 +202,38 @@ function fixture(t, { size = 8, concurrency = 4, timeoutMs = 8000, issueFirst = 
   };
   return mock;
 }
+
+test("only explicit refusals of a quoted selection allow a fresh confirmation", async (t) => {
+  const f = fixture(t, { size: 1, issueFirst: true });
+  const read = "read_campaign_draft_inputs";
+  const commit = "commit_campaign_batch";
+  const changed = { code: "PT409", message: "CAMPAIGN_OFFER_CHANGED", details: "private" };
+  const incomplete = { ...changed, message: "CAMPAIGN_INCOMPLETE_SELECTION" };
+  const mismatch = { code: "22023", message: "CAMPAIGN_TARGET_MISMATCH" };
+  for (const [name, error, expected, extra] of [
+    [read, changed, true],
+    [read, incomplete, true],
+    [commit, changed, true],
+    [commit, incomplete, true],
+    [commit, mismatch, true],
+    [read, mismatch, false],
+    [commit, { ...changed, code: "22023" }, false],
+    [commit, { ...changed, message: "private" }, false],
+    [commit, changed, false, { thrown: true }],
+    [commit, changed, false, { data: { committed: true } }],
+  ]) {
+    f.reject = { name, error, ...extra };
+    await assert.rejects(
+      f.run(),
+      (failure) =>
+        failure instanceof CampaignOfferChanged === expected &&
+        failure.message === "Campaign storage failed: " + name,
+    );
+  }
+  f.reject = { name: read, error: incomplete };
+  await assert.rejects(f.price(), (failure) => !(failure instanceof CampaignOfferChanged));
+  assert.equal(f.messages.length, 0);
+});
 
 test("pricing checks only existing link identifiers and never resolves a bearer URL", async (t) => {
   const f = fixture(t, { size: 3, issueFirst: true });

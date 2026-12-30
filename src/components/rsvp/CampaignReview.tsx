@@ -223,9 +223,14 @@ function ReviewActions({
           return;
         }
         if (action === "confirm") {
-          if (reason !== "campaign_template_unavailable") throw error;
+          if (reason !== "campaign_template_unavailable" && reason !== "campaign_offer_changed")
+            throw error;
           setSubmitted((request) => request && { ...request, canRequote: true });
-          setMessage("התבנית כבר אינה זמינה למספר שבחרתם. חזרו לבדיקת העלות כדי לקבל הצעה חדשה.");
+          setMessage(
+            reason === "campaign_offer_changed"
+              ? "הצעת המחיר כבר אינה תקפה. בדקו את רשימת הנמענים המעודכנת ואת העלות לפני אישור חדש."
+              : "התבנית כבר אינה זמינה למספר שבחרתם. חזרו לבדיקת העלות כדי לקבל הצעה חדשה.",
+          );
           return;
         }
         if (reason === "campaign_template_unavailable") {

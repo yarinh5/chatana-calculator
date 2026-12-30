@@ -14,7 +14,10 @@ import {
   matchesDeliverySummary,
 } from "../src/lib/campaign-review.ts";
 import { createCampaignReviewHandler } from "../supabase/functions/_shared/rsvp-campaign-review.ts";
-import { CampaignQuoteBlocked } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
+import {
+  CampaignOfferChanged,
+  CampaignQuoteBlocked,
+} from "../supabase/functions/_shared/rsvp-campaign-store.ts";
 
 const origin = "https://example.test";
 const eventId = randomUUID(),
@@ -499,7 +502,11 @@ test("cancel requires an exact reference, successful write and verified unclaime
   }
 });
 
-for (const reason of ["campaign_template_unavailable", "campaign_sender_unavailable"]) {
+for (const reason of [
+  "campaign_template_unavailable",
+  "campaign_sender_unavailable",
+  "campaign_offer_changed",
+]) {
   test(reason + " allows repricing only after checking for a concurrent approval", async () => {
     for (const [result, expected] of [
       [null, 409],
@@ -509,6 +516,7 @@ for (const reason of ["campaign_template_unavailable", "campaign_sender_unavaila
       const { handler, calls } = fixture({
         store: {
           async confirmDraft() {
+            if (reason === "campaign_offer_changed") throw new CampaignOfferChanged("private");
             throw new CampaignQuoteBlocked(reason);
           },
           async draftStatus(scope, id) {

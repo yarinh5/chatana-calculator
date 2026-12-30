@@ -10,6 +10,7 @@ import {
   validCampaignStatus,
 } from "../../../src/lib/campaign-review.ts";
 import {
+  CampaignOfferChanged,
   CampaignQuoteBlocked,
   type createCampaignStore,
   type CampaignPricingPolicy,
@@ -139,7 +140,7 @@ export function createCampaignReviewHandler(services: ReviewServices) {
         return Response.json({ offer }, { headers });
       }
       let quoteId: string;
-      let blocked: CampaignQuoteBlocked["reason"] | undefined;
+      let blocked: CampaignQuoteBlocked["reason"] | "campaign_offer_changed" | undefined;
       if (action === "confirm") {
         if (!validApproval(body.approval)) return fail(400);
         if (!eligibility?.verify || !dispatcher) return fail(503);
@@ -150,13 +151,14 @@ export function createCampaignReviewHandler(services: ReviewServices) {
         } catch (error) {
           // Only definite refusals before the commit allow a new quote.
           // A concurrent confirmation may already have booked this offer.
-          if (
-            !(error instanceof CampaignQuoteBlocked) ||
-            (error.reason !== "campaign_template_unavailable" &&
-              error.reason !== "campaign_sender_unavailable")
+          if (error instanceof CampaignOfferChanged) blocked = "campaign_offer_changed";
+          else if (
+            error instanceof CampaignQuoteBlocked &&
+            (error.reason === "campaign_template_unavailable" ||
+              error.reason === "campaign_sender_unavailable")
           )
-            throw error;
-          blocked = error.reason;
+            blocked = error.reason;
+          else throw error;
         }
       } else {
         if (!validReviewId(body.quoteId)) return fail(400);

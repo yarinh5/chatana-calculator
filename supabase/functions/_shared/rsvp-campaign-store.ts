@@ -309,6 +309,8 @@ type PolicyLimits = {
   canPrepareTemplate?: CampaignTemplateCheck;
 };
 
+export class CampaignOfferChanged extends Error {}
+
 export class CampaignQuoteBlocked extends Error {
   readonly reason:
     | "campaign_links_unavailable"
@@ -506,21 +508,33 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     try {
       const response = await serviceClient.rpc(name, args);
       if (response.error === null && response.data !== undefined) return response.data;
-      error = response.error;
+      error = response.data === null ? response.error : null;
     } catch {
       // Transport errors can contain request data. Never retry an ambiguous commit here.
     }
-    if (
-      (name === "read_campaign_draft_inputs" || name === "save_campaign_offer") &&
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      error.code === "PT409" &&
-      "message" in error &&
-      error.message === "CAMPAIGN_DRAFT_ALREADY_RESERVED"
-    )
-      throw new CampaignQuoteBlocked("campaign_draft_reserved");
-    throw new Error(`Campaign storage failed: ${name}`);
+    const failure = `Campaign storage failed: ${name}`;
+    if (error && typeof error === "object" && "code" in error && "message" in error) {
+      const { code, message } = error;
+      const read = name === "read_campaign_draft_inputs";
+      if (
+        (read || name === "save_campaign_offer") &&
+        code === "PT409" &&
+        message === "CAMPAIGN_DRAFT_ALREADY_RESERVED"
+      )
+        throw new CampaignQuoteBlocked("campaign_draft_reserved");
+
+      // Only explicit SQL refusals of a quoted selection can allow repricing.
+      const confirming = read && typeof args._quote_id === "string";
+      const commit = name === "commit_campaign_batch";
+      if (
+        ((confirming || commit) &&
+          code === "PT409" &&
+          (message === "CAMPAIGN_OFFER_CHANGED" || message === "CAMPAIGN_INCOMPLETE_SELECTION")) ||
+        (commit && code === "22023" && message === "CAMPAIGN_TARGET_MISMATCH")
+      )
+        throw new CampaignOfferChanged(failure);
+    }
+    throw new Error(failure);
   }
 
   async function write(name: string, args: Record<string, unknown>) {
