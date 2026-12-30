@@ -7,6 +7,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { AppTopBar } from "@/components/AppTopBar";
 import { useGuests, type GuestFilter } from "@/hooks/useGuests";
+import { useGuestPreference } from "@/hooks/useGuestPreference";
 import { useGuestMembers, useReceptionMembers } from "@/hooks/useGuestMembers";
 import { useGuestCategories } from "@/hooks/useGuestCategories";
 import { useActiveSeatingLayout } from "@/hooks/useActiveSeatingLayout";
@@ -72,7 +73,12 @@ export default function GuestList({
   const [hasEvent, setHasEvent] = useState(false);
   const [totalExpenses, setTotalExpenses] = useState<number | null>(null);
   const [financialSummaryError, setFinancialSummaryError] = useState<string | null>(null);
-  const [dayMode, setDayMode] = useState(() => localStorage.getItem("wb-day-mode") === "1");
+  const adminView = !!eventIdOverride || forceReadOnly;
+  const [dayMode, setDayMode] = useGuestPreference(
+    "wb-day-mode",
+    userId,
+    adminView || eventId !== workspace.activeEventId ? null : eventId,
+  );
   const receptionLeaveGuard = useRef<(() => boolean) | null>(null);
   const canLeaveReception = () => receptionLeaveGuard.current?.() ?? true;
   const [showAdd, setShowAdd] = useState(false);
@@ -81,7 +87,6 @@ export default function GuestList({
   const contactLeaveGuard = useRef<(() => boolean) | null>(null);
   const [selectedGuestId, setSelectedGuestId] = useState<string | null>(null);
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
-  const adminView = !!eventIdOverride || forceReadOnly;
   const canViewGuests = adminView || workspace.can("guests_view");
   const canEditGuests = !adminView && workspace.can("guests_edit");
   const workspaceCanViewGifts = adminView || workspace.can("gifts_view");
@@ -112,14 +117,6 @@ export default function GuestList({
   const keepReceptionOpen = subscription.canUseAttendance || receptionPaused;
   const expiredReason: UpgradeReason =
     subscription.status === "premium_expired" ? "premium_expired" : "trial_expired";
-
-  useEffect(() => {
-    localStorage.setItem("wb-day-mode", dayMode ? "1" : "0");
-  }, [dayMode]);
-
-  useEffect(() => {
-    if (forceReadOnly && dayMode) setDayMode(false);
-  }, [dayMode, forceReadOnly]);
 
   const loadEvent = useCallback(async () => {
     const requestId = ++loadSeq.current;
@@ -265,7 +262,7 @@ export default function GuestList({
     if (dayMode && !subscription.loading && (!keepReceptionOpen || !canEditAttendance)) {
       setDayMode(false);
     }
-  }, [dayMode, keepReceptionOpen, subscription.loading, canEditAttendance]);
+  }, [dayMode, keepReceptionOpen, subscription.loading, canEditAttendance, setDayMode]);
 
   const canViewGifts =
     workspaceCanViewGifts && !allGuests.some((guest) => guest.can_view_gifts === false);

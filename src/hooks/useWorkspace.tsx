@@ -96,19 +96,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [userId]);
 
   const activeWorkspace = useMemo(() => {
-    if (workspaces.length === 0) return null;
-    return workspaces.find((workspace) => workspace.event_id === selectedEventId) ?? workspaces[0];
+    // The access RPC is ordered by UUID and may include every wedding for an admin.
+    return (
+      workspaces.find((workspace) => workspace.event_id === selectedEventId) ??
+      workspaces.find((workspace) => workspace.is_owner) ??
+      workspaces[0] ??
+      null
+    );
   }, [selectedEventId, workspaces]);
 
   useEffect(() => {
-    if (!selectedEventId) return;
-    if (
-      workspaces.length > 0 &&
-      !workspaces.some((workspace) => workspace.event_id === selectedEventId)
-    ) {
-      setSelectedEventId(workspaces[0]?.event_id ?? null);
+    if (selectedEventId && activeWorkspace && selectedEventId !== activeWorkspace.event_id) {
+      setSelectedEventId(activeWorkspace.event_id);
     }
-  }, [selectedEventId, workspaces]);
+  }, [selectedEventId, activeWorkspace]);
 
   useEffect(() => {
     if (!userId || !activeWorkspace) return;

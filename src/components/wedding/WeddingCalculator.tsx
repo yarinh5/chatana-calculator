@@ -74,11 +74,8 @@ import {
 } from "@/lib/expense-entry";
 import { buildPaymentTimeline, sumOpenDueWithinDays } from "@/lib/payment-timeline";
 import { loadCompleteFinanceRows, orderExpenseRows } from "@/lib/finance-pagination";
-import {
-  guestListPreferenceKey,
-  prefersGuestList,
-  resolveGuestCountSource,
-} from "@/lib/guest-count-source";
+import { resolveGuestCountSource } from "@/lib/guest-count-source";
+import { useGuestPreference } from "@/hooks/useGuestPreference";
 import { attendanceRatio, forecastAttendees } from "@/lib/attendance-forecast";
 import type { VendorRow } from "@/lib/vendors";
 
@@ -385,10 +382,11 @@ export function WeddingCalculator({
   const recordedGiftTotal =
     canViewGuests && canViewGifts && !giftSummary.error ? (giftSummary.data?.total ?? null) : null;
   const hasGuestList = canViewGuests && !guestListLoading && !guestListError && listInvited > 0;
-  const [linkList, setLinkList] = useState(prefersGuestList);
-  useEffect(() => {
-    localStorage.setItem(guestListPreferenceKey, linkList ? "1" : "0");
-  }, [linkList]);
+  const [linkList, setLinkList] = useGuestPreference(
+    "wb-link-guests",
+    user?.id ?? null,
+    readOnly ? null : eventId,
+  );
   const guestCountSource = resolveGuestCountSource({
     preferList: linkList,
     canViewList: canViewGuests,
@@ -1294,7 +1292,7 @@ export function WeddingCalculator({
           disabled={effectiveReadOnly || !canEditBudget || !hasGuestSettings}
           linked={linked}
           hasGuestList={hasGuestList}
-          onToggleLink={() => setLinkList((v) => !v)}
+          onToggleLink={() => setLinkList(!linkList)}
           listStats={{
             totalInvited: listInvited,
             arrivedCount: guestCounts.arrivedCount,

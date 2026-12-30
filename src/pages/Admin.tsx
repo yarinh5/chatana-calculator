@@ -329,6 +329,7 @@ export default function Admin() {
     if (viewSection === "guests") {
       return (
         <GuestList
+          key={viewEventId}
           eventIdOverride={viewEventId}
           forceReadOnly
           topBar={<AppTopBar />}
@@ -341,6 +342,7 @@ export default function Admin() {
 
     return (
       <WeddingCalculator
+        key={viewEventId}
         eventId={viewEventId}
         today={today}
         guestCounts={guestSnapshot.counts}

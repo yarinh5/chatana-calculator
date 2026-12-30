@@ -1,6 +1,5 @@
-import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { prefersGuestList } from "@/lib/guest-count-source";
+import { useGuestPreference } from "@/hooks/useGuestPreference";
 import { supabase } from "@/integrations/supabase/client";
 import { waitForGuestSettingsSave } from "@/hooks/useGuestSettings";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
@@ -45,7 +44,7 @@ export function useScenarioBaseline(
   const expensesEnabled = canLoad && permissions.expensesView;
   // Use the same source the calculator selected on this device. Actual arrivals
   // remain independent of the forecast, even when planning with a manual count.
-  const [preferList] = useState(prefersGuestList);
+  const [preferList] = useGuestPreference("wb-link-guests", userId, eventId);
   const groupsEnabled =
     canLoad && permissions.guestsView && (preferList || permissions.attendanceView);
 
