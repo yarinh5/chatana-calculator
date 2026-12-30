@@ -64,6 +64,7 @@ import {
   type BackgroundFit,
   type SeatingHall,
   type SeatingPlan,
+  type SeatingAssignment,
   type SeatingItemKey,
   type SeatingAlignment,
   type SeatingTable,
@@ -4265,10 +4266,20 @@ export function SeatingPrintSheet({
         background.scale,
       )
     : null;
+  const byTable = useMemo(() => {
+    const groups = new Map<string, SeatingAssignment[]>();
+    for (const assignment of plan.assignments) {
+      const rows = groups.get(assignment.tableId);
+      if (rows) rows.push(assignment);
+      else groups.set(assignment.tableId, [assignment]);
+    }
+    // Sort copies for the venue staff. Leave unnumbered groups in their original order.
+    for (const rows of groups.values())
+      rows.sort((a, b) => (a.seatNumber ?? Infinity) - (b.seatNumber ?? Infinity));
+    return groups;
+  }, [plan.assignments]);
   const occupied = (tableId: string) =>
-    plan.assignments
-      .filter((assignment) => assignment.tableId === tableId)
-      .reduce((sum, assignment) => sum + assignment.count, 0);
+    byTable.get(tableId)?.reduce((sum, assignment) => sum + assignment.count, 0) ?? 0;
   const bounds = seatingPrintBounds(plan);
   const shortLabel = (value: string, length = 13) =>
     value.length > length ? `${value.slice(0, length - 1)}…` : value;
@@ -4284,6 +4295,12 @@ export function SeatingPrintSheet({
     pageHeight - 20 - 52 - legendSpace,
     ((pageWidth - 20) * bounds.height) / bounds.width,
   );
+  // The viewBox fits the entire drawing. Derive label sizes from the actual
+  // paper scale, using numbers and a key when two lines no longer fit.
+  const pointsPerUnit = (boardHeight / bounds.height) * (72 / 25.4);
+  const compactMap = 16 * pointsPerUnit < 7;
+  const minFontSize = 8 / pointsPerUnit;
+  const legendTables = compactMap ? plan.tables : namedTables;
   const listColumns =
     paper === "A4" && orientation === "portrait"
       ? 1
@@ -4340,11 +4357,13 @@ export function SeatingPrintSheet({
           .seating-print-table-legend h2 { margin: 0 0 1mm; font-size: 11pt; break-after: avoid; }
           .seating-print-table-legend ol { margin: 0; padding: 0; list-style: none; column-count: ${orientation === "portrait" ? 2 : 3}; column-gap: 5mm; }
           .seating-print-table-legend li { break-inside: avoid; page-break-inside: avoid; overflow-wrap: anywhere; font-size: 9pt; line-height: 1.3; }
-          .seating-print-grid { display: grid; grid-template-columns: repeat(${listColumns}, minmax(0, 1fr)); gap: 4mm; }
+          .seating-print-grid { display: grid; align-items: start; grid-template-columns: repeat(${listColumns}, minmax(0, 1fr)); gap: 4mm; }
           .seating-print-table { border: 1px solid #94a3b8; border-radius: 3mm; padding: 3mm; break-inside: avoid; page-break-inside: avoid; }
           .seating-print-table h3 { margin: 0 0 1mm; font-size: 12pt; color: #174a46; break-after: avoid; }
-          .seating-print-table ul { margin: 0; padding-inline-start: 6mm; }
-          .seating-print-table li { break-inside: avoid; overflow-wrap: anywhere; line-height: 1.35; }
+          .seating-print-table p { margin: 0; font-size: 10pt; color: #475569; }
+          .seating-print-table ul { margin: 1mm 0 0; padding: 0; list-style: none; }
+          .seating-print-table li { display: flex; gap: 3mm; align-items: baseline; break-inside: avoid; overflow-wrap: anywhere; line-height: 1.35; }
+          .seating-print-place { min-width: 17mm; flex: none; font-size: 10pt; font-weight: bold; color: #174a46; }
           .seating-print-objects { margin-top: 5mm; break-inside: avoid; }
         }
       `}</style>
@@ -4439,7 +4458,7 @@ export function SeatingPrintSheet({
                   dominantBaseline="middle"
                   textAnchor="middle"
                   direction="rtl"
-                  fontSize="16"
+                  fontSize={Math.max(16, minFontSize)}
                   fill="#173c39"
                   fontFamily="Arial, sans-serif"
                 >
@@ -4479,32 +4498,35 @@ export function SeatingPrintSheet({
                   )}
                   <g transform={`rotate(${-table.rotation})`}>
                     <text
-                      y="-4"
+                      y={compactMap ? 0 : -4}
+                      dominantBaseline={compactMap ? "central" : undefined}
                       textAnchor="middle"
                       direction="rtl"
-                      fontSize="17"
+                      fontSize={compactMap ? 10 / pointsPerUnit : Math.max(17, minFontSize)}
                       fontWeight="bold"
                       fill="#2e2b25"
                       fontFamily="Arial, sans-serif"
                     >
-                      {`שולחן ${table.number}`}
+                      {compactMap ? table.number : `שולחן ${table.number}`}
                     </text>
-                    <text
-                      y="20"
-                      textAnchor="middle"
-                      fontSize="16"
-                      direction="ltr"
-                      fill="#2e2b25"
-                      fontFamily="Arial, sans-serif"
-                    >
-                      {occupied(table.id)}/{table.capacity}
-                    </text>
-                    {zoneLabel && (
+                    {!compactMap && (
+                      <text
+                        y="20"
+                        textAnchor="middle"
+                        fontSize={Math.max(16, minFontSize)}
+                        direction="ltr"
+                        fill="#2e2b25"
+                        fontFamily="Arial, sans-serif"
+                      >
+                        {occupied(table.id)}/{table.capacity}
+                      </text>
+                    )}
+                    {!compactMap && zoneLabel && (
                       <text
                         y={tableHalfExtents(table).y + 17}
                         textAnchor="middle"
                         direction="rtl"
-                        fontSize="12"
+                        fontSize={Math.max(12, minFontSize)}
                         fill="#34475a"
                         fontFamily="Arial, sans-serif"
                       >
@@ -4517,7 +4539,12 @@ export function SeatingPrintSheet({
             })}
           </svg>
           <p className="seating-print-note">
-            הצורה מסמנת את סוג השולחן. <bdi dir="ltr">8/10</bdi> מציין 8 משובצים מתוך 10 מקומות.
+            {compactMap
+              ? content === "map"
+                ? "המספרים בסקיצה תואמים למספרי השולחנות במקרא."
+                : "המספרים בסקיצה תואמים למספרי השולחנות ברשימת השיבוצים."
+              : "הצורה מסמנת את סוג השולחן."}{" "}
+            <bdi dir="ltr">8/10</bdi> מציין 8 משובצים מתוך 10 מקומות.
           </p>
           <div className="seating-print-occupancy-legend" aria-label="מקרא צבעי תפוסת שולחנות">
             {OCCUPANCY_STATES.map((state) => {
@@ -4538,12 +4565,24 @@ export function SeatingPrintSheet({
               );
             })}
           </div>
-          {content === "map" && namedTables.length > 0 && (
+          {content === "map" && legendTables.length > 0 && (
             <div className="seating-print-table-legend">
-              <h2>מקרא שמות שולחנות</h2>
+              <h2>{compactMap ? "מקרא שולחנות ותפוסה" : "מקרא שמות שולחנות"}</h2>
               <ol>
-                {namedTables.map((table) => (
-                  <li key={table.id}>{seatingTableLabel(table)}</li>
+                {legendTables.map((table) => (
+                  <li key={table.id}>
+                    {seatingTableLabel(table)}
+                    {compactMap && (
+                      <>
+                        {" "}
+                        ·{" "}
+                        <bdi dir="ltr">
+                          {occupied(table.id)}/{table.capacity}
+                        </bdi>
+                        {table.zone && <> · {table.zone}</>}
+                      </>
+                    )}
+                  </li>
                 ))}
               </ol>
             </div>
@@ -4555,36 +4594,63 @@ export function SeatingPrintSheet({
           {heading("רשימת שולחנות ושיבוצים")}
           {!plan.tables.length && <p>אין שולחנות בסקיצה זו.</p>}
           <div className="seating-print-grid">
-            {plan.tables.map((table) => (
-              <article key={table.id} className="seating-print-table">
-                <h3>
-                  {seatingTableLabel(table)} · {occupied(table.id)}/{table.capacity}
-                </h3>
-                {table.zone && <p>אזור: {table.zone}</p>}
-                {plan.assignments.some((assignment) => assignment.tableId === table.id) ? (
-                  <ul>
-                    {plan.assignments
-                      .filter((assignment) => assignment.tableId === table.id)
-                      .map((assignment) => {
-                        const label = assignment.memberId
-                          ? memberNames[assignment.memberId] ||
-                            guestNames[assignment.guestId] ||
-                            "שם חסר"
-                          : guestNames[assignment.guestId] || "שם חסר";
-                        return (
-                          <li key={assignment.id}>
-                            {label} · {assignment.count}{" "}
-                            {assignment.count === 1 ? "מקום" : "מקומות"}
-                            {assignment.seatNumber ? ` · מושב ${assignment.seatNumber}` : ""}
-                          </li>
-                        );
-                      })}
-                  </ul>
-                ) : (
-                  <p>אין שיבוצים לשולחן זה</p>
-                )}
-              </article>
-            ))}
+            {plan.tables.flatMap((table) => {
+              const rows = byTable.get(table.id) ?? [];
+              // A4 landscape is the shortest page. Leave room for the header
+              // and two lines per guest so even a long table has labelled sections.
+              const rowsPerCard = 12;
+              const sections = Math.max(1, Math.ceil(rows.length / rowsPerCard));
+              const count = occupied(table.id);
+              return Array.from({ length: sections }, (_, section) => {
+                const start = section * rowsPerCard;
+                return (
+                  <article key={table.id + "-" + section} className="seating-print-table">
+                    <h3>
+                      {seatingTableLabel(table)} ·{" "}
+                      <bdi dir="ltr">
+                        {count}/{table.capacity}
+                      </bdi>
+                    </h3>
+                    {(table.zone || sections > 1) && (
+                      <p>
+                        {table.zone && <>אזור {table.zone}</>}
+                        {table.zone && sections > 1 && " · "}
+                        {sections > 1 && (
+                          <>
+                            חלק {section + 1} מתוך {sections}
+                          </>
+                        )}
+                      </p>
+                    )}
+                    {rows.length ? (
+                      <ul>
+                        {rows.slice(start, start + rowsPerCard).map((assignment) => {
+                          const label = assignment.memberId
+                            ? memberNames[assignment.memberId] ||
+                              guestNames[assignment.guestId] ||
+                              "שם חסר"
+                            : guestNames[assignment.guestId] || "שם חסר";
+                          return (
+                            <li key={assignment.id}>
+                              <span className="seating-print-place">
+                                {assignment.seatNumber
+                                  ? `מושב ${assignment.seatNumber}`
+                                  : assignment.count === 1
+                                    ? "מקום אחד"
+                                    : `${assignment.count} מקומות`}
+                              </span>
+                              <bdi>{label}</bdi>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <p>אין שיבוצים לשולחן זה</p>
+                    )}
+                  </article>
+                );
+              });
+            })}
           </div>
           {plan.objects.length > 0 && (
             <p className="seating-print-objects">

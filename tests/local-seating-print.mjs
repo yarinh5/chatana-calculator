@@ -1,52 +1,17 @@
-// Start tests/local-browser-qa.mjs first, then run (append --touch to check touch editing instead):
-// node tests/local-seating-print.mjs <wedding-os-qa directory> [Playwright package root]
+// Start tests/local-browser-qa.mjs first. Append --touch to check touch editing instead.
+// node tests/local-seating-print.mjs <local QA directory> [Playwright package root] [--realtime]
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const [, , directory, packageRoot] = process.argv;
-if (
-  !directory ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
-    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )
-)
-  throw Error("Select the isolated wedding-os-qa workspace");
-
-function localKeys() {
-  try {
-    return JSON.parse(
-      execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    );
-  } catch {
-    throw Error("Unable to read local Supabase status");
-  }
-}
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
-if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
-  throw Error("Local keys required");
-
-const app = "http://127.0.0.1:8097";
-const options = {
+const directory = process.argv[2];
+const { API_URL, ANON_KEY, app, service, chromium, checked } = localAuthFixture(false);
+const owner = createClient(API_URL, ANON_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
-};
-const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
-const owner = createClient(API_URL, ANON_KEY, options);
-const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
-function checked({ error, data }, action) {
-  if (error)
-    throw Error("Local fixture failed at " + action + " (" + (error.code ?? "unknown") + ")");
-  return data;
-}
+});
 async function rpc(name, args) {
   return checked(await owner.rpc(name, args), name);
 }
@@ -228,6 +193,179 @@ async function print(page, paper, orientation, content, dirty) {
     assert.equal(pages, content === "map" ? 1 : 2, content + " pages");
     console.log(content, paper, orientation, pages, "pages");
   } finally {
+    await page.emulateMedia({ media: "screen" });
+  }
+}
+
+// One banquet table can span several printed pages. It must remain identifiable
+// on each page, without disclosing guest names in map-only exports.
+async function printLargeHall(page, eventId) {
+  const count = 48;
+  const [family] = await rpc("create_workspace_guest", {
+    _event_id: eventId,
+    _full_name: "משפחת אורן המורחבת",
+    _group_size: count,
+    _phone: phone,
+    _notes: privateNote,
+  });
+  const members = checked(
+    await owner
+      .from("guest_members")
+      .insert(
+        Array.from({ length: count }, (_, i) => ({
+          guest_id: family.id,
+          position: i,
+          full_name:
+            ["מעין", "נעמי", "יובל", "אביגיל", "מתן", "רעות", "אלון", "גילי"][i % 8] +
+            " " +
+            families[Math.floor(i / 8)] +
+            " בן־עמי",
+          dietary_notes: privateNote,
+        })),
+      )
+      .select("id,full_name,position")
+      .order("position"),
+    "long table members",
+  );
+  assert.equal(members.length, count);
+  const head = {
+    id: randomUUID(),
+    number: 11,
+    name: "המשפחה המורחבת",
+    shape: "rectangle",
+    capacity: count,
+    x: 1000,
+    y: 180,
+    rotation: 0,
+    widthMeters: 15,
+    depthMeters: 1.6,
+    zone: "ליד הבמה",
+    locked: false,
+  };
+  const layoutId = randomUUID();
+  const tables = [
+    head,
+    ...Array.from({ length: 24 }, (_, i) => ({
+      id: randomUUID(),
+      number: 12 + i,
+      name: i < names.length ? names[i] : "",
+      shape: i % 2 ? "square" : "round",
+      capacity: 10,
+      x: 250 + (i % 6) * 300,
+      y: 460 + Math.floor(i / 6) * 295,
+      rotation: i === 1 ? 30 : 0,
+      locked: false,
+    })),
+  ];
+  await rpc("save_seating_layout", {
+    _event_id: eventId,
+    _layout_id: layoutId,
+    _expected_version: null,
+    _name: "אולם הרימונים",
+    _activate: true,
+    _plan: {
+      hall: { widthMeters: 40, lengthMeters: 30, unit: "m", shape: "rectangle" },
+      objects: [
+        {
+          id: randomUUID(),
+          kind: "entrance",
+          label: "כניסה",
+          x: 75,
+          y: 90,
+          width: 180,
+          height: 115,
+          rotation: 0,
+          locked: false,
+        },
+      ],
+      tables,
+      assignments: members.map((m, i) => ({
+        id: randomUUID(),
+        guestId: family.id,
+        memberId: m.id,
+        tableId: head.id,
+        count: 1,
+        seatNumber: i + 1,
+      })),
+    },
+  });
+  await page.goto(app + "/seating");
+  const sheet = page.locator(".seating-print-sheet");
+  await sheet
+    .locator(".seating-print-table")
+    .filter({ hasText: members.at(-1).full_name })
+    .waitFor({ state: "attached" });
+  for (const [paper, orientation, content] of [
+    ["A4", "landscape", "both"],
+    ["A4", "portrait", "map"],
+    ["A4", "portrait", "list"],
+    ["A3", "portrait", "list"],
+    ["A3", "landscape", "both"],
+  ]) {
+    await page.getByLabel("גודל דף לייצוא PDF").selectOption(paper);
+    await page.getByLabel("כיוון דף לייצוא PDF").selectOption(orientation);
+    await page.getByLabel("תוכן לייצוא PDF").selectOption(content);
+    await page.emulateMedia({ media: "print" });
+    const text = await sheet.innerText();
+    assert.ok(!text.includes(privateNote) && !text.replace(/\D/g, "").includes(phone));
+    assert.ok(text.includes("48 משובצים"));
+    for (const person of members) assert.equal(text.includes(person.full_name), content !== "map");
+    if (content !== "list") {
+      const labels = await sheet.locator(".seating-print-board text").evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const { a, b } = node.getScreenCTM();
+          return {
+            text: node.textContent,
+            points: (parseFloat(getComputedStyle(node).fontSize) * Math.hypot(a, b) * 72) / 96,
+          };
+        }),
+      );
+      for (const table of tables) {
+        const label = labels.find((item) => item.text === String(table.number));
+        assert.ok(
+          label?.points >= 9,
+          `Table ${table.number} on ${paper} is missing or too small (${label?.points} pt)`,
+        );
+      }
+    }
+    const cards = sheet.locator(".seating-print-table");
+    if (content === "map") {
+      assert.equal(await cards.count(), 0);
+      const key = sheet.locator(".seating-print-table-legend li");
+      assert.equal(await key.count(), tables.length);
+      const description = await key.filter({ hasText: head.name }).innerText();
+      for (const detail of ["שולחן 11", "48/48", head.zone])
+        assert.ok(description.includes(detail));
+    } else {
+      const parts = cards.filter({ hasText: head.name });
+      const sections = await parts.count();
+      assert.ok(sections > 1);
+      for (let i = 0; i < sections; i++) {
+        const title = await parts.nth(i).innerText();
+        for (const detail of ["שולחן 11", "48/48", head.zone, `חלק ${i + 1} מתוך ${sections}`])
+          assert.ok(title.includes(detail));
+      }
+      assert.deepEqual(
+        await parts
+          .locator("li")
+          .evaluateAll((rows) =>
+            rows.map((row) => [
+              row.querySelector("span").textContent,
+              row.querySelector("bdi").textContent,
+            ]),
+          ),
+        members.map((person, i) => ["מושב " + (i + 1), person.full_name]),
+      );
+    }
+    const file = "banquet-" + paper + "-" + content;
+    const bytes = await page.pdf({
+      path: resolve(directory, file + ".pdf"),
+      preferCSSPageSize: true,
+      printBackground: true,
+      displayHeaderFooter: false,
+    });
+    const pages = bytes.toString("latin1").match(/\/Type\s*\/Page\b/g)?.length;
+    console.log(file, pages, "pages");
     await page.emulateMedia({ media: "screen" });
   }
 }
@@ -428,7 +566,9 @@ async function run(browser) {
         ? route.continue()
         : route.abort(),
     );
-    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321|45321)\/)/, (ws) =>
+      ws.close(),
+    );
     const page = await context.newPage();
     try {
       await page.goto(app + "/login");
@@ -520,6 +660,8 @@ async function run(browser) {
     await sheet.waitFor({ state: "attached" });
     assert.equal(await sheet.locator(".seating-print-table").count(), 0);
     assert.ok(!(await sheet.textContent()).includes(member));
+    await page.unroute("**/rest/v1/rpc/list_workspace_guests*");
+    await printLargeHall(page, eventId);
   } finally {
     try {
       await context?.close();
