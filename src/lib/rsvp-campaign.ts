@@ -1,11 +1,33 @@
 import { contactSearch, normalizePhone, normalizeRecipientFirstName } from "./contact-import.ts";
 
-export type CampaignSelection =
+type CampaignStatusSelection =
   | { kind: "all" | "awaiting_only" | "unanswered" }
-  | { kind: "not_sent"; previousInvitations?: ReadonlySet<string> }
+  | { kind: "not_sent"; previousInvitations?: ReadonlySet<string> };
+
+export type CampaignSelection =
+  | CampaignStatusSelection
   | { kind: "category"; value: string }
   | { kind: "side"; value: "חתן" | "כלה" | "משותף" }
-  | { kind: "manual"; guestIds: ReadonlySet<string> };
+  | { kind: "manual"; guestIds: ReadonlySet<string>; filter?: CampaignStatusSelection };
+
+// Keep existing manual drafts unfiltered. Distinct persisted kinds also prevent
+// an older editor from opening a restricted selection as plain manual.
+export const manualCampaignKinds = {
+  all: "manual",
+  not_sent: "manual_not_sent",
+  awaiting_only: "manual_awaiting_only",
+  unanswered: "manual_unanswered",
+} as const satisfies Record<CampaignStatusSelection["kind"], string>;
+
+export type ManualCampaignFilter = keyof typeof manualCampaignKinds;
+export type StoredAudienceKind =
+  CampaignSelection["kind"] | (typeof manualCampaignKinds)[ManualCampaignFilter];
+
+export function manualFilterForKind(kind: string) {
+  return (Object.keys(manualCampaignKinds) as ManualCampaignFilter[]).find(
+    (filter) => manualCampaignKinds[filter] === kind,
+  );
+}
 
 /** Keep a manual selection through failed refreshes, then prune IDs absent from verified rows. */
 export function reconcileManualCampaignGuestIds(
@@ -25,6 +47,8 @@ export function campaignEmptySelectionMessage(
   if (availableGuestCount === 0) return "אין קבוצות הזמנה באירוע הזה להכנת טיוטת קמפיין.";
   switch (selection.kind) {
     case "manual":
+      if (selection.guestIds.size && selection.filter && selection.filter.kind !== "all")
+        return "אין כרגע קבוצות מהבחירה הידנית שמתאימות לסינון. אפשר לשנות את הסינון בלי לאבד את הבחירה.";
       return "לא נבחרו קבוצות הזמנה. בחרו לפחות קבוצה אחת כדי להכין טיוטת קמפיין.";
     case "category":
       return selection.value
@@ -358,7 +382,10 @@ export function matchesCampaignSelection(
         (selection.kind === "unanswered" && candidate.rsvpStatus === "partial")
       );
     case "manual":
-      return selection.guestIds.has(candidate.guestId);
+      return (
+        selection.guestIds.has(candidate.guestId) &&
+        (!selection.filter || matchesCampaignSelection(candidate, selection.filter))
+      );
   }
 }
 

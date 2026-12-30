@@ -16,6 +16,8 @@ import {
   campaignNameForPhone,
   campaignRecipientReview,
   keepCampaignGroupForPhone,
+  manualCampaignKinds,
+  manualFilterForKind,
   campaignEmptySelectionMessage,
   plannedCampaignInstant,
   matchesCurrentRsvpLink,
@@ -358,6 +360,37 @@ test("strictly unanswered audiences exclude partial replies without changing sav
   assert.deepEqual(ids("not_sent"), ["guest-0"]);
   assert.match(campaignEmptySelectionMessage({ kind: "awaiting_only" }, 2), /כבר השיבו/);
   assert.match(campaignEmptySelectionMessage({ kind: "awaiting_only" }, 0), /אין קבוצות הזמנה/);
+});
+
+test("manual filters intersect the selected groups with live answers and invitation history", () => {
+  const people = [
+    candidate({ guestId: "outside" }),
+    candidate({ guestId: "partial", phone: "0521234567", rsvpStatus: "partial" }),
+    candidate({ guestId: "queued", phone: "0531234567" }),
+    candidate({ guestId: "new", phone: "0541234567" }),
+  ];
+  const manual = { kind: "manual", guestIds: new Set(["partial", "queued", "new"]) };
+  const ids = (filter) =>
+    prepareCampaignPreview(people, { ...manual, filter }, "שלום $קישור", variables, {
+      linkMode: "placeholder",
+    }).map((person) => person.guestId);
+  assert.deepEqual(ids(), ["partial", "queued", "new"]);
+  assert.deepEqual(ids({ kind: "awaiting_only" }), ["queued", "new"]);
+  assert.deepEqual(ids({ kind: "unanswered" }), ["partial", "queued", "new"]);
+  assert.deepEqual(ids({ kind: "not_sent", previousInvitations: new Set(["queued"]) }), [
+    "partial",
+    "new",
+  ]);
+  assert.match(
+    campaignEmptySelectionMessage({ ...manual, filter: { kind: "awaiting_only" } }, 4),
+    /בלי לאבד/,
+  );
+  assert.equal(manualFilterForKind("manual"), "all");
+  assert.equal(manualFilterForKind("manual_unknown"), undefined);
+  for (const filter of ["not_sent", "unanswered", "awaiting_only"]) {
+    assert.equal(manualCampaignKinds[filter], "manual_" + filter);
+    assert.equal(manualFilterForKind("manual_" + filter), filter);
+  }
 });
 
 test("first invitations exclude both manual contact and earlier campaign handoffs", () => {

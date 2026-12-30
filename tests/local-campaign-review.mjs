@@ -766,6 +766,21 @@ async function exercise(page, credentials, mobile, fixture) {
     assert.match(await example.locator("option").innerText(), /משפחת שקד/);
   }
   assert.ok(await page.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  // A handoff for a selected group still counts even if a different group
+  // outside the manual audience is eligible for a first invitation.
+  await filter.selectOption("manual");
+  const selected = page.getByRole("group", { name: /קבוצות הזמנה שנבחרו/ });
+  const gefen = selected.getByRole("checkbox", { name: /משפחת גפן/ });
+  await gefen.check();
+  await countIs(1);
+  const within = page.getByLabel("סינון בתוך הבחירה הידנית");
+  await within.selectOption("not_sent");
+  const eligibleWithin = fixture.scheduled ? 1 : 0;
+  await page.getByText(new RegExp("מתאימות כעת " + eligibleWithin + " מתוך 1")).waitFor();
+  await countIs(eligibleWithin);
+  await within.selectOption("all");
+  await countIs(1);
+  await gefen.uncheck();
   await filter.selectOption("all");
   await countIs(2);
   assert.equal(fixture.calls.filter((action) => action === "confirm").length, 1);

@@ -13,6 +13,10 @@ import {
   CAMPAIGN_PROBLEM_LABELS,
   campaignNameChanges,
   campaignNameForPhone,
+  manualCampaignKinds,
+  manualFilterForKind,
+  type ManualCampaignFilter,
+  type StoredAudienceKind,
   matchesCampaignSelection,
   campaignEmptySelectionMessage,
   campaignTemplateTokens,
@@ -51,12 +55,16 @@ const audienceLabels = {
   side: "לפי צד",
 } satisfies Record<SelectionKind, string>;
 
+function isMainAudience(value: string): value is SelectionKind {
+  return Object.hasOwn(audienceLabels, value);
+}
+
 const DEFAULT_TEMPLATE = "שלום, נשמח לראות אתכם בחתונה שלנו 💍\nנא לאשר הגעה כאן: $קישור";
 const PERSONAL_TEMPLATE = "היי $שם_פרטי, נשמח לראות אותך בחתונה שלנו 💍\nנא לאשר הגעה כאן: $קישור";
 const EMPTY_METADATA: Record<string, GuestMetadata> = {};
 const EMPTY_RECIPIENT_NAMES: Record<string, RecipientName> = {};
 type PersistedCampaignDraft = {
-  selectionKind: SelectionKind;
+  selectionKind: StoredAudienceKind;
   category: string;
   side: "חתן" | "כלה" | "משותף";
   manualGuestIds: string[];
@@ -72,7 +80,7 @@ function isPersistedCampaignDraft(value: unknown): value is PersistedCampaignDra
   const draft = value as Record<string, unknown>;
   return (
     typeof draft.selectionKind === "string" &&
-    Object.hasOwn(audienceLabels, draft.selectionKind) &&
+    (isMainAudience(draft.selectionKind) || !!manualFilterForKind(draft.selectionKind)) &&
     ["חתן", "כלה", "משותף"].includes(String(draft.side)) &&
     ["central", "couple"].includes(String(draft.senderSource)) &&
     Array.isArray(draft.manualGuestIds) &&
@@ -148,7 +156,15 @@ export function RsvpCampaignDraft({
   // Apply a contact selection once, even if the first draft fetch needs a retry.
   // Reloading the saved version explicitly must restore its own recipients.
   const importSelection = useRef(importedGuestIds);
-  const [selectionKind, setSelectionKind] = useState<SelectionKind>(defaultAudience.current);
+  const [audienceKind, setSelectionKind] = useState<StoredAudienceKind>(defaultAudience.current);
+  const selectionKind = isMainAudience(audienceKind) ? audienceKind : "manual";
+  const manualFilter = manualFilterForKind(audienceKind) ?? "all";
+  const retainedFilter: ManualCampaignFilter =
+    selectionKind === "manual"
+      ? manualFilter
+      : selectionKind === "side" || selectionKind === "category"
+        ? "all"
+        : selectionKind;
   const [category, setCategory] = useState("");
   const [side, setSide] = useState<"חתן" | "כלה" | "משותף">("משותף");
   const [manualIds, setManualIds] = useState<ReadonlySet<string>>(new Set());
@@ -211,7 +227,7 @@ export function RsvpCampaignDraft({
     () => reconcileManualCampaignGuestIds(manualIds, currentGuestIds, rowsSourceReady),
     [manualIds, currentGuestIds, rowsSourceReady],
   );
-  const checkPrevious = campaignReviewQA && selectionKind === "not_sent";
+  const checkPrevious = campaignReviewQA && retainedFilter === "not_sent";
   const previousQuery = useQuery({
     queryKey: ["rsvp-campaign-previous", user?.id, eventId],
     enabled: checkPrevious && !!user?.id,
@@ -397,7 +413,7 @@ export function RsvpCampaignDraft({
   }, [eventId, draftRetry]);
 
   const draftToSave: PersistedCampaignDraft = {
-    selectionKind,
+    selectionKind: audienceKind,
     category: selectionKind === "category" ? category : "",
     side,
     manualGuestIds: [...effectiveManualIds].sort(),
@@ -696,26 +712,27 @@ export function RsvpCampaignDraft({
   }, [currentGuestIds, rowsSourceReady]);
 
   const selection = useMemo<CampaignSelection>(() => {
-    switch (selectionKind) {
-      case "manual":
-        return { kind: selectionKind, guestIds: effectiveManualIds };
-      case "category":
-        return { kind: selectionKind, value: category };
-      case "side":
-        return { kind: selectionKind, value: side };
-      case "not_sent":
-        if (!checkPrevious) return { kind: selectionKind };
-        // Never render an unverified list as eligible, even in the name editor.
-        return {
-          kind: selectionKind,
-          previousInvitations: previousAvailable ? previousQuery.data : currentGuestIds,
-        };
-      default:
-        return { kind: selectionKind };
-    }
+    if (selectionKind === "category") return { kind: selectionKind, value: category };
+    if (selectionKind === "side") return { kind: selectionKind, value: side };
+    // Keep all unverified numbers out of both the preview and the name editor.
+    const filter =
+      retainedFilter === "not_sent"
+        ? ({
+            kind: retainedFilter,
+            previousInvitations: checkPrevious
+              ? previousAvailable
+                ? previousQuery.data
+                : currentGuestIds
+              : undefined,
+          } as const)
+        : { kind: retainedFilter };
+    return selectionKind === "manual"
+      ? { kind: "manual", guestIds: effectiveManualIds, filter }
+      : filter;
   }, [
     category,
     effectiveManualIds,
+    retainedFilter,
     selectionKind,
     side,
     checkPrevious,
@@ -931,15 +948,17 @@ export function RsvpCampaignDraft({
       </p>
     ) : rowsSourceReady ? (
       <p role="status" className="rounded-xl bg-secondary/60 p-3 text-sm">
-        קבוצות שהוצאו מהבחירה · {candidates.length - selectedCandidates.length}. המסנן מדלג על
-        הזמנות שסומנו ידנית כנשלחו, נשלחו בקמפיין או ששליחתן עדיין בבירור.
+        קבוצות שהוצאו מהבחירה ·{" "}
+        {(selectionKind === "manual" ? effectiveManualIds.size : candidates.length) -
+          selectedCandidates.length}
+        . המסנן מדלג על הזמנות שסומנו ידנית כנשלחו, נשלחו בקמפיין או ששליחתן עדיין בבירור.
       </p>
     ) : null);
 
   if (!canEdit) {
     const selectionLabel = {
       ...audienceLabels,
-      manual: `בחירה ידנית · ${effectiveManualIds.size} קבוצות`,
+      manual: `בחירה ידנית · ${effectiveManualIds.size} קבוצות${manualFilter !== "all" ? " · " + audienceLabels[manualFilter] : ""}`,
       category: `קטגוריה · ${category}`,
       side: `צד · ${side}`,
     }[selectionKind];
@@ -1186,6 +1205,26 @@ export function RsvpCampaignDraft({
             )}
           </select>
         </label>
+        {selectionKind === "manual" && (
+          <label className="text-sm font-medium">
+            סינון בתוך הבחירה הידנית
+            <select
+              value={manualFilter}
+              onChange={(event) =>
+                setSelectionKind(manualCampaignKinds[event.target.value as ManualCampaignFilter])
+              }
+              disabled={savingDraft || savingNames || !!issuingGuestId}
+              className="mt-1 min-h-11 w-full rounded-xl border border-input bg-background px-3"
+            >
+              <option value="all">כל הקבוצות שבחרתי</option>
+              {(["not_sent", "awaiting_only", "unanswered"] as const).map((kind) => (
+                <option key={kind} value={kind}>
+                  {audienceLabels[kind]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {selectionKind === "category" && (
           <label className="text-sm font-medium">
             קטגוריה
@@ -1224,20 +1263,33 @@ export function RsvpCampaignDraft({
         )}
       </div>
       {previousNotice}
+      {manualFilter !== "all" && selectionSourceReady && (
+        <p role="status" className="rounded-xl bg-secondary/60 p-3 text-sm">
+          מתאימות כעת {selectedCandidates.length} מתוך {effectiveManualIds.size} קבוצות שבחרתם.
+          הבחירה נשמרת גם כשהתשובות משתנות.
+          {manualFilter === "awaiting_only" && " אישור חלקי נחשב לתשובה."}
+        </p>
+      )}
       {selectionKind === "awaiting_only" ? (
         <p className="text-sm text-muted-foreground">
           נבחרות כל הקבוצות באירוע שטרם השיבו, גם אם כבר קיבלו הזמנה. אישור חלקי נחשב לתשובה. החיפוש
           ברשימה אינו מצמצם את הקמפיין.
         </p>
-      ) : initialAudience === "awaiting_only" ? (
+      ) : initialAudience === "awaiting_only" && manualFilter !== "awaiting_only" ? (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span>בחירת הנמענים בטיוטה שונה מהסינון ברשימת אישורי ההגעה.</span>
           <button
             type="button"
             className="min-h-11 rounded-lg px-2 font-semibold underline focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() => setSelectionKind("awaiting_only")}
+            onClick={() =>
+              setSelectionKind(
+                selectionKind === "manual" ? "manual_awaiting_only" : "awaiting_only",
+              )
+            }
           >
-            בחרו רק קבוצות שטרם השיבו
+            {selectionKind === "manual"
+              ? "רק מי שטרם השיבו מתוך הבחירה"
+              : "בחרו רק קבוצות שטרם השיבו"}
           </button>
         </div>
       ) : null}
@@ -1473,10 +1525,14 @@ export function RsvpCampaignDraft({
                   mode="review"
                   candidates={candidates}
                   preflight={result.preflight}
+                  manualSelection={selectionKind === "manual" ? effectiveManualIds : undefined}
+                  retainedFilterLabel={
+                    retainedFilter === "all" ? undefined : audienceLabels[retainedFilter]
+                  }
                   disabled={savingDraft || savingNames || !!issuingGuestId || !selectionSourceReady}
                   onSelectGroups={(ids) => {
                     setManualIds(new Set(ids));
-                    setSelectionKind("manual");
+                    setSelectionKind(manualCampaignKinds[retainedFilter]);
                     toast.info(
                       `נבחרו ${ids.length} קבוצות לטיוטה. אפשר לערוך את הבחירה הידנית למעלה.`,
                     );

@@ -22,6 +22,8 @@ type Props = {
   | {
       mode: "review";
       preflight: readonly RecipientPreview[];
+      manualSelection?: ReadonlySet<string>;
+      retainedFilterLabel?: string;
       onSelectGroups: (ids: readonly string[]) => void;
     }
 );
@@ -44,7 +46,13 @@ export function RsvpCampaignRecipientList(props: Props) {
     if (props.mode !== "review" || props.disabled) return;
     const choice = keepCampaignGroupForPhone(props.preflight, guestId);
     if (!choice) return;
-    const { chosen, removed, ids } = choice;
+    const { chosen, removed } = choice;
+    // The review omits selected groups that already replied or were contacted.
+    // Resolve only the duplicates named in the confirmation.
+    const removedIds = new Set(removed.map((row) => row.guestId));
+    const ids = props.manualSelection
+      ? [...props.manualSelection].filter((id) => !removedIds.has(id))
+      : choice.ids;
     const excluded = removed
       .slice(0, 3)
       .map((row) => row.fullName || "ללא שם")
@@ -56,6 +64,9 @@ export function RsvpCampaignRecipientList(props: Props) {
           `להשאיר למספר \u2066${chosen.normalizedPhone}\u2069 רק את הקבוצה ״${chosen.fullName || "ללא שם"}״?`,
           `הסרה מהטיוטה בלבד — ${excluded}${extra}.`,
           `הקהל יישמר כבחירה ידנית. מספר הקבוצות בטיוטה יהיה ${ids.length}. כל שאר המספרים יישארו בבחירה.`,
+          ...(props.retainedFilterLabel
+            ? [`הסינון ״${props.retainedFilterLabel}״ ימשיך לחול על הקבוצות שבחרתם.`]
+            : []),
           "רשימת המוזמנים תישאר ללא שינוי. לא יישלחו הודעות.",
         ].join("\n"),
       )
@@ -193,6 +204,8 @@ export function RsvpCampaignRecipientList(props: Props) {
           <p className="text-xs text-muted-foreground">
             החיפוש והסינון משנים את התצוגה בלבד. הכפתור מחליף את הבחירה הידנית בקבוצות עם פרטים
             תקינים מכל עמודי התוצאות הנוכחיות.
+            {props.retainedFilterLabel &&
+              ` הסינון ״${props.retainedFilterLabel}״ ימשיך לחול עליהן.`}
           </p>
           <button
             type="button"
@@ -201,7 +214,10 @@ export function RsvpCampaignRecipientList(props: Props) {
             onClick={() => {
               if (
                 !window.confirm(
-                  `להחליף את הבחירה הידנית ב־${eligibleIds.length} קבוצות מתוך ${total} הנמענים בטיוטה? שאר הקבוצות יישארו ברשימת המוזמנים. לא יישלחו הודעות.`,
+                  `להחליף את הבחירה הידנית ב־${eligibleIds.length} קבוצות מתוך ${total} הנמענים בטיוטה? שאר הקבוצות יישארו ברשימת המוזמנים. לא יישלחו הודעות.` +
+                    (props.retainedFilterLabel
+                      ? `\nהסינון ״${props.retainedFilterLabel}״ ימשיך לחול על הקבוצות שבחרתם.`
+                      : ""),
                 )
               )
                 return;
