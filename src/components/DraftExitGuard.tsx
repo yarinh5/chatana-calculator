@@ -1,28 +1,44 @@
-import { useEffect, useImperativeHandle, type Ref } from "react";
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  type Ref,
+} from "react";
 import { useBeforeUnload, useBlocker } from "react-router-dom";
 
 export type DraftLeaveGuard = Ref<() => boolean>;
 
-function warnBeforeUnload(event: BeforeUnloadEvent) {
-  event.preventDefault();
-  event.returnValue = "";
-}
-
-// Mount only for the active editor. The top bar handles links, workspace changes
-// and sign-out. History traversal and leaving the document bypass its handlers.
+// Keep the blocker registered while the editor is open. Registering it on the
+// first keystroke leaves a gap before React Router installs its history handler.
 export function DraftExitGuard({
   message,
   leaveGuard,
 }: {
-  message: string;
+  message: string | null;
   leaveGuard: DraftLeaveGuard;
 }) {
-  useImperativeHandle(leaveGuard, () => () => window.confirm(message), [message]);
-  useBeforeUnload(warnBeforeUnload);
-  const blocker = useBlocker(({ historyAction }) => historyAction === "POP");
+  const warning = useRef(message);
+  useLayoutEffect(() => {
+    warning.current = message;
+  }, [message]);
+  useImperativeHandle(
+    leaveGuard,
+    () => () => !warning.current || window.confirm(warning.current),
+    [],
+  );
+  useBeforeUnload(
+    useCallback((event: BeforeUnloadEvent) => {
+      if (!warning.current) return;
+      event.preventDefault();
+      event.returnValue = "";
+    }, []),
+  );
+  const blocker = useBlocker(({ historyAction }) => historyAction === "POP" && !!warning.current);
   useEffect(() => {
     if (blocker.state !== "blocked") return;
-    if (window.confirm(message)) blocker.proceed();
+    if (!message || window.confirm(message)) blocker.proceed();
     else blocker.reset();
   }, [blocker, message]);
   return null;

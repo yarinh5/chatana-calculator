@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { UserRoundPen } from "lucide-react";
 import {
   Dialog,
@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dialog";
 import {
   contactGreetingSuggestion,
+  contactSearch,
   getContactReviewWindow,
   normalizeRecipientFirstName,
   type ContactPreview,
@@ -34,34 +35,63 @@ export function ContactGreetingReview({
   onEditingChange,
 }: Props) {
   const title = useRef<HTMLHeadingElement>(null);
+  const list = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState(0);
+  const [query, setQuery] = useState("");
+  const [missingOnly, setMissingOnly] = useState(false);
   const [names, setNames] = useState<Record<number, string>>({});
-  const changed =
-    open && indexes.some((index) => names[index] !== contactGreetingSuggestion(rows[index]));
-  useEffect(() => {
+  // Keep the original contact indexes and suggestions stable while someone types.
+  // Editing a missing name must not remove its own input from the filtered list.
+  const suggestions = useMemo(
+    () =>
+      Object.fromEntries(indexes.map((index) => [index, contactGreetingSuggestion(rows[index])])),
+    [indexes, rows],
+  );
+  const missingCount = indexes.filter((index) => !suggestions[index]).length;
+  const filtered = useMemo(() => {
+    if (!missingOnly && !query.trim()) return indexes;
+    const matches = contactSearch(query);
+    return indexes.filter((index) => {
+      if (missingOnly && suggestions[index]) return false;
+      const row = rows[index];
+      const phone = phones[index] ?? row.selectedPhone;
+      return matches(row.fullName, phone ? [phone] : [], suggestions[index]);
+    });
+  }, [indexes, missingOnly, phones, query, rows, suggestions]);
+  const changed = open && indexes.some((index) => names[index] !== suggestions[index]);
+  useLayoutEffect(() => {
     onEditingChange(changed);
   }, [changed, onEditingChange]);
   if (!indexes.length) return null;
   const savedCount = indexes.filter((index) =>
     normalizeRecipientFirstName(rows[index].givenName ?? null),
   ).length;
-  const review = getContactReviewWindow(indexes.length, page, PAGE_SIZE);
+  const review = getContactReviewWindow(filtered.length, page, PAGE_SIZE);
   const invalid = indexes.findIndex(
     (index) => names[index]?.trim() && !normalizeRecipientFirstName(names[index]),
   );
   const includedCount = indexes.filter((index) => !!names[index]?.trim()).length;
 
+  function resetFilters(nextPage = 0) {
+    setPage(nextPage);
+    setQuery("");
+    setMissingOnly(false);
+  }
+
   function toggle(show: boolean) {
-    setPage(0);
-    setNames(
-      show
-        ? Object.fromEntries(
-            indexes.map((index) => [index, contactGreetingSuggestion(rows[index])]),
-          )
-        : {},
-    );
+    resetFilters();
+    setNames(show ? suggestions : {});
     setOpen(show);
+  }
+
+  function showInvalidName() {
+    resetFilters(Math.floor(invalid / PAGE_SIZE));
+    requestAnimationFrame(() => {
+      const input = list.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
+      input?.focus();
+      input?.scrollIntoView({ block: "center" });
+    });
   }
 
   function apply() {
@@ -113,7 +143,7 @@ export function ContactGreetingReview({
             event.preventDefault();
             title.current?.focus();
           }}
-          className="max-h-[92dvh] w-[calc(100%-1rem)] max-w-xl grid-rows-[auto_minmax(0,1fr)_auto] gap-3 rounded-2xl p-4 sm:p-6"
+          className="max-h-[92dvh] w-[calc(100%-1rem)] max-w-xl grid-rows-[auto_minmax(8rem,1fr)_auto] gap-3 overflow-y-auto rounded-2xl p-4 sm:p-6"
         >
           <header className="space-y-2">
             <DialogTitle
@@ -127,12 +157,59 @@ export function ContactGreetingReview({
               השם יופיע במקום <bdi className="font-medium text-foreground">$שם_פרטי</bdi> בהזמנה.{" "}
               בדקו את ההצעות לפי אנשי הקשר. אפשר לתקן שם או להשאיר ריק.
             </DialogDescription>
+            <input
+              type="search"
+              aria-label="חיפוש שם או טלפון לפנייה"
+              placeholder="חיפוש לפי שם או טלפון"
+              autoComplete="off"
+              className="min-h-11 w-full min-w-0 rounded-lg border border-border bg-card px-3 text-base"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setPage(0);
+              }}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-x-3 text-sm">
+              {missingCount > 0 && (
+                <label className="flex min-h-11 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={missingOnly}
+                    onChange={(event) => {
+                      setMissingOnly(event.target.checked);
+                      setPage(0);
+                    }}
+                  />
+                  ללא הצעת שם ({missingCount})
+                </label>
+              )}
+              {(missingOnly || query) && (
+                <>
+                  <span role="status" className="text-xs text-muted-foreground">
+                    {filtered.length} מתוך {indexes.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => resetFilters()}
+                    className="min-h-11 underline"
+                  >
+                    ניקוי חיפוש וסינון
+                  </button>
+                </>
+              )}
+            </div>
           </header>
           <ul
-            key={review.page}
+            ref={list}
+            key={`${review.page}:${missingOnly}:${query}`}
             className="min-w-0 divide-y divide-border overflow-y-auto overscroll-contain rounded-xl border border-border bg-card"
           >
-            {indexes.slice(review.start, review.end).map((index) => {
+            {!filtered.length && (
+              <li className="p-4 text-center text-sm text-muted-foreground">
+                אין אנשי קשר שמתאימים לחיפוש ולסינון.
+              </li>
+            )}
+            {filtered.slice(review.start, review.end).map((index) => {
               const row = rows[index];
               const value = names[index] ?? "";
               const greeting = normalizeRecipientFirstName(value);
@@ -160,7 +237,7 @@ export function ContactGreetingReview({
                       maxLength={40}
                       value={value}
                       onChange={(event) => setNames({ ...names, [index]: event.target.value })}
-                      className="min-h-11 w-full rounded-lg border border-border bg-background px-2 aria-invalid:border-destructive"
+                      className="min-h-11 w-full rounded-lg border border-border bg-background px-2 text-base aria-invalid:border-destructive"
                     />
                     {error ? (
                       <p className="mt-1 text-xs text-destructive">
@@ -203,8 +280,8 @@ export function ContactGreetingReview({
             {invalid >= 0 ? (
               <button
                 type="button"
-                className="text-destructive underline"
-                onClick={() => setPage(Math.floor(invalid / PAGE_SIZE))}
+                className="min-h-11 max-w-full break-words text-destructive underline"
+                onClick={showInvalidName}
               >
                 בדקו את השם עבור {rows[indexes[invalid]].fullName} בעמוד{" "}
                 {Math.floor(invalid / PAGE_SIZE) + 1}
@@ -212,8 +289,10 @@ export function ContactGreetingReview({
             ) : (
               <p className="text-xs text-muted-foreground">
                 {includedCount} מתוך {indexes.length} עם שם לפנייה
-                {review.pages > 1 && " בכל העמודים"}. השמות יישמרו באירוע רק בשמירת המוזמנים. לא
-                תישלח הודעה.
+                {filtered.length !== indexes.length
+                  ? " ברשימה המלאה"
+                  : review.pages > 1 && " בכל העמודים"}
+                . השמות יישמרו באירוע רק בשמירת המוזמנים. לא תישלח הודעה.
               </p>
             )}
             <div className="flex gap-2">

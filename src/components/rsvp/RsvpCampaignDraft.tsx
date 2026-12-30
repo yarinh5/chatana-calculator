@@ -487,8 +487,11 @@ export function RsvpCampaignDraft({
         : null;
   // Leaving the page closes both editors. Closing the campaign returns to the import.
   const exitWarning = [draftWarning, importWarning].filter(Boolean).join("\n");
-  const exitGuard = exitWarning && (
-    <DraftExitGuard message={exitWarning + "\nלצאת בכל זאת?"} leaveGuard={leaveGuard} />
+  const exitGuard = (
+    <DraftExitGuard
+      message={exitWarning ? exitWarning + "\nלצאת בכל זאת?" : null}
+      leaveGuard={leaveGuard}
+    />
   );
 
   const closeDraft = () => {

@@ -257,10 +257,30 @@ async function importContacts(page, eventId) {
   await dialog.getByText("הטיוטה שמורה במכשיר").waitFor();
   await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
   await button(dialog, "בדיקת שמות לפנייה").click();
+  const protectedDraft = () =>
+    page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  await review.getByRole("searchbox").fill(contacts[0].name);
+  assert.equal(await protectedDraft(), false, "Searching a saved draft must not block leaving");
+  // Sample the first input turn, before the browser can paint or process Back.
+  await page.evaluate(() => {
+    window.addEventListener(
+      "input",
+      () =>
+        queueMicrotask(() => {
+          window.protectedOnFirstEdit = !window.dispatchEvent(
+            new Event("beforeunload", { cancelable: true }),
+          );
+        }),
+      { once: true },
+    );
+  });
   await fields[0].fill("הילה");
+  assert.equal(await page.evaluate(() => window.protectedOnFirstEdit), true);
   await stayInImport(page, () => page.evaluate(() => history.back()), "confirm", /שמות/);
   assert.equal(await fields[0].inputValue(), "הילה");
   assert.ok(!JSON.stringify(await deviceDrafts(page)).includes("הילה"));
+  await fields[0].fill(invited[0].greeting);
+  assert.equal(await protectedDraft(), false, "Reverting the name must release the exit guard");
   await button(review, "ביטול").click();
   await review.waitFor({ state: "hidden" });
   assert.deepEqual(writes, [], "Reviewing names must never save guest or recipient data");
@@ -821,7 +841,7 @@ async function reviewPhoneFiles(page, email, password) {
       "BEGIN:VCARD",
       "VERSION:3.0",
       "FN:לוי ג׳ורג׳ " + index,
-      "N:לוי;ג׳ורג׳;;;",
+      index === 1999 ? "N:לוי;;;;" : "N:לוי;ג׳ורג׳;;;",
       photo,
       "TEL:050" + (2000000 + index),
       "END:VCARD",
@@ -839,6 +859,15 @@ async function reviewPhoneFiles(page, email, password) {
   await tab("סקירה ושמירה").tap();
   await button(dialog, "סימון להזמנה (2000)").tap();
   await button(dialog, "שמור 2000 מוזמנים שנבחרו").waitFor();
+  await button(dialog, "בדיקת שמות לפנייה").tap();
+  await review.getByText("עמוד 1 מתוך 40").waitFor();
+  await review.getByRole("checkbox", { name: "ללא הצעת שם (1)" }).tap();
+  const finalGreeting = review.getByLabel("שם לפנייה עבור לוי ג׳ורג׳ 1999");
+  await finalGreeting.fill("יונתן");
+  assert.equal(await review.getByRole("listitem").count(), 1);
+  await checkWidth(review);
+  await button(review, "החילו על הטיוטה").tap();
+  await dialog.getByText(/2000 מתוך 2000 עם שם לפנייה בטיוטה/).waitFor();
   await search.fill("0502001999");
   const last = dialog.getByLabel("החלטה עבור לוי ג׳ורג׳ 1999");
   assert.equal(await last.inputValue(), "invite");
@@ -847,7 +876,9 @@ async function reviewPhoneFiles(page, email, password) {
   assert.equal(await last.inputValue(), "");
   assert.equal(writes.length, before, "Large phone preview must remain local");
   assert.deepEqual(await deviceDrafts(page), []);
-  console.log("PASS mobile >5MB phone export, 2000 selected, final number found, undo, no writes");
+  console.log(
+    "PASS mobile >5MB phone export, 2000 selected, missing name on page 40, undo, no writes",
+  );
 }
 
 async function reviewDesktopFile(page) {

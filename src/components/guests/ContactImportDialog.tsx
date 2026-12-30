@@ -566,8 +566,11 @@ export function ContactImportDialog({
     .filter(Boolean)
     .join("\n");
   const exitWarning = [importWarning, unappliedWarning].filter(Boolean).join("\n");
-  const exitGuard = exitWarning && (
-    <DraftExitGuard message={exitWarning + "\nלצאת בכל זאת?"} leaveGuard={leaveGuard} />
+  const exitGuard = (
+    <DraftExitGuard
+      message={exitWarning ? exitWarning + "\nלצאת בכל זאת?" : null}
+      leaveGuard={leaveGuard}
+    />
   );
 
   useEffect(() => {
