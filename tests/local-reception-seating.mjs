@@ -120,7 +120,12 @@ async function seed(userId) {
     _full_name: "אורח יחיד",
     _group_size: 1,
   });
-  const first = table(2, "אורנים כחולים", 250);
+  const first = {
+    ...table(2, "אורנים כחולים", 250),
+    shape: "rectangle",
+    seatsBySide: { top: 4, right: 0, bottom: 4, left: 0 },
+    rotation: 90,
+  };
   const second = table(8, "רקפות זהב 501", 750);
   const locked = { ...table(3, "יציע", 180), y: 120, locked: true };
   const full = { ...table(4, "מוזיקה", 450), y: 120, capacity: 1 };
@@ -428,6 +433,7 @@ async function checkReception(page, { eventId, imports, alternate }, mobile) {
   await mapButton.click();
   const dialog = page.getByRole("dialog", { name: "שולחן 2 · אורנים כחולים" });
   await dialog.getByRole("img", { name: "סקיצת האולם · שולחן 2 מודגש" }).waitFor();
+  await dialog.getByText("מושב 3 · מימין במפה").waitFor();
   await checkScreen(page, dialog);
   const layoutRpc = API_URL + "/rest/v1/rpc/list_seating_layouts*";
   let release;
@@ -449,6 +455,13 @@ async function checkReception(page, { eventId, imports, alternate }, mobile) {
       .getByText("בודקים את השיבוץ המעודכן…")
       .waitFor({ timeout: 6500 });
     assert.equal(await page.getByRole("dialog").getByRole("img").count(), 0);
+    assert.equal(
+      await page
+        .getByRole("dialog")
+        .getByText(/מושב 3/)
+        .count(),
+      0,
+    );
   } finally {
     release();
   }

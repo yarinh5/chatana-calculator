@@ -81,6 +81,30 @@ test("layout background stores just the scoped image id and placement, never URL
   }
 });
 
+test("side counts round-trip on a rectangle, change the saved snapshot and reject invalid rows", () => {
+  const read = (sides, shape = "rectangle") => {
+    const raw = layout();
+    Object.assign(raw.plan.tables[0], { shape, seatsBySide: sides });
+    return parseSeatingLayouts([raw], eventId)[0].plan;
+  };
+  const sides = { top: 5, right: 0, bottom: 5, left: 0 };
+  assert.deepEqual(read(sides).tables[0].seatsBySide, sides);
+  assert.deepEqual(read(null), read(undefined));
+  assert.notEqual(snapshotSeatingLayout("A", read(sides)), snapshotSeatingLayout("A", read(null)));
+  assert.throws(() => read(sides, "square"));
+  for (const invalid of [
+    [5, 0, 5, 0],
+    {},
+    { ...sides, bottom: 4 },
+    { ...sides, top: "5" },
+    { ...sides, bottom: 4.5, left: 0.5 },
+    { ...sides, left: -1, right: 1 },
+    { ...sides, extra: 0 },
+    { ...sides, top: null },
+  ])
+    assert.throws(() => read(invalid));
+});
+
 test("loads a saved layout with compatible SeatingPlan shape and nullable metadata", () => {
   const [saved] = parseSeatingLayouts([layout()], eventId);
   assert.equal(saved.version, 2);

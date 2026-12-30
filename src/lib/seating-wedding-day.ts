@@ -1,15 +1,48 @@
-import type { SeatingPlan, SeatingTable } from "./seating-domain.ts";
+import {
+  TABLE_SIDES,
+  seatSideRanges,
+  type SeatingPlan,
+  type SeatingTable,
+} from "./seating-domain.ts";
+
+/** Describe just this group's numbered seats, relative to the displayed floor plan. */
+export function receptionSeatDirections(plan: SeatingPlan, guestId: string, tableId: string) {
+  const table = plan.tables.find((t) => t.id === tableId);
+  if (!table?.seatsBySide) return [];
+  const directions = [
+    "למעלה",
+    "למעלה מימין",
+    "מימין",
+    "למטה מימין",
+    "למטה",
+    "למטה משמאל",
+    "משמאל",
+    "למעלה משמאל",
+  ];
+  const ranges = seatSideRanges(table.seatsBySide);
+  return plan.assignments
+    .flatMap((row) => {
+      const seat = row.seatNumber;
+      if (row.guestId !== guestId || row.tableId !== tableId || !seat) return [];
+      const range = ranges.find((r) => r.first <= seat && r.last >= seat);
+      if (!range) return [];
+      const angle = (TABLE_SIDES.indexOf(range.side) * 90 + (table.rotation % 360) + 360) % 360;
+      return [{ seat, angle, direction: directions[Math.round(angle / 45) % 8] }];
+    })
+    .sort((a, b) => a.seat - b.seat);
+}
 
 // For an open reception map, a family still using the same table is not enough:
 // one person may have moved while a sibling remained. Ignore changes to other
 // groups and the order in which the server returns the assignments.
 export function receptionMapPlaces(plan: SeatingPlan, guestId: string, tableId: string) {
-  return JSON.stringify(
+  return JSON.stringify([
+    receptionSeatDirections(plan, guestId, tableId),
     plan.assignments
       .filter((row) => row.guestId === guestId && row.tableId === tableId)
       .map(({ memberId, seatNumber, count }) => JSON.stringify([memberId, seatNumber, count]))
       .sort(),
-  );
+  ]);
 }
 
 export type ReceptionTable = {

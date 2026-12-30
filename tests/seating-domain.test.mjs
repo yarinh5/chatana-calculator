@@ -21,6 +21,7 @@ import {
   nextSeatingTableNumber,
   pinchSeatingViewport,
   seatDiagramPosition,
+  seatSideRanges,
   seatingOccupancyState,
   seatingPrintBounds,
   seatingTableLabel,
@@ -30,6 +31,55 @@ import {
   tableDimensions,
   translateSeatingItems,
 } from "../src/lib/seating-domain.ts";
+
+test("a custom rectangle numbers clockwise before rotation, skipping empty sides", () => {
+  const sides = { top: 4, right: 0, bottom: 3, left: 1 };
+  assert.deepEqual(
+    seatSideRanges(sides).map((r) => [r.side, r.first, r.last]),
+    [
+      ["top", 1, 4],
+      ["bottom", 5, 7],
+      ["left", 8, 8],
+    ],
+  );
+  const positions = Array.from({ length: 8 }, (_, i) =>
+    seatDiagramPosition("rectangle", i + 1, 8, sides),
+  );
+  assert.deepEqual(positions[0], { x: -57, y: -65 });
+  assert.deepEqual(positions[3], { x: 57, y: -65 });
+  assert.ok(positions[4].x > 0 && positions[6].x < 0 && positions[4].y === 65);
+  assert.ok(positions[7].x === -105 && positions[7].y === 0);
+  const rightOnly = { top: 0, right: 22, bottom: 0, left: 0 };
+  const short = Array.from({ length: 22 }, (_, i) =>
+    seatDiagramPosition("rectangle", i + 1, 22, rightOnly),
+  );
+  assert.equal(new Set(short.map((p) => p.y)).size, 22);
+  assert.ok(short.every((p, i) => p.x === 105 && (!i || p.y > short[i - 1].y)));
+  assert.throws(() => seatDiagramPosition("square", 1, 8, sides));
+  assert.throws(() => seatDiagramPosition("rectangle", 1, 9, sides));
+});
+
+test("capacity and custom sides change together without discarding assignments", () => {
+  const sides = { top: 4, right: 0, bottom: 4, left: 0 };
+  const table = { id: "t", shape: "rectangle", capacity: 8, seatsBySide: sides };
+  const plan = {
+    tables: [table],
+    assignments: [{ tableId: "t", count: 1, seatNumber: 8 }],
+    objects: [],
+  };
+  assert.throws(() => changeTableCapacity(plan, "t", 7));
+  assert.throws(() =>
+    changeTableCapacity({ ...plan, tables: [{ ...table, locked: true }] }, "t", 8, null),
+  );
+  const resized = changeTableCapacity(plan, "t", 7, { ...sides, top: 3 });
+  assert.deepEqual(resized.assignments, plan.assignments);
+  assert.equal(resized.tables[0].seatsBySide.top, 3);
+  assert.equal(resized.tables[0].capacity, 7);
+  const reset = changeTableCapacity(resized, "t", 7, null);
+  assert.ok(!("seatsBySide" in reset.tables[0]));
+  assert.deepEqual(reset.assignments, plan.assignments);
+  assert.equal(table.seatsBySide.top, 4);
+});
 
 test("distinguishes empty, partly occupied, full and over-capacity tables", () => {
   assert.equal(seatingOccupancyState(0, 10), "empty");

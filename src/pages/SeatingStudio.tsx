@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
 import { SeatDiagram } from "@/components/seating/SeatDiagram";
+import { TableSideEditor } from "@/components/seating/TableSideEditor";
 import { LargeTableSeatEditor } from "@/components/seating/LargeTableSeatEditor";
 import { GroupPlacesEditor } from "@/components/seating/GroupPlacesEditor";
 import { supabase } from "@/integrations/supabase/client";
@@ -54,6 +55,7 @@ import {
   SEATING_GRID_STEP,
   seatingOccupancyState,
   seatingPrintBounds,
+  seatSideRanges,
   seatingTableLabel,
   tableHalfExtents,
   snapHallPoint,
@@ -1491,6 +1493,10 @@ function Studio({
           _plan: JSON.parse(
             JSON.stringify({
               ...draft.history.present,
+              tables: draft.history.present.tables.map((table) => ({
+                ...table,
+                seatsBySide: table.seatsBySide ?? null,
+              })),
               background: draft.history.present.background ?? null,
             }),
           ) as Json,
@@ -2615,6 +2621,11 @@ function Studio({
             }}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerEnd}
+            onTouchEnd={(event) => {
+              // Pointer handlers already select the item. WebKit can send the
+              // follow-up click to a control in the sheet just opened over it.
+              if (isMobile && event.cancelable) event.preventDefault();
+            }}
             onPointerCancel={(event) => onPointerEnd(event, true)}
             className="w-full touch-none select-none"
             style={{
@@ -3218,7 +3229,7 @@ function Studio({
                   type="number"
                   min="1"
                   value={selected.capacity}
-                  disabled={!canEdit || selected.locked}
+                  disabled={!canEdit || selected.locked || !!selected.seatsBySide}
                   onChange={(event) => {
                     try {
                       commit(changeTableCapacity(plan, selected.id, Number(event.target.value)));
@@ -3229,6 +3240,28 @@ function Studio({
                   className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2"
                 />
               </label>
+              {selected.shape === "rectangle" && (
+                <TableSideEditor
+                  key={JSON.stringify([
+                    currentDraft.id,
+                    selected.id,
+                    selected.capacity,
+                    selected.seatsBySide,
+                    selected.locked,
+                    canEdit,
+                  ])}
+                  table={selected}
+                  disabled={!canEdit || selected.locked}
+                  occupied={seated.get(selected.id) ?? 0}
+                  highestSeat={selectedAssignments.reduce(
+                    (max, a) => Math.max(max, a.seatNumber ?? 0),
+                    0,
+                  )}
+                  onApply={(capacity, sides) =>
+                    commit(changeTableCapacity(plan, selected.id, capacity, sides))
+                  }
+                />
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <label className="block">
                   {selected.shape === "round"
@@ -4286,10 +4319,12 @@ export function SeatingPrintSheet({
   const paperSides = paper === "A3" ? { short: 297, long: 420 } : { short: 210, long: 297 };
   const pageWidth = orientation === "landscape" ? paperSides.long : paperSides.short;
   const pageHeight = orientation === "landscape" ? paperSides.short : paperSides.long;
-  const namedTables = plan.tables.filter(
-    (table) => table.name.trim() && table.name.trim() !== `שולחן ${table.number}`,
+  const describedTables = plan.tables.filter(
+    (table) =>
+      table.seatsBySide || (table.name.trim() && table.name.trim() !== `שולחן ${table.number}`),
   );
-  const legendSpace = content === "map" && namedTables.length ? 26 : 0;
+  const hasSeatRanges = describedTables.some((table) => table.seatsBySide);
+  const legendSpace = content === "map" && describedTables.length ? (hasSeatRanges ? 35 : 26) : 0;
   const boardHeight = Math.min(
     pageHeight - 20 - 52 - legendSpace,
     ((pageWidth - 20) * bounds.height) / bounds.width,
@@ -4299,13 +4334,35 @@ export function SeatingPrintSheet({
   const pointsPerUnit = (boardHeight / bounds.height) * (72 / 25.4);
   const compactMap = 16 * pointsPerUnit < 7;
   const minFontSize = 8 / pointsPerUnit;
-  const legendTables = compactMap ? plan.tables : namedTables;
+  const legendTables = compactMap ? plan.tables : describedTables;
   const listColumns =
     paper === "A4" && orientation === "portrait"
       ? 1
       : paper === "A3" && orientation === "landscape"
         ? 3
         : 2;
+  function seatRanges(table: SeatingTable) {
+    if (!table.seatsBySide) return null;
+    return (
+      <p className="seating-print-sides">
+        מושבים בכיוון השעון
+        {table.rotation !== 0 && (
+          <>
+            {" "}
+            לפני סיבוב של <bdi dir="ltr">{table.rotation}°</bdi>
+          </>
+        )}
+        {seatSideRanges(table.seatsBySide).map(({ side, label, first, last }) => (
+          <span key={side}>
+            {" · "}
+            <bdi dir="rtl">
+              {label} <bdi dir="ltr">{first === last ? first : `${first}–${last}`}</bdi>
+            </bdi>
+          </span>
+        ))}
+      </p>
+    );
+  }
   function heading(title: string) {
     return (
       <header className="seating-print-header">
@@ -4356,6 +4413,8 @@ export function SeatingPrintSheet({
           .seating-print-table-legend h2 { margin: 0 0 1mm; font-size: 11pt; break-after: avoid; }
           .seating-print-table-legend ol { margin: 0; padding: 0; list-style: none; column-count: ${orientation === "portrait" ? 2 : 3}; column-gap: 5mm; }
           .seating-print-table-legend li { break-inside: avoid; page-break-inside: avoid; overflow-wrap: anywhere; font-size: 9pt; line-height: 1.3; }
+          .seating-print-table-legend .seating-print-sides { margin: 0 0 1mm; color: #475569; }
+          .seating-print-sides bdi { white-space: nowrap; }
           .seating-print-grid { display: grid; align-items: start; grid-template-columns: repeat(${listColumns}, minmax(0, 1fr)); gap: 4mm; }
           .seating-print-table { border: 1px solid #94a3b8; border-radius: 3mm; padding: 3mm; break-inside: avoid; page-break-inside: avoid; }
           .seating-print-table h3 { margin: 0 0 1mm; font-size: 12pt; color: #174a46; break-after: avoid; }
@@ -4566,7 +4625,13 @@ export function SeatingPrintSheet({
           </div>
           {content === "map" && legendTables.length > 0 && (
             <div className="seating-print-table-legend">
-              <h2>{compactMap ? "מקרא שולחנות ותפוסה" : "מקרא שמות שולחנות"}</h2>
+              <h2>
+                {compactMap
+                  ? "מקרא שולחנות ותפוסה"
+                  : hasSeatRanges
+                    ? "מקרא שולחנות ומושבים"
+                    : "מקרא שמות שולחנות"}
+              </h2>
               <ol>
                 {legendTables.map((table) => (
                   <li key={table.id}>
@@ -4581,6 +4646,7 @@ export function SeatingPrintSheet({
                         {table.zone && <> · {table.zone}</>}
                       </>
                     )}
+                    {seatRanges(table)}
                   </li>
                 ))}
               </ol>
@@ -4621,6 +4687,7 @@ export function SeatingPrintSheet({
                         )}
                       </p>
                     )}
+                    {seatRanges(table)}
                     {rows.length ? (
                       <ul>
                         {rows.slice(start, start + rowsPerCard).map((assignment) => {

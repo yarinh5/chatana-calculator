@@ -1,4 +1,4 @@
-import { MapPin } from "lucide-react";
+import { ArrowUp, MapPin } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
   hallCanvasSize,
@@ -9,7 +9,11 @@ import {
   type SeatingPlan,
   type SeatingTable,
 } from "@/lib/seating-domain";
-import { receptionMapPlaces, type ReceptionTable } from "@/lib/seating-wedding-day";
+import {
+  receptionMapPlaces,
+  receptionSeatDirections,
+  type ReceptionTable,
+} from "@/lib/seating-wedding-day";
 
 export type ReceptionSeating =
   | { kind: "hidden" | "unavailable" | "no_layout" | "loading" }
@@ -203,7 +207,26 @@ export function ReceptionMapDialog({
           </button>
         )}
         {table && seating.kind === "ready" && (
-          <ReceptionMap plan={seating.plan} tableId={table.id} />
+          <>
+            <ReceptionMap plan={seating.plan} tableId={table.id} />
+            <div className="flex flex-wrap justify-center gap-2 empty:hidden">
+              {receptionSeatDirections(seating.plan, selection.guestId, table.id).map(
+                ({ seat, angle, direction }) => (
+                  <span
+                    key={seat}
+                    className="inline-flex items-center gap-2 rounded-lg bg-secondary px-3 py-2 text-sm"
+                  >
+                    <ArrowUp
+                      aria-hidden="true"
+                      size={16}
+                      style={{ transform: `rotate(${angle}deg)` }}
+                    />
+                    מושב {seat} · {direction} במפה
+                  </span>
+                ),
+              )}
+            </div>
+          </>
         )}
       </DialogContent>
     </Dialog>

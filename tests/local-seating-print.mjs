@@ -26,7 +26,7 @@ const renamed = "גן הזיתים בחלופה חדשה";
 const names = [
   "משפחת הכלה",
   "משפחת החתן",
-  "בני דודים",
+  "", // Table 3 has custom seats but no name. It still needs a map key.
   "חברים מהצבא",
   "צוות המחלקה",
   "חברי ילדות",
@@ -77,6 +77,7 @@ async function seed(userId) {
     x: i < 8 ? 125 + 250 * (i % 4) : i === 8 ? 125 : 875,
     y: i < 4 ? 115 : i < 8 ? 535 : 325,
     rotation: i === 2 ? 30 : 0,
+    ...(i === 2 ? { seatsBySide: { top: 4, right: 0, bottom: 3, left: 1 } } : {}),
     ...(i < 2 ? { zone: "מול הבמה" } : {}),
     locked: false,
     notes: privateNote,
@@ -171,7 +172,7 @@ async function print(page, paper, orientation, content, dirty) {
       dirty ? "שינויים שלא נשמרו" : "גרסה שמורה",
       "69 משובצים",
       "11 מקומות פנויים",
-      ...names,
+      ...names.map((name, i) => name || `שולחן ${i + 1}`),
     ])
       assert.ok(text.includes(value), "Missing print label: " + value);
     assert.ok(!text.includes(privateNote) && !text.replace(/\D/g, "").includes(phone));
@@ -182,6 +183,17 @@ async function print(page, paper, orientation, content, dirty) {
     );
     for (const value of [member, "מושב 3", "משפחת שרון"])
       assert.equal(text.includes(value), content !== "map", value);
+    const custom = sheet
+      .locator(content === "map" ? ".seating-print-table-legend li" : ".seating-print-table")
+      .filter({ hasText: "שולחן 3" })
+      .locator(".seating-print-sides");
+    assert.equal(await sheet.locator(".seating-print-sides").count(), 1);
+    assert.match(await custom.innerText(), /לפני סיבוב של 30°/);
+    assert.deepEqual(await custom.locator('bdi[dir="rtl"]').allTextContents(), [
+      "למעלה 1–4",
+      "למטה 5–7",
+      "משמאל 8",
+    ]);
     const pdf = await page.pdf({
       path: resolve(directory, "print-133-" + content + ".pdf"),
       preferCSSPageSize: true,
@@ -234,6 +246,7 @@ async function printLargeHall(page, eventId) {
     name: "המשפחה המורחבת",
     shape: "rectangle",
     capacity: count,
+    seatsBySide: { top: 22, right: 2, bottom: 22, left: 2 },
     x: 1000,
     y: 180,
     rotation: 0,
@@ -329,12 +342,13 @@ async function printLargeHall(page, eventId) {
       }
     }
     const cards = sheet.locator(".seating-print-table");
+    const seatKey = "למעלה 1–22 · מימין 23–24 · למטה 25–46 · משמאל 47–48";
     if (content === "map") {
       assert.equal(await cards.count(), 0);
       const key = sheet.locator(".seating-print-table-legend li");
       assert.equal(await key.count(), tables.length);
       const description = await key.filter({ hasText: head.name }).innerText();
-      for (const detail of ["שולחן 11", "48/48", head.zone])
+      for (const detail of ["שולחן 11", "48/48", head.zone, seatKey])
         assert.ok(description.includes(detail));
     } else {
       const parts = cards.filter({ hasText: head.name });
@@ -342,7 +356,13 @@ async function printLargeHall(page, eventId) {
       assert.ok(sections > 1);
       for (let i = 0; i < sections; i++) {
         const title = await parts.nth(i).innerText();
-        for (const detail of ["שולחן 11", "48/48", head.zone, `חלק ${i + 1} מתוך ${sections}`])
+        for (const detail of [
+          "שולחן 11",
+          "48/48",
+          head.zone,
+          seatKey,
+          `חלק ${i + 1} מתוך ${sections}`,
+        ])
           assert.ok(title.includes(detail));
       }
       assert.deepEqual(

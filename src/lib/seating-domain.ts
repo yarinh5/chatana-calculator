@@ -1,9 +1,16 @@
+export const TABLE_SIDES = ["top", "right", "bottom", "left"] as const;
+type TableSide = (typeof TABLE_SIDES)[number];
+export type SeatsBySide = Record<TableSide, number>;
+export const SIDE_LABELS = { top: "למעלה", right: "מימין", bottom: "למטה", left: "משמאל" };
+
 export type SeatingTable = {
   id: string;
   number: number;
   name: string;
   shape: "round" | "square" | "rectangle";
   capacity: number;
+  /** Clockwise, starting at the top left before rotation. Absent means automatic. */
+  seatsBySide?: SeatsBySide;
   x: number;
   y: number;
   rotation: number;
@@ -18,11 +25,41 @@ export type SeatingTable = {
 /** Rendering threshold only; table capacity and seat numbers are not limited by this value. */
 export const SEATING_SEAT_VISUAL_LIMIT = 100;
 
+export function isSeatDistribution(value: unknown, capacity: number): value is SeatsBySide {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).length !== 4 ||
+    !positiveInteger(capacity)
+  )
+    return false;
+  const counts = value as Partial<SeatsBySide>;
+  return (
+    TABLE_SIDES.every((side) => {
+      const n = counts[side];
+      return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+    }) && TABLE_SIDES.reduce((total, side) => total + (counts[side] ?? 0), 0) === capacity
+  );
+}
+
+export function seatSideRanges(sides: SeatsBySide) {
+  let first = 1;
+  return TABLE_SIDES.flatMap((side) => {
+    const count = sides[side];
+    if (!count) return [];
+    const range = { side, label: SIDE_LABELS[side], first, last: first + count - 1 };
+    first += count;
+    return [range];
+  });
+}
+
 /** Position of a one-based seat number in a table detail diagram. */
 export function seatDiagramPosition(
   shape: SeatingTable["shape"],
   seatNumber: number,
   capacity: number,
+  sides?: SeatsBySide,
 ): { x: number; y: number } {
   if (
     !["round", "square", "rectangle"].includes(shape) ||
@@ -33,6 +70,23 @@ export function seatDiagramPosition(
     seatNumber > capacity
   ) {
     throw new Error("מספר מושב או צורת שולחן אינם תקינים");
+  }
+  if (sides) {
+    if (shape !== "rectangle" || !isSeatDistribution(sides, capacity))
+      throw new Error("חלוקת המושבים אינה תואמת לשולחן");
+    const { side, first } = seatSideRanges(sides).find((range) => seatNumber <= range.last)!;
+    // Space chair centres half a step away from each corner.
+    const offset = (2 * (seatNumber - first) + 1 - sides[side]) / sides[side];
+    switch (side) {
+      case "top":
+        return { x: offset * 76, y: -65 };
+      case "right":
+        return { x: 105, y: offset * 46 };
+      case "bottom":
+        return { x: -offset * 76, y: 65 };
+      case "left":
+        return { x: -105, y: -offset * 46 };
+    }
   }
   const fraction = (seatNumber - 1) / capacity;
   if (shape === "round") {
@@ -1074,11 +1128,24 @@ export function changeTableCapacity(
   plan: SeatingPlan,
   tableId: string,
   capacity: number,
+  sides?: SeatsBySide | null,
 ): SeatingPlan {
   if (!positiveInteger(capacity)) throw new Error("קיבולת השולחן חייבת להיות חיובית ושלמה");
-  if (!plan.tables.some((table) => table.id === tableId)) throw new Error("השולחן לא נמצא");
+  const table = plan.tables.find((t) => t.id === tableId);
+  if (!table) throw new Error("השולחן לא נמצא");
+  if (table.locked) throw new Error("השולחן נעול לעריכה");
+  const distribution = sides === undefined ? table.seatsBySide : sides;
+  if (
+    distribution !== null &&
+    distribution !== undefined &&
+    (table.shape !== "rectangle" || !isSeatDistribution(distribution, capacity))
+  )
+    throw new Error("חלוקת המושבים אינה תואמת לשולחן");
+  const next = { ...table, capacity };
+  if (distribution) next.seatsBySide = distribution;
+  else delete next.seatsBySide;
   return {
     ...plan,
-    tables: plan.tables.map((table) => (table.id === tableId ? { ...table, capacity } : table)),
+    tables: plan.tables.map((row) => (row === table ? next : row)),
   };
 }

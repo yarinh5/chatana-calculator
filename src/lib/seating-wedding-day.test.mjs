@@ -4,6 +4,7 @@ import {
   guestTableLabel,
   guestTableNumbers,
   receptionMapPlaces,
+  receptionSeatDirections,
   receptionTables,
 } from "./seating-wedding-day.ts";
 
@@ -106,6 +107,34 @@ test("the selected group's table stays current through unrelated changes but not
     initial,
   );
   assert.notEqual(target([{ ...anonymous, count: 2 }, sibling, named]), initial);
+});
+
+test("rotated sides guide just the selected group and changed directions invalidate an open map", () => {
+  const rotated = (rotation) => ({
+    ...layout,
+    tables: [
+      {
+        ...layout.tables[0],
+        shape: "rectangle",
+        rotation,
+        seatsBySide: { top: 2, right: 0, bottom: 2, left: 1 },
+      },
+      layout.tables[1],
+    ],
+    assignments: layout.assignments.map((r) =>
+      r.guestId === "other" ? { ...r, seatNumber: 5 } : r,
+    ),
+  });
+  const directions = (angle) => receptionSeatDirections(rotated(angle), "group", "table-b");
+  const places = (angle) => receptionMapPlaces(rotated(angle), "group", "table-b");
+  assert.deepEqual(directions(90), [
+    { seat: 1, angle: 90, direction: "מימין" },
+    { seat: 4, angle: 270, direction: "משמאל" },
+  ]);
+  assert.deepEqual(directions(-270), directions(90));
+  assert.notEqual(places(90), places(0));
+  assert.equal(places(90), places(-270));
+  assert.deepEqual(receptionSeatDirections(layout, "group", "table-b"), []);
 });
 
 test("split groups see their own seats, counts and names with whole-table occupancy", () => {

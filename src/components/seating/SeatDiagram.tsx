@@ -35,8 +35,12 @@ export function SeatDiagram({ table, assignments, guestNames, memberNames }: Pro
     }
   }
   const perimeter = table.shape === "round" ? 2 * Math.PI * 96 : 680;
-  const markerRadius = Math.max(2.5, Math.min(10, perimeter / table.capacity / 2.5));
-  const showNumbers = table.capacity <= 24;
+  const sides = table.seatsBySide;
+  const spacing = sides
+    ? Math.min(152 / Math.max(sides.top, sides.bottom), 92 / Math.max(sides.left, sides.right))
+    : perimeter / table.capacity;
+  const markerRadius = Math.min(10, spacing / 2.5);
+  const showNumbers = table.capacity <= 24 && markerRadius >= 7;
   const conflicts = [...seatedByNumber.values()].filter((occupants) => occupants.length > 1).length;
 
   return (
@@ -75,7 +79,7 @@ export function SeatDiagram({ table, assignments, guestNames, memberNames }: Pro
               />
             )}
             {Array.from({ length: table.capacity }, (_, index) => index + 1).map((number) => {
-              const { x, y } = seatDiagramPosition(table.shape, number, table.capacity);
+              const { x, y } = seatDiagramPosition(table.shape, number, table.capacity, sides);
               const occupants = seatedByNumber.get(number) ?? [];
               const conflict = occupants.length > 1;
               const name = occupants
@@ -92,7 +96,7 @@ export function SeatDiagram({ table, assignments, guestNames, memberNames }: Pro
                     r={markerRadius}
                     fill={conflict ? "#b42318" : occupants.length ? "#167d68" : "#ffffff"}
                     stroke={conflict ? "#b42318" : "#48636a"}
-                    strokeWidth="1.5"
+                    strokeWidth={Math.min(1.5, markerRadius / 3)}
                   />
                   {showNumbers && (
                     <text
@@ -117,9 +121,9 @@ export function SeatDiagram({ table, assignments, guestNames, memberNames }: Pro
         {invalidNumbered > 0 ? ` · ${invalidNumbered} עם מספר מושב לא תקין` : ""}
         {conflicts > 0 ? ` · ${conflicts} מושבים עם שיבוץ כפול` : ""}
       </p>
-      {table.capacity > 24 && table.capacity <= SEATING_SEAT_VISUAL_LIMIT && (
+      {!showNumbers && table.capacity <= SEATING_SEAT_VISUAL_LIMIT && (
         <p className="mt-1 text-xs text-muted-foreground">
-          בשולחן גדול מוצגות נקודות במקום מספרים; מספרי המושבים מופיעים ברשימת השיבוצים.
+          במפה צפופה מוצגות נקודות. מספרי המושבים מופיעים ברשימת השיבוצים.
         </p>
       )}
     </div>

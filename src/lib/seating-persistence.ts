@@ -1,3 +1,4 @@
+import { isSeatDistribution } from "./seating-domain.ts";
 import type {
   HallObject,
   SeatingAssignment,
@@ -116,6 +117,11 @@ function parseBackground(value: unknown): NonNullable<SeatingPlan["background"]>
 
 function table(value: unknown): SeatingTable {
   const item = object(value);
+  const shape = choice(item.shape, TABLE_SHAPES);
+  const capacity = integer(item.capacity);
+  const seatsBySide = item.seatsBySide;
+  if (seatsBySide != null && (shape !== "rectangle" || !isSeatDistribution(seatsBySide, capacity)))
+    throw new Error("חלוקת המושבים בסקיצה אינה תקינה.");
   const widthMeters = optionalNumber(item.widthMeters);
   const depthMeters = optionalNumber(item.depthMeters);
   const zone = optionalString(item.zone);
@@ -124,8 +130,9 @@ function table(value: unknown): SeatingTable {
     id: uuid(item.id),
     number: integer(item.number),
     name: string(item.name),
-    shape: choice(item.shape, TABLE_SHAPES),
-    capacity: integer(item.capacity),
+    shape,
+    capacity,
+    ...(seatsBySide == null ? {} : { seatsBySide }),
     x: number(item.x),
     y: number(item.y),
     rotation: number(item.rotation),
