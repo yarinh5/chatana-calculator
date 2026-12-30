@@ -9,7 +9,7 @@ import {
 } from "@/hooks/useGuestGifts";
 import { formatGiftAmount, parseGiftDraft } from "@/lib/gifts";
 import { contactSearch } from "@/lib/contact-import";
-import { formatDate } from "@/lib/payments";
+import { formatDate, invalidOptionalDate } from "@/lib/payments";
 import { GiftLedger } from "./GiftLedger";
 import { useIsraelToday } from "@/hooks/useIsraelToday";
 import { wholeAgorot } from "@/lib/agorot";
@@ -313,6 +313,14 @@ export function GuestGiftDetails({
 
   const save = async () => {
     if (!form || readOnly || !ready || pendingRef.current) return;
+    const date = Array.from(
+      editor.current?.querySelectorAll<HTMLInputElement>('input[type="date"]') ?? [],
+    ).find(invalidOptionalDate);
+    if (date) {
+      setMessage("השלימו תאריך תקין עם שנה בת ארבע ספרות או נקו את השדה האופציונלי כולו.");
+      date.focus();
+      return;
+    }
     let draft: GiftDraft;
     try {
       draft = parseForm(form);
@@ -443,7 +451,7 @@ export function GuestGiftDetails({
           </button>
         </p>
       )}
-      {message && (
+      {message && (!form || readOnly || !ready) && (
         <p role="status" className="mt-3 text-sm text-foreground">
           {message}
         </p>
@@ -646,6 +654,11 @@ export function GuestGiftDetails({
               className="mt-1 min-h-20 w-full rounded-lg border border-border bg-card px-2 py-2 text-sm"
             />
           </label>
+          {message && (
+            <p role="alert" className="text-sm text-destructive sm:col-span-2">
+              {message}
+            </p>
+          )}
           <div className="flex gap-2 sm:col-span-2">
             <button
               type="button"
@@ -658,7 +671,10 @@ export function GuestGiftDetails({
             <button
               type="button"
               disabled={saving}
-              onClick={() => setForm(null)}
+              onClick={() => {
+                setMessage(null);
+                setForm(null);
+              }}
               className="min-h-10 rounded-lg border border-border px-4 text-sm"
             >
               ביטול

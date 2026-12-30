@@ -11,6 +11,7 @@ import {
   parsePaymentAmount,
   statusTone,
   isFuturePayment,
+  invalidOptionalDate,
   isPaymentDate,
   type ExpenseFinance,
   type Payment,
@@ -67,6 +68,8 @@ type DepositDraft = {
   balanceDate: string;
 };
 
+const dateError = "השלימו תאריך תקין עם שנה בת ארבע ספרות או נקו את השדה כולו.";
+
 const depositDraftFromExpense = (expense: DialogExpense): DepositDraft => ({
   requiresDeposit: expense.requiresDeposit,
   depositPercent: String(expense.depositPercent),
@@ -122,6 +125,8 @@ export function ExpensePaymentDialog({
     depositDraftFromExpense(expense),
   );
   const [depositError, setDepositError] = useState<string | null>(null);
+  const depositDateInput = useRef<HTMLInputElement>(null);
+  const balanceDateInput = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -155,8 +160,20 @@ export function ExpensePaymentDialog({
     }
   }
 
+  function clearDateError() {
+    if (depositError === dateError) setDepositError(null);
+  }
+
+  function checkDate(input: HTMLInputElement | null) {
+    if (!input || !invalidOptionalDate(input)) return true;
+    setDepositError(dateError);
+    input.focus();
+    return false;
+  }
+
   async function saveDeposit() {
     if (readOnly || busyRef.current || !editingDeposit) return;
+    if (!checkDate(depositDateInput.current) || !checkDate(balanceDateInput.current)) return;
     // A refresh can replace the parent's write version while this draft is open.
     // Check the same group of fields as updateExpense's version conflict retry.
     const latest = depositDraftFromExpense(expense);
@@ -355,12 +372,11 @@ export function ExpensePaymentDialog({
                   type="checkbox"
                   checked={depositDraft.requiresDeposit}
                   disabled={busy}
-                  onChange={(e) =>
-                    setDepositDraft((current) => ({
-                      ...current,
-                      requiresDeposit: e.target.checked,
-                    }))
-                  }
+                  onChange={(e) => {
+                    const requiresDeposit = e.target.checked;
+                    if (!requiresDeposit && !checkDate(depositDateInput.current)) return;
+                    setDepositDraft((current) => ({ ...current, requiresDeposit }));
+                  }}
                 />
                 נדרשת מקדמה
               </label>
@@ -385,6 +401,8 @@ export function ExpensePaymentDialog({
                   </Field>
                   <Field label="תאריך מקדמה">
                     <input
+                      ref={depositDateInput}
+                      onInput={clearDateError}
                       type="date"
                       value={depositDraft.depositDate}
                       disabled={busy}
@@ -401,6 +419,8 @@ export function ExpensePaymentDialog({
               )}
               <Field label="תאריך יתרה">
                 <input
+                  ref={balanceDateInput}
+                  onInput={clearDateError}
                   type="date"
                   value={depositDraft.balanceDate}
                   disabled={busy}

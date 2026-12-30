@@ -387,7 +387,33 @@ async function exercise(mobile, trial = false) {
     stage = "preserve date on fresh edit";
     await button("ביטול").click();
     await editDeposit.click();
-    assert.equal(await page.getByLabel("תאריך יתרה").inputValue(), "2031-06-05");
+    const balance = page.getByLabel("תאריך יתרה");
+    assert.equal(await balance.inputValue(), "2031-06-05");
+    if (!mobile && !process.argv.includes("--webkit")) {
+      stage = "incomplete payment schedule must not clear a stored date";
+      const deposit = page.getByLabel("תאריך מקדמה");
+      const required = page.getByRole("checkbox", { name: "נדרשת מקדמה" });
+      const warning = page.getByRole("alert").filter({ hasText: "השלימו תאריך תקין" });
+      await balance.focus();
+      await balance.press("Backspace");
+      assert.equal(await balance.evaluate((input) => input.validity.badInput), true);
+      await button("שמור פרטי מקדמה").click();
+      await warning.waitFor();
+      assert.equal(writes, before);
+      await verify({ balance_date: "2031-06-05" });
+      await balance.fill("2031-06-05");
+      await warning.waitFor({ state: "hidden" });
+      await deposit.fill("2031-04-02");
+      await deposit.press("Backspace");
+      assert.equal(await deposit.evaluate((input) => input.validity.badInput), true);
+      await required.click();
+      assert.equal(await required.isChecked(), true);
+      await warning.waitFor();
+      assert.equal(writes, before);
+      await deposit.fill("2031-04-02");
+      await warning.waitFor({ state: "hidden" });
+      await deposit.fill("");
+    }
     await percent.fill("35");
     await change({ price: 735.75 });
     await visible();
@@ -395,6 +421,12 @@ async function exercise(mobile, trial = false) {
     await button("שמור פרטי מקדמה").click();
     await editDeposit.waitFor();
     await verify({ price: 735.75, deposit_percent: 35, balance_date: "2031-06-05" });
+    stage = "intentionally clear an optional balance date";
+    await editDeposit.click();
+    await balance.fill("");
+    await button("שמור פרטי מקדמה").click();
+    await editDeposit.waitFor();
+    await verify({ balance_date: null });
     await button("סגור").click();
 
     stage = "connection restored";

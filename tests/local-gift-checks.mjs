@@ -169,6 +169,22 @@ async function exercise(mobile) {
     }
     stage = "deposit today's check";
     await rows.getByRole("button", { name: "ערוך", exact: true }).click();
+    if (!mobile && !process.argv.includes("--webkit")) {
+      stage = "partial due date must not clear an existing check date";
+      const due = details.getByLabel(/תאריך פירעון/);
+      await due.focus();
+      await due.press("Backspace");
+      assert.equal(await due.evaluate((input) => input.validity.badInput), true);
+      await details.getByRole("button", { name: "שמור מתנה", exact: true }).click();
+      await details.getByRole("alert").filter({ hasText: "השלימו תאריך תקין" }).waitFor();
+      assert.equal(writes, 0);
+      assert.deepEqual(await owner.rpc("list_guest_gifts", scope), before);
+      await due.fill("10000-01-01");
+      await details.getByRole("button", { name: "שמור מתנה", exact: true }).click();
+      await details.getByRole("alert").filter({ hasText: "השלימו תאריך תקין" }).waitFor();
+      assert.equal(writes, 0);
+      await due.fill(today);
+    }
     await details.getByRole("combobox", { name: /מצב הפקדה/ }).selectOption("deposited");
     const deposited = details.getByLabel("תאריך הפקדה");
     await deposited.fill(today);

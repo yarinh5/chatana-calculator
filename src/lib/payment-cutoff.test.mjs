@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computeFinance, todayISO } from "./payments.ts";
+import { computeFinance, isPaymentDate, todayISO } from "./payments.ts";
 import { buildPaymentTimeline } from "./payment-timeline.ts";
 import { derivePaymentDueItems } from "./payment-notices.ts";
 import { buildHealthScoreEvidence } from "./health-score-evidence.ts";
@@ -30,6 +30,22 @@ const row = (id, amount, paymentDate, paymentType = "מקדמה") => ({
 });
 const tomorrow = row("1", 200, "2026-12-30");
 const today = "2026-12-29";
+
+test("payment dates require real calendar days with years 0001 through 9999", () => {
+  for (const date of ["0001-01-01", "2000-02-29", "9999-12-31"]) {
+    assert.equal(isPaymentDate(date), true, date);
+  }
+  for (const date of [
+    "0000-01-01",
+    "1900-02-29",
+    "0001-01-01 BC",
+    "10000-01-01",
+    "-infinity",
+    "infinity",
+  ]) {
+    assert.equal(isPaymentDate(date), false, date);
+  }
+});
 
 function project(rows, asOf) {
   const finance = computeFinance(1000, rows, deposit, asOf);

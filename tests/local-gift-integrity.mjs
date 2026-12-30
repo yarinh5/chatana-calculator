@@ -56,6 +56,9 @@ try {
       { _received_on: "-infinity" },
       { ...pending, _check_due_on: "infinity" },
       { ...deposited, _deposited_on: "infinity" },
+      { _received_on: "0001-12-31 BC" },
+      { ...pending, _check_due_on: "10000-01-01" },
+      { ...deposited, _deposited_on: "10000-01-01" },
     ]) {
       await reject(owner.client, { ...base, ...invalid }, "23514");
     }
