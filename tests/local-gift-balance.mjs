@@ -695,6 +695,50 @@ async function checkPaymentStream(page, fixture, stream, totals, open, history) 
   await amount.waitFor({ state: "hidden" });
   await page.unroute(pattern);
   await totals(1020.19, 3979.81, 600.17);
+
+  // An editor deletes the next payment after it commits, before the adding
+  // browser receives its POST response. The deletion has already streamed in.
+  await withEditor(fixture, async (editor) => {
+    await button(dialog, "תשלום חדש").click();
+    await amount.fill("40.06");
+    const deliver = Promise.withResolvers();
+    let insertedId;
+    let posts = 0;
+    await page.route(pattern, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      posts++;
+      insertedId = route.request().postDataJSON().id;
+      const response = await route.fetch({ maxRedirects: 0 });
+      await deliver.promise;
+      return route.fulfill({ response });
+    });
+    const entry = dialog.getByRole("listitem").filter({ hasText: money(40.06) });
+    try {
+      await button(dialog, "שמור תשלום").click();
+      await totals(1060.25, 3939.75, 600.17);
+      await entry.waitFor();
+      assert.ok(insertedId);
+      checked(
+        await editor
+          .from("expense_payments")
+          .delete()
+          .eq("id", insertedId)
+          .eq("expense_id", fixture.expenseId)
+          .select("id")
+          .single(),
+        "concurrent editor delete before POST response",
+      );
+      await totals(1020.19, 3979.81, 600.17);
+      await entry.waitFor({ state: "hidden" });
+    } finally {
+      deliver.resolve();
+    }
+    await amount.waitFor({ state: "hidden" });
+    await page.unroute(pattern);
+    assert.equal(posts, 1);
+    assert.equal(await entry.count(), 0, "The late POST resurrected a deleted payment");
+    await totals(1020.19, 3979.81, 600.17);
+  });
   await button(dialog, "סגור").click();
   await history.waitFor({ state: "hidden" });
   await totals(1020.19, 3979.81, 600.17);
@@ -902,7 +946,9 @@ try {
   await browser.close();
 }
 if (realtime)
-  console.log("PASS real payment streaming, missed write, delayed POST, desktop and mobile");
+  console.log(
+    "PASS real payment streaming, missed write, late POST after deletion, desktop and mobile",
+  );
 else
   console.log(
     "PASS Trial and Premium gift methods and balance on mobile and desktop, dashboard projection, check dates, future payment edits, expired read-only history, Trial reset, RPC recovery, profit, break-even and loss",

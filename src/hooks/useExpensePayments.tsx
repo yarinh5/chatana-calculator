@@ -228,6 +228,7 @@ export function useExpensePayments(eventId: string | null | undefined) {
   const addPayment = useCallback(
     (payment: Payment): Promise<boolean> =>
       mutate(`add:${payment.expenseId}`, async (version, requestEventId) => {
+        const originalRows = snapshotRef.current.rows;
         const result = await supabase
           .from("expense_payments")
           .insert({
@@ -260,9 +261,25 @@ export function useExpensePayments(eventId: string | null | undefined) {
           void reload();
           return false;
         }
-        applyWrite(version, requestEventId, (rows) =>
-          rows.some((p) => p.id === saved.id) ? rows : [...rows, saved],
-        );
+        // A read completed during this POST may predate the insert or include a
+        // subsequent deletion. Resolve that ambiguity without replaying the write.
+        const latest = snapshotRef.current;
+        if (!latest.rows.some((p) => p.id === saved.id)) {
+          if (latest.rows !== originalRows || latest.refreshing || latest.error) {
+            const refreshed = await reload();
+            if (!isActive(version, requestEventId)) return false;
+            if (!refreshed) {
+              toast.warning("התשלום נרשם. רעננו את הרשימה כדי לבדוק את המצב העדכני.");
+              return true;
+            }
+            if (!snapshotRef.current.rows.some((p) => p.id === saved.id)) {
+              toast.info("התשלום נרשם אך כבר אינו מופיע ברשימה המעודכנת.");
+              return true;
+            }
+          } else {
+            applyWrite(version, requestEventId, (rows) => [...rows, saved]);
+          }
+        }
         toast.success("התשלום נוסף");
         return true;
       }),
