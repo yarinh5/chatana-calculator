@@ -47,6 +47,8 @@ export function formatRsvpDate(value: string | null | undefined) {
 export function formatWeddingDate(value: string | null | undefined) {
   if (!value) return "תאריך יעודכן בהמשך";
   return new Intl.DateTimeFormat("he-IL", {
+    // A database DATE is a calendar day, independent of the guest's time zone.
+    timeZone: "UTC",
     weekday: "long",
     day: "numeric",
     month: "long",

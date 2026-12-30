@@ -77,6 +77,7 @@ async function publicFlow(browser, eventId, mobile) {
 
   // An anonymous browser gets the link only. No owner credentials or admin keys.
   const context = await browser.newContext({
+    timezoneId: mobile ? "America/New_York" : "Asia/Jerusalem",
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
     hasTouch: mobile,
     isMobile: mobile,
@@ -121,6 +122,10 @@ async function publicFlow(browser, eventId, mobile) {
   try {
     await page.goto(app + first.path);
     await waitGuest(first);
+    assert.ok(
+      await page.getByText(/8 באפריל 2027/).isVisible(),
+      "The invitation keeps its calendar date abroad",
+    );
     assert.ok(await save.isDisabled(), "No answer selected yet");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await partial.click();
@@ -309,6 +314,15 @@ try {
   const { id: eventId } = checked(
     await owner.from("events").select("id").eq("owner_id", userId).single(),
     "event",
+  );
+  checked(
+    await owner
+      .from("events")
+      .update({ wedding_date: "2027-04-08" })
+      .eq("id", eventId)
+      .select("id")
+      .single(),
+    "set wedding date",
   );
   for (const mobile of [true, false]) {
     await hostEdit(browser, eventId, mobile);
