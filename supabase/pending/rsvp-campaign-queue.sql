@@ -708,6 +708,47 @@ begin
 end;
 $$;
 
+-- Both the counters and the on-demand breakdown use the last attempt per
+-- group. A scheduled retry must not inherit the earlier batch's claim.
+create function private.campaign_last_deliveries(_campaign_id uuid)
+returns table (guest_id uuid, attempt integer, state text, attempts_total bigint)
+language sql stable security invoker set search_path = pg_catalog
+as $$
+  select distinct on (a.guest_id) a.guest_id, a.attempt,
+    case when a.status <> 'queued' then a.status
+         when batch.claimed_at is null then 'scheduled'
+         when a.provider_id is null then 'unconfirmed'
+         else 'accepted' end,
+    count(*) over ()
+  from private.rsvp_campaign_attempts a
+  join private.rsvp_campaign_batches batch on batch.quote_id = a.quote_id
+  where a.campaign_id = _campaign_id
+  order by a.guest_id, a.attempt desc
+$$;
+
+-- Match an original approval from this actor's history, with current RSVP
+-- access. A removed group still contributes to the totals, anonymously.
+create function public.list_campaign_delivery_details(
+  _actor_id uuid, _event_id uuid, _draft_version bigint, _quote_id uuid
+) returns jsonb language plpgsql security invoker set search_path = pg_catalog
+as $$
+declare
+  run_id uuid := public.find_campaign_approval(_actor_id,_event_id,_draft_version,_quote_id);
+begin
+  if run_id is null or not exists (
+    select 1 from private.rsvp_campaign_attempts first_job
+    where first_job.campaign_id = run_id and first_job.quote_id = _quote_id and first_job.attempt = 1
+  ) then return null; end if;
+  return (
+    select jsonb_agg(jsonb_build_object(
+      'guestId', g.id, 'attempt', job.attempt, 'state', job.state
+    ) order by job.guest_id)
+    from private.campaign_last_deliveries(run_id) job
+    left join public.guests g on g.id = job.guest_id and g.event_id = _event_id
+  );
+end;
+$$;
+
 -- One entry per approved campaign, independent of the current editable draft
 -- and of temporary price offers. Aggregate only the last attempt per guest.
 create function public.list_campaign_approvals(_actor_id uuid, _event_id uuid)
@@ -742,28 +783,19 @@ begin
     left join public.rsvp_campaign_drafts d on d.event_id = r.event_id
       and d.version = r.draft_version and d.draft->>'senderSource' = r.sender_source
     cross join lateral (
-      select max(last_job.attempts) as attempts, jsonb_build_object(
-        'queued', count(*) filter (where status = 'queued'),
-        'sent', count(*) filter (where status = 'sent'),
-        'delivered', count(*) filter (where status = 'delivered'),
-        'read', count(*) filter (where status = 'read'),
-        'failed', count(*) filter (where status = 'failed'),
-        'cancelled', count(*) filter (where status = 'cancelled')
+      select max(attempts_total) as attempts, jsonb_build_object(
+        'queued', count(*) filter (where state in ('scheduled','unconfirmed','accepted')),
+        'sent', count(*) filter (where state = 'sent'),
+        'delivered', count(*) filter (where state = 'delivered'),
+        'read', count(*) filter (where state = 'read'),
+        'failed', count(*) filter (where state = 'failed'),
+        'cancelled', count(*) filter (where state = 'cancelled')
       ) as counts, jsonb_build_object(
-        'scheduled', count(*) filter (where status = 'queued' and not claimed),
-        'unconfirmed', count(*) filter (where status = 'queued' and claimed and not accepted),
-        'accepted', count(*) filter (where status = 'queued' and claimed and accepted)
+        'scheduled', count(*) filter (where state = 'scheduled'),
+        'unconfirmed', count(*) filter (where state = 'unconfirmed'),
+        'accepted', count(*) filter (where state = 'accepted')
       ) as queued_breakdown
-      from (
-        -- A retry can be scheduled while a previous batch is already claimed.
-        -- Only the latest attempt and its own batch determine this group's state.
-        select distinct on (a.guest_id) a.status, count(*) over () as attempts,
-          batch.claimed_at is not null as claimed, a.provider_id is not null as accepted
-        from private.rsvp_campaign_attempts a
-        join private.rsvp_campaign_batches batch on batch.quote_id = a.quote_id
-        where a.campaign_id = r.id
-        order by a.guest_id, a.attempt desc
-      ) last_job
+      from private.campaign_last_deliveries(r.id)
     ) totals
     where r.event_id = _event_id and b.actor_id = _actor_id
       and exists (select 1 from private.rsvp_campaign_attempts first_job
@@ -991,6 +1023,7 @@ end;
 $$;
 
 revoke all on function
+  private.campaign_last_deliveries(uuid), public.list_campaign_delivery_details(uuid,uuid,bigint,uuid),
   private.campaign_pending_targets(uuid,uuid,uuid,jsonb),
   private.campaign_has_handoff(uuid,uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
   public.can_submit_campaign_attempt(uuid,uuid,uuid,uuid,uuid,integer,uuid),
@@ -1009,6 +1042,7 @@ revoke all on function
   public.apply_campaign_delivery_receipts(jsonb)
   from public,anon,authenticated;
 grant execute on function
+  private.campaign_last_deliveries(uuid), public.list_campaign_delivery_details(uuid,uuid,bigint,uuid),
   private.campaign_pending_targets(uuid,uuid,uuid,jsonb),
   private.campaign_has_handoff(uuid,uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
   public.can_submit_campaign_attempt(uuid,uuid,uuid,uuid,uuid,integer,uuid),

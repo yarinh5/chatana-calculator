@@ -3,6 +3,7 @@ import {
   reviewedSelection,
   previewDigest,
   validCampaignHistory,
+  validDeliveryDetails,
   validPreviousInvitations,
 } from "../../../src/lib/campaign-review.ts";
 import {
@@ -934,6 +935,14 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     quoteDraft,
     confirmDraft,
     draftStatus,
+    async deliveryDetails(request: DraftScope, quoteId: string) {
+      const result = await call("list_campaign_delivery_details", {
+        ...draftArgs(request),
+        _quote_id: internalId(quoteId),
+      });
+      if (!validDeliveryDetails(result)) throw Error("Campaign delivery details unavailable");
+      return result;
+    },
     async previousInvitations({ actorId, eventId }: Pick<DraftScope, "actorId" | "eventId">) {
       const result = await call("list_campaign_previous_invitations", {
         _actor_id: internalId(actorId),

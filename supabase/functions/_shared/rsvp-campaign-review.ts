@@ -5,6 +5,7 @@ import {
   validApproval,
   validCampaignOffer,
   validCampaignHistory,
+  validDeliveryDetails,
   validPreviousInvitations,
   validCampaignStatus,
 } from "../../../src/lib/campaign-review.ts";
@@ -30,6 +31,7 @@ type ReviewServices = {
     | "resumePending"
     | "draftStatus"
     | "history"
+    | "deliveryDetails"
     | "previousInvitations"
     | "cancelApproval"
   >;
@@ -103,7 +105,13 @@ export function createCampaignReviewHandler(services: ReviewServices) {
         return fail(502);
       }
     }
-    if (action !== "quote" && action !== "confirm" && action !== "status" && action !== "cancel")
+    if (
+      action !== "quote" &&
+      action !== "confirm" &&
+      action !== "status" &&
+      action !== "cancel" &&
+      action !== "deliveryDetails"
+    )
       return fail(400);
     const field =
       action === "quote" ? "previewDigest" : action === "confirm" ? "approval" : "quoteId";
@@ -134,6 +142,11 @@ export function createCampaignReviewHandler(services: ReviewServices) {
       } else {
         if (!validReviewId(body.quoteId)) return fail(400);
         quoteId = body.quoteId;
+        if (action === "deliveryDetails") {
+          const details = await store.deliveryDetails(scope, quoteId);
+          if (!validDeliveryDetails(details)) return fail(502);
+          return Response.json({ details }, { headers });
+        }
         if (action === "cancel" && !(await store.cancelApproval(scope, quoteId))) return fail(409);
       }
       const status = await store.draftStatus(scope, quoteId);

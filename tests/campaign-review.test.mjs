@@ -10,6 +10,8 @@ import {
   validCampaignOffer,
   validCampaignStatus,
   validCampaignHistory,
+  validDeliveryDetails,
+  matchesDeliverySummary,
 } from "../src/lib/campaign-review.ts";
 import { createCampaignReviewHandler } from "../supabase/functions/_shared/rsvp-campaign-review.ts";
 
@@ -236,6 +238,77 @@ test("browser receives status only and looking it up cannot repeat a confirmatio
   );
   assert.deepEqual(calls[0][2], approval);
 });
+test("delivery details require a verified actor, the precise original approval and return no contact data", async () => {
+  const body = { ...lookup, action: "deliveryDetails" };
+  const rows = [
+    { guestId: randomUUID(), state: "failed", attempt: 2 },
+    { guestId: null, state: "scheduled", attempt: 1 },
+  ];
+  const scopes = [];
+  const { handler, calls } = fixture({
+    store: {
+      deliveryDetails: async (scope, id) => {
+        scopes.push([scope, id]);
+        return rows;
+      },
+    },
+  });
+  assert.equal((await handler(request(body, { Authorization: "Bearer invalid" }))).status, 401);
+  for (const patch of [
+    { actorId },
+    { guestId: randomUUID() },
+    { quoteId: null },
+    { draftVersion: 0 },
+  ]) {
+    assert.equal((await handler(request({ ...body, ...patch }))).status, 400);
+  }
+  assert.equal(scopes.length, 0);
+  const response = await handler(request(body));
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), { details: rows });
+  assert.deepEqual(scopes, [[{ eventId, actorId, draftVersion }, offer.quoteId]]);
+  assert.deepEqual(calls, []);
+  for (const invalid of [
+    null,
+    [],
+    [rows[0], rows[0]],
+    ...[
+      { phone: "private" },
+      { providerId: "secret" },
+      { name: "private" },
+      { state: "queued" },
+      { state: "toString" },
+      { guestId: "private" },
+      { attempt: 0 },
+      { attempt: 1.2 },
+    ].map((patch) => [{ ...rows[0], ...patch }]),
+  ]) {
+    const invalidHandler = fixture({ store: { deliveryDetails: async () => invalid } }).handler;
+    const rejected = await invalidHandler(request(body));
+    assert.equal(rejected.status, 502);
+    assert.deepEqual(await rejected.json(), { error: "campaign_review_unavailable" });
+  }
+});
+
+test("breakdown and counters must describe the same deliveries, including retries and anonymous rows", () => {
+  const rows = [
+    { guestId: null, state: "accepted", attempt: 1 },
+    { guestId: null, state: "accepted", attempt: 1 },
+  ];
+  assert.ok(validDeliveryDetails(rows));
+  assert.ok(matchesDeliverySummary(rows, status));
+  assert.ok(!matchesDeliverySummary(rows.slice(1), status));
+  for (const patch of [
+    { attempt: 2 },
+    { state: "unconfirmed" },
+    { state: "scheduled" },
+    { state: "sent" },
+    { state: "failed" },
+  ]) {
+    assert.ok(!matchesDeliverySummary([rows[0], { ...rows[1], ...patch }], status));
+  }
+});
+
 test("history is actor scoped, contains summaries only and cannot request another user's data", async () => {
   const entry = {
     quoteId: offer.quoteId,

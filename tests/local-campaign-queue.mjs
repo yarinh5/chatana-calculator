@@ -1278,6 +1278,15 @@ try {
       ["list_campaign_previous_invitations", { _actor_id: owner.actor, _event_id: eid }],
       ["list_campaign_approvals", { _actor_id: owner.actor, _event_id: eid }],
       [
+        "list_campaign_delivery_details",
+        {
+          _actor_id: owner.actor,
+          _event_id: eid,
+          _draft_version: q.draftVersion,
+          _quote_id: q.quoteId,
+        },
+      ],
+      [
         "cancel_campaign_approval",
         {
           _actor_id: owner.actor,
@@ -1464,6 +1473,8 @@ try {
   assert.equal(await store.submission(eid, cid, second.key, { kind: "timeout" }), false);
   const mine = { eventId: eid, actorId: owner.actor };
   const scopeFor = ({ draftVersion }) => ({ ...mine, draftVersion });
+  const details = () => store.deliveryDetails(scopeFor(q), q.quoteId);
+  const firstDetail = async () => (await details()).find((row) => row.guestId === one.guestId);
   const checkBreakdown = async (quoteId, expected) => {
     const status = await store.draftStatus(scopeFor(q), quoteId);
     const tracked = (await store.history(mine)).find((row) => row.quoteId === q.quoteId).status;
@@ -1472,6 +1483,14 @@ try {
     assert.equal(status.claimed, tracked.claimed);
   };
   await checkBreakdown(q.quoteId, { scheduled: 0, unconfirmed: 2, accepted: 0 });
+  assert.deepEqual(await firstDetail(), { guestId: one.guestId, state: "unconfirmed", attempt: 1 });
+  for (const patch of [
+    { eventId: other.eid },
+    { actorId: other.actor },
+    { draftVersion: q.draftVersion + 1 },
+  ]) {
+    await assert.rejects(store.deliveryDetails({ ...scopeFor(q), ...patch }, q.quoteId));
+  }
   const providerMessageId = "test." + randomUUID();
   const accepted = { kind: "accepted", providerMessageId };
   const callback = signedStatusCallback(q.senderId);
@@ -1525,12 +1544,15 @@ try {
     "An old timeout still has an unknown outcome, unlike a confirmed failure",
   );
   const retryCap = capacity(eid, 1);
+  assert.deepEqual(await firstDetail(), { guestId: one.guestId, state: "failed", attempt: 1 });
   const retry = {
     quote: { ...q, quoteId: randomUUID(), targets: [{ ...q.targets[0], attempt: 2 }] },
     current: { ...current, recipients: [one], remainingMessages: 1 },
   };
   await plan(owner, retryCap, retry, retry.quote.scheduledAtMs - 1);
   await checkBreakdown(retry.quote.quoteId, { scheduled: 1, unconfirmed: 1, accepted: 0 });
+  assert.deepEqual(await firstDetail(), { guestId: one.guestId, state: "scheduled", attempt: 2 });
+  await assert.rejects(store.deliveryDetails(scopeFor(q), retry.quote.quoteId));
   const retried = (await race(4, () => plan(owner, retryCap, retry))).flatMap((r) => r.claims);
   assert.equal(retried.length, 1);
   assert.equal(retried[0].attempt, 2);
@@ -1542,6 +1564,7 @@ try {
     true,
   );
   assert.equal(await callback([[providerMessageId, "read"]]), 200);
+  assert.deepEqual(await firstDetail(), { guestId: one.guestId, state: "accepted", attempt: 2 });
   assert.equal(
     (await store.load(eid, cid)).jobs.find((job) => job.providerMessageId === freshId)?.status,
     "queued",
@@ -1559,6 +1582,13 @@ try {
   assert.deepEqual(tracked[0].status, await store.draftStatus(scopeFor(q), q.quoteId));
   assert.equal(tracked[0].status.attempts, 3);
   assert.equal(tracked[0].status.counts.read, 1);
+  assert.deepEqual(
+    (await details()).sort((a, b) => a.attempt - b.attempt),
+    [
+      { guestId: two.guestId, state: "unconfirmed", attempt: 1 },
+      { guestId: one.guestId, state: "read", attempt: 2 },
+    ],
+  );
   assert.equal(await store.cancelApproval(scopeFor(q), q.quoteId), false);
   assert.equal((await store.history(mine))[0].status.cancelled, false);
   console.log(
@@ -1603,6 +1633,9 @@ try {
   );
   try {
     assert.deepEqual(await store.history(someoneElse), []);
+    await assert.rejects(
+      store.deliveryDetails({ ...scopeFor(q), actorId: other.actor }, q.quoteId),
+    );
     // Different editor, same event. Prior handoffs are shared, private approvals are not.
     assert.deepEqual(
       (await store.previousInvitations(someoneElse)).sort(),
@@ -1615,6 +1648,7 @@ try {
   sql(`update public.profiles set is_active=false where id='${owner.actor}'`);
   try {
     await assert.rejects(store.history(mine));
+    await assert.rejects(details());
     await assert.rejects(store.previousInvitations(mine));
     assert.equal(await stop(original), false);
   } finally {
@@ -1904,6 +1938,22 @@ try {
   assert.equal(await store.cancel(eid, expiredOwner.quote.campaignId), true);
   assert.equal(remaining(expiredCapacity), 2);
   console.log("PASS expired quote, expired trial and cancellation while read-only");
+  const cancelledRows = await store.deliveryDetails(
+    scopeFor(expiredOwner.quote),
+    expiredOwner.quote.quoteId,
+  );
+  assert.ok(cancelledRows.length === 2 && cancelledRows.every((row) => row.state === "cancelled"));
+  sql(`delete from public.guests where event_id='${eid}' and id='${one.guestId}'`);
+  assert.deepEqual(
+    (await details()).sort((a, b) => a.attempt - b.attempt),
+    [
+      { guestId: two.guestId, state: "unconfirmed", attempt: 1 },
+      { guestId: null, state: "read", attempt: 2 },
+    ],
+  );
+  console.log(
+    "PASS per-group receipts are private to the approver, use the last attempt and hide deleted IDs",
+  );
   await checkDraftFiltersAndSchedule();
 } finally {
   for (const id of users.reverse()) ok(await service.auth.admin.deleteUser(id));

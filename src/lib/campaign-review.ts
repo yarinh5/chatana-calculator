@@ -172,6 +172,56 @@ export type CampaignHistoryEntry = Pick<
   blockedBy: "draft" | "expired" | "access" | "recipients" | null;
 };
 
+// Use the same disjoint categories for the counters and individual rows.
+export type DeliveryState =
+  Exclude<CampaignDeliveryStatus, "queued"> | keyof CampaignStatus["queuedBreakdown"];
+export type DeliveryDetail = { guestId: string | null; state: DeliveryState; attempt: number };
+export const deliveryLabels = {
+  scheduled: "ממתינות לביצוע",
+  unconfirmed: "ללא אישור מהספק",
+  accepted: "התקבלו אצל הספק",
+  sent: "נשלחו וממתינות למסירה",
+  delivered: "נמסרו ללא אישור קריאה",
+  read: "נקראו",
+  failed: "נכשלו",
+  cancelled: "בוטלו",
+} satisfies Record<DeliveryState, string>;
+
+export function validDeliveryDetails(value: unknown): value is DeliveryDetail[] {
+  if (!Array.isArray(value) || !value.length) return false;
+  const seen = new Set<string>();
+  for (const row of value) {
+    if (
+      !exactRecord(row, ["guestId", "state", "attempt"]) ||
+      !positiveCount(row.attempt) ||
+      typeof row.state !== "string" ||
+      !Object.hasOwn(deliveryLabels, row.state)
+    )
+      return false;
+    if (row.guestId === null) continue; // Deleted groups have no public identifier.
+    if (!validReviewId(row.guestId) || seen.has(row.guestId)) return false;
+    seen.add(row.guestId);
+  }
+  return true;
+}
+
+export function deliveryCounts(status: CampaignStatus) {
+  const { sent, delivered, read, failed, cancelled } = status.counts;
+  return { ...status.queuedBreakdown, sent, delivered, read, failed, cancelled };
+}
+
+// Receipts and retries can land after history was rendered. Never mix snapshots.
+export function matchesDeliverySummary(details: DeliveryDetail[], status: CampaignStatus) {
+  if (details.length !== status.recipients) return false;
+  const remaining = deliveryCounts(status);
+  let attempts = status.attempts;
+  for (const { state, attempt } of details) {
+    if (--remaining[state] < 0) return false;
+    attempts -= attempt;
+  }
+  return attempts === 0 && Object.values(remaining).every((n) => n === 0);
+}
+
 export function campaignHistoryLabel({ status, blockedBy }: CampaignHistoryEntry) {
   if (status.cancelled) return status.claimed ? "המשך הביצוע נעצר" : "בוטל";
   if (blockedBy) return "הביצוע חסום";
