@@ -27,7 +27,11 @@ export type CampaignTransport = {
   ): Promise<{ kind: "accepted"; providerMessageId: string } | { kind: "rejected" | "timeout" }>;
 };
 
-export function createCampaignDispatcher(store: Store, transport: CampaignTransport) {
+export function createCampaignDispatcher(
+  store: Store,
+  transport: CampaignTransport,
+  signal?: AbortSignal,
+) {
   const { concurrency, timeoutMs } = transport;
   if (
     !Number.isSafeInteger(concurrency) ||
@@ -172,13 +176,23 @@ export function createCampaignDispatcher(store: Store, transport: CampaignTransp
   }
 
   return {
-    async confirmDraft(...args: Parameters<Store["confirmDraft"]>) {
-      if (typeof args[2]?.authorizedPhone !== "function") throw Error("Missing campaign policy");
-      return deliver(await store.confirmDraft(...args), args[0].actorId, args[2]);
+    async confirmDraft(
+      request: Parameters<Store["confirmDraft"]>[0],
+      approval: Parameters<Store["confirmDraft"]>[1],
+      policy: CampaignWorkerPolicy,
+    ) {
+      if (typeof policy?.authorizedPhone !== "function") throw Error("Missing campaign policy");
+      const prepared = await store.confirmDraft(request, approval, policy, { timeoutMs, signal });
+      return deliver(prepared, request.actorId, policy);
     },
-    async resumePending(...args: Parameters<Store["resumePending"]>) {
-      if (typeof args[1]?.authorizedPhone !== "function") throw Error("Missing campaign policy");
-      return deliver(await store.resumePending(...args), args[0].actorId, args[1]);
+    async resumePending(
+      batch: Parameters<Store["resumePending"]>[0],
+      policy: CampaignWorkerPolicy,
+      nowMs: number,
+    ) {
+      if (typeof policy?.authorizedPhone !== "function") throw Error("Missing campaign policy");
+      const prepared = await store.resumePending(batch, policy, nowMs, { timeoutMs, signal });
+      return deliver(prepared, batch.actorId, policy);
     },
   };
 }

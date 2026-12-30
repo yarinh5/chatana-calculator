@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { getEventListeners } from "node:events";
 import { test } from "node:test";
 import { runCampaignScheduler } from "../supabase/functions/_shared/rsvp-campaign-scheduler.ts";
+import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
 
 const reservation = (quoteId) => ({ quoteId, scheduledAtMs: 100, actorId: "private" });
 function options(controller, store) {
@@ -95,6 +97,177 @@ test("a failed claim and a failed discovery do not rewind paging or expose ident
   assert.equal(reports[3].inspected, 0);
   assert.doesNotMatch(JSON.stringify(reports), /private|first|second|quoteId/);
   assert.equal(getEventListeners(control.signal, "abort").length, 0);
+});
+
+// Real store, planner and dispatcher. Only the RPC transport and provider are synthetic.
+function scheduledWork(control, stopAtRpc) {
+  const now = Date.now();
+  const origin = "https://example.test";
+  const phone = "+972501000000";
+  const batches = [0, 1].map((i) => {
+    const quoteId = randomUUID();
+    const expiresAtMs = now + 60000;
+    return {
+      eventId: randomUUID(),
+      actorId: randomUUID(),
+      campaignId: randomUUID(),
+      capacityId: randomUUID(),
+      quoteId,
+      scheduledAtMs: now - 1000 + i,
+      expiresAtMs,
+      confirmation: { confirmed: true, quoteId, recipientCount: 1, currency: "ILS", totalMinor: 0 },
+      senderId: randomUUID(),
+      senderSource: "central",
+      draftVersion: 1,
+      remainingMessages: 0,
+      template: "שלום $קישור",
+      variables: { weddingDate: "", coupleNames: "", venueName: "" },
+      recipients: [
+        {
+          guestId: randomUUID(),
+          revision: randomUUID(),
+          phone,
+          firstName: null,
+          linkId: randomUUID(),
+          expiresAtMs,
+        },
+      ],
+    };
+  });
+  const claimed = [];
+  const sent = [];
+  const reads = [];
+  function rpc(name, args) {
+    if (name === stopAtRpc) control.abort();
+    if (name === "expire_campaign_batches") return 0;
+    if (name === "list_pending_campaign_batches") return batches;
+    const batch = batches.find((b) => b.campaignId === args._campaign_id);
+    if (name === "read_pending_campaign_inputs") return batch;
+    if (name === "read_campaign_queue") {
+      reads.push(batch.quoteId);
+      const { guestId, revision } = batch.recipients[0];
+      return {
+        ...batch,
+        cancelled: false,
+        jobs: [
+          {
+            ...batch.confirmation,
+            guestId,
+            revision,
+            scheduledAtMs: batch.scheduledAtMs,
+            expiresAtMs: batch.expiresAtMs,
+            attempt: 1,
+            claimed: false,
+            status: "queued",
+            issueOnClaim: false,
+            providerMessageId: null,
+          },
+        ],
+      };
+    }
+    if (name === "commit_campaign_batch") {
+      claimed.push(args._quote.quoteId);
+      return { committed: true, links: [] };
+    }
+    if (name === "can_submit_campaign_attempt" || name === "transition_campaign_attempt")
+      return true;
+    throw Error("unexpected RPC");
+  }
+  const store = createCampaignStore(
+    { rpc: async (name, args) => ({ data: rpc(name, args), error: null }) },
+    origin,
+  );
+  const services = options(control, store);
+  services.batchSize = batches.length;
+  services.transport.timeoutMs = 20;
+  services.transport.submit = async ({ quoteId }) => {
+    sent.push(quoteId);
+    return { kind: "accepted", providerMessageId: "wamid.synthetic" };
+  };
+  services.eligibility = {
+    async verify({ quoteId, senderId, guestIds }) {
+      return {
+        quoteId,
+        senderId,
+        canSend: true,
+        senderReady: true,
+        templateAllowed: true,
+        consents: guestIds.map((guestId) => ({ guestId, consentedPhone: phone })),
+      };
+    },
+    async resolveLink() {
+      return origin + "/rsvp/" + "A".repeat(43);
+    },
+    async authorizedPhone() {
+      return phone;
+    },
+  };
+  return { services, batches, reads, claimed, sent };
+}
+
+for (const check of ["verify", "resolveLink"]) {
+  test(`late ${check} cannot claim a reservation or block the next scheduled send`, async () => {
+    const control = new AbortController();
+    const { services, batches, reads, claimed, sent } = scheduledWork(control);
+    const original = services.eligibility[check];
+    let release, firstSignal;
+    const delayed = new Promise((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    services.eligibility[check] = async (request, signal) => {
+      if (++calls === 1) {
+        firstSignal = signal;
+        await delayed; // Simulate a provider ignoring cancellation.
+      }
+      return original(request);
+    };
+    const run = runCampaignScheduler(services);
+    const { value } = await run.next();
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(value.batchErrors, 1);
+    assert.equal(value.accepted, 1);
+    assert.equal(firstSignal.aborted, true);
+    assert.equal(calls, 2);
+    assert.equal(reads.includes(batches[0].quoteId), false);
+    assert.deepEqual(claimed, [batches[1].quoteId]);
+    assert.deepEqual(sent, claimed);
+    assert.equal(getEventListeners(control.signal, "abort").length, 0);
+    await run.return();
+  });
+}
+
+test("shutdown interrupts the pending eligibility check before claim", async () => {
+  const control = new AbortController();
+  const { services, reads, claimed, sent } = scheduledWork(control);
+  let stopped;
+  services.eligibility.verify = async (_, signal) => {
+    control.abort();
+    stopped = signal.aborted;
+    return new Promise(() => {});
+  };
+  const run = runCampaignScheduler(services);
+  assert.equal((await run.next()).value.inspected, 1);
+  assert.equal((await run.next()).done, true);
+  assert.equal(stopped, true);
+  assert.deepEqual([reads, claimed, sent], [[], [], []]);
+  assert.equal(getEventListeners(control.signal, "abort").length, 0);
+});
+
+test("shutdown before commit skips the claim, while an in-flight commit finishes handoff", async () => {
+  for (const phase of ["read_campaign_queue", "commit_campaign_batch"]) {
+    const control = new AbortController();
+    const { services, batches, claimed, sent } = scheduledWork(control, phase);
+    const run = runCampaignScheduler(services);
+    const { value } = await run.next();
+    const expected = phase === "commit_campaign_batch" ? [batches[0].quoteId] : [];
+    assert.equal(value.inspected, 1);
+    assert.equal(value.accepted, expected.length);
+    assert.deepEqual(claimed, expected);
+    assert.deepEqual(sent, expected);
+    assert.equal((await run.next()).done, true);
+  }
 });
 
 test("stopping mid-batch finishes binding the claim but never starts the next reservation", async () => {

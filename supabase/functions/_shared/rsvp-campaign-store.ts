@@ -137,6 +137,7 @@ export type CampaignWorkerPolicy = {
       currency: string;
       variables: CampaignChecks["variables"];
     },
+    signal?: AbortSignal,
   ): Promise<{
     quoteId: string;
     senderId: string;
@@ -145,11 +146,14 @@ export type CampaignWorkerPolicy = {
     templateAllowed: boolean;
     consents: readonly { guestId: string; consentedPhone: string | null }[];
   }>;
-  resolveLink?(request: {
-    eventId: string;
-    guestId: string;
-    linkId: string;
-  }): Promise<string | null>;
+  resolveLink?(
+    request: {
+      eventId: string;
+      guestId: string;
+      linkId: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<string | null>;
 };
 
 function internalId(value: string): string {
@@ -279,12 +283,42 @@ function outboundMessages(
   });
 }
 
+type PolicyLimits = { timeoutMs: number; signal?: AbortSignal };
+
+// Race only an independent lookup. A provider that ignores abort must never
+// continue to a claim, even if it returns a valid decision after the timeout.
+async function checkPolicy<T>(
+  limits: PolicyLimits | undefined,
+  lookup: (signal?: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (!limits) return lookup();
+  const { signal, timeoutMs } = limits;
+  if (signal?.aborted) throw Error("Campaign stopped before claim");
+  const controller = new AbortController();
+  let stop!: () => void;
+  const deadline = new Promise<never>((_, reject) => {
+    stop = () => {
+      reject(Error("Campaign check interrupted"));
+      controller.abort();
+    };
+  });
+  const timer = setTimeout(stop, timeoutMs);
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    return await Promise.race([deadline, lookup(controller.signal)]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
 // Keep the server callback narrowly scoped. It must obtain fresh consent for the
 // approved sender independently of the destination we read from guest records.
 async function workerChecks(
   inputs: PendingInputs,
   policy: CampaignWorkerPolicy,
   publicOrigin: string,
+  limits?: PolicyLimits,
 ): Promise<CampaignChecks> {
   const {
     eventId,
@@ -299,18 +333,23 @@ async function workerChecks(
   } = inputs;
   const guestIds = inputs.recipients.map((row) => internalId(row.guestId));
   const scope = { eventId, campaignId, draftVersion, senderId: internalId(senderId), senderSource };
-  const decision = await policy.verify({
-    ...scope,
-    actorId,
-    quoteId,
-    template,
-    guestIds,
-    scheduledAtMs: inputs.scheduledAtMs,
-    expiresAtMs: inputs.expiresAtMs,
-    totalMinor: inputs.confirmation.totalMinor,
-    currency: inputs.confirmation.currency,
-    variables: messageVariables(variables),
-  });
+  const decision = await checkPolicy(limits, async (signal) =>
+    policy.verify(
+      {
+        ...scope,
+        actorId,
+        quoteId,
+        template,
+        guestIds,
+        scheduledAtMs: inputs.scheduledAtMs,
+        expiresAtMs: inputs.expiresAtMs,
+        totalMinor: inputs.confirmation.totalMinor,
+        currency: inputs.confirmation.currency,
+        variables: messageVariables(variables),
+      },
+      signal,
+    ),
+  );
   if (
     decision.quoteId !== quoteId ||
     decision.senderId !== senderId ||
@@ -334,7 +373,9 @@ async function workerChecks(
     let rsvpLink = null;
     if (linkId !== null) {
       if (!expiresAtMs || !policy.resolveLink) throw new Error("Missing original RSVP link");
-      const url = await policy.resolveLink({ eventId, guestId, linkId: internalId(linkId) });
+      const url = await checkPolicy(limits, async (signal) =>
+        policy.resolveLink!({ eventId, guestId, linkId: internalId(linkId) }, signal),
+      );
       if (!url) throw new Error("Missing original RSVP link");
       rsvpToken(publicOrigin, url);
       rsvpLink = { eventId, issuedForGuestId: guestId, active: true, expiresAtMs, url };
@@ -500,6 +541,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     request: DraftScope,
     approval: CampaignConfirmation | null,
     policy: CampaignWorkerPolicy,
+    limits?: PolicyLimits,
   ) {
     if (approval?.confirmed !== true) throw Error("Campaign confirmation required");
     const { quoteId, recipientCount, currency, totalMinor } = approval;
@@ -558,11 +600,12 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
         },
         policy,
         publicOrigin,
+        limits,
       );
     } catch {
       throw Error("Campaign eligibility verification failed");
     }
-    return plan(actorId, capacityId, quote, confirmation, checks, Date.now());
+    return plan(actorId, capacityId, quote, confirmation, checks, Date.now(), limits?.signal);
   }
 
   // A response lost after claiming work must never lead to a second claim.
@@ -593,6 +636,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     confirmation: CampaignConfirmation | null,
     current: CampaignChecks,
     nowMs: number,
+    signal?: AbortSignal,
   ) {
     // Keep the exact approval and recipient snapshot stable across the database calls.
     ({ quote, current, confirmation } = structuredClone({ quote, current, confirmation }));
@@ -611,7 +655,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
 
     // These checks bind the worker's snapshot to locked rows in the database.
     // Treat transient digests as sensitive. Never log request bodies.
-    const committed = await call("commit_campaign_batch", {
+    const args = {
       _actor_id: internalId(actorId),
       _capacity_id: internalId(capacityId),
       _claim: planned.claims.length > 0,
@@ -658,7 +702,10 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
           }),
         ),
       },
-    });
+    };
+    // Once the RPC starts the claim may already have won. Always finish the handoff.
+    if (signal?.aborted) throw Error("Campaign stopped before claim");
+    const committed = await call("commit_campaign_batch", args);
     if (
       !committed ||
       typeof committed !== "object" ||
@@ -689,7 +736,12 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
    * committed rows. Sender eligibility, content, consent and quota are checked
    * again from fresh server inputs. A pending-list cursor alone is not approval.
    */
-  async function resume(pendingBatch: PendingBatch, current: CampaignChecks, nowMs: number) {
+  async function resume(
+    pendingBatch: PendingBatch,
+    current: CampaignChecks,
+    nowMs: number,
+    signal?: AbortSignal,
+  ) {
     const { eventId, campaignId, actorId, capacityId, quoteId, scheduledAtMs, expiresAtMs } =
       pendingBatch;
     const queue = await load(eventId, campaignId);
@@ -718,12 +770,17 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
         issueOnClaim,
       })),
     };
-    return plan(actorId, capacityId, quote, pendingBatch.confirmation, current, nowMs);
+    return plan(actorId, capacityId, quote, pendingBatch.confirmation, current, nowMs, signal);
   }
 
   // A restarted process only needs the schedule cursor. Never reuse the initial
   // preview as a live audience or rely on caller-supplied eligibility flags.
-  async function resumePending(cursor: PendingBatch, policy: CampaignWorkerPolicy, nowMs: number) {
+  async function resumePending(
+    cursor: PendingBatch,
+    policy: CampaignWorkerPolicy,
+    nowMs: number,
+    limits?: PolicyLimits,
+  ) {
     const batch = structuredClone(cursor);
     const inputs = (await call("read_pending_campaign_inputs", {
       ...scope(batch.eventId, batch.campaignId),
@@ -756,14 +813,14 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
 
     let current: CampaignChecks;
     try {
-      current = await workerChecks(inputs, policy, publicOrigin);
+      current = await workerChecks(inputs, policy, publicOrigin, limits);
     } catch {
       // Provider-side failures may include contact data or personal URLs.
       throw new Error("Campaign eligibility verification failed");
     }
     // Recheck the exact audience, links, authorization and approval at commit
     // time under lock, including changes that happened while verifying consent.
-    return resume(batch, current, nowMs);
+    return resume(batch, current, nowMs, limits?.signal);
   }
 
   async function transition(

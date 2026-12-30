@@ -30,7 +30,7 @@ function waitForPoll(ms: number, signal: AbortSignal) {
 /**
  * Consume on a trusted server with for-await. Nothing starts on import.
  * The host supplies its own approved adapter, policy and shutdown signal.
- * Stop between reservations: finish binding any submissions already claimed.
+ * Interrupt pre-claim checks on shutdown and finish binding existing claims.
  */
 export async function* runCampaignScheduler({
   store,
@@ -51,7 +51,7 @@ export async function* runCampaignScheduler({
     !transport
   )
     throw Error("Invalid campaign scheduler configuration");
-  const dispatcher = createCampaignDispatcher(store, transport);
+  const dispatcher = createCampaignDispatcher(store, transport, signal);
   let after: Parameters<ScheduleStore["pending"]>[1];
   while (!signal.aborted) {
     const report = {

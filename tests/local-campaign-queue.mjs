@@ -1036,6 +1036,55 @@ async function checkPartialReplyAfterApproval() {
     "PASS partial reply before restart and during approval checks blocks strict batches without links, legacy includes partial",
   );
 }
+async function checkLateConsent() {
+  const owner = await account();
+  const people = await audience(owner, 1, { deferLinks: true });
+  const pending = await reserve(owner, await scenario(owner, people));
+  const policy = policyFor(consentEvidence(people));
+  let submissions = 0;
+  const transport = {
+    concurrency: 1,
+    timeoutMs: 4000,
+    async submit() {
+      submissions++;
+      return { kind: "accepted", providerMessageId: "wamid." + randomUUID() };
+    },
+  };
+  const first = createCampaignDispatcher(store, { ...transport, timeoutMs: 25 });
+  const late = Promise.withResolvers();
+  const fallback = setTimeout(late.resolve, 3000);
+  let verification;
+  try {
+    await assert.rejects(
+      first.resumePending(
+        pending,
+        {
+          ...policy,
+          verify(request) {
+            verification = late.promise.then(() => policy.verify(request));
+            return verification;
+          },
+        },
+        Date.now(),
+      ),
+      /Campaign eligibility verification failed/,
+    );
+  } finally {
+    clearTimeout(fallback);
+    late.resolve();
+  }
+  assert.ok(verification);
+  await verification;
+  assert.equal((await store.load(owner.eid, pending.campaignId)).jobs[0].claimed, false);
+  assert.equal(linkCount(pending.campaignId), 0);
+  assert.equal(submissions, 0);
+  const retry = createCampaignDispatcher(store, transport);
+  assert.equal((await retry.resumePending(pending, policy, Date.now())).accepted, 1);
+  assert.equal((await retry.resumePending(pending, policy, Date.now())).accepted, 0);
+  assert.equal(linkCount(pending.campaignId), 1);
+  assert.equal(submissions, 1);
+  console.log("PASS late consent creates no link or handoff, fresh verification delivers once");
+}
 async function checkLastMinuteChanges() {
   const owner = await account();
   const people = [
@@ -1101,6 +1150,7 @@ async function checkLastMinuteChanges() {
   assert.deepEqual(submitted, allowed);
 }
 try {
+  await checkLateConsent();
   await checkLastMinuteChanges();
   await checkConcurrentApprovals();
   await checkPartialReplyAfterApproval();
