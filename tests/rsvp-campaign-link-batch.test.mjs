@@ -101,7 +101,11 @@ function fixture(t, { size = 8, concurrency = 4, timeoutMs = 8000, issueFirst = 
   };
   function rpc(name, args) {
     if (name === "read_campaign_draft_inputs")
-      return { ...batch, offer: batch, audienceDigest: "a".repeat(64) };
+      return { ...batch, offer: args._quote_id ? batch : null, audienceDigest: "a".repeat(64) };
+    if (name === "save_campaign_offer") {
+      mock.offers++;
+      return true;
+    }
     if (name === "read_pending_campaign_inputs") return batch;
     if (name === "read_campaign_queue") {
       if (!mock.scheduled) return null;
@@ -155,6 +159,21 @@ function fixture(t, { size = 8, concurrency = 4, timeoutMs = 8000, issueFirst = 
     },
     control.signal,
   );
+  mock.prices = 0;
+  mock.offers = 0;
+  mock.eventId = scope.eventId;
+  mock.price = (source, limits = {}) =>
+    store.quoteDraft(
+      scope,
+      {
+        async quote() {
+          mock.prices++;
+          return batch;
+        },
+      },
+      undefined,
+      source && { source: { ...policy, ...source }, timeoutMs, signal: control.signal, ...limits },
+    );
   mock.run = (scheduled = false) => {
     mock.scheduled = scheduled;
     return scheduled
@@ -163,6 +182,67 @@ function fixture(t, { size = 8, concurrency = 4, timeoutMs = 8000, issueFirst = 
   };
   return mock;
 }
+
+test("pricing checks only existing link identifiers and never resolves a bearer URL", async (t) => {
+  const f = fixture(t, { size: 3, issueFirst: true });
+  const calls = [];
+  const offer = await f.price({
+    async canResolveLinks(request) {
+      calls.push(request);
+      return true;
+    },
+  });
+  assert.deepEqual(calls, [
+    {
+      eventId: f.eventId,
+      links: f.recipients.slice(1).map(({ guestId, linkId }) => ({ guestId, linkId })),
+    },
+  ]);
+  assert.equal(offer.recipientCount, 3);
+  assert.deepEqual([f.prices, f.offers, f.lookups.length, f.commits.length], [1, 1, 0, 0]);
+});
+
+test("pricing without prior links does not depend on a resolver", async (t) => {
+  const f = fixture(t, { size: 1, issueFirst: true });
+  assert.equal((await f.price()).recipientCount, 1);
+});
+
+test("missing, unavailable, interrupted or failing link checks prevent a new offer", async (t) => {
+  const f = fixture(t);
+  const denied = /^Error: campaign_links_unavailable$/;
+  for (const source of [
+    undefined,
+    {},
+    { canResolveLinks: async () => true, resolveLink: undefined },
+    { canResolveLinks: async () => false },
+    { canResolveLinks: async () => "yes" },
+    {
+      canResolveLinks: async () => {
+        throw Error("private provider error");
+      },
+    },
+  ])
+    await assert.rejects(f.price(source), denied);
+  let interrupted = false;
+  await assert.rejects(
+    f.price(
+      {
+        canResolveLinks: (_, signal) =>
+          new Promise(() =>
+            signal.addEventListener("abort", () => {
+              interrupted = true;
+            }),
+          ),
+      },
+      { timeoutMs: 10 },
+    ),
+    denied,
+  );
+  assert.equal(interrupted, true);
+  f.control.abort();
+  await assert.rejects(f.price({ canResolveLinks: async () => true }), denied);
+  assert.deepEqual([f.prices, f.offers, f.lookups.length, f.commits.length], [0, 0, 0, 0]);
+});
 
 for (const scheduled of [false, true]) {
   test(

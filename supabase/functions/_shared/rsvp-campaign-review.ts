@@ -9,10 +9,11 @@ import {
   validPreviousInvitations,
   validCampaignStatus,
 } from "../../../src/lib/campaign-review.ts";
-import type {
-  createCampaignStore,
-  CampaignPricingPolicy,
-  CampaignWorkerPolicy,
+import {
+  CampaignQuoteBlocked,
+  type createCampaignStore,
+  type CampaignPricingPolicy,
+  type CampaignWorkerPolicy,
 } from "./rsvp-campaign-store.ts";
 
 import { createCampaignDispatcher, type CampaignTransport } from "./rsvp-campaign-dispatch.ts";
@@ -126,8 +127,12 @@ export function createCampaignReviewHandler(services: ReviewServices) {
       if (action === "quote") {
         if (typeof body.previewDigest !== "string" || !/^[0-9a-f]{64}$/.test(body.previewDigest))
           return fail(400);
-        if (!pricing?.quote || !eligibility?.verify || !dispatcher) return fail(503);
-        const offer = await store.quoteDraft(scope, pricing, body.previewDigest);
+        if (!pricing?.quote || !eligibility?.verify || !dispatcher || !transport) return fail(503);
+        const offer = await store.quoteDraft(scope, pricing, body.previewDigest, {
+          source: eligibility,
+          timeoutMs: transport.timeoutMs,
+          signal: request.signal,
+        });
         if (!validCampaignOffer(offer) || offer.draftVersion !== scope.draftVersion)
           return fail(502);
         return Response.json({ offer }, { headers });
@@ -153,7 +158,9 @@ export function createCampaignReviewHandler(services: ReviewServices) {
       if (status !== null && !validCampaignStatus(status)) return fail(502);
       if (action === "cancel" && (!status?.cancelled || status.claimed)) return fail(502);
       return Response.json({ status }, { headers });
-    } catch {
+    } catch (error) {
+      if (action === "quote" && error instanceof CampaignQuoteBlocked)
+        return Response.json({ error: error.reason }, { status: 409, headers });
       // A failed transport might follow a committed approval. The only safe
       // browser follow-up is a status lookup. Never expose exception details.
       return fail(action === "quote" ? 409 : 502);

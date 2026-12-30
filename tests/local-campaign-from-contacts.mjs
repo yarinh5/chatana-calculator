@@ -1,5 +1,5 @@
 // Run tests/local-browser-qa.mjs with --campaign-review on the isolated 46321 stack.
-// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--large | --draft-recovery]
+// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--large | --draft-recovery | --reminder]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -11,7 +11,7 @@ import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign
 import { localCampaignStack } from "./campaign-local-stack.mjs";
 
 const [, , directory, packageRoot] = process.argv.filter(
-  (arg) => !["--webkit", "--large", "--draft-recovery"].includes(arg),
+  (arg) => !["--webkit", "--large", "--draft-recovery", "--reminder"].includes(arg),
 );
 const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, db } = localCampaignStack(directory);
 assert.equal(API_URL, "http://127.0.0.1:46321");
@@ -27,6 +27,8 @@ const options = {
 const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
 const button = (root, name) => root.getByRole("button", { name, exact: true });
 const message = "היי $שם פרטי, נשמח לראותך! $קישור";
+const reminderMode = process.argv.includes("--reminder");
+const reminderMessage = "היי $שם פרטי, נשמח לקבל את תשובתך כאן $קישור";
 const contacts = [
   { first: "דנה", last: "לוי", phone: "+972501000451" },
   { first: "נועם", last: "שקד", phone: "+972501000452" },
@@ -119,8 +121,9 @@ async function importContacts(page, credentials, readRows) {
 
 // Only pricing, consent and provider handoff are synthetic. Channel credentials
 // never enter the browser. Each number is approved separately from importing it.
-function bridge(scope, recipients, senderSource) {
+function bridge(scope, recipients, senderSource, source) {
   const { eventId, actorId } = scope;
+  const template = source ? reminderMessage : message;
   const capacityId = randomUUID();
   const senderId = randomUUID();
   const quoteId = randomUUID();
@@ -151,7 +154,8 @@ function bridge(scope, recipients, senderSource) {
     pricing: {
       async quote(request) {
         verifyScope(request);
-        assert.equal(request.template, message.replace("$שם פרטי", "$שם_פרטי"));
+        if (source) source.prices++;
+        assert.equal(request.template, template.replace("$שם פרטי", "$שם_פרטי"));
         assert.deepEqual([...request.guestIds].sort(), recipients.map((p) => p.guestId).sort());
         return {
           quoteId,
@@ -164,6 +168,19 @@ function bridge(scope, recipients, senderSource) {
       },
     },
     eligibility: {
+      async canResolveLinks(request) {
+        source.checks++;
+        assert.deepEqual(request, {
+          eventId,
+          links: [{ guestId: recipients[0].guestId, linkId: source.id }],
+        });
+        return source.available;
+      },
+      async resolveLink(request) {
+        source.lookups++;
+        assert.deepEqual(request, { eventId, guestId: recipients[0].guestId, linkId: source.id });
+        return linkOrigin + source.path;
+      },
       async verify(request) {
         verifyScope(request);
         assert.ok(request.quoteId === quoteId && request.senderId === senderId);
@@ -191,7 +208,7 @@ function bridge(scope, recipients, senderSource) {
         assert.ok(
           job.senderSource === senderSource && job.senderId === senderId && job.quoteId === quoteId,
         );
-        const prefix = message.replace("$שם פרטי", person.first).replace("$קישור", linkOrigin);
+        const prefix = template.replace("$שם פרטי", person.first).replace("$קישור", linkOrigin);
         assert.ok(job.body.startsWith(prefix));
         const path = job.body.slice(prefix.length);
         assert.ok(/^\/rsvp\/[A-Za-z0-9_-]{43}$/.test(path));
@@ -214,8 +231,18 @@ function bridge(scope, recipients, senderSource) {
         body: preflight ? undefined : request.postData(),
       }),
     );
-    assert.ok(response.ok);
     const body = await response.text();
+    if (
+      !preflight &&
+      source &&
+      calls.at(-1) === "quote" &&
+      (!source.available || source.reserved)
+    ) {
+      assert.equal(response.status, 409);
+      assert.deepEqual(JSON.parse(body), {
+        error: source.reserved ? "campaign_draft_reserved" : "campaign_links_unavailable",
+      });
+    } else assert.ok(response.ok);
     assert.ok(!body.includes("/rsvp/") && !body.includes("providerMessageId"));
     await route.fulfill({
       status: response.status,
@@ -337,6 +364,60 @@ async function verifyReplies(browser, recipients, qa, readRows, partial) {
   return { answers: after, status };
 }
 
+async function sendReminder(page, person, qa, source, activeId) {
+  const region = page.getByRole("region", { name: "עלות ואישור הקמפיין" });
+  const price = button(region, "בדיקת עלות לכל הנמענים");
+  const confirm = button(region, "אישור הקמפיין");
+  stage = "no offer without original link availability";
+  await price.click();
+  await region.getByText(/^אין גישה לכל הקישורים/).waitFor();
+  assert.deepEqual(
+    [source.checks, source.prices, source.lookups, await confirm.count()],
+    [1, 0, 0, 0],
+  );
+  stage = "approval required before resolving original link";
+  source.available = true;
+  await price.click();
+  await confirm.waitFor();
+  assert.ok(await confirm.isDisabled());
+  assert.deepEqual([source.checks, source.prices, source.lookups], [2, 1, 0]);
+  await region.getByRole("checkbox", { name: /בדקתי את הנמענים/ }).check();
+  stage = "one approved reminder with same link";
+  await confirm.dblclick();
+  await region.getByText(/^האישור נקלט/).waitFor();
+  assert.equal(qa.deliveries.size, 1);
+  assert.ok(qa.deliveries.get(person.guestId).path === source.path);
+  assert.equal(await activeId(), source.id);
+  assert.equal(await qa.markDelivered(), true);
+  await button(region, "בדיקת מצב האישור").click();
+  await region.getByText("1 מתוך 1 קבוצות", { exact: true }).waitFor();
+  stage = "reloading a consumed version cannot produce another quote";
+  source.reserved = true;
+  await page.reload();
+  await button(page, "טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד").click();
+  await price.click();
+  await region.getByText(/^גרסה זו כבר אושרה/).waitFor();
+  assert.deepEqual(qa.calls, ["quote", "quote", "confirm", "status", "quote"]);
+  assert.deepEqual(
+    [source.checks, source.prices, source.lookups, qa.deliveries.size],
+    [2, 1, 1, 1],
+  );
+  stage = "guest still answers on original invitation";
+  const guest = await localContext(page.context().browser(), true, true);
+  try {
+    const reply = await guest.newPage();
+    await reply.goto(app + source.path);
+    await reply.getByText(person.name, { exact: true }).waitFor();
+    await button(reply, "מגיעים").click();
+    await button(reply, "שמירת אישור הגעה").click();
+    await reply.getByText(/^נשמר: אישרו/).waitFor();
+  } finally {
+    await guest.close();
+  }
+  await page.goto(app + "/rsvp");
+  await page.getByText("2/3 קבוצות", { exact: true }).waitFor();
+}
+
 async function checkCampaignResponses(page, owner, args, recipients, saved, partial) {
   stage = "campaign reply rate excludes the unrelated group";
   await page.goto(app + "/rsvp");
@@ -388,6 +469,7 @@ async function checkCampaignResponses(page, owner, args, recipients, saved, part
   assert.equal(await preview.locator("option").count(), 1);
   assert.equal(await preview.inputValue(), recipients[1].guestId);
   assert.deepEqual(checked(await owner.rpc("get_workspace_rsvp_campaign_draft", args)), [saved]);
+  if (reminderMode) return;
   page.once("dialog", (dialog) => dialog.accept());
   await button(page, "טען גרסה שמורה").click();
   await page.getByText("כל שינויי התכנון נשמרו.", { exact: true }).waitFor();
@@ -832,11 +914,7 @@ async function run(browser, sender, large = false) {
       [...saved.draft.manualGuestIds].sort(),
       recipients.map((r) => r.guestId).sort(),
     );
-    const qa = bridge(
-      { eventId, actorId: user.id, draftVersion: saved.version },
-      recipients,
-      sender,
-    );
+    let qa = bridge({ eventId, actorId: user.id, draftVersion: saved.version }, recipients, sender);
     const failed = Promise.withResolvers();
     await page.route(endpoint, async (route) => {
       try {
@@ -918,6 +996,44 @@ async function run(browser, sender, large = false) {
       checkCampaignResponses(page, owner, args, recipients, saved, partial),
       failed.promise,
     ]);
+    if (reminderMode) {
+      stage = "save a new reminder draft version";
+      const person = recipients[1];
+      const path = qa.deliveries.get(person.guestId).path;
+      await page.getByRole("textbox", { name: "נוסח ההודעה", exact: true }).fill(reminderMessage);
+      await button(page, "שמור טיוטה").click();
+      await page.getByText("כל שינויי התכנון נשמרו.", { exact: true }).waitFor();
+      const [next] = checked(await owner.rpc("get_workspace_rsvp_campaign_draft", args));
+      assert.ok(next.version > saved.version);
+      assert.equal(next.draft.selectionKind, "manual_awaiting_only");
+      assert.deepEqual(next.draft.manualGuestIds, [person.guestId]);
+      const activeId = async () =>
+        checked(await owner.rpc("list_workspace_rsvps_with_link_id", args)).find(
+          (r) => r.guest_id === person.guestId,
+        ).active_link_id;
+      const source = {
+        id: await activeId(),
+        path,
+        available: false,
+        checks: 0,
+        prices: 0,
+        lookups: 0,
+      };
+      assert.ok(source.id);
+      qa = bridge(
+        { eventId, actorId: user.id, draftVersion: next.version },
+        [person],
+        sender,
+        source,
+      );
+      await Promise.race([sendReminder(page, person, qa, source, activeId), failed.promise]);
+      console.log(
+        "PASS",
+        sender,
+        "one reminder on original link, no pricing for unavailable links or reused version, second RSVP",
+      );
+      return;
+    }
     const confirmed = partial ? 1 : 4;
     const [person] = recipients;
     await seatConfirmed(page, person, confirmed, mobile);

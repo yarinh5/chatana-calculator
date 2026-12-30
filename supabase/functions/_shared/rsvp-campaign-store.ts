@@ -148,6 +148,11 @@ export type CampaignWorkerPolicy = {
     templateAllowed: boolean;
     consents: readonly { guestId: string; consentedPhone: string | null }[];
   }>;
+  // Check availability by identifier only. URLs are resolved after approval and consent.
+  canResolveLinks?(
+    request: { eventId: string; links: readonly { guestId: string; linkId: string }[] },
+    signal?: AbortSignal,
+  ): Promise<boolean>;
   resolveLink?(
     request: {
       eventId: string;
@@ -286,6 +291,15 @@ function outboundMessages(
 }
 
 type PolicyLimits = { timeoutMs: number; concurrency?: number; signal?: AbortSignal };
+
+export class CampaignQuoteBlocked extends Error {
+  readonly reason: "campaign_links_unavailable" | "campaign_draft_reserved";
+
+  constructor(reason: CampaignQuoteBlocked["reason"]) {
+    super(reason);
+    this.reason = reason;
+  }
+}
 
 // Race only an independent lookup. A provider that ignores abort must never
 // continue to a claim, even if it returns a valid decision after the timeout.
@@ -456,12 +470,24 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     throw new Error("Canonical HTTPS campaign origin required");
 
   async function call(name: string, args: Record<string, unknown>) {
+    let error: unknown;
     try {
       const response = await serviceClient.rpc(name, args);
       if (response.error === null && response.data !== undefined) return response.data;
+      error = response.error;
     } catch {
       // Transport errors can contain request data. Never retry an ambiguous commit here.
     }
+    if (
+      (name === "read_campaign_draft_inputs" || name === "save_campaign_offer") &&
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "PT409" &&
+      "message" in error &&
+      error.message === "CAMPAIGN_DRAFT_ALREADY_RESERVED"
+    )
+      throw new CampaignQuoteBlocked("campaign_draft_reserved");
     throw new Error(`Campaign storage failed: ${name}`);
   }
 
@@ -502,6 +528,9 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     request: DraftScope,
     policy: CampaignPricingPolicy,
     expectedPreview?: string,
+    preflight?: PolicyLimits & {
+      source: Pick<CampaignWorkerPolicy, "canResolveLinks" | "resolveLink">;
+    },
   ) {
     const { actorId, eventId, draftVersion } = request;
     const args = { actorId, eventId, draftVersion };
@@ -534,6 +563,24 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
       );
       if ((await previewDigest(current)) !== expectedPreview)
         throw Error("Campaign preview changed");
+    }
+    const links = recipients.flatMap(({ guestId, linkId }) =>
+      linkId === null ? [] : [{ guestId, linkId: internalId(linkId) }],
+    );
+    if (links.length) {
+      const source = preflight?.source;
+      if (
+        !preflight ||
+        typeof source?.resolveLink !== "function" ||
+        typeof source.canResolveLinks !== "function"
+      )
+        throw new CampaignQuoteBlocked("campaign_links_unavailable");
+      const check = source.canResolveLinks.bind(source);
+      const available = await checkPolicy(preflight, Date.now() + preflight.timeoutMs, (signal) =>
+        check({ eventId, links }, signal),
+      ).catch(() => false);
+      if (available !== true || preflight.signal?.aborted)
+        throw new CampaignQuoteBlocked("campaign_links_unavailable");
     }
     let terms: OfferTerms;
     try {

@@ -203,6 +203,26 @@ function ReviewActions({
       if (!mounted.current || (action === "quote" && revision.current !== requesting)) return;
       const { data, error } = await supabase.functions.invoke("rsvp-campaign-review", { body });
       if (!mounted.current) return;
+      if (
+        action === "quote" &&
+        error?.context instanceof Response &&
+        error.context.status === 409
+      ) {
+        const reason = (await error.context.json().catch(() => null))?.error;
+        if (!mounted.current || revision.current !== requesting) return;
+        if (reason === "campaign_links_unavailable") {
+          setMessage(
+            "אין גישה לכל הקישורים האישיים המקוריים. נסו שוב מאוחר יותר או הסירו מהבחירה קבוצות עם קישור פעיל. הקישורים הקיימים לא שונו.",
+          );
+          return;
+        }
+        if (reason === "campaign_draft_reserved") {
+          setMessage(
+            "גרסה זו כבר אושרה. בדקו את המצב במעקב הקמפיינים. לקמפיין נוסף, ערכו את הטיוטה ושמרו גרסה חדשה.",
+          );
+          return;
+        }
+      }
       if (error) throw error;
       if (action === "quote") {
         if (revision.current !== requesting) return;

@@ -264,6 +264,15 @@ begin
     raise exception 'CAMPAIGN_PLANNED_TIME_PASSED' using errcode = 'PT409';
   end if;
   people := private.campaign_draft_audience(_event_id,draft_data);
+  -- Mirror campaign_active_draft_idx before pricing and again when saving
+  -- the offer. Keep existing quote and approval lookups available.
+  if _quote_id is null and exists (
+    select 1 from private.rsvp_campaign_runs r
+    where r.event_id = _event_id and r.draft_version = _draft_version
+      and (r.cancelled_at is null or r.has_claims)
+  ) then
+    raise exception 'CAMPAIGN_DRAFT_ALREADY_RESERVED' using errcode = 'PT409';
+  end if;
   fingerprint := sha256(convert_to(people::text,'UTF8'));
   if _quote_id is not null then
     select o.* into offer from private.rsvp_campaign_offers o

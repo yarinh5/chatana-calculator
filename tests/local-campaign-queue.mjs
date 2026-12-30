@@ -747,22 +747,36 @@ async function checkDraftFiltersAndSchedule() {
     version = saved.version;
     return { actorId: actor, eventId: eid, draftVersion: version };
   }
+  const originalLinks = new Map();
+  const source = {
+    async canResolveLinks({ eventId, links }) {
+      return eventId === eid && links.every(({ guestId }) => originalLinks.has(guestId));
+    },
+    async resolveLink({ eventId, guestId }) {
+      return eventId === eid ? (originalLinks.get(guestId) ?? null) : null;
+    },
+  };
   async function quote(scope, expected, overrides = {}) {
     let ids;
-    const reviewed = await store.quoteDraft(scope, {
-      async quote(request) {
-        ids = request.guestIds;
-        return {
-          quoteId: randomUUID(),
-          senderId,
-          capacityId,
-          totalMinor: 207,
-          currency: "ILS",
-          expiresAtMs: request.scheduledAtMs + 120000,
-          ...overrides,
-        };
+    const reviewed = await store.quoteDraft(
+      scope,
+      {
+        async quote(request) {
+          ids = request.guestIds;
+          return {
+            quoteId: randomUUID(),
+            senderId,
+            capacityId,
+            totalMinor: 207,
+            currency: "ILS",
+            expiresAtMs: request.scheduledAtMs + 120000,
+            ...overrides,
+          };
+        },
       },
-    });
+      undefined,
+      { source, timeoutMs: 3000 },
+    );
     assert.deepEqual(new Set(ids), new Set(expected.map((r) => r.guestId)));
     assert.equal(reviewed.recipientCount, expected.length);
     assert.equal(reviewed.senderSource, "central");
@@ -889,6 +903,7 @@ async function checkDraftFiltersAndSchedule() {
   assert.ok(future.reviewed.scheduledAtMs > Date.now());
   assert.equal(await store.draftStatus(future.scope, future.approval.quoteId), null);
   const booked = await confirm(future, verify);
+  await assert.rejects(quote(future.scope, people), /campaign_draft_reserved/);
   assert.equal((await store.draftStatus(future.scope, future.approval.quoteId)).claimed, false);
   const id = booked.queue.campaignId;
   assert.equal(booked.messages.length, 0);
@@ -934,6 +949,7 @@ async function checkDraftFiltersAndSchedule() {
     assert.ok(message.at >= scheduledAt && message.actualSender === senderId);
     assert.ok(message.body.startsWith("שלום " + person.firstName + " " + origin + "/rsvp/"));
     await verifyPublicLink(message.body.split("/").at(-1), person);
+    originalLinks.set(person.guestId, message.body.split(" ").at(-1));
   }
   assert.ok(!(await store.pending()).some((row) => row.campaignId === id));
   assert.equal(linkCount(id), people.length);
@@ -980,13 +996,9 @@ async function checkDraftFiltersAndSchedule() {
   await assert.rejects(confirm(fresh, consented), /Campaign eligibility verification failed/);
   assert.equal(remaining(terms.capacityId), people.length + 1);
   const priorMessage = messageFor(e);
-  const firstInvitations = await confirm(fresh, {
-    ...consented,
-    async resolveLink({ eventId, guestId }) {
-      if (eventId !== eid || guestId !== e.guestId) throw Error("Unexpected link lookup");
-      return priorMessage.body.split(" ").at(-1);
-    },
-  });
+  const firstInvitations = await confirm(fresh, { ...consented, ...source });
+  for (const { guestId, body } of firstInvitations.messages)
+    originalLinks.set(guestId, body.split(" ").at(-1));
   assert.deepEqual(
     firstInvitations.messages.map((m) => m.guestId).sort(),
     eligible.map((p) => p.guestId).sort(),
