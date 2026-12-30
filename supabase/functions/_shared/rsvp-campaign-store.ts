@@ -669,7 +669,9 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
       throw Error("Campaign approval unavailable");
     return {
       cancelled: queue.cancelled,
-      claimed: jobs.every((job) => job.claimed),
+      // The totals and the cancellation boundary belong to the entire campaign.
+      // A later retry reservation cannot undo an earlier claim.
+      claimed: queue.jobs.some((job) => job.claimed),
       scheduledAtMs: jobs[0].scheduledAtMs,
       ...summarizeCampaignQueue(queue),
     };

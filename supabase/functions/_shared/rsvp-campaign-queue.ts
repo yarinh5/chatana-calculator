@@ -354,6 +354,13 @@ export function summarizeCampaignQueue(queue: CampaignQueue) {
     failed: 0,
     cancelled: 0,
   };
-  for (const job of latest.values()) counts[job.status]++;
-  return { recipients: latest.size, attempts: queue.jobs.length, counts };
+  const queuedBreakdown = { scheduled: 0, unconfirmed: 0, accepted: 0 };
+  for (const job of latest.values()) {
+    counts[job.status]++;
+    if (job.status !== "queued") continue;
+    if (!job.claimed) queuedBreakdown.scheduled++;
+    else if (job.providerMessageId) queuedBreakdown.accepted++;
+    else queuedBreakdown.unconfirmed++;
+  }
+  return { recipients: latest.size, attempts: queue.jobs.length, counts, queuedBreakdown };
 }

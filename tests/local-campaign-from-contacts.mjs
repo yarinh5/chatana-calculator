@@ -224,9 +224,9 @@ function bridge(scope, recipients, senderSource) {
     });
   }
   const status = () => store.draftStatus(scope, quoteId);
-  const markDelivered = () =>
+  const markDelivered = (limit = recipients.length) =>
     store.receiveStatuses(
-      recipients.map((recipient, index) => ({
+      recipients.slice(0, limit).map((recipient, index) => ({
         senderId,
         providerMessageId: deliveries.get(recipient.guestId).providerMessageId,
         status: index ? "read" : "delivered",
@@ -284,7 +284,12 @@ async function approve(dialog, qa, readRows, count = 2) {
   assert.deepEqual(qa.calls, ["quote", "confirm"]);
   assert.equal(qa.deliveries.size, count);
   assert.equal(new Set([...qa.deliveries.values()].map((d) => d.path)).size, count);
-  assert.equal((await qa.status()).counts.queued, count);
+  const status = await qa.status();
+  assert.equal(status.counts.queued, count);
+  assert.deepEqual(status.queuedBreakdown, { scheduled: 0, unconfirmed: 0, accepted: count });
+  const progress = region.getByRole("progressbar", { name: "מסירה מאומתת כולל הודעות שנקראו" });
+  assert.equal(await progress.getAttribute("max"), String(count));
+  assert.equal(await progress.getAttribute("value"), "0");
 }
 
 async function verifyReplies(browser, recipients, qa, readRows, partial) {
@@ -789,10 +794,26 @@ async function run(browser, sender, large = false) {
       const ids = new Set(recipients.map((r) => r.guestId));
       assert.equal(after.length, ids.size + 1);
       assert.ok(after.every((row) => row.link_active === ids.has(row.guest_id)));
+      stage = "confirmed receipts across 1003 groups without another approval";
+      const approval = dialog.getByRole("region", { name: "עלות ואישור הקמפיין" });
+      for (const delivered of [1002, 1003]) {
+        // In the second receipt batch the first 1,002 are duplicates.
+        assert.equal(await qa.markDelivered(delivered), true);
+        await button(approval, "בדיקת מצב האישור").click();
+        await approval.getByText(delivered + " מתוך 1003 קבוצות", { exact: true }).waitFor();
+        const bar = approval.getByRole("progressbar", { name: "מסירה מאומתת כולל הודעות שנקראו" });
+        assert.equal(await bar.getAttribute("value"), String(delivered));
+        const current = await qa.status();
+        assert.equal(current.counts.read, delivered - 1);
+        assert.equal(current.counts.delivered, 1);
+        assert.equal(current.queuedBreakdown.accepted, 1003 - delivered);
+        assert.equal(qa.deliveries.size, 1003);
+      }
+      assert.deepEqual(qa.calls, ["quote", "confirm", "status", "status"]);
       console.log(
         "PASS",
         sender,
-        "one local approval, 1003 unique personalized handoffs and links, excluded prior guest",
+        "one local approval, 1003 unique personalized handoffs and links, excluded prior guest, 1002 then 1003 confirmed deliveries after duplicate receipts",
       );
       return;
     }

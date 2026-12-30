@@ -23,6 +23,8 @@ export type CampaignStatus = {
   recipients: number;
   attempts: number;
   counts: Record<CampaignDeliveryStatus, number>;
+  // Disjoint subsets of counts.queued. Provider acceptance is not a delivery receipt.
+  queuedBreakdown: { scheduled: number; unconfirmed: number; accepted: number };
 };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -129,6 +131,7 @@ export function validCampaignStatus(value: unknown): value is CampaignStatus {
       "recipients",
       "attempts",
       "counts",
+      "queuedBreakdown",
       "scheduledAtMs",
     ]) ||
     typeof value.claimed !== "boolean" ||
@@ -138,7 +141,19 @@ export function validCampaignStatus(value: unknown): value is CampaignStatus {
     value.attempts < value.recipients ||
     !positiveCount(value.scheduledAtMs) ||
     value.scheduledAtMs > 8640000000000000 ||
-    !exactRecord(value.counts, statuses)
+    !exactRecord(value.counts, statuses) ||
+    !exactRecord(value.queuedBreakdown, ["scheduled", "unconfirmed", "accepted"])
+  )
+    return false;
+  const { scheduled, unconfirmed, accepted } = value.queuedBreakdown;
+  if (
+    typeof scheduled !== "number" ||
+    typeof unconfirmed !== "number" ||
+    typeof accepted !== "number" ||
+    ![scheduled, unconfirmed, accepted].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+    scheduled + unconfirmed + accepted !== value.counts.queued ||
+    (value.cancelled && scheduled > 0) ||
+    (!value.claimed && (value.cancelled ? value.counts.cancelled : scheduled) !== value.recipients)
   )
     return false;
   let sum = 0;
@@ -156,6 +171,18 @@ export type CampaignHistoryEntry = Pick<
   status: CampaignStatus;
   blockedBy: "draft" | "expired" | "access" | "recipients" | null;
 };
+
+export function campaignHistoryLabel({ status, blockedBy }: CampaignHistoryEntry) {
+  if (status.cancelled) return status.claimed ? "המשך הביצוע נעצר" : "בוטל";
+  if (blockedBy) return "הביצוע חסום";
+  if (!status.claimed) return "ממתין לביצוע";
+  if (status.queuedBreakdown.unconfirmed) return "ממתין לאימות מהספק";
+  const { counts, recipients } = status;
+  if (counts.delivered + counts.read === recipients) return "כל ההודעות נמסרו";
+  if (counts.failed === recipients) return "כל ההודעות נכשלו";
+  if (counts.failed) return "חלק מההודעות נכשלו";
+  return "הביצוע התחיל";
+}
 
 // Only the IDs of groups already visible in this workspace's RSVP list.
 export function validPreviousInvitations(value: unknown): value is string[] {

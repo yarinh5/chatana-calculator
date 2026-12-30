@@ -147,6 +147,7 @@ async function seed(userId, credentials, scheduled) {
 function reviewFixture(
   { userId, eventId, people, capacityId, version, owner, scheduledAtMs, draft },
   mobile,
+  missingAck,
 ) {
   const scheduled = scheduledAtMs !== null;
   const senderId = randomUUID();
@@ -156,6 +157,7 @@ function reviewFixture(
   let approvedQuoteId;
   let approvedCampaignId;
   let cancelled = false;
+  let receipts = false;
   const allowed = (request) =>
     request.eventId === eventId &&
     request.actorId === userId &&
@@ -250,6 +252,7 @@ function reviewFixture(
           throw Error("Misrouted or repeated public link");
         const providerMessageId = "qa-provider-" + randomUUID();
         accepted.set(person.guestId, providerMessageId);
+        if (missingAck && person === people[0]) throw Error("Lost provider acknowledgement");
         return { kind: "accepted", providerMessageId };
       },
     },
@@ -283,8 +286,18 @@ function reviewFixture(
     assert.ok(status?.recipients === 2 && status.attempts === 2);
     assert.equal(status.claimed, !scheduled);
     assert.equal(status.cancelled, cancelled);
-    assert.equal(status.counts.queued, cancelled ? 0 : 2);
+    assert.equal(status.counts.queued, cancelled || receipts ? 0 : 2);
     assert.equal(status.counts.cancelled, cancelled ? 2 : 0);
+    assert.deepEqual(status.queuedBreakdown, {
+      scheduled: scheduled && !cancelled ? 2 : 0,
+      unconfirmed: missingAck ? 1 : 0,
+      accepted: scheduled || receipts ? 0 : missingAck ? 1 : 2,
+    });
+    if (receipts) {
+      assert.equal(status.counts.read, 1);
+      assert.equal(status.counts.delivered, mobile ? 1 : 0);
+      assert.equal(status.counts.failed, mobile ? 0 : 1);
+    }
     if (scheduled) assert.equal(status.scheduledAtMs, scheduledAtMs);
   }
 
@@ -414,6 +427,15 @@ function reviewFixture(
         json: data,
       });
     }
+    if (action === "confirm" && missingAck) {
+      assert.equal(response.status, 502);
+      assert.deepEqual(data, { error: "campaign_review_unavailable" });
+      return route.fulfill({
+        status: 502,
+        headers: Object.fromEntries(response.headers),
+        json: data,
+      });
+    }
     assert.equal(response.status, 200, "Local campaign handler rejected " + action);
     if (action === "quote") {
       const offer = data.offer;
@@ -462,7 +484,7 @@ function reviewFixture(
       ),
     );
     assert.equal(accepted.size, confirmed && !scheduled ? people.length : 0);
-    assert.equal(bound, accepted.size);
+    assert.equal(bound, accepted.size - (confirmed && missingAck ? 1 : 0));
   }
   async function editDraft() {
     checked(
@@ -474,7 +496,7 @@ function reviewFixture(
       "edit approved draft",
     );
   }
-  async function rejectFirst() {
+  async function recordReceipts() {
     const campaignId = sql(
       `select campaign_id from private.rsvp_campaign_batches where quote_id='${approvedQuoteId}'`,
     );
@@ -486,11 +508,13 @@ function reviewFixture(
         {
           senderId,
           providerMessageId: first.providerMessageId,
-          status: "failed",
+          status: mobile ? "delivered" : "failed",
         },
+        { senderId, providerMessageId: accepted.get(people[1].guestId), status: "read" },
       ]),
       true,
     );
+    receipts = true;
   }
   async function changePhone() {
     checked(
@@ -502,7 +526,29 @@ function reviewFixture(
       "change destination after scheduling",
     );
   }
-  return { calls, routeReview, verifyQueue, scheduled, editDraft, rejectFirst, changePhone };
+  return {
+    calls,
+    routeReview,
+    verifyQueue,
+    scheduled,
+    editDraft,
+    recordReceipts,
+    changePhone,
+    missingAck,
+  };
+}
+
+async function checkDelivery(root, received, expected) {
+  const progress = root.getByRole("progressbar", { name: "מסירה מאומתת כולל הודעות שנקראו" });
+  await progress.waitFor();
+  assert.equal(await progress.getAttribute("max"), "2");
+  assert.equal(await progress.getAttribute("value"), String(received));
+  const states = root.locator('dl[aria-label="מצב ההודעה האחרונה לכל קבוצה"]');
+  assert.equal(await states.locator("dt").count(), Object.keys(expected).length);
+  for (const [name, count] of Object.entries(expected)) {
+    const row = states.locator("div").filter({ hasText: name });
+    assert.equal(await row.locator("dd").innerText(), String(count));
+  }
 }
 
 async function checkHistory(page, fixture, mobile) {
@@ -522,12 +568,31 @@ async function checkHistory(page, fixture, mobile) {
     fixture.verifyQueue(true);
   };
   if (!fixture.scheduled) {
-    await openHistory("הביצוע התחיל");
+    await openHistory(fixture.missingAck ? "ממתין לאימות מהספק" : "הביצוע התחיל");
     assert.equal(await cancel.count(), 0);
+    if (fixture.missingAck) {
+      await checkDelivery(region, 0, { "התקבלו אצל הספק": 1, "ללא אישור מהספק": 1 });
+      await region.getByText(/כדי למנוע כפילות/).waitFor();
+    } else {
+      await checkDelivery(region, 0, { "התקבלו אצל הספק": 2 });
+      await fixture.recordReceipts();
+      await button(region, "רענון מצב").click();
+      await region
+        .getByText(mobile ? "כל ההודעות נמסרו" : "חלק מההודעות נכשלו", { exact: true })
+        .waitFor();
+      await checkDelivery(
+        region,
+        mobile ? 2 : 1,
+        mobile ? { נקראו: 1, "נמסרו ללא אישור קריאה": 1 } : { נקראו: 1, נכשלו: 1 },
+      );
+      expected.push("history");
+      assert.deepEqual(fixture.calls, expected);
+    }
     return;
   }
 
   await openHistory("ממתין לביצוע");
+  await checkDelivery(region, 0, { "ממתינות לביצוע": 2 });
   await fixture.changePhone();
   await button(region, "רענון מצב").click();
   await region.getByText("הביצוע חסום", { exact: true }).waitFor();
@@ -577,6 +642,7 @@ async function checkHistory(page, fixture, mobile) {
   await region.getByText("בוטל", { exact: true }).waitFor();
   assert.deepEqual(fixture.calls, expected);
   await openHistory("בוטל");
+  await checkDelivery(region, 0, { בוטלו: 2 });
   assert.equal(await cancel.count(), 0);
 }
 
@@ -667,7 +733,7 @@ async function exercise(page, credentials, mobile, fixture) {
     expected.push("quote");
   }
   assert.deepEqual(fixture.calls, expected);
-  const draft = region.locator("dl");
+  const draft = region.locator('dl[aria-label="הטיוטה הנוכחית"]');
   const submitted = region.getByRole("group", { name: "פרטי הבקשה לאישור" });
   const timing = page.locator('input[type="datetime-local"]');
   const scheduledValue = await timing.inputValue();
@@ -722,6 +788,32 @@ async function exercise(page, credentials, mobile, fixture) {
   await result.getByText(/^האישור נקלט/).waitFor();
   if (fixture.scheduled) await result.getByText(/הקמפיין מתוזמן/).waitFor();
   await result.getByText(/קבוצות שאושרו 2/).waitFor();
+  await checkDelivery(
+    result,
+    0,
+    fixture.scheduled
+      ? { "ממתינות לביצוע": 2 }
+      : fixture.missingAck
+        ? { "התקבלו אצל הספק": 1, "ללא אישור מהספק": 1 }
+        : { "התקבלו אצל הספק": 2 },
+  );
+  if (fixture.missingAck) {
+    await result.getByText(/כדי למנוע כפילות/).waitFor();
+    const failStatus = (route) =>
+      route.request().method() === "POST" ? route.abort("failed") : route.fallback();
+    await page.route(endpoint, failStatus);
+    await lookup.click();
+    await region.getByText(/לא ניתן לרענן את מצב ההודעות/).waitFor();
+    // The edited draft still has its own status message. Hide only the obsolete delivery data.
+    assert.equal(await region.getByRole("progressbar").count(), 0);
+    assert.equal(await region.getByText(/קבוצות שאושרו/).count(), 0);
+    assert.equal(await region.getByText(/כדי למנוע כפילות/).count(), 0);
+    assert.equal(await confirm.count(), 0);
+    await page.unroute(endpoint, failStatus);
+    await lookup.click();
+    expected.push("status");
+    await result.getByText(/כדי למנוע כפילות/).waitFor();
+  }
   if (!mobile || fixture.scheduled) await editAfterSubmit();
   await checkSubmitted();
   await result.getByText(/קבוצות שאושרו 2/).waitFor();
@@ -739,7 +831,6 @@ async function exercise(page, credentials, mobile, fixture) {
   await page.getByText("כל שינויי התכנון נשמרו.").waitFor();
   await checkSubmitted();
   await checkHistory(page, fixture, mobile);
-  if (!fixture.scheduled && !mobile) await fixture.rejectFirst();
   await openDraft.click();
   await page.getByText("כל שינויי התכנון נשמרו.").waitFor();
   const filter = page.getByRole("combobox", { name: "בחרו נמענים" });
@@ -788,7 +879,7 @@ async function exercise(page, credentials, mobile, fixture) {
   console.log("PASS first invitations", mobile ? "mobile retry" : "desktop", eligible, "eligible");
 }
 
-async function run(browser, mobile, scheduled = false) {
+async function run(browser, mobile, scheduled = false, missingAck = false) {
   const credentials = {
     email: "qa-review-" + randomUUID() + "@example.test",
     password: randomUUID() + randomUUID(),
@@ -799,7 +890,7 @@ async function run(browser, mobile, scheduled = false) {
   );
   let context;
   try {
-    const fixture = reviewFixture(await seed(user.id, credentials, scheduled), mobile);
+    const fixture = reviewFixture(await seed(user.id, credentials, scheduled), mobile, missingAck);
     context = await browser.newContext({
       viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
       isMobile: mobile,
@@ -845,6 +936,7 @@ try {
   if (!withoutProvider) {
     await run(browser, true, true);
     await run(browser, false, true);
+    await run(browser, true, false, true);
   }
 } finally {
   await browser.close();
@@ -852,5 +944,5 @@ try {
 console.log(
   withoutProvider
     ? "PASS mobile and desktop unavailable pricing without review requests"
-    : "PASS mobile and desktop saved campaign review, stale recipient, quote invalidation, explicit approval, dropped response, one claim, history and scheduled cancellation",
+    : "PASS mobile and desktop saved campaign review, stale recipient, quote invalidation, explicit approval, dropped response, one claim, scheduled cancellation, receipt totals, missing provider ACK and lookup recovery",
 );

@@ -1,25 +1,18 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { History, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CampaignDeliverySummary } from "./CampaignDeliverySummary";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import {
   campaignTime,
+  campaignHistoryLabel,
   validCampaignHistory,
   validCampaignStatus,
   type CampaignHistoryEntry,
 } from "@/lib/campaign-review";
 
 type Props = { eventId: string; canEdit: boolean };
-
-const stages = {
-  queued: "בתור",
-  sent: "נשלחו",
-  delivered: "נמסרו",
-  read: "נקראו",
-  failed: "נכשלו",
-  cancelled: "בוטלו",
-} as const;
 
 const blockingReasons = {
   draft: "הטיוטה השתנתה. התזמון הקודם לא יבוצע.",
@@ -154,15 +147,6 @@ function CampaignList({ eventId, canEdit }: Props) {
       {!busy && !error && !entries.length && <p>עדיין לא אישרתם קמפיינים לאירוע הזה.</p>}
       {entries.map((entry) => {
         const { status, quoteId } = entry;
-        const label = status.claimed
-          ? status.cancelled
-            ? "המשך הביצוע נעצר"
-            : "הביצוע התחיל"
-          : status.cancelled
-            ? "בוטל"
-            : entry.blockedBy
-              ? "הביצוע חסום"
-              : "ממתין לביצוע";
         return (
           <article key={quoteId} className="space-y-3 rounded-xl border border-border p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -173,7 +157,7 @@ function CampaignList({ eventId, canEdit }: Props) {
                 role="status"
                 className="rounded-full bg-secondary px-3 py-1 text-xs font-medium"
               >
-                {label}
+                {campaignHistoryLabel(entry)}
               </span>
             </div>
             <p>
@@ -186,21 +170,7 @@ function CampaignList({ eventId, canEdit }: Props) {
                 {canEdit && " אפשר לבטל את התזמון כדי לשחרר את המכסה."}
               </p>
             )}
-            <dl className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-              {Object.entries(stages).map(([key, title]) => (
-                <div key={key} className="rounded-lg bg-muted/60 p-2 text-center">
-                  <dt className="text-xs text-muted-foreground">{title}</dt>
-                  <dd className="font-semibold tabular-nums">
-                    {status.counts[key as keyof typeof stages]}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-            {status.attempts > status.recipients && (
-              <p className="text-xs text-muted-foreground">
-                סה״כ {status.attempts} ניסיונות. הסיכום כולל את הניסיון האחרון לכל קבוצה.
-              </p>
-            )}
+            <CampaignDeliverySummary status={status} />
             {canEdit &&
               !status.claimed &&
               !status.cancelled &&

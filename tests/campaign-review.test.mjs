@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
   campaignPrice,
+  campaignHistoryLabel,
   previewDigest,
   reviewedSelection,
   consentForOffer,
@@ -34,6 +35,7 @@ const status = {
   attempts: 2,
   scheduledAtMs: offer.scheduledAtMs,
   counts: { queued: 2, sent: 0, delivered: 0, read: 0, failed: 0, cancelled: 0 },
+  queuedBreakdown: { scheduled: 0, unconfirmed: 0, accepted: 2 },
 };
 const quote = { action: "quote", eventId, draftVersion, previewDigest: "a".repeat(64) };
 const confirm = { action: "confirm", eventId, draftVersion, approval };
@@ -174,9 +176,33 @@ test("totals preserve exact minor units and cannot include another price, invali
     { claimed: "true" },
     { targets: [] },
     { counts: { ...status.counts, queued: 1 } },
+    { queuedBreakdown: undefined },
+    { queuedBreakdown: { scheduled: 0, unconfirmed: 2, accepted: 1 } },
+    { queuedBreakdown: { scheduled: 1, unconfirmed: -1, accepted: 2 } },
+    { queuedBreakdown: { scheduled: 0, unconfirmed: 0.5, accepted: 1.5 } },
+    { queuedBreakdown: { scheduled: 0, unconfirmed: 0, accepted: 2, providerId: "private" } },
+    { claimed: false },
+    { cancelled: true, queuedBreakdown: { scheduled: 1, unconfirmed: 0, accepted: 1 } },
   ])
     assert.equal(validCampaignStatus({ ...status, ...patch }), false);
 });
+test("the campaign heading follows confirmed results and never infers delivery from acceptance", () => {
+  const label = (counts, queuedBreakdown = { scheduled: 0, unconfirmed: 0, accepted: 0 }) => {
+    const row = { ...status, counts: { ...status.counts, queued: 0, ...counts }, queuedBreakdown };
+    assert.equal(validCampaignStatus(row), true);
+    return campaignHistoryLabel({ status: row, blockedBy: null });
+  };
+  assert.equal(label({ queued: 2 }, status.queuedBreakdown), "הביצוע התחיל");
+  assert.equal(
+    label({ queued: 1, sent: 1 }, { scheduled: 0, unconfirmed: 1, accepted: 0 }),
+    "ממתין לאימות מהספק",
+  );
+  assert.equal(label({ sent: 1, read: 1 }), "הביצוע התחיל");
+  assert.equal(label({ delivered: 1, read: 1 }), "כל ההודעות נמסרו");
+  assert.equal(label({ failed: 2 }), "כל ההודעות נכשלו");
+  assert.equal(label({ failed: 1, read: 1 }), "חלק מההודעות נכשלו");
+});
+
 test("only verified actor and allowed origin reach the review store", async () => {
   const { handler, calls } = fixture();
   assert.equal((await handler(request(quote, { Origin: "https://other.test" }))).status, 403);
@@ -233,7 +259,15 @@ test("history is actor scoped, contains summaries only and cannot request anothe
   assert.equal((await handler(request(body, { Authorization: "" }))).status, 401);
   assert.deepEqual(await (await handler(request(body))).json(), { history: [entry] });
   assert.deepEqual(calls, [{ actorId, eventId }]);
-  const blocked = { ...entry, blockedBy: "recipients", status: { ...status, claimed: false } };
+  const blocked = {
+    ...entry,
+    blockedBy: "recipients",
+    status: {
+      ...status,
+      claimed: false,
+      queuedBreakdown: { scheduled: 2, unconfirmed: 0, accepted: 0 },
+    },
+  };
   const pending = fixture({ store: { history: async () => [blocked] } });
   assert.deepEqual(await (await pending.handler(request(body))).json(), { history: [blocked] });
   for (const rows of [
@@ -321,6 +355,7 @@ test("cancel requires an exact reference, successful write and verified unclaime
     claimed: false,
     cancelled: true,
     counts: { ...status.counts, queued: 0, cancelled: 2 },
+    queuedBreakdown: { scheduled: 0, unconfirmed: 0, accepted: 0 },
   };
   const body = { ...lookup, action: "cancel" };
   const calls = [];

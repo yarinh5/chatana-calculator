@@ -733,7 +733,8 @@ begin
       'status', jsonb_build_object(
         'claimed', r.has_claims, 'cancelled', r.cancelled_at is not null,
         'scheduledAtMs', b.scheduled_ms, 'recipients', b.recipient_count,
-        'attempts', totals.attempts, 'counts', totals.counts
+        'attempts', totals.attempts, 'counts', totals.counts,
+        'queuedBreakdown', totals.queued_breakdown
       )
     ) order by b.reserved_at desc, b.quote_id), '[]'::jsonb) into result
     from private.rsvp_campaign_runs r
@@ -748,10 +749,19 @@ begin
         'read', count(*) filter (where status = 'read'),
         'failed', count(*) filter (where status = 'failed'),
         'cancelled', count(*) filter (where status = 'cancelled')
-      ) as counts
+      ) as counts, jsonb_build_object(
+        'scheduled', count(*) filter (where status = 'queued' and not claimed),
+        'unconfirmed', count(*) filter (where status = 'queued' and claimed and not accepted),
+        'accepted', count(*) filter (where status = 'queued' and claimed and accepted)
+      ) as queued_breakdown
       from (
-        select distinct on (a.guest_id) a.status, count(*) over () as attempts
-        from private.rsvp_campaign_attempts a where a.campaign_id = r.id
+        -- A retry can be scheduled while a previous batch is already claimed.
+        -- Only the latest attempt and its own batch determine this group's state.
+        select distinct on (a.guest_id) a.status, count(*) over () as attempts,
+          batch.claimed_at is not null as claimed, a.provider_id is not null as accepted
+        from private.rsvp_campaign_attempts a
+        join private.rsvp_campaign_batches batch on batch.quote_id = a.quote_id
+        where a.campaign_id = r.id
         order by a.guest_id, a.attempt desc
       ) last_job
     ) totals

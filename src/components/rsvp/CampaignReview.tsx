@@ -16,6 +16,7 @@ import {
 import type { RecipientPreview } from "@/lib/rsvp-campaign";
 import type { RsvpRow } from "@/lib/rsvp";
 import { campaignReviewQA } from "@/lib/campaign-review-qa";
+import { CampaignDeliverySummary } from "./CampaignDeliverySummary";
 
 type Props = {
   eventId: string;
@@ -228,10 +229,13 @@ function ReviewActions({
       }
     } catch {
       if (mounted.current && (action !== "quote" || revision.current === requesting)) {
+        if (action === "status") setStatus(null);
         setMessage(
           action === "quote"
             ? "לא התקבלה הצעת מחיר תקפה. רעננו את הנמענים ובדקו את הטיוטה השמורה."
-            : "עדיין לא ניתן לאמת שהאישור נקלט. בדקו את מצב האישור לפני כל פעולה נוספת.",
+            : action === "status"
+              ? "לא ניתן לרענן את מצב ההודעות. בדקו שוב את מצב האישור לפני כל פעולה נוספת."
+              : "עדיין לא ניתן לאמת שהאישור נקלט. בדקו את מצב האישור לפני כל פעולה נוספת.",
         );
       }
     } finally {
@@ -274,16 +278,15 @@ function ReviewActions({
               <p className="flex items-center gap-2 font-semibold">
                 <CheckCircle2 aria-hidden size={16} />
                 {status.cancelled
-                  ? "הקמפיין בוטל"
+                  ? status.claimed
+                    ? "המשך הביצוע נעצר"
+                    : "הקמפיין בוטל"
                   : status.claimed
                     ? "האישור נקלט וההודעות הוקצו לטיפול"
                     : "האישור נקלט והקמפיין מתוזמן"}
               </p>
-              <p>
-                קבוצות שאושרו {status.recipients} · בתור {status.counts.queued} · נשלחו{" "}
-                {status.counts.sent} · נמסרו {status.counts.delivered} · נקראו {status.counts.read}{" "}
-                · נכשלו {status.counts.failed} · בוטלו {status.counts.cancelled}
-              </p>
+              <p>קבוצות שאושרו {status.recipients}</p>
+              <CampaignDeliverySummary status={status} />
             </div>
           )}
           <Button

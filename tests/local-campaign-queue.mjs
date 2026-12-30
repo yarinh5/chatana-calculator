@@ -129,6 +129,15 @@ async function checkBulkReceipts(owner, quote, messages, otherSenderId) {
   assert.equal(await callback(updates, false), 401);
   assert.equal(await signedStatusCallback(otherSenderId)(updates), 200);
   assert.equal((await count()).queued, 100);
+  const historyStatus = async () =>
+    (await store.history({ eventId: eid, actorId: owner.actor })).find(
+      (row) => row.quoteId === quote.quoteId,
+    )?.status;
+  assert.deepEqual((await historyStatus()).queuedBreakdown, {
+    scheduled: 0,
+    unconfirmed: 0,
+    accepted: 100,
+  });
   assert.deepEqual(
     (await previous()).sort(),
     messages.map((m) => m.guestId).sort(),
@@ -157,8 +166,9 @@ async function checkBulkReceipts(owner, quote, messages, otherSenderId) {
   const prior = versions();
   assert.equal(await callback([...updates, ...ids.map((id) => [id, "sent"])]), 200);
   assert.equal(versions(), prior);
-  const history = await store.history({ eventId: eid, actorId: owner.actor });
-  assert.deepEqual(history.find((row) => row.quoteId === quote.quoteId)?.status.counts, expected);
+  const finalStatus = await historyStatus();
+  assert.deepEqual(finalStatus.counts, expected);
+  assert.deepEqual(finalStatus.queuedBreakdown, { scheduled: 0, unconfirmed: 0, accepted: 0 });
   assert.equal(
     sql(`select count(*) from public.guest_rsvps rv
     join public.guests g on g.id=rv.guest_id where g.event_id='${eid}'`),
@@ -1452,6 +1462,16 @@ try {
   const first = claims.find((job) => job.guestId === one.guestId);
   const second = claims.find((job) => job.guestId === two.guestId);
   assert.equal(await store.submission(eid, cid, second.key, { kind: "timeout" }), false);
+  const mine = { eventId: eid, actorId: owner.actor };
+  const scopeFor = ({ draftVersion }) => ({ ...mine, draftVersion });
+  const checkBreakdown = async (quoteId, expected) => {
+    const status = await store.draftStatus(scopeFor(q), quoteId);
+    const tracked = (await store.history(mine)).find((row) => row.quoteId === q.quoteId).status;
+    assert.deepEqual(status.queuedBreakdown, expected);
+    assert.deepEqual(tracked.queuedBreakdown, expected);
+    assert.equal(status.claimed, tracked.claimed);
+  };
+  await checkBreakdown(q.quoteId, { scheduled: 0, unconfirmed: 2, accepted: 0 });
   const providerMessageId = "test." + randomUUID();
   const accepted = { kind: "accepted", providerMessageId };
   const callback = signedStatusCallback(q.senderId);
@@ -1465,6 +1485,7 @@ try {
     (await race(3, () => store.submission(eid, cid, first.key, accepted))).filter(Boolean).length,
     1,
   );
+  await checkBreakdown(q.quoteId, { scheduled: 0, unconfirmed: 1, accepted: 1 });
   const receipt = (status, patch = {}) =>
     store.receipt(eid, cid, {
       verified: true,
@@ -1508,6 +1529,8 @@ try {
     quote: { ...q, quoteId: randomUUID(), targets: [{ ...q.targets[0], attempt: 2 }] },
     current: { ...current, recipients: [one], remainingMessages: 1 },
   };
+  await plan(owner, retryCap, retry, retry.quote.scheduledAtMs - 1);
+  await checkBreakdown(retry.quote.quoteId, { scheduled: 1, unconfirmed: 1, accepted: 0 });
   const retried = (await race(4, () => plan(owner, retryCap, retry))).flatMap((r) => r.claims);
   assert.equal(retried.length, 1);
   assert.equal(retried[0].attempt, 2);
@@ -1529,8 +1552,6 @@ try {
     ),
   );
   assert.equal(await receipt("failed", { providerMessageId: freshId }), false);
-  const mine = { eventId: eid, actorId: owner.actor };
-  const scopeFor = ({ draftVersion }) => ({ ...mine, draftVersion });
   const tracked = await store.history(mine);
   assert.equal(tracked.length, 1);
   assert.equal(tracked[0].senderSource, "couple");
@@ -1551,6 +1572,7 @@ try {
     recipients: 2,
     attempts: 3,
     counts: { queued: 1, read: 1, failed: 0, cancelled: 0, delivered: 0, sent: 0 },
+    queuedBreakdown: { scheduled: 0, unconfirmed: 1, accepted: 0 },
   });
   assert.equal(
     sql(

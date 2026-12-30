@@ -369,6 +369,44 @@ test("only correlated verified receipts advance delivery, ignoring duplicate and
     assert.equal(receipt(read, "a", status), read);
 });
 
+test("queued groups distinguish scheduling, uncertain submissions and provider acceptance", () => {
+  const input = fixture(3);
+  const scheduled = plan(input, null, due - 1).queue;
+  assert.deepEqual(summarizeCampaignQueue(scheduled).queuedBreakdown, {
+    scheduled: 3,
+    unconfirmed: 0,
+    accepted: 0,
+  });
+  const claimed = plan(input, scheduled).queue;
+  const timeout = recordCampaignSubmission(claimed, claimed.jobs[2].key, { kind: "timeout" });
+  const accepted = accept(accept(timeout, 0, "first"), 1, "second");
+  assert.deepEqual(summarizeCampaignQueue(accepted).queuedBreakdown, {
+    scheduled: 0,
+    unconfirmed: 1,
+    accepted: 2,
+  });
+
+  const failed = receipt(accepted, "first", "failed");
+  const retry = fixture(1, 2);
+  retry.quote.scheduledAtMs = due + 10;
+  const mixed = plan(retry, failed).queue;
+  assert.deepEqual(summarizeCampaignQueue(mixed), {
+    recipients: 3,
+    attempts: 4,
+    counts: { queued: 3, sent: 0, delivered: 0, read: 0, failed: 0, cancelled: 0 },
+    queuedBreakdown: { scheduled: 1, unconfirmed: 1, accepted: 1 },
+  });
+
+  const stopped = cancelCampaign(mixed);
+  const updated = receipt(stopped, "second", "sent");
+  assert.deepEqual(summarizeCampaignQueue(updated), {
+    recipients: 3,
+    attempts: 4,
+    counts: { queued: 1, sent: 1, delivered: 0, read: 0, failed: 0, cancelled: 1 },
+    queuedBreakdown: { scheduled: 0, unconfirmed: 1, accepted: 0 },
+  });
+});
+
 test("only definitive failures permit fresh, separately approved attempts", () => {
   const initial = fixture();
   const { queue } = plan(initial);
@@ -395,5 +433,6 @@ test("only definitive failures permit fresh, separately approved attempts", () =
     recipients: 2,
     attempts: 3,
     counts: { queued: 1, sent: 0, delivered: 1, read: 0, failed: 0, cancelled: 0 },
+    queuedBreakdown: { scheduled: 0, unconfirmed: 1, accepted: 0 },
   });
 });
