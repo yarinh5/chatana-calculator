@@ -62,6 +62,8 @@ export type ContactPreview = RawContact & {
   existingGuestId?: string;
   /** For display on a blocked row, independent of the user's chosen destination. */
   matchedPhone?: string;
+  /** Other event matches captured at import, never inferred from a later refresh. */
+  additionalMatches?: { phone: string; guestId: string }[];
   /** Positions in normalizedPhones that were shared before draft compaction. */
   sharedPhoneIndexes?: number[];
 };
@@ -942,9 +944,12 @@ export function prepareContactPreview(
         contact.phones.map(normalizePhone).filter((phone): phone is string => Boolean(phone)),
       ),
     ];
-    const existingPhone = normalizedPhones.find((phone) => existing.has(phone));
-    const existingGuestId = existingPhone && existing.get(existingPhone);
-    const matchedPhone = existingPhone ?? normalizedPhones.find((phone) => seen.has(phone));
+    const [primary, ...additionalMatches] = normalizedPhones.flatMap((phone) => {
+      const guestId = existing.get(phone);
+      return guestId ? [{ phone, guestId }] : [];
+    });
+    const existingGuestId = primary?.guestId;
+    const matchedPhone = primary?.phone ?? normalizedPhones.find((phone) => seen.has(phone));
     let status: ContactPreviewStatus = "ready";
     if (!contact.fullName.trim()) status = "missing_name";
     else if (!contact.phones.length) status = "missing_phone";
@@ -962,6 +967,7 @@ export function prepareContactPreview(
       status,
       ...(matchedPhone ? { matchedPhone } : {}),
       ...(existingGuestId ? { existingGuestId } : {}),
+      ...(additionalMatches.length ? { additionalMatches } : {}),
     };
   });
 }

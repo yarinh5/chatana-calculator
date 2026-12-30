@@ -920,9 +920,11 @@ export function ContactImportDialog({
   const existingMatches = useMemo(() => {
     const groups = new Map<string, ImportedContact>();
     for (const index of review.matches) {
-      const match = existingOptions.get(index);
       // Searching a second number must not silently select the first number on a card.
-      if (match && rows?.[index].normalizedPhones.length === 1) groups.set(match.guestId, match);
+      const numbers = rows?.[index].normalizedPhones;
+      if (numbers?.length !== 1) continue;
+      const match = existingOptions.get(index)?.get(numbers[0]);
+      if (match) groups.set(match.guestId, match);
     }
     return groups;
   }, [existingOptions, review.matches, rows]);
@@ -1434,7 +1436,9 @@ export function ContactImportDialog({
                 // On draft restore a different number may have matched first.
                 // Skipped requests provide no guest ID. Resolve the submitted phone after refresh.
                 const skipped = omitted.get(index);
-                return skipped ? { ...row, ...skipped, existingGuestId: undefined } : row;
+                return skipped
+                  ? { ...row, ...skipped, existingGuestId: undefined, additionalMatches: undefined }
+                  : row;
               }) ?? null,
           );
           setNotImported((previous) => previous + omitted.size);
@@ -2432,7 +2436,7 @@ export function ContactImportDialog({
                   <h3 className="font-semibold">קבוצות שכבר נמצאות באירוע</h3>
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     אפשר לצרף לטיוטת ההודעה קבוצות שזוהו לפי מספר טלפון ייחודי. כשיש כמה מספרים
-                    בכרטיס, סמנו את הקבוצה ידנית. הבחירה זמנית עד שמירת הקמפיין.
+                    בכרטיס, סמנו בנפרד כל קבוצה שתרצו לצרף. הבחירה זמנית עד שמירת הקמפיין.
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     {existingMatches.size > 0 && (
@@ -2485,7 +2489,7 @@ export function ContactImportDialog({
               )}
               {review.matches.slice(reviewWindow.start, reviewWindow.end).map((index) => {
                 const row = rows[index];
-                const existingOption = existingOptions.get(index);
+                const optionsByPhone = existingOptions.get(index);
                 const isSaved = saved.has(index);
                 const isAttempted = uncertain.has(index);
                 const blocked = row.status !== "ready";
@@ -2498,12 +2502,12 @@ export function ContactImportDialog({
                   (blocked && row.matchedPhone) ||
                   phones[index] ||
                   row.selectedPhone;
-                const existing =
+                const matchingPhones =
                   blocked &&
                   (row.status === "existing_guest" || row.existingGuestId) &&
                   displayedPhone
-                    ? existingByPhone.get(displayedPhone)
-                    : undefined;
+                    ? [displayedPhone, ...(row.additionalMatches ?? []).map((match) => match.phone)]
+                    : [];
                 const shared = !!displayedPhone && sharedPhones.has(displayedPhone);
                 const undecided = !choices[index] && !isAttempted;
                 return (
@@ -2519,21 +2523,10 @@ export function ContactImportDialog({
                               {undecided ? " · נדרשת בחירה ידנית" : " · בדקו למי מיועדת ההזמנה"}
                             </p>
                           )}
-                        {displayedPhone && (
+                        {displayedPhone && !matchingPhones.length && (
                           <bdi dir="ltr" className="text-xs tabular-nums text-muted-foreground">
                             {displayedPhone}
                           </bdi>
-                        )}
-                        {existing && (
-                          <p className="break-words text-xs text-muted-foreground">
-                            המספר משויך לקבוצה {existing.full_name} ·{" "}
-                            {existing.group_category || "ללא קטגוריה"}
-                          </p>
-                        )}
-                        {existing === null && (
-                          <p className="text-xs text-muted-foreground">
-                            המספר משויך לכמה קבוצות באירוע.
-                          </p>
                         )}
                       </div>
                       {row.status === "ready" && !isSaved ? (
@@ -2565,23 +2558,47 @@ export function ContactImportDialog({
                         </span>
                       )}
                     </div>
-                    {existingOption && existing && (
-                      <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-medium">
-                        <input
-                          type="checkbox"
-                          aria-label={`צירוף לטיוטה · ${existing.full_name}`}
-                          checked={selectedExisting.has(existingOption.guestId)}
-                          disabled={saving || reading || staleExisting}
-                          onChange={(event) =>
-                            toggleExisting([existingOption], event.target.checked)
-                          }
-                          className="size-4 shrink-0 accent-primary"
-                        />
-                        {row.normalizedPhones.length > 1
-                          ? "יש כמה מספרים בכרטיס. לצרף את הקבוצה של המספר המוצג"
-                          : "לצרף את הקבוצה לטיוטת ההודעה"}
-                      </label>
-                    )}
+                    {matchingPhones.map((phone, position) => {
+                      const existing = existingByPhone.get(phone);
+                      const option = optionsByPhone?.get(phone);
+                      const phoneId = `contact-match-${index}-${position}`;
+                      return (
+                        <div key={phone} className="mt-1 border-t border-border pt-1">
+                          <bdi
+                            id={phoneId}
+                            dir="ltr"
+                            className="text-xs tabular-nums text-muted-foreground"
+                          >
+                            {phone}
+                          </bdi>
+                          {existing && (
+                            <p className="break-words text-xs text-muted-foreground">
+                              המספר משויך לקבוצה {existing.full_name} ·{" "}
+                              {existing.group_category || "ללא קטגוריה"}
+                            </p>
+                          )}
+                          {existing === null && (
+                            <p className="text-xs text-muted-foreground">
+                              המספר משויך לכמה קבוצות באירוע.
+                            </p>
+                          )}
+                          {option && existing && (
+                            <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-medium">
+                              <input
+                                type="checkbox"
+                                aria-label={`צירוף לטיוטה · ${existing.full_name}`}
+                                aria-describedby={phoneId}
+                                checked={selectedExisting.has(option.guestId)}
+                                disabled={saving || reading || staleExisting}
+                                onChange={(event) => toggleExisting([option], event.target.checked)}
+                                className="size-4 shrink-0 accent-primary"
+                              />
+                              לצרף את הקבוצה לטיוטת ההודעה
+                            </label>
+                          )}
+                        </div>
+                      );
+                    })}
                     {duplicateOptions.has(index) && !readOnly && (
                       <button
                         type="button"

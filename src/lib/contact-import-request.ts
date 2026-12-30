@@ -68,21 +68,27 @@ export function existingCampaignOptions(
   byPhone: ReadonlyMap<string, { id: string } | null>,
   receipts: readonly ImportedContact[],
 ) {
-  const options = new Map<number, ImportedContact>();
+  const options = new Map<number, Map<string, ImportedContact>>();
   const savedIds = new Set(receipts.map((receipt) => receipt.guestId));
   const savedPhones = new Set(receipts.map((receipt) => normalizePhone(receipt.phone)));
   rows.forEach((row, index) => {
     if (row.status !== "existing_guest" || !row.matchedPhone) return;
-    const phone = normalizePhone(row.matchedPhone);
-    if (!phone || savedPhones.has(phone)) return;
-    const guest = byPhone.get(phone);
-    if (
-      !guest ||
-      savedIds.has(guest.id) ||
-      (row.existingGuestId && row.existingGuestId !== guest.id)
-    )
-      return;
-    options.set(index, { guestId: guest.id, phone, existing: true });
+    // If the server skipped a duplicate on save, only the submitted number
+    // is known. Never attach the other numbers from an earlier draft to it.
+    const matches = [
+      { phone: row.matchedPhone, guestId: row.existingGuestId },
+      ...(row.existingGuestId ? (row.additionalMatches ?? []) : []),
+    ];
+    const available = new Map<string, ImportedContact>();
+    for (const match of matches) {
+      const phone = normalizePhone(match.phone);
+      if (!phone || savedPhones.has(phone)) continue;
+      const guest = byPhone.get(phone);
+      if (!guest || savedIds.has(guest.id) || (match.guestId && match.guestId !== guest.id))
+        continue;
+      available.set(phone, { guestId: guest.id, phone, existing: true });
+    }
+    if (available.size) options.set(index, available);
   });
   return options;
 }

@@ -141,6 +141,67 @@ try {
     assert.equal(await preview.count(), 0);
   }
 
+  stage = "one contact with a shared line and two distinct existing destinations";
+  if (mobile) {
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "contacts", {
+        value: {
+          async getProperties() {
+            return ["name", "tel"];
+          },
+          async select(fields, options) {
+            if (
+              !navigator.userActivation.isActive ||
+              fields.join() !== "name,tel" ||
+              !options.multiple
+            )
+              throw Error("Unexpected picker");
+            return [
+              {
+                name: ["בית משותף"],
+                tel: ["0501000803", "0501000801", "+972501000802", "050-100-0802"],
+              },
+            ];
+          },
+        },
+      });
+    });
+    await button(page, "ייבוא אנשי קשר מהטלפון").tap();
+    await button(dialog, "בחרו אנשי קשר מהמכשיר").tap();
+    await dialog.getByRole("tab", { name: "סקירה ושמירה" }).tap();
+  } else {
+    await review(
+      ["בית משותף,0501000803,0501000801,+972501000802"],
+      "שם פרטי,טלפון,טלפון 2,טלפון 3",
+    );
+  }
+  await dialog.getByText("המספר משויך לכמה קבוצות באירוע.").waitFor();
+  assert.equal(await dialog.getByRole("checkbox", { name: /^צירוף לטיוטה/ }).count(), 2);
+  assert.equal(await dialog.getByRole("button", { name: /^בחירת כל הקבוצות הקיימות/ }).count(), 0);
+  for (const group of [first, second]) {
+    const phone = await check(group).evaluate(
+      (el) => document.getElementById(el.getAttribute("aria-describedby"))?.textContent,
+    );
+    assert.ok(phone === group.phone);
+  }
+  assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  assert.ok(await selected.isDisabled());
+  if (mobile) await check(second).tap();
+  else await check(second).check();
+  assert.ok(!(await check(first).isChecked()));
+  await selected.click();
+  await verifyRecipients({ [second.id]: "אורי" });
+  await close.click();
+  await check(first).check();
+  await selected.click();
+  await verifyRecipients({ [first.id]: "נועה", [second.id]: "אורי" });
+  await close.click();
+  assert.deepEqual(writes, []);
+  assert.deepEqual(await guests(), initialGroups);
+  assert.deepEqual(await names(), initialNames);
+  console.log("PASS one card, two separately chosen existing groups and one excluded shared phone");
+  await page.reload();
+
   stage = "repeat phone, filtered selection and several destinations";
   await review(
     [

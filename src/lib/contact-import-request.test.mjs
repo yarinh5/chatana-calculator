@@ -142,7 +142,7 @@ test("existing groups require a unique current match and never replace receipts 
     { guestId: "saved", phone: "0501234569" },
   ]);
   assert.deepEqual(
-    [...options],
+    [...options].map(([index, byPhone]) => [index, byPhone.get(phone)]),
     [
       [0, { guestId: "a", phone, existing: true }],
       [6, { guestId: "a", phone, existing: true }],
@@ -152,6 +152,30 @@ test("existing groups require a unique current match and never replace receipts 
     existingCampaignOptions(contacts, current, [{ guestId: "different", phone }]).has(0),
     false,
   );
+});
+
+test("each distinct number on a family card must still point to its original group", () => {
+  const phones = ["+97225000001", "+972501234567", "+972501234568"];
+  const groups = phones.map((phone, index) => ({ phone, id: String(index) }));
+  const rows = prepareContactPreview(
+    [{ fullName: "משפחה", givenName: "רון", phones: [...phones, "050-123-4568"] }],
+    groups,
+  );
+  const current = new Map(groups.map((group) => [group.phone, group]));
+  current.set(phones[0], null);
+  const options = () => existingCampaignOptions(rows, current, []).get(0);
+  assert.deepEqual([...options().keys()], phones.slice(1));
+  const selected = new Map([...options().values()].map((g) => [g.guestId, g]));
+  assert.equal(existingCampaignGreetings(rows, selected, sharedContactPhones(rows)).size, 0);
+  const remaining = existingCampaignOptions(rows, current, [selected.get("1")]);
+  assert.deepEqual([...remaining.get(0).keys()], [phones[2]]);
+  current.set(phones[1], { id: "replacement" });
+  assert.deepEqual([...options().keys()], [phones[2]]);
+  current.set(phones[2], null);
+  assert.equal(options(), undefined);
+  current.set(phones[2], groups[2]);
+  rows[0].existingGuestId = undefined;
+  assert.equal(options(), undefined);
 });
 
 test("greeting hints are scoped to explicitly chosen unique contacts, including hidden aliases", () => {
