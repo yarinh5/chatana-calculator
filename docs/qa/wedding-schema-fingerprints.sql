@@ -111,6 +111,11 @@ facts(section, identity, definition) as (
   select 'storage', id, jsonb_build_array(name, public, file_size_limit, allowed_mime_types)
   from storage.buckets where id = 'wedding-documents'
   union all
+  -- Table membership alone cannot tell us whether edits and deletes are published.
+  select 'realtime', '@publication:' || pubname,
+    jsonb_build_array(puballtables, pubinsert, pubupdate, pubdelete, pubtruncate, pubviaroot)
+  from pg_publication where pubname = 'supabase_realtime'
+  union all
   select 'realtime', schemaname || '.' || tablename, jsonb_build_array(attnames, rowfilter)
   from pg_publication_tables where pubname = 'supabase_realtime' and schemaname in ('public', 'private')
 )

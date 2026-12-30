@@ -114,7 +114,8 @@ export function useExpensePayments(eventId: string | null | undefined) {
     commit(version, currentEventId, (current) => ({
       ...current,
       refreshing: current.loaded,
-      error: null,
+      // The displayed balance is still stale until the retry succeeds.
+      error: current.loaded ? current.error : null,
     }));
     try {
       const rows = await loadCompleteFinanceRows<Row>((from, to) =>
@@ -160,15 +161,28 @@ export function useExpensePayments(eventId: string | null | undefined) {
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", sync);
+    // REST may still work on networks that block WebSockets. A channel join
+    // alone doesn't confirm that Postgres changes are being delivered.
+    let listening = false;
+    const fallback = window.setInterval(() => {
+      const { loaded, refreshing, error } = snapshotRef.current;
+      if (!navigator.onLine || refreshing || (!loaded && !error)) return;
+      if (!listening || error) onVisible();
+    }, 60_000);
     const channel = supabase
       .channel(`expense_payments_${currentEventId}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "expense_payments" }, sync)
       .on("system", {}, ({ extension, status }) => {
         // Catch writes missed before the first subscription or during a disconnect.
-        if (extension === "postgres_changes" && status === "ok") sync();
+        if (extension !== "postgres_changes") return;
+        listening = status === "ok";
+        if (listening) sync();
       })
-      .subscribe();
+      .subscribe((status) => {
+        if (status !== "SUBSCRIBED") listening = false;
+      });
     return () => {
+      window.clearInterval(fallback);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", sync);
       void supabase.removeChannel(channel);

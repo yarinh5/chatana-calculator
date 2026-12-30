@@ -422,6 +422,7 @@ export function WeddingCalculator({
     payments,
     byExpense,
     loading: paymentsLoading,
+    refreshing: paymentsRefreshing,
     error: paymentsError,
     hasLoaded: paymentsLoaded,
     reload: reloadPayments,
@@ -625,7 +626,10 @@ export function WeddingCalculator({
       }));
   }, [expenseNames, paymentTimeline.timeline, today]);
 
-  const openExpense = openExpenseId ? (expenses.find((e) => e.id === openExpenseId) ?? null) : null;
+  const openExpense =
+    canOpenPayments && paymentsLoaded && openExpenseId
+      ? (expenses.find((e) => e.id === openExpenseId) ?? null)
+      : null;
 
   function openCommercialBlock(reason?: UpgradeReason) {
     setUpgradeReason(reason ?? (subscription?.isExpired ? expiredReason : "generic"));
@@ -1093,6 +1097,31 @@ export function WeddingCalculator({
       </main>
     ) : null;
 
+  const paymentWarning = canOpenPayments && paymentsError && (
+    <div
+      role="alert"
+      className={cn(
+        "flex flex-wrap items-center gap-3 rounded-2xl bg-destructive/10 p-4 text-sm text-destructive",
+        openExpense ? "mb-3" : "mt-6",
+      )}
+    >
+      <span>
+        {paymentsError}
+        {paymentsLoaded
+          ? " מוצגים הנתונים האחרונים שנטענו."
+          : " הסיכומים יופיעו לאחר טעינה מוצלחת."}
+      </span>
+      <button
+        type="button"
+        disabled={paymentsRefreshing}
+        onClick={() => void reloadPayments()}
+        className="font-semibold underline disabled:opacity-50"
+      >
+        {paymentsRefreshing ? "מרעננים..." : "נסו שוב"}
+      </button>
+    </div>
+  );
+
   const budget = (
     <>
       {paymentNoticeUnavailable && (
@@ -1178,28 +1207,7 @@ export function WeddingCalculator({
         {canOpenPayments && paymentsLoading && (
           <p className="mt-6 text-sm text-muted-foreground">טוענים את נתוני התשלומים...</p>
         )}
-        {canOpenPayments && paymentsError && (
-          <div
-            role="alert"
-            className="mt-6 flex flex-wrap items-center gap-3 rounded-2xl bg-destructive/10 p-4 text-sm text-destructive"
-          >
-            <span>
-              {paymentsError}
-              {paymentsLoaded
-                ? " מוצגים הנתונים האחרונים שנטענו."
-                : " הסיכומים יופיעו לאחר טעינה מוצלחת."}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                void reloadPayments();
-              }}
-              className="font-semibold underline"
-            >
-              נסו שוב
-            </button>
-          </div>
-        )}
+        {!openExpense && paymentWarning}
         {canOpenPayments && paymentsLoaded && paymentTimeline.timeline && (
           <PaymentKpis
             kpis={{ ...paymentKpis, next30: next30Due, upcoming: upcomingPayments }}
@@ -1411,9 +1419,10 @@ export function WeddingCalculator({
         />
       )}
 
-      {openExpense && paymentsLoaded && canOpenPayments && (
+      {openExpense && (
         <ExpensePaymentDialog
           key={`${eventId}:${openExpense.id}:${canManagePayments ? "edit" : "view"}`}
+          paymentWarning={paymentWarning}
           today={today}
           expense={{
             id: openExpense.id,

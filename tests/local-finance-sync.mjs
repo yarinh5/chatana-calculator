@@ -1,4 +1,4 @@
-// node tests/local-finance-sync.mjs <isolated wedding-os-qa-sync> [Playwright root] --realtime [--webkit] [--trial-poll | --payment-edits]
+// node tests/local-finance-sync.mjs <isolated wedding-os-qa-sync> [Playwright root] --realtime [--webkit] [--trial-poll | --payment-edits | --payment-sync]
 import assert from "node:assert/strict";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 
@@ -8,6 +8,7 @@ const { API_URL, app, account, checked, service, cleanupAccounts, chromium, webk
 const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 let stage = "setup";
 const paymentEdits = process.argv.includes("--payment-edits");
+const paymentSync = process.argv.includes("--payment-sync");
 
 async function checkPaymentEdits(page, mobile, peer, expenseId, checkTotals, eventId) {
   stage = "locate workspace picker";
@@ -249,19 +250,28 @@ async function exercise(mobile, trial = false) {
     await context.route("**/*", (r) =>
       [API_URL, app].includes(new URL(r.request().url()).origin) ? r.continue() : r.abort(),
     );
-    // Exercise recovery without a Realtime subscription or a refresh from another tab.
+    // Keep REST available while simulating a network that cannot carry WebSockets.
+    const polling = paymentSync && mobile;
     await context.routeWebSocket(
-      paymentEdits ? /.*/ : /^wss?:\/\/(?!127\.0\.0\.1:(8097|45321)\/)/,
+      paymentEdits || polling ? /.*/ : /^wss?:\/\/(?!127\.0\.0\.1:(8097|45321)\/)/,
       (ws) => ws.close(),
     );
     const page = await context.newPage();
+    if (polling) await page.clock.install();
     page.setDefaultTimeout(10000);
     let writes = 0;
     let reads = 0;
     let paymentReads = 0;
+    let ledgerReads = 0;
     page.on("request", (r) => {
       const u = new URL(r.url());
       if (u.pathname === "/rest/v1/expense_payments") paymentReads++;
+      if (
+        u.pathname === "/rest/v1/expense_payments" &&
+        r.method() === "GET" &&
+        u.searchParams.get("select")?.includes("payment_method")
+      )
+        ledgerReads++;
       if (u.pathname !== "/rest/v1/expenses") return;
       if (r.method() === "PATCH") writes++;
       if (r.method() === "GET" && u.searchParams.get("select")?.includes("position")) reads++;
@@ -324,6 +334,102 @@ async function exercise(mobile, trial = false) {
       return;
     }
     await checkTotals(480);
+    if (paymentSync) {
+      const ledger = () => peer.client.from("expense_payments");
+      const checkChange = async (action, expected) => {
+        stage = action + " by collaborator with " + (polling ? "WebSockets blocked" : "Realtime");
+        if (polling) await page.clock.fastForward(61000);
+        try {
+          await checkTotals(480, expected, 8500);
+        } catch {
+          stage +=
+            " paid=" + (await totals.getAttribute("aria-valuenow")) + " ledgerReads=" + ledgerReads;
+          throw Error("Payment change not reflected");
+        }
+      };
+      const row = checked(
+        await ledger()
+          .insert({
+            expense_id: id,
+            amount: 101.75,
+            payment_type: "מקדמה",
+            payment_date: "2026-01-02",
+          })
+          .select("id")
+          .single(),
+        "peer adds payment",
+      );
+      await checkChange("insert", 101.75);
+      checked(
+        await ledger().update({ amount: 121.25 }).eq("id", row.id).select("id").single(),
+        "peer changes payment",
+      );
+      await checkChange("update", 121.25);
+      const dialog = page
+        .getByRole("heading", { name: "היסטוריית תשלומים", exact: true })
+        .locator("xpath=ancestor::div[.//button[@aria-label='סגור']][1]");
+      const draftAmount = dialog.getByLabel("סכום", { exact: true });
+      if (polling) {
+        stage = "start another payment while viewing the last balance";
+        await button("ניהול תשלומים").click();
+        await button("תשלום חדש").click();
+        await draftAmount.fill("45");
+      }
+      checked(
+        await ledger().delete().eq("id", row.id).select("id").single(),
+        "peer removes payment",
+      );
+      if (polling) {
+        stage = "missed deletion and failed payment read";
+        const warning = page
+          .getByRole("alert")
+          .filter({ hasText: "מוצגים הנתונים האחרונים שנטענו" });
+        const started = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        let attempts = 0;
+        await page.route(API_URL + "/rest/v1/expense_payments?*", async (route) => {
+          const fields = new URL(route.request().url()).searchParams.get("select");
+          if (!fields?.includes("payment_method")) return route.continue();
+          if (++attempts === 1)
+            return route.fulfill({ status: 403, json: { message: "unavailable" } });
+          started.resolve(true);
+          await release.promise;
+          return route.continue();
+        });
+        try {
+          await page.clock.fastForward(61000);
+          await warning.waitFor();
+          stage = "stale balance warning inside the open payment dialog";
+          assert.equal(
+            await dialog
+              .getByRole("alert")
+              .filter({ hasText: "מוצגים הנתונים האחרונים שנטענו" })
+              .count(),
+            1,
+          );
+          assert.ok(await warning.getByRole("button", { name: "נסו שוב" }).isEnabled());
+          stage = "keep stale balance warning until a successful payment read";
+          await page.clock.fastForward(61000);
+          assert.equal(await Promise.race([started.promise, page.waitForTimeout(5000)]), true);
+          await page.clock.fastForward(61000);
+          assert.equal(attempts, 2);
+          assert.ok(await warning.isVisible());
+          assert.ok(await warning.getByRole("button", { name: "מרעננים..." }).isDisabled());
+        } finally {
+          release.resolve();
+        }
+        await checkTotals(480, 0);
+        await warning.waitFor({ state: "hidden" });
+        await dialog.getByText("עדיין לא נרשמו תשלומים.").waitFor();
+        assert.equal(await draftAmount.inputValue(), "45");
+      } else await checkChange("delete", 0);
+      assert.ok(ledgerReads >= 4);
+      console.log(
+        "PASS peer payments 0 -> 101.75 -> 121.25 -> 0 without focus or navigation",
+        polling ? "mobile without WebSockets" : "desktop Realtime",
+      );
+      return;
+    }
     stage = "other editor price after tab becomes visible";
     await change({ price: 600.25 });
     await visible();

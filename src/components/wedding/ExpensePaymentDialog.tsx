@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { X, Plus, Trash2, Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatILS } from "@/lib/wedding-data";
@@ -90,6 +90,7 @@ export function ExpensePaymentDialog({
   expense,
   finance,
   payments,
+  paymentWarning,
   readOnly,
   onClose,
   onUpdateExpense,
@@ -101,6 +102,7 @@ export function ExpensePaymentDialog({
   expense: DialogExpense;
   finance: ExpenseFinance;
   payments: StoredPayment[];
+  paymentWarning: ReactNode;
   readOnly?: boolean;
   onClose: () => void;
   onUpdateExpense: (patch: Partial<DialogExpense>) => Promise<boolean>;
@@ -312,6 +314,7 @@ export function ExpensePaymentDialog({
             התשלומים ופרטי המקדמה זמינים לצפייה בלבד.
           </p>
         )}
+        {paymentWarning}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <MiniCard label="מחיר" value={formatILS(finance.price)} />
           <MiniCard label="שולם" value={formatILS(finance.totalPaid)} />
