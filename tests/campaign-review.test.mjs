@@ -272,7 +272,11 @@ test("delivery details require a verified actor, the precise original approval a
     null,
     [],
     [rows[0], rows[0]],
+    [{ ...rows[1], needsReview: "private" }],
+    [{ ...rows[1], needsReview: true, attempt: 2 }],
+    [{ ...rows[1], needsReview: true, phone: "private" }],
     ...[
+      { needsReview: true },
       { phone: "private" },
       { providerId: "secret" },
       { name: "private" },
@@ -288,6 +292,28 @@ test("delivery details require a verified actor, the precise original approval a
     assert.equal(rejected.status, 502);
     assert.deepEqual(await rejected.json(), { error: "campaign_review_unavailable" });
   }
+});
+
+test("a scheduled audience change invalidates an older summary even when counts still match", async () => {
+  const scheduled = {
+    ...status,
+    claimed: false,
+    queuedBreakdown: { scheduled: 2, unconfirmed: 0, accepted: 0 },
+  };
+  const original = [
+    { guestId: randomUUID(), state: "scheduled", attempt: 1 },
+    { guestId: randomUUID(), state: "scheduled", attempt: 1 },
+  ];
+  const changed = [original[0], { ...original[1], guestId: null, needsReview: true }];
+  const { handler } = fixture({ store: { deliveryDetails: async () => changed } });
+  const response = await handler(request({ ...lookup, action: "deliveryDetails" }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { details: changed });
+  assert.ok(matchesDeliverySummary(original, scheduled, null));
+  assert.ok(matchesDeliverySummary(changed, scheduled, "recipients"));
+  assert.ok(!matchesDeliverySummary(original, scheduled, "recipients"));
+  for (const block of [null, "draft", "access", "expired"])
+    assert.ok(!matchesDeliverySummary(changed, scheduled, block));
 });
 
 test("breakdown and counters must describe the same deliveries, including retries and anonymous rows", () => {

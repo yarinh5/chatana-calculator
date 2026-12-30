@@ -734,18 +734,41 @@ create function public.list_campaign_delivery_details(
 as $$
 declare
   run_id uuid := public.find_campaign_approval(_actor_id,_event_id,_draft_version,_quote_id);
+  previous_subject text := current_setting('request.jwt.claim.sub',true);
+  result jsonb;
 begin
   if run_id is null or not exists (
     select 1 from private.rsvp_campaign_attempts first_job
     where first_job.campaign_id = run_id and first_job.quote_id = _quote_id and first_job.attempt = 1
   ) then return null; end if;
-  return (
+  -- Only identify mismatches for an editable, current, unclaimed approval.
+  -- Use the worker's own selection, in the same snapshot as the delivery rows.
+  perform set_config('request.jwt.claim.sub',_actor_id::text,true);
+  with reviewable as materialized (
+    select d.draft
+    from private.rsvp_campaign_runs r
+    join private.rsvp_campaign_batches b on b.campaign_id = r.id and b.quote_id = _quote_id
+    join public.rsvp_campaign_drafts d on d.event_id = r.event_id and d.version = r.draft_version
+      and d.draft->>'senderSource' = r.sender_source
+    where r.id = run_id and r.event_id = _event_id and b.actor_id = _actor_id
+      and not r.has_claims and r.cancelled_at is null
+      and b.claimed_at is null and b.released_at is null
+      and b.expires_ms > floor(extract(epoch from statement_timestamp())*1000)::bigint
+      and private.campaign_can_edit(r.event_id,d.draft)
+  ), eligible as (
+    select t.guest_id from reviewable d
+    cross join lateral private.campaign_pending_targets(_event_id,run_id,_quote_id,d.draft) t
+  )
     select jsonb_agg(jsonb_build_object(
       'guestId', g.id, 'attempt', job.attempt, 'state', job.state
-    ) order by job.guest_id)
+    ) || case when exists (select 1 from reviewable) and e.guest_id is null
+              then '{"needsReview":true}'::jsonb else '{}'::jsonb end
+      order by job.guest_id) into result
     from private.campaign_last_deliveries(run_id) job
     left join public.guests g on g.id = job.guest_id and g.event_id = _event_id
-  );
+    left join eligible e on e.guest_id = job.guest_id;
+  perform set_config('request.jwt.claim.sub',coalesce(previous_subject,''),true);
+  return result;
 end;
 $$;
 

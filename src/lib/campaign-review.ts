@@ -175,7 +175,13 @@ export type CampaignHistoryEntry = Pick<
 // Use the same disjoint categories for the counters and individual rows.
 export type DeliveryState =
   Exclude<CampaignDeliveryStatus, "queued"> | keyof CampaignStatus["queuedBreakdown"];
-export type DeliveryDetail = { guestId: string | null; state: DeliveryState; attempt: number };
+export type DeliveryDetail = {
+  guestId: string | null;
+  state: DeliveryState;
+  attempt: number;
+  // An audience mismatch blocks the original schedule, not a provider delivery.
+  needsReview?: true;
+};
 export const deliveryLabels = {
   scheduled: "ממתינות לביצוע",
   unconfirmed: "ללא אישור מהספק",
@@ -190,19 +196,25 @@ export const deliveryLabels = {
 export function validDeliveryDetails(value: unknown): value is DeliveryDetail[] {
   if (!Array.isArray(value) || !value.length) return false;
   const seen = new Set<string>();
+  const fields = ["guestId", "state", "attempt"];
+  const flagged = [...fields, "needsReview"];
+  let reviewRequired = false;
+  let initialSchedule = true;
   for (const row of value) {
     if (
-      !exactRecord(row, ["guestId", "state", "attempt"]) ||
+      !exactRecord(row, row?.needsReview === true ? flagged : fields) ||
       !positiveCount(row.attempt) ||
       typeof row.state !== "string" ||
       !Object.hasOwn(deliveryLabels, row.state)
     )
       return false;
+    if (row.needsReview === true) reviewRequired = true;
+    if (row.state !== "scheduled" || row.attempt !== 1) initialSchedule = false;
     if (row.guestId === null) continue; // Deleted groups have no public identifier.
     if (!validReviewId(row.guestId) || seen.has(row.guestId)) return false;
     seen.add(row.guestId);
   }
-  return true;
+  return !reviewRequired || initialSchedule;
 }
 
 export function deliveryCounts(status: CampaignStatus) {
@@ -211,8 +223,13 @@ export function deliveryCounts(status: CampaignStatus) {
 }
 
 // Receipts and retries can land after history was rendered. Never mix snapshots.
-export function matchesDeliverySummary(details: DeliveryDetail[], status: CampaignStatus) {
+export function matchesDeliverySummary(
+  details: DeliveryDetail[],
+  status: CampaignStatus,
+  blockedBy: CampaignHistoryEntry["blockedBy"] = null,
+) {
   if (details.length !== status.recipients) return false;
+  if (details.some((row) => row.needsReview) !== (blockedBy === "recipients")) return false;
   const remaining = deliveryCounts(status);
   let attempts = status.attempts;
   for (const { state, attempt } of details) {

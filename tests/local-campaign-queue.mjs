@@ -357,6 +357,17 @@ async function historyBlock(owner, pending) {
   assert.equal(entry.status.claimed, false);
   return entry.blockedBy;
 }
+async function groupsNeedingReview(owner, approval) {
+  const entry = (await store.history({ eventId: owner.eid, actorId: owner.actor })).find(
+    (row) => row.quoteId === approval.quoteId,
+  );
+  const rows = await store.deliveryDetails(
+    { eventId: owner.eid, actorId: owner.actor, draftVersion: entry.draftVersion },
+    approval.quoteId,
+  );
+  assert.equal(rows.length, entry.status.recipients);
+  return rows.filter((row) => row.needsReview).map((row) => row.guestId);
+}
 async function reserve(owner, batch) {
   const cap = capacity(owner.eid, batch.quote.targets.length);
   const booking = await plan(owner, cap, batch, batch.quote.scheduledAtMs - 1);
@@ -430,6 +441,7 @@ async function checkDeferredLinks(owner) {
   const external = await issue(c, group[1].guestId);
   await rejected(resume(stale));
   assert.equal(await historyBlock(owner, stale.pending), "recipients");
+  assert.deepEqual(await groupsNeedingReview(owner, stale.pending), [group[1].guestId]);
   assert.equal(linkCount(stale.pending.campaignId), 1);
   await verifyPublicLink(external.url.split("/").at(-1), group[1]);
   const unchanged = await store.load(eid, stale.pending.campaignId);
@@ -1041,6 +1053,7 @@ async function checkPartialReplyAfterApproval() {
       "recipients",
       "a partial reply has blocked the original selection",
     );
+    assert.deepEqual(await groupsNeedingReview(owner, scheduled), [people[1].guestId]);
     assert.equal(linkCount(scheduled.campaignId), 0);
     assert.equal(
       (await store.load(owner.eid, scheduled.campaignId)).jobs.some((job) => job.claimed),
@@ -1052,9 +1065,11 @@ async function checkPartialReplyAfterApproval() {
       null,
       "current eligibility must be re-evaluated",
     );
+    assert.deepEqual(await groupsNeedingReview(owner, scheduled), []);
     await mark("partially_confirmed");
     assert.equal(await store.cancel(owner.eid, scheduled.campaignId), true);
     assert.equal(await historyBlock(owner, scheduled), null);
+    assert.deepEqual(await groupsNeedingReview(owner, scheduled), []);
   }
   const legacy = await reserve(owner, await scenario(owner, people, "central", "unanswered"));
   const result = await restart(legacy, verify);
@@ -1064,6 +1079,24 @@ async function checkPartialReplyAfterApproval() {
     "PASS partial reply before restart and during approval checks blocks strict batches without links, legacy includes partial",
   );
 }
+async function checkMissingGroup() {
+  const owner = await account();
+  const people = await audience(owner, 3, { deferLinks: true });
+  const pending = await reserve(owner, await scenario(owner, people));
+  sql(`delete from public.guests where event_id='${owner.eid}' and id='${people[0].guestId}'`);
+  assert.equal(await historyBlock(owner, pending), "recipients");
+  assert.deepEqual(await groupsNeedingReview(owner, pending), [null]);
+  assert.equal(linkCount(pending.campaignId), 0);
+  assert.equal(remaining(pending.capacityId), 0);
+  sql(`update public.subscriptions set trial_started_at=now()-interval '30 days',
+    trial_expires_at=now()-interval '1 day' where event_id='${owner.eid}'`);
+  assert.equal(await historyBlock(owner, pending), "access");
+  assert.deepEqual(await groupsNeedingReview(owner, pending), []);
+  assert.equal(await store.cancel(owner.eid, pending.campaignId), true);
+  assert.equal(remaining(pending.capacityId), people.length);
+  console.log("PASS scheduled group removal remains anonymous and review stops on loss of access");
+}
+
 async function checkManualReminderChanges() {
   const owner = await account();
   const [outside, ...chosen] = await audience(owner, 4, { deferLinks: true, groupSize: 2 });
@@ -1241,6 +1274,7 @@ try {
   await checkLastMinuteChanges();
   await checkConcurrentApprovals();
   await checkPartialReplyAfterApproval();
+  await checkMissingGroup();
   await checkManualReminderChanges();
   await checkSavedAudience({
     account,
@@ -1705,6 +1739,7 @@ try {
   const updated = await scenario(owner, people);
   await rejected(plan(owner, available, stale));
   assert.equal((await store.history(mine))[0].blockedBy, "draft");
+  assert.deepEqual(await groupsNeedingReview(owner, stale.quote), []);
   assert.equal(await store.cancelApproval(scopeFor(stale.quote), stale.quote.quoteId), true);
   assert.equal((await store.history(mine))[0].blockedBy, null);
   await plan(owner, available, updated, updated.quote.scheduledAtMs - 1);
@@ -1741,6 +1776,7 @@ try {
   );
   await rejected(plan(owner, available, nameChange));
   one.firstName = "שירה";
+  assert.deepEqual(await groupsNeedingReview(owner, nameChange.quote), [one.guestId]);
   await rejected(plan(owner, available, nameChange));
   await store.cancel(eid, nameChange.quote.campaignId);
   const targeted = await scenario(owner, people, "central", "unanswered");
@@ -1753,6 +1789,7 @@ try {
   );
   assert.equal(response[0].status, "confirmed");
   await rejected(plan(owner, available, targeted));
+  assert.deepEqual(await groupsNeedingReview(owner, targeted.quote), [two.guestId]);
   await store.cancel(eid, targeted.quote.campaignId);
   assert.equal(remaining(available), 2);
   console.log("PASS public reply removes the group from an unanswered-only campaign");

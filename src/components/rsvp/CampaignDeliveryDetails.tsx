@@ -52,7 +52,7 @@ export function CampaignDeliveryDetails({ eventId, entry, rows }: Props) {
       if (current !== request.current) return;
       const result: unknown = data?.details;
       if (error || !validDeliveryDetails(result)) throw Error("Details unavailable");
-      setDetails(matchesDeliverySummary(result, entry.status) ? result : "stale");
+      setDetails(matchesDeliverySummary(result, entry.status, entry.blockedBy) ? result : "stale");
     } catch {
       if (current === request.current) setDetails("error");
     }
@@ -74,8 +74,8 @@ export function CampaignDeliveryDetails({ eventId, entry, rows }: Props) {
       )}
       {details === "stale" && (
         <p role="alert">
-          מצב המסירה השתנה מאז פתיחת המעקב. לחצו על ״רענון מצב״ כדי לעדכן את הסיכום ולפתוח את הפירוט
-          מחדש.
+          מצב המסירה השתנה או שרשימת הנמענים כבר אינה תואמת לסיכום. לחצו על ״רענון מצב״ ופתחו שוב את
+          הפירוט.
         </p>
       )}
       {Array.isArray(details) && <DeliveryList details={details} rows={rows} entry={entry} />}
@@ -106,8 +106,11 @@ function DeliveryList({
       .sort((a, b) => order.compare(a.name, b.name));
   }, [details, rows]);
   const matches = contactSearch(query);
+  const reviewCount = groups.filter((row) => row.needsReview).length;
   const filtered = groups.filter(
-    (row) => (filter === "all" || row.state === filter) && matches(row.name, []),
+    (row) =>
+      (filter === "needsReview" ? row.needsReview : filter === "all" || row.state === filter) &&
+      matches(row.name, []),
   );
   const totals = deliveryCounts(entry.status);
   const pages = Math.ceil(filtered.length / pageSize);
@@ -119,6 +122,12 @@ function DeliveryList({
       <p className="text-xs text-muted-foreground">
         השמות נלקחים מרשימת המוזמנים הנוכחית. לכל קבוצה מוצג מצב ההודעה בניסיון האחרון.
       </p>
+      {reviewCount > 0 && (
+        <p className="text-sm">
+          הקמפיין כולו ממתין. בחרו ״דורשות בדיקה״ כדי לראות אילו קבוצות כבר אינן תואמות לאישור.
+          לשינוי הנמענים בטלו את התזמון ובדקו את הטיוטה מחדש.
+        </p>
+      )}
       <div className="grid gap-2 sm:grid-cols-2">
         <Input
           type="search"
@@ -140,6 +149,7 @@ function DeliveryList({
           }}
         >
           <option value="all">כל מצבי המסירה ({details.length})</option>
+          {reviewCount > 0 && <option value="needsReview">דורשות בדיקה ({reviewCount})</option>}
           {(Object.keys(deliveryLabels) as DeliveryState[]).map(
             (state) =>
               totals[state] > 0 && (
@@ -165,6 +175,11 @@ function DeliveryList({
               {row.name}
             </bdi>
             <div className="flex flex-wrap items-center gap-2">
+              {row.needsReview && (
+                <span className="rounded-full bg-secondary px-2 py-1 text-xs font-medium">
+                  נדרשת בדיקה
+                </span>
+              )}
               {row.attempt > 1 && (
                 <span className="text-xs text-muted-foreground">ניסיון {row.attempt}</span>
               )}

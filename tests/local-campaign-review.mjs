@@ -388,7 +388,7 @@ function reviewFixture(
     );
     const data = await response.json();
     if (action === "deliveryDetails") {
-      assert.ok(!scheduled && receipts);
+      assert.ok(scheduled ? !cancelled : receipts);
       assert.equal(response.status, 200);
       assert.deepEqual(Object.keys(data), ["details"]);
       assert.equal(data.details.length, people.length);
@@ -399,8 +399,9 @@ function reviewFixture(
           data.details.find((row) => row.guestId === guestId),
           {
             guestId,
-            state: index === 1 ? "read" : mobile ? "delivered" : "failed",
+            state: scheduled ? "scheduled" : index === 1 ? "read" : mobile ? "delivered" : "failed",
             attempt: 1,
+            ...(scheduled && index === 1 ? { needsReview: true } : {}),
           },
         );
       }
@@ -671,6 +672,18 @@ async function checkHistory(page, fixture, mobile) {
   await openHistory("ממתין לביצוע");
   await checkDelivery(region, 0, { "ממתינות לביצוע": 2 });
   await fixture.changePhone();
+  // Both jobs are still scheduled, but the old history no longer agrees with the audience.
+  const openDetails = button(region, "פירוט לפי קבוצה");
+  const details = region.getByRole("region", { name: "מסירה לפי קבוצה", exact: true });
+  const groups = details.locator("li");
+  await openDetails.click();
+  await region
+    .getByRole("alert")
+    .filter({ hasText: /מצב המסירה השתנה/ })
+    .waitFor();
+  assert.equal(await groups.count(), 0);
+  expected.push("deliveryDetails");
+  assert.deepEqual(fixture.calls, expected);
   await button(region, "רענון מצב").click();
   await region.getByText("הביצוע חסום", { exact: true }).waitFor();
   await region.getByText(/פרטי נמען, קישור או תשובה להזמנה השתנו/).waitFor();
@@ -680,6 +693,32 @@ async function checkHistory(page, fixture, mobile) {
   );
   assert.doesNotMatch(await region.innerText(), /501000499/);
   expected.push("history");
+  await checkDelivery(region, 0, { "ממתינות לביצוע": 2 });
+  await openDetails.click();
+  expected.push("deliveryDetails");
+  const unchanged = groups.filter({ hasText: "משפחת שקד" });
+  const affected = groups.filter({ hasText: "משפחת גפן" });
+  await affected.getByText("נדרשת בדיקה", { exact: true }).waitFor();
+  await unchanged.waitFor();
+  assert.equal(await groups.count(), 2);
+  assert.equal(await unchanged.getByText("נדרשת בדיקה", { exact: true }).count(), 0);
+  assert.doesNotMatch(await details.innerText(), /5010004|qa-provider-|\/rsvp\/|\$קישור/);
+  assert.ok(
+    await region.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    "Review flag overflow",
+  );
+  const filter = details.getByLabel("סינון לפי מצב מסירה", { exact: true });
+  assert.match(await filter.locator('option[value="needsReview"]').textContent(), /\(1\)/);
+  await filter.selectOption("needsReview");
+  await unchanged.waitFor({ state: "hidden" });
+  await affected.waitFor();
+  assert.equal(await groups.count(), 1);
+  await checkDelivery(region, 0, { "ממתינות לביצוע": 2 });
+  await filter.selectOption("scheduled");
+  await unchanged.waitFor();
+  assert.equal(await groups.count(), 2);
+  await button(region, "סגירת הפירוט").click();
+  await details.waitFor({ state: "hidden" });
   assert.deepEqual(fixture.calls, expected);
   fixture.verifyQueue(true);
   if (!mobile) {
