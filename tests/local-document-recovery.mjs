@@ -320,6 +320,7 @@ try {
   const show = (label) => row(label).getByRole("button", { name: "הצג" }).click();
   const object = API_URL + "/storage/v1/object/wedding-documents/" + original.object_path;
   const slow = await barrier(object);
+  const oldPreview = page.waitForRequest(object);
   await show(title);
   await slow.wait();
   await show("קובץ");
@@ -329,9 +330,12 @@ try {
     await preview.locator("img").evaluate((img) => img.decode().then(() => img.naturalWidth === 2)),
   );
   await button("סגור").click();
-  const late = page.waitForResponse(object);
   await slow.release();
-  await (await late).finished();
+  // A superseded fetch may be cancelled before the browser receives the held response.
+  const obsolete = await oldPreview;
+  const late = await obsolete.response();
+  if (late) await late.finished();
+  else assert.ok(obsolete.failure());
   const downloading = page.waitForEvent("download");
   await row(title).getByRole("button", { name: "הורד" }).click();
   const file = await downloading;

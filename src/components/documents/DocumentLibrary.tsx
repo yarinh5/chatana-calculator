@@ -75,7 +75,9 @@ export function DocumentLibrary({
   const previewUrl = useRef<string | null>(null);
 
   const latestRead = useRef(0);
-  const previewRequest = useRef<{ id: string } | null>(null);
+  const previewRequest = useRef<{ id: string; controller: AbortController } | null>(null);
+  const downloads = useRef(new Map<string, AbortController>());
+  const [downloading, setDownloading] = useState<ReadonlySet<string>>(() => new Set());
   const pendingUpload = useRef<{
     id: string;
     file: File;
@@ -105,10 +107,20 @@ export function DocumentLibrary({
     if (fileInput.current) fileInput.current.value = "";
   };
   const closePreview = () => {
+    previewRequest.current?.controller.abort();
     previewRequest.current = null;
     if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
     previewUrl.current = null;
     setPreview(null);
+  };
+  const cancelFileReads = (id: string) => {
+    if (previewRequest.current?.id === id) closePreview();
+    const download = downloads.current.get(id);
+    if (download) {
+      download.abort();
+      downloads.current.delete(id);
+      setDownloading(new Set(downloads.current.keys()));
+    }
   };
 
   const refresh = async () => {
@@ -124,9 +136,12 @@ export function DocumentLibrary({
         const pending = pendingUpload.current;
         if (pending?.deleteRequested && !rows.some((row) => row.id === pending.id))
           pendingUpload.current = null;
-        const open = previewRequest.current;
-        if (open && !rows.some((row) => row.id === open.id && row.state === "ready"))
-          closePreview();
+        // A previously authorized Storage response can still arrive after another editor deletes the file.
+        const reading = new Set(downloads.current.keys());
+        if (previewRequest.current) reading.add(previewRequest.current.id);
+        for (const id of reading) {
+          if (!rows.some((row) => row.id === id && row.state === "ready")) cancelFileReads(id);
+        }
         return rows;
       }
     } catch {
@@ -138,9 +153,14 @@ export function DocumentLibrary({
 
   useEffect(() => {
     mounted.current = true;
+    const pendingDownloads = downloads.current;
     void refresh();
     return () => {
       mounted.current = false;
+      for (const download of pendingDownloads.values()) download.abort();
+      pendingDownloads.clear();
+      previewRequest.current?.controller.abort();
+      previewRequest.current = null;
       if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
     };
     // The page remounts on user, event or document permission changes.
@@ -206,6 +226,7 @@ export function DocumentLibrary({
     if (operationPending.current || !canEdit || !window.confirm(`למחוק את ${document.title}?`))
       return;
     operationPending.current = true;
+    cancelFileReads(document.id);
     setBusyId(document.id);
     setError(null);
     if (pendingUpload.current?.id === document.id) pendingUpload.current.deleteRequested = true;
@@ -249,12 +270,24 @@ export function DocumentLibrary({
   };
 
   const openFile = async (document: EventDocument, asDownload: boolean) => {
+    const { id } = document;
+    if (
+      busyId === id ||
+      (asDownload ? downloads.current.has(id) : previewRequest.current?.id === id)
+    )
+      return;
     setError(null);
-    const request = { id: document.id };
-    if (!asDownload) previewRequest.current = request;
-    const current = () => mounted.current && (asDownload || previewRequest.current === request);
+    const controller = new AbortController();
+    if (asDownload) {
+      downloads.current.set(id, controller);
+      setDownloading(new Set(downloads.current.keys()));
+    } else {
+      previewRequest.current?.controller.abort();
+      previewRequest.current = { id, controller };
+    }
+    const current = () => mounted.current && !controller.signal.aborted;
     try {
-      const blob = await downloadEventDocument(document);
+      const blob = await downloadEventDocument(document, controller.signal);
       if (!current()) return;
       const url = URL.createObjectURL(blob);
       if (asDownload) {
@@ -274,7 +307,14 @@ export function DocumentLibrary({
         });
       }
     } catch {
-      if (current()) setError("לא ניתן לפתוח את הקובץ. נסו לרענן את הרשימה.");
+      if (!current()) return;
+      if (!asDownload) previewRequest.current = null;
+      setError("לא ניתן לפתוח את הקובץ. נסו לרענן את הרשימה.");
+    } finally {
+      if (asDownload && downloads.current.get(id) === controller) {
+        downloads.current.delete(id);
+        setDownloading(new Set(downloads.current.keys()));
+      }
     }
   };
 
@@ -533,11 +573,19 @@ export function DocumentLibrary({
                 )}
                 {row.state === "ready" && (
                   <>
-                    <Button variant="outline" onClick={() => void openFile(row, false)}>
+                    <Button
+                      variant="outline"
+                      disabled={busyId === row.id}
+                      onClick={() => void openFile(row, false)}
+                    >
                       <ExternalLink size={16} /> הצג
                     </Button>
-                    <Button variant="outline" onClick={() => void openFile(row, true)}>
-                      <Download size={16} /> הורד
+                    <Button
+                      variant="outline"
+                      disabled={busyId === row.id || downloading.has(row.id)}
+                      onClick={() => void openFile(row, true)}
+                    >
+                      <Download size={16} /> {downloading.has(row.id) ? "מוריד…" : "הורד"}
                     </Button>
                   </>
                 )}

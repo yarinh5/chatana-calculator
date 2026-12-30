@@ -145,10 +145,13 @@ export async function deleteEventDocument(eventId: string, id: string): Promise<
   if (!done) throw new Error("מחיקת הקובץ עדיין בתהליך. אפשר לנסות שוב.");
 }
 
-export async function downloadEventDocument(document: EventDocument): Promise<Blob> {
+export async function downloadEventDocument(
+  document: EventDocument,
+  signal: AbortSignal,
+): Promise<Blob> {
   const { data, error } = await supabase.storage
     .from(DOCUMENT_BUCKET)
-    .download(document.object_path);
+    .download(document.object_path, {}, { signal, cache: "no-store" });
   if (error || !data) throw error ?? new Error("לא ניתן לפתוח את הקובץ.");
   return data;
 }
