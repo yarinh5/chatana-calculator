@@ -43,7 +43,7 @@ type WorkspaceState = {
     next: string | null,
     signal: AbortSignal,
   ) => Promise<boolean>;
-  refreshAndSelectWorkspace: (eventId: string) => Promise<boolean>;
+  refreshAndSelectWorkspace: (eventId: string, signal: AbortSignal) => Promise<boolean>;
   clearSelection: () => void;
 };
 
@@ -180,17 +180,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
 
   const refreshAndSelectWorkspace = useCallback(
-    async (eventId: string) => {
-      if (!userId) return false;
+    async (eventId: string, signal: AbortSignal) => {
+      if (!userId || signal.aborted) return false;
       // A list request started at sign-in can predate acceptance. Don't reuse its result.
       const key = queryKey(userId);
       await queryClient.cancelQueries({ queryKey: key, exact: true });
+      if (signal.aborted) return false;
       const latest = await queryClient.fetchQuery({
         queryKey: key,
         queryFn: fetchWorkspaceAccess,
       });
       const exists = latest.some((workspace) => workspace.event_id === eventId);
-      if (!exists) return false;
+      if (!exists || signal.aborted) return false;
       setSelectedEventId(eventId);
       localStorage.setItem(storageKey(userId), eventId);
       return true;

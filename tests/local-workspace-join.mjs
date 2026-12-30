@@ -1,5 +1,5 @@
 // Start tests/local-browser-qa.mjs first, then run:
-// node tests/local-workspace-join.mjs <wedding-os-qa directory> [Playwright package root]
+// node tests/local-workspace-join.mjs <wedding-os-qa directory> [Playwright package root] [--webkit]
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
@@ -12,6 +12,7 @@ const {
   app,
   service,
   chromium,
+  webkit,
   created,
   checked,
   account,
@@ -288,16 +289,16 @@ async function confirmSignup(browser, owner, eventId, scenario) {
   }
 }
 
-const browser = await chromium.launch();
+const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 try {
   const owner = await account();
   const [workspace] = await owner.rpc("list_my_workspace_access");
   assert.ok(workspace.is_owner);
+  for (const slow of [true, false]) await join(browser, owner, workspace.event_id, slow);
   if (confirmationTest) {
     for (const scenario of ["new tab", "reloaded registration tab", "same tab"])
       await confirmSignup(browser, owner, workspace.event_id, scenario);
   } else {
-    for (const slow of [true, false]) await join(browser, owner, workspace.event_id, slow);
     const settings = await fetch(API_URL + "/auth/v1/settings", {
       redirect: "error",
       headers: { apikey: ANON_KEY },

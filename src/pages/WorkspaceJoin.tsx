@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { CheckCircle2, Loader2, XCircle } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
@@ -17,88 +17,111 @@ function inviteErrorMessage(message?: string) {
   return "לא ניתן לקבל את ההזמנה.";
 }
 
-function isNetworkError(message?: string) {
-  return /network|fetch|timeout/i.test(message ?? "");
-}
+type Step = { kind: "accept" | "verify" } | { kind: "refresh"; eventId: string };
+type Result = {
+  status: "loading" | "error" | "success";
+  message: string;
+  retry?: Step;
+};
 
 export default function WorkspaceJoin() {
   const { token } = useParams<{ token: string }>();
   const { session, loading } = useAuth();
+  if (!token) return <JoinStatus status="error" message="קישור ההזמנה חסר או לא תקין." />;
+  if (loading) return <JoinStatus status="loading" message="מקבלים את ההזמנה..." />;
+  if (!session)
+    return <Navigate to={`/login?redirect=/workspace/join/${encodeURIComponent(token)}`} replace />;
+  return <JoinRequest key={`${session.user.id}:${token}`} token={token} />;
+}
+
+function JoinRequest({ token }: { token: string }) {
   const { refreshAndSelectWorkspace } = useWorkspace();
   const navigate = useNavigate();
-  const [status, setStatus] = useState<"loading" | "success" | "error">("loading");
-  const [message, setMessage] = useState("מקבלים את ההזמנה...");
-  const [canRetry, setCanRetry] = useState(false);
-  const [retryMode, setRetryMode] = useState<"accept" | "refresh">("accept");
-  const acceptedRef = useRef<string | null>(null);
-  const acceptedEventIdRef = useRef<string | null>(null);
-
-  const selectAcceptedWorkspace = useCallback(
-    async (eventId: string) => {
-      setStatus("loading");
-      setCanRetry(false);
-      setRetryMode("refresh");
-      setMessage("מרעננים את סביבת העבודה...");
-      try {
-        const selected = await refreshAndSelectWorkspace(eventId);
-        if (!selected) {
-          setStatus("error");
-          setCanRetry(true);
-          setRetryMode("refresh");
-          setMessage("ההזמנה התקבלה, אבל עדיין לא הצלחנו לטעון את סביבת העבודה החדשה.");
-          return false;
-        }
-        setStatus("success");
-        setMessage("ההזמנה התקבלה בהצלחה.");
-        setTimeout(() => navigate("/dashboard", { replace: true }), 900);
-        return true;
-      } catch {
-        setStatus("error");
-        setCanRetry(true);
-        setRetryMode("refresh");
-        setMessage("ההזמנה התקבלה, אבל רענון סביבת העבודה נכשל. נסו שוב.");
-        return false;
-      }
-    },
-    [navigate, refreshAndSelectWorkspace],
-  );
-
-  const acceptInvitation = useCallback(async () => {
-    if (!token || !session?.user) return;
-    const requestKey = `${session.user.id}:${token}`;
-    if (acceptedRef.current === requestKey) return;
-    acceptedRef.current = requestKey;
-    setStatus("loading");
-    setCanRetry(false);
-    setMessage("מחברים אותך לסביבת העבודה...");
-    const { data, error } = await supabase.rpc("accept_event_invitation", { _token: token });
-    if (error || !data?.[0]?.event_id) {
-      const network = isNetworkError(error?.message);
-      if (network) acceptedRef.current = null;
-      setStatus("error");
-      setCanRetry(network);
-      setRetryMode("accept");
-      setMessage(inviteErrorMessage(error?.message));
-      return;
-    }
-    acceptedEventIdRef.current = data[0].event_id;
-    await selectAcceptedWorkspace(data[0].event_id);
-  }, [selectAcceptedWorkspace, session?.user, token]);
+  const [step, setStep] = useState<Step>({ kind: "accept" });
+  const [result, setResult] = useState<Result>({
+    status: "loading",
+    message: "מחברים אותך לסביבת העבודה...",
+  });
 
   useEffect(() => {
-    if (!token) {
-      setStatus("error");
-      setMessage("קישור ההזמנה חסר או לא תקין.");
-      return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let redirect: number | undefined;
+    async function run() {
+      let eventId = step.kind === "refresh" ? step.eventId : undefined;
+      try {
+        if (step.kind === "accept") {
+          const { data, error, status } = await supabase
+            .rpc("accept_event_invitation", { _token: token })
+            .abortSignal(signal);
+          if (signal.aborted) return;
+          if (error && status >= 400 && status < 500 && status !== 408) {
+            setResult({ status: "error", message: inviteErrorMessage(error.message) });
+            return;
+          }
+          eventId = data?.[0]?.event_id;
+        }
+        if (!eventId) {
+          // A transport error may follow a committed write. Verify the exact invitation,
+          // never infer its identity from a change in the user's list of workspaces.
+          setResult({ status: "loading", message: "בודקים אם ההזמנה התקבלה..." });
+          const { data, error } = await supabase
+            .rpc("get_my_invitation_acceptance", { _token: token })
+            .abortSignal(signal);
+          if (signal.aborted) return;
+          if (error || !data) throw Error("Receipt unavailable");
+          eventId = data[0]?.event_id;
+          if (!eventId) {
+            setResult({
+              status: "error",
+              message: "לא נמצא אישור לקבלת ההזמנה בחשבון הזה. אפשר לנסות לקבל אותה שוב.",
+              retry: { kind: "accept" },
+            });
+            return;
+          }
+        }
+        setResult({ status: "loading", message: "מרעננים את סביבת העבודה..." });
+        const selected = await refreshAndSelectWorkspace(eventId, signal);
+        if (signal.aborted) return;
+        if (!selected) throw Error("Workspace unavailable");
+        setResult({ status: "success", message: "ההזמנה התקבלה בהצלחה." });
+        redirect = window.setTimeout(() => navigate("/dashboard", { replace: true }), 900);
+      } catch {
+        if (signal.aborted) return;
+        setResult(
+          eventId
+            ? {
+                status: "error",
+                message: "ההזמנה התקבלה, אבל עדיין לא הצלחנו לטעון את סביבת העבודה החדשה.",
+                retry: { kind: "refresh", eventId },
+              }
+            : {
+                status: "error",
+                message: "לא הצלחנו לבדוק אם ההזמנה התקבלה. בדקו את החיבור ונסו שוב.",
+                retry: { kind: "verify" },
+              },
+        );
+      }
     }
-    if (loading) return;
-    if (!session) {
-      navigate(`/login?redirect=/workspace/join/${encodeURIComponent(token)}`, { replace: true });
-      return;
-    }
-    void acceptInvitation();
-  }, [acceptInvitation, loading, navigate, session, token]);
 
+    // Strict Mode cleans up the initial effect before the single-use request starts.
+    const start = window.setTimeout(() => void run(), 0);
+    return () => {
+      window.clearTimeout(start);
+      window.clearTimeout(redirect);
+      controller.abort();
+    };
+  }, [navigate, refreshAndSelectWorkspace, step, token]);
+
+  function retry() {
+    if (!result.retry) return;
+    setStep(result.retry);
+    setResult({ status: "loading", message: "בודקים את ההזמנה..." });
+  }
+  return <JoinStatus {...result} onRetry={retry} />;
+}
+
+function JoinStatus({ status, message, retry, onRetry }: Result & { onRetry?: () => void }) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4" dir="rtl">
       <div className="w-full max-w-md rounded-2xl bg-card p-8 text-center shadow-sm ring-1 ring-border">
@@ -106,19 +129,15 @@ export default function WorkspaceJoin() {
         {status === "success" && <CheckCircle2 className="mx-auto size-9 text-success" />}
         {status === "error" && <XCircle className="mx-auto size-9 text-destructive" />}
         <h1 className="mt-4 font-display text-2xl text-foreground">הזמנת Workspace</h1>
-        <p className="mt-2 text-sm text-muted-foreground">{message}</p>
+        <p role="status" className="mt-2 text-sm text-muted-foreground">
+          {message}
+        </p>
         {status === "error" && (
           <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
-            {canRetry && (
+            {retry && (
               <button
                 type="button"
-                onClick={() => {
-                  if (retryMode === "refresh" && acceptedEventIdRef.current) {
-                    void selectAcceptedWorkspace(acceptedEventIdRef.current);
-                    return;
-                  }
-                  void acceptInvitation();
-                }}
+                onClick={onRetry}
                 className="inline-flex min-h-10 items-center justify-center rounded-xl bg-rose px-4 text-sm font-semibold text-white hover:bg-rose/90"
               >
                 נסו שוב

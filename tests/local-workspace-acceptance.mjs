@@ -1,0 +1,159 @@
+// Run alongside tests/local-browser-qa.mjs on the isolated wedding-os-qa-auth stack.
+// node tests/local-workspace-acceptance.mjs <stack directory> [Playwright package root] [--webkit]
+import assert from "node:assert/strict";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
+
+const { API_URL, app, account, cleanupAccounts, chromium, webkit } = localAuthFixture(true);
+const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
+const rpc = API_URL + "/rest/v1/rpc/";
+
+async function exercise(owner, eventId, phase) {
+  const member = await account();
+  const [personal] = await member.rpc("list_my_workspace_access");
+  const [invite] = await owner.rpc("create_event_invitation", {
+    _event_id: eventId,
+    _email: member.email,
+    _role: "guest_manager",
+  });
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    serviceWorkers: "block",
+  });
+  context.setDefaultTimeout(9000);
+  const release = Promise.withResolvers();
+  let accepts = 0;
+  let checks = 0;
+  let committed = false;
+  let blocked = false;
+  let stage = "sign in";
+  try {
+    const page = await context.newPage();
+    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|45321)\/)/, (ws) => ws.close());
+    await context.route("**/*", async (route) => {
+      const { origin, href } = new URL(route.request().url());
+      if (origin !== API_URL && origin !== app) return route.abort();
+      if (route.request().method() === "POST") {
+        if (href === rpc + "get_my_invitation_acceptance") {
+          checks++;
+          if (phase === "offline" && checks === 1) return route.abort("failed");
+        }
+        if (href === rpc + "accept_event_invitation") {
+          accepts++;
+          if (phase === "before" && accepts === 1) return route.abort("failed");
+          const response = await route.fetch({ maxRedirects: 0 });
+          if (response.ok() && (await response.json())[0]?.event_id === eventId) {
+            committed = true;
+            if (phase === "lost" || phase === "offline") return route.abort("failed");
+            if (phase === "accept") {
+              blocked = true;
+              await release.promise;
+            }
+          }
+          return route.fulfill({ response });
+        }
+        if (
+          phase === "refresh" &&
+          committed &&
+          !blocked &&
+          href === rpc + "list_my_workspace_access"
+        ) {
+          const response = await route.fetch({ maxRedirects: 0 });
+          blocked = true;
+          await release.promise;
+          return route.fulfill({ response });
+        }
+      }
+      return route.continue();
+    });
+    await page.goto(app + "/login");
+    await page.locator('input[type="email"]').fill(member.email);
+    await page.locator('input[type="password"]').fill(member.password);
+    await page.getByRole("button", { name: "התחבר", exact: true }).click();
+    await page.waitForURL(app + "/dashboard");
+    const key = "wb-active-workspace:" + member.id;
+    await page.waitForFunction(
+      ([k, id]) => localStorage.getItem(k) === id,
+      [key, personal.event_id],
+    );
+    await page.goto(app + "/pricing");
+    await page.getByText("המסלול הנוכחי נפתח בהרשמה", { exact: true }).waitFor();
+    stage = "open invitation";
+    await page.evaluate((path) => {
+      history.pushState({}, "", path);
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, "/workspace/join/" + invite.token);
+    const success = page.getByText("ההזמנה התקבלה בהצלחה.", { exact: true });
+    if (["lost", "offline", "before"].includes(phase)) {
+      stage = "recover the accepted workspace";
+      const retry = page.getByRole("button", { name: "נסו שוב", exact: true });
+      if (phase !== "lost") {
+        await retry.waitFor();
+        assert.equal(await success.count(), 0);
+        assert.equal(accepts, 1);
+        assert.equal(checks, 1);
+        assert.equal(committed, phase === "offline");
+        assert.ok((await page.evaluate((k) => localStorage.getItem(k), key)) === personal.event_id);
+        await retry.click();
+      }
+      await success.waitFor();
+      assert.equal(checks, phase === "offline" ? 2 : 1);
+      await page.waitForURL(app + "/dashboard");
+      assert.ok(
+        (await page.getByRole("combobox", { name: "בחירת Workspace" }).inputValue()) === eventId,
+      );
+    } else {
+      stage = "wait for " + phase;
+      if (phase === "success") await success.waitFor();
+      else {
+        const until = Date.now() + 7000;
+        while (!blocked && Date.now() < until) await page.waitForTimeout(30);
+        assert.ok(blocked);
+      }
+      assert.ok(committed);
+      stage = "return during " + phase;
+      await page.goBack();
+      const pricing = page.getByRole("heading", { name: "מסלולי גישה", exact: true });
+      await pricing.waitFor();
+      release.resolve();
+      // Wait beyond the invitation's 900 ms navigation timer.
+      await page.waitForTimeout(1300);
+      stage = "preserve current page after " + phase;
+      assert.ok(await pricing.isVisible());
+      if (phase !== "success") {
+        stage = "preserve active workspace";
+        assert.ok((await page.evaluate((k) => localStorage.getItem(k), key)) === personal.event_id);
+      }
+    }
+    stage = "persist once";
+    const memberships = await member.rpc("list_my_workspace_access");
+    assert.equal(memberships.filter((r) => r.event_id === eventId).length, 1);
+    assert.equal(accepts, phase === "before" ? 2 : 1);
+    console.log("PASS invitation", phase);
+  } catch {
+    // Avoid recording the URL, token, user IDs or browser request payloads.
+    throw Error(
+      phase + " failed at " + stage + " (writes=" + accepts + ", committed=" + committed + ")",
+    );
+  } finally {
+    release.resolve();
+    await context.close();
+  }
+}
+
+try {
+  const owner = await account();
+  const [workspace] = await owner.rpc("list_my_workspace_access");
+  for (const phase of ["accept", "refresh", "success", "lost", "offline", "before"]) {
+    try {
+      await exercise(owner, workspace.event_id, phase);
+    } catch (error) {
+      process.exitCode = 1;
+      console.error(error.message);
+    }
+  }
+} finally {
+  await browser.close();
+  await cleanupAccounts();
+}
