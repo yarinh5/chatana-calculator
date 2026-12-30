@@ -1,4 +1,6 @@
--- Proposal only. Review against the live definition before making a migration.
+set local lock_timeout = '1s';
+set local statement_timeout = '10s';
+
 -- An invitation URL or its personal code must not become a shared event title.
 -- Match containsPersonalRsvpLink from src/lib/rsvp-campaign.ts.
 -- Keep legacy data, registration and unrelated updates (including date changes) intact.
