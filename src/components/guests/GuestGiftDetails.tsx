@@ -1,7 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Guest } from "@/hooks/useGuests";
 import type { GuestMember } from "@/hooks/useGuestMembers";
-import { type GiftDraft, type GuestGift, type useGuestGifts } from "@/hooks/useGuestGifts";
+import {
+  type GiftDraft,
+  type GuestGift,
+  type GiftMutationResult,
+  type useGuestGifts,
+} from "@/hooks/useGuestGifts";
 import { formatGiftAmount, parseGiftDraft } from "@/lib/gifts";
 import { formatDate } from "@/lib/payments";
 import { GiftLedger } from "./GiftLedger";
@@ -118,7 +123,7 @@ export function GuestGiftDetails({
   const [message, setMessage] = useState<string | null>(null);
   const pendingRef = useRef(false);
   const mountedRef = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -168,6 +173,20 @@ export function GuestGiftDetails({
     setMessage(null);
   };
 
+  const finish = async (result: GiftMutationResult, successMessage: string) => {
+    if (!mountedRef.current) return;
+    if (result.ok) setForm(null);
+    const message = result.ok ? (result.warning ?? successMessage) : result.message;
+    // A lost response or a conflict can change the group's projected total.
+    // Reconcile it even on failure, preserving the user's unconfirmed form.
+    const refreshed = await onChanged().catch(() => false);
+    if (mountedRef.current) {
+      setMessage(
+        refreshed === false ? message + " הסיכום לא התעדכן. רעננו את רשימת המוזמנים." : message,
+      );
+    }
+  };
+
   const save = async () => {
     if (!form || readOnly || !ready || pendingRef.current) return;
     let draft: GiftDraft;
@@ -187,22 +206,7 @@ export function GuestGiftDetails({
     setSaving(true);
     setMessage(null);
     try {
-      const result = await gifts.save(draft);
-      if (!mountedRef.current) return;
-      if (!result.ok) {
-        setMessage(result.message);
-        return;
-      }
-      setForm(null);
-      setMessage(result.warning ?? "המתנה נשמרה.");
-      try {
-        if ((await onChanged()) === false && mountedRef.current) {
-          setMessage("המתנה נשמרה, אבל הסיכום לא התעדכן. רעננו את רשימת המוזמנים.");
-        }
-      } catch {
-        if (mountedRef.current)
-          setMessage("המתנה נשמרה, אבל הסיכום לא התעדכן. רעננו את רשימת המוזמנים.");
-      }
+      await finish(await gifts.save(draft), "המתנה נשמרה.");
     } finally {
       pendingRef.current = false;
       if (mountedRef.current) setSaving(false);
@@ -216,22 +220,7 @@ export function GuestGiftDetails({
     setSaving(true);
     setMessage(null);
     try {
-      const result = await gifts.remove(gift);
-      if (!mountedRef.current) return;
-      if (!result.ok) {
-        setMessage(result.message);
-        return;
-      }
-      setForm(null);
-      setMessage(result.warning ?? "רישום המתנה נמחק.");
-      try {
-        if ((await onChanged()) === false && mountedRef.current) {
-          setMessage("המתנה נמחקה, אבל הסיכום לא התעדכן. רעננו את רשימת המוזמנים.");
-        }
-      } catch {
-        if (mountedRef.current)
-          setMessage("המתנה נמחקה, אבל הסיכום לא התעדכן. רעננו את רשימת המוזמנים.");
-      }
+      await finish(await gifts.remove(gift), "רישום המתנה נמחק.");
     } finally {
       pendingRef.current = false;
       if (mountedRef.current) setSaving(false);

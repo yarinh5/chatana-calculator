@@ -2,10 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { supabase } from "@/integrations/supabase/client";
 import { allOverviewRows } from "@/lib/dashboard-overview";
 
-// These RPCs are introduced by the Phase 9 migration. Generated Supabase types
-// will replace this narrow adapter after that migration is applied to Wedding.
+// Generated RPC args omit nullable gift fields, including the initial version.
 type RpcError = { code?: string; message: string };
-type RpcResult = { data: unknown; error: RpcError | null; count: number | null };
+type RpcResult = { data: unknown; error: RpcError | null; count: number | null; status: number };
 type RpcCall = PromiseLike<RpcResult> & {
   range: (from: number, to: number) => PromiseLike<RpcResult>;
   order: (column: string, options: { ascending: boolean }) => RpcCall;
@@ -49,6 +48,35 @@ export type GiftMutationResult =
 
 const PAGE_SIZE = 500;
 
+async function submitGift(
+  name: "save_guest_gift" | "delete_guest_gift",
+  args: Record<string, unknown>,
+) {
+  try {
+    return await giftClient.rpc(name, args);
+  } catch {
+    // A rejected request may already have committed. Never replay a gift write.
+    return null;
+  }
+}
+
+function matchesDraft(row: GuestGift, eventId: string, draft: GiftDraft, version: number) {
+  return (
+    row.id === draft.id &&
+    row.event_id === eventId &&
+    row.guest_id === draft.guestId &&
+    row.version === version &&
+    row.member_id === draft.memberId &&
+    row.amount === draft.amount &&
+    row.payment_method === draft.paymentMethod &&
+    row.received_on === draft.receivedOn &&
+    row.check_due_on === draft.checkDueOn &&
+    row.deposit_status === draft.depositStatus &&
+    row.deposited_on === draft.depositedOn &&
+    row.notes === draft.notes
+  );
+}
+
 function giftError(error: RpcError | null): string {
   if (error?.code === "PT409") return "המתנה השתנתה במקום אחר. רעננו את הרשימה ונסו שוב.";
   if (error?.code === "23505") return "ייתכן שהמתנה כבר נשמרה. בדקו אותה ברשימה לפני ניסיון נוסף.";
@@ -80,12 +108,12 @@ export function useGuestGifts(eventId: string | null) {
     };
   }, [eventId]);
 
-  const refresh = useCallback(async (): Promise<boolean> => {
+  const readLedger = useCallback(async (): Promise<GuestGift[] | null> => {
     const version = versionRef.current;
     const request = ++requestRef.current;
     if (!eventId) {
       setLoading(false);
-      return false;
+      return null;
     }
     setRefreshing(true);
     try {
@@ -100,18 +128,23 @@ export function useGuestGifts(eventId: string | null) {
         if (!Array.isArray(response.data)) throw new Error("Invalid gift response");
         return { data: response.data as GuestGift[], error: response.error, count: response.count };
       }, PAGE_SIZE);
-      if (rows.some((row, index) => !row.id || (index > 0 && row.id <= rows[index - 1].id))) {
-        throw new Error("Gift pages are not in a stable unique id order");
+      if (
+        rows.some(
+          (row, index) =>
+            row.event_id !== eventId || !row.id || (index > 0 && row.id <= rows[index - 1].id),
+        )
+      ) {
+        throw new Error("Invalid gift event or page order");
       }
-      if (version !== versionRef.current || request !== requestRef.current) return false;
+      if (version !== versionRef.current || request !== requestRef.current) return null;
       setEntries(rows);
       setLoadedEventId(eventId);
       setError(null);
-      return true;
+      return rows;
     } catch {
-      if (version !== versionRef.current || request !== requestRef.current) return false;
+      if (version !== versionRef.current || request !== requestRef.current) return null;
       setError("לא הצלחנו לטעון את פירוט המתנות. נסו שוב.");
-      return false;
+      return null;
     } finally {
       if (version === versionRef.current && request === requestRef.current) {
         // A fast read can batch both refreshing updates. Refresh the cash view even
@@ -122,6 +155,8 @@ export function useGuestGifts(eventId: string | null) {
       }
     }
   }, [eventId]);
+
+  const refresh = useCallback(async () => (await readLedger()) !== null, [readLedger]);
 
   useEffect(() => {
     void refresh();
@@ -134,7 +169,7 @@ export function useGuestGifts(eventId: string | null) {
     }
     pendingRef.current = true;
     try {
-      const { error: rpcError } = await giftClient.rpc("save_guest_gift", {
+      const receipt = await submitGift("save_guest_gift", {
         _event_id: eventId,
         _gift_id: draft.id,
         _guest_id: draft.guestId,
@@ -149,19 +184,25 @@ export function useGuestGifts(eventId: string | null) {
         _notes: draft.notes,
       });
       if (version !== versionRef.current) return { ok: false, message: "סביבת העבודה התחלפה." };
-      if (rpcError) {
-        await refresh();
-        return { ok: false, message: giftError(rpcError) };
+      const rows = await readLedger();
+      if (version !== versionRef.current) return { ok: false, message: "סביבת העבודה התחלפה." };
+      if (receipt?.error && receipt.status >= 400 && receipt.status < 500) {
+        return { ok: false, message: giftError(receipt.error) };
       }
-      if (version !== versionRef.current) return { ok: false, message: "סביבת העבודה התחלפה." };
-      const fresh = await refresh();
-      if (version !== versionRef.current) return { ok: false, message: "סביבת העבודה התחלפה." };
-      return {
-        ok: true,
-        warning: fresh ? null : "המתנה נשמרה, אבל הרשימה לא התעדכנה. רעננו אותה.",
-      };
-    } catch {
-      if (version === versionRef.current) await refresh();
+      const nextVersion = (draft.expectedVersion ?? 0) + 1;
+      const data = receipt?.data;
+      const acknowledged =
+        !receipt?.error &&
+        Array.isArray(data) &&
+        data.length === 1 &&
+        data[0]?.id === draft.id &&
+        data[0]?.version === nextVersion;
+      // The same refresh updates cash and verifies the entire draft, even when
+      // another editor won the expected version with a different note or payee.
+      if (rows?.some((row) => matchesDraft(row, eventId, draft, nextVersion)))
+        return { ok: true, warning: null };
+      if (acknowledged && !rows)
+        return { ok: true, warning: "המתנה נשמרה, אבל הרשימה לא התעדכנה. רעננו אותה." };
       return {
         ok: false,
         message:
@@ -179,26 +220,25 @@ export function useGuestGifts(eventId: string | null) {
     }
     pendingRef.current = true;
     try {
-      const { data, error: rpcError } = await giftClient.rpc("delete_guest_gift", {
+      const receipt = await submitGift("delete_guest_gift", {
         _event_id: eventId,
         _gift_id: gift.id,
         _expected_version: gift.version,
       });
       if (version !== versionRef.current) return { ok: false, message: "סביבת העבודה התחלפה." };
-      if (rpcError || data !== true) {
-        await refresh();
-        return { ok: false, message: giftError(rpcError) };
+      const rows = await readLedger();
+      if (version !== versionRef.current) return { ok: false, message: "סביבת העבודה התחלפה." };
+      if (receipt?.error && receipt.status >= 400 && receipt.status < 500) {
+        return { ok: false, message: giftError(receipt.error) };
       }
-      if (version !== versionRef.current) return { ok: false, message: "סביבת העבודה התחלפה." };
-      const fresh = await refresh();
-      if (version !== versionRef.current) return { ok: false, message: "סביבת העבודה התחלפה." };
+      // Absence alone doesn't prove our DELETE won a race with another editor.
+      if (receipt?.error || receipt?.data !== true || rows?.some((row) => row.id === gift.id)) {
+        return { ok: false, message: "לא ניתן לאמת שהמתנה נמחקה. בדקו את רשימת המתנות." };
+      }
       return {
         ok: true,
-        warning: fresh ? null : "המתנה נמחקה, אבל הרשימה לא התעדכנה. רעננו אותה.",
+        warning: rows ? null : "המתנה נמחקה, אבל הרשימה לא התעדכנה. רעננו אותה.",
       };
-    } catch {
-      if (version === versionRef.current) await refresh();
-      return { ok: false, message: "לא ניתן לאמת שהמתנה נמחקה. רעננו לפני ניסיון נוסף." };
     } finally {
       if (version === versionRef.current) pendingRef.current = false;
     }
