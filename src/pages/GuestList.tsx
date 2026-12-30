@@ -466,7 +466,11 @@ export default function GuestList({
     [canViewAttendance],
   );
 
-  const handleUpdateGuest = async (id: string, updates: Partial<Guest>) => {
+  const handleUpdateGuest = async (
+    id: string,
+    updates: Partial<Guest>,
+    onReceptionCommitted?: (revision: string) => void,
+  ) => {
     if (blockStaleGuestList()) return false;
     const touchesAttendance = updates.arrived !== undefined || updates.arrived_count !== undefined;
     const touchesGift = updates.gift_amount !== undefined || updates.payment_method !== undefined;
@@ -486,7 +490,7 @@ export default function GuestList({
       toast.error("לקבוצה יש מתנות מפורטות. ערכו אותן באזור ׳מתנות מפורטות׳ בהמשך העמוד.");
       return false;
     }
-    const saved = await updateGuest(id, updates);
+    const saved = await updateGuest(id, updates, onReceptionCommitted);
     if (saved && touchesGift) void guestGifts.refresh();
     return saved;
   };
@@ -667,7 +671,7 @@ export default function GuestList({
           )}
         </header>
 
-        {canViewGuests && guestsError && (
+        {canViewGuests && guestsError && (!inReception || !allGuests.length) && (
           <div
             role="alert"
             className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
@@ -692,6 +696,7 @@ export default function GuestList({
             key={`${userId}:${eventId}`}
             leaveGuard={receptionLeaveGuard}
             guests={allGuests}
+            listError={!!guestsError}
             stats={dayStats}
             onUpdate={handleUpdateGuest}
             receptionConflicts={receptionConflicts}

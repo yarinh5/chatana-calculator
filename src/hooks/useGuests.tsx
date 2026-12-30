@@ -213,6 +213,7 @@ export function useGuests(
     guest: Guest,
     updates: Partial<Guest>,
     version: number,
+    onCommitted?: (revision: string) => void,
   ): Promise<boolean> => {
     const { id } = guest;
     if (
@@ -273,6 +274,7 @@ export function useGuests(
           ? previous.map((row) => (row.id === id ? updated : row))
           : previous,
       );
+      onCommitted?.(updated.updated_at);
       return true;
     } catch {
       // Never rebase an unsaved draft onto an unreviewed newer server version.
@@ -284,7 +286,11 @@ export function useGuests(
     }
   };
 
-  const updateGuest = async (id: string, updates: Partial<Guest>): Promise<boolean> => {
+  const updateGuest = async (
+    id: string,
+    updates: Partial<Guest>,
+    onReceptionCommitted?: (revision: string) => void,
+  ): Promise<boolean> => {
     if (!eventId || guard()) return false;
     const version = contextVersion.current;
     const current = guests.find((g) => g.id === id);
@@ -295,7 +301,7 @@ export function useGuests(
       updates.gift_amount !== undefined ||
       updates.payment_method !== undefined
     ) {
-      return updateReception(current, updates, version);
+      return updateReception(current, updates, version, onReceptionCommitted);
     }
     const next = { ...current, ...updates };
     setGuests((prev) => prev.map((g) => (g.id === id ? { ...g, ...updates } : g)));

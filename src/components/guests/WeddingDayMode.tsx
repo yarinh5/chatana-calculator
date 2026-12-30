@@ -35,6 +35,7 @@ const EMPTY_PENDING = new Map<string, number>();
 
 export function WeddingDayMode({
   guests,
+  listError,
   stats,
   onUpdate,
   onRefresh,
@@ -56,8 +57,13 @@ export function WeddingDayMode({
   responsesLoading,
 }: {
   guests: Guest[];
+  listError: boolean;
   stats: { arrivedCount: number; totalInvited: number; totalGifts: number | null };
-  onUpdate: (id: string, updates: Partial<Guest>) => Promise<boolean>;
+  onUpdate: (
+    id: string,
+    updates: Partial<Guest>,
+    onCommitted: (revision: string) => void,
+  ) => Promise<boolean>;
   onRefresh: () => Promise<{ guestsUpdated: boolean; detailsUpdated: boolean }>;
   receptionConflicts: ReadonlySet<string>;
   leaveGuard: Ref<() => boolean>;
@@ -89,6 +95,7 @@ export function WeddingDayMode({
   const [openId, setOpenId] = useState<string | null>(null);
   const [arrivalDraft, setArrivalDraft] = useState<string | null>(null);
   const [giftDraft, setGiftDraft] = useState<GiftDraft | null>(null);
+  const [draftRevision, setDraftRevision] = useState<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [refreshing, setRefreshing] = useState(false);
@@ -152,6 +159,8 @@ export function WeddingDayMode({
   const invitedCount = calculated.invited;
 
   const openGuest = openId ? guests.find((guest) => guest.id === openId) : undefined;
+  const hasDraft = arrivalDraft !== null || giftDraft !== null;
+  const staleDraft = hasDraft && !!openGuest && draftRevision !== openGuest.updated_at;
   const arrivalChanged =
     !!openGuest && arrivalDraft !== null && arrivalDraft !== String(arrivalCount(openGuest));
   const giftChanged =
@@ -204,7 +213,13 @@ export function WeddingDayMode({
   }
 
   async function save(guest: Guest, updates: Partial<Guest>, kind: "attendance" | "gift") {
-    if (readOnly || receptionConflicts.has(guest.id) || pendingRef.current || refreshRef.current)
+    if (
+      readOnly ||
+      receptionConflicts.has(guest.id) ||
+      (guest.id === openId && staleDraft) ||
+      pendingRef.current ||
+      refreshRef.current
+    )
       return;
     if (kind === "attendance" && attendanceLocked) {
       onAttendanceBlocked?.();
@@ -228,7 +243,10 @@ export function WeddingDayMode({
     setPendingId(guest.id);
     setErrors((current) => ({ ...current, [guest.id]: "" }));
     try {
-      const ok = await onUpdate(guest.id, updates);
+      // Only our own confirmed write may advance a second draft on the same card.
+      const ok = await onUpdate(guest.id, updates, (revision) => {
+        if (mountedRef.current && guest.id === openId) setDraftRevision(revision);
+      });
       if (!mountedRef.current) return;
       if (!ok) {
         setErrors((current) => ({
@@ -333,22 +351,28 @@ export function WeddingDayMode({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card p-3 text-sm">
-        <span>מפעילים אחרים עשויים לעדכן הגעה. רעננו את הרשימה לפני סימון נוסף.</span>
+        {listError ? (
+          <span role="alert" className="text-destructive">
+            רשימת המוזמנים לא התעדכנה. העריכה חסומה עד לרענון מוצלח.
+          </span>
+        ) : (
+          <span>מפעילים אחרים עשויים לעדכן הגעה. רעננו את הרשימה לפני סימון נוסף.</span>
+        )}
         <button
           type="button"
           onClick={() => void refreshReception()}
           disabled={refreshing || !!pendingId}
           className="min-h-10 rounded-lg border border-border px-3 font-medium disabled:opacity-50"
         >
-          {refreshing ? "מרעננים..." : "רענון רשימת המוזמנים"}
+          {refreshing ? "מרעננים..." : listError ? "נסה שוב" : "רענון רשימת המוזמנים"}
         </button>
       </div>
-      {refreshStatus === "success" && (
+      {!listError && refreshStatus === "success" && (
         <p role="status" className="text-xs text-success">
           הרשימה עודכנה. פרטים פתוחים נסגרו כדי למנוע עריכה של נתונים ישנים.
         </p>
       )}
-      {refreshStatus === "failed" && (
+      {!listError && refreshStatus === "failed" && (
         <p role="alert" className="text-xs text-destructive">
           חלק מנתוני הקבלה לא התרעננו. נסו שוב לפני עריכה.
         </p>
@@ -511,7 +535,8 @@ export function WeddingDayMode({
       )}
       <div className="space-y-3">
         {results.map((guest) => {
-          const conflicted = receptionConflicts.has(guest.id);
+          const conflicted =
+            receptionConflicts.has(guest.id) || (guest.id === openId && staleDraft);
           const assigned =
             seating.kind === "ready"
               ? (seating.byGuestId[guest.id]?.reduce((total, place) => total + place.count, 0) ?? 0)
@@ -673,7 +698,10 @@ export function WeddingDayMode({
                         inputMode="numeric"
                         disabled={readOnly || conflicted || refreshing || !!pendingId}
                         value={arrivalDraft ?? String(currentCount)}
-                        onChange={(event) => setArrivalDraft(event.target.value)}
+                        onChange={(event) => {
+                          if (!hasDraft) setDraftRevision(guest.updated_at);
+                          setArrivalDraft(event.target.value);
+                        }}
                         className="mt-1 block min-h-10 w-24 rounded-lg border border-border bg-background px-2"
                       />
                     </label>
@@ -704,9 +732,10 @@ export function WeddingDayMode({
                             !!pendingId
                           }
                           value={gift.amount}
-                          onChange={(event) =>
-                            setGiftDraft({ ...gift, amount: event.target.value })
-                          }
+                          onChange={(event) => {
+                            if (!hasDraft) setDraftRevision(guest.updated_at);
+                            setGiftDraft({ ...gift, amount: event.target.value });
+                          }}
                           className="mt-1 block min-h-10 w-28 rounded-lg border border-border bg-background px-2"
                         />
                       </label>
@@ -723,9 +752,10 @@ export function WeddingDayMode({
                             !!pendingId
                           }
                           value={gift.method}
-                          onChange={(event) =>
-                            setGiftDraft({ ...gift, method: event.target.value })
-                          }
+                          onChange={(event) => {
+                            if (!hasDraft) setDraftRevision(guest.updated_at);
+                            setGiftDraft({ ...gift, method: event.target.value });
+                          }}
                           className="mt-1 block min-h-10 rounded-lg border border-border bg-background px-2"
                         >
                           <option value="">לא צוין</option>

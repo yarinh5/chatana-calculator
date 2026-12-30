@@ -450,6 +450,109 @@ async function station(browser, account, sharedEventId, verify) {
   };
 }
 
+async function checkLateListDuringDraft(first, second, verify) {
+  const { page, count, amount } = first;
+  await button(page, "חזרה לניהול").click();
+  await page.locator("summary").filter({ hasText: "קטגוריות מוזמנים" }).click();
+  await page.getByLabel("שם קטגוריה חדשה").fill("חברים");
+  await button(page, "צור קטגוריה").click();
+  await page.getByLabel("שם קטגוריה חברים", { exact: true }).fill("לימודים");
+  await second.count.fill("2");
+  await second.saveCount.click();
+  await second.showCount(2);
+  await verify(2);
+
+  // Hold the guest read triggered by the rename until a draft is open at reception.
+  const url = "**/rpc/list_workspace_guests*";
+  const { promise, resolve } = Promise.withResolvers();
+  const hold = async (route) => {
+    await promise;
+    await route.continue();
+  };
+  await page.route(url, hold, { times: 1 });
+  try {
+    const requested = page.waitForRequest(url, { timeout: 7000 });
+    await button(page, "שמור שם").click();
+    await requested;
+    await button(page, "מצב יום החתונה").click();
+    await button(page, "הגעה חלקית / מתנה").click();
+    assert.equal(await count.inputValue(), "0");
+    await count.fill("1");
+    await amount.fill("75");
+  } finally {
+    resolve();
+  }
+  await first.expectConflict();
+  assert.equal(await count.inputValue(), "1");
+  assert.equal(await amount.inputValue(), "75");
+  assert.ok(await first.saveCount.isDisabled());
+  assert.ok(await first.saveGift.isDisabled());
+  assert.ok(await button(page, "סמן את כל קבוצת " + group + " כהגיעה").isDisabled());
+  await verify(2);
+  await first.refresh();
+  assert.equal(await count.inputValue(), "2");
+  assert.equal(await amount.inputValue(), "0");
+
+  // Saving one field ourselves advances the other draft without losing it.
+  await amount.fill("75");
+  await count.fill("0");
+  await first.saveCount.click();
+  await first.showCount(0);
+  assert.ok(await first.saveGift.isEnabled());
+  assert.equal(await amount.inputValue(), "75");
+  await first.saveGift.click();
+  await first.showTotal(75);
+  await verify(0, 75);
+  await amount.fill("0");
+  await first.saveGift.click();
+  await first.showTotal(0);
+  await verify(0);
+  await second.refresh();
+}
+
+async function retryInterruptedRead(station, savedCount, savedAmount, verify) {
+  const { page, count, amount, saveCount, saveGift } = station;
+  await count.fill("1");
+  await amount.fill("75");
+  const reads = "**/rpc/list_workspace_guests*";
+  let requests = 0;
+  let writes = 0;
+  const watch = (request) => {
+    if (request.method() !== "POST") return;
+    if (request.url().includes("/rpc/list_workspace_guests")) requests++;
+    if (request.url().includes("/rpc/set_workspace_guest_reception")) writes++;
+  };
+  page.on("request", watch);
+  const fail = (route) => route.fulfill({ status: 503, json: { message: "QA interrupted read" } });
+  await page.route(reads, fail);
+  try {
+    await expectDiscardPrompt(page, () => button(page, "רענון רשימת המוזמנים").click(), true);
+    await page.getByText(/רשימת המוזמנים לא התעדכנה/).waitFor({ timeout: 7000 });
+  } finally {
+    await page.unroute(reads, fail);
+  }
+  assert.ok(await saveCount.isDisabled());
+  assert.ok(await saveGift.isDisabled());
+  assert.equal(await amount.inputValue(), "75");
+  const beforeRetry = requests;
+  const retry = button(page, "נסה שוב");
+  await expectDiscardPrompt(page, () => retry.click());
+  assert.equal(requests, beforeRetry);
+  assert.equal(await count.inputValue(), "1");
+  assert.equal(await amount.inputValue(), "75");
+  await expectDiscardPrompt(page, () => retry.click(), true);
+  await page.getByText(/הרשימה עודכנה/).waitFor({ timeout: 7000 });
+  assert.equal(await count.count(), 0, "A successful retry must discard the stale draft");
+  assert.equal(requests, beforeRetry + 1);
+  await button(page, "הגעה חלקית / מתנה").click();
+  assert.equal(await count.inputValue(), String(savedCount));
+  assert.equal(await amount.inputValue(), String(savedAmount));
+  assert.ok(await saveGift.isDisabled());
+  assert.equal(writes, 0);
+  page.off("request", watch);
+  await verify(savedCount, savedAmount, savedAmount ? "העברה" : null);
+}
+
 async function checkStaleEdits(a, b, verify) {
   // Draft both edits before the first save so they start at the same revision.
   await a.count.fill("2");
@@ -469,7 +572,7 @@ async function checkStaleEdits(a, b, verify) {
   await verify(3);
 
   // Bring the first station up to date before testing a separate gift conflict.
-  await a.refresh();
+  await retryInterruptedRead(a, 3, 0, verify);
   await a.showCount(3);
   await a.amount.fill("420");
   await a.method.selectOption("מזומן");
@@ -566,9 +669,10 @@ try {
   const first = await station(browser, owner, undefined, verify);
   const second = await station(browser, editor, eventId, verify);
   await first.refresh();
+  await checkLateListDuringDraft(first, second, verify);
   await checkStaleEdits(first, second, verify);
   // The last gift was saved by the editor. Both tables must start at that revision.
-  await first.refresh();
+  await retryInterruptedRead(first, 3, 580, verify);
   assert.equal(await first.amount.inputValue(), "580");
   await checkTable(second, first, verify);
   await checkManagerAccess(second);
@@ -616,5 +720,5 @@ try {
   }
 }
 console.log(
-  "PASS full check-in, retained gift after failure, retry, masked gift access, owner/editor conflicts and explicit refresh",
+  "PASS full check-in, gift recovery, interrupted retry, late list, masked gifts, owner/editor conflicts and explicit refresh",
 );
