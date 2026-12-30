@@ -37,6 +37,44 @@ test("writes and reads a two-sheet guest workbook with Hebrew and literal formul
   assert.match(guestText, /דנה,מבוגר/u);
 });
 
+test("smart reimport of a guest export keeps only group names, sizes, sides and phones", async () => {
+  const group = {
+    "שם מלא": "כהן, מיה ודן",
+    "מספר אנשים": 2,
+    צד: "כלה",
+    "קטגוריית קבוצה": "חברים",
+    קרבה: "עבודה",
+    "צריכים הסעה": "כן",
+    "נקודת איסוף": "private pickup",
+    טלפון: "0501234567",
+    אימייל: "private@example.test",
+    הערות: "private note",
+  };
+  const members = {
+    sheet: "פירוט אישי",
+    data: toExcelSheetData(
+      ["שם קבוצה", "שם משתתף", "גיל", "מנה", "הערות תזונה", "נגישות"],
+      [{ "שם משתתף": "member name", "הערות תזונה": "private diet", נגישות: "private access" }],
+    ),
+  };
+  const expected = 'שם מלא,מספר אנשים,צד,טלפון\n"כהן, מיה ודן",2,כלה,0501234567\nמשפחת לב,3,חתן,';
+  const rows = [
+    { ...group, הגעה: "הגיע", "הגיעו בפועל": 1, מתנה: 345.67, "אמצעי תשלום": "Bit" },
+    { "שם מלא": "משפחת לב", "מספר אנשים": 3, צד: "חתן" },
+  ];
+  const groups = { sheet: "מוזמנים", data: toExcelSheetData(Object.keys(rows[0]), rows) };
+  const file = await workbook("guest-list.xlsx", [groups, members]);
+  assert.equal(await readGuestSpreadsheetText(file), expected);
+
+  // Optional attendance and gift columns may be absent depending on the exporting role.
+  const limited = await workbook("renamed.xlsx", [
+    { sheet: "אחר", data: toExcelSheetData(["private"], [{ private: "unrelated notes" }]) },
+    { sheet: "מוזמנים", data: toExcelSheetData(Object.keys(group).reverse(), rows) },
+    members,
+  ]);
+  assert.equal(await readGuestSpreadsheetText(limited), expected);
+});
+
 test("contact spreadsheets use structured names when display names are blank and split phone lists", async () => {
   const file = await workbook("contact-list.xlsx", [
     {

@@ -141,6 +141,7 @@ export function ImportGuestModal({
       const clean = parsed.filter((g) => g.full_name);
       if (!clean.length) {
         toast.error("לא זוהו אורחים בטקסט");
+        return;
       }
       setRows(clean);
       setWarnings(data?.warnings ?? []);

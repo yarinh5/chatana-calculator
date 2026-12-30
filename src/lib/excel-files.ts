@@ -52,10 +52,29 @@ async function readSheets(file: Blob & { name: string }) {
   return sheets;
 }
 
-/** Keep the existing smart guest import contract: text from every worksheet. */
+const IMPORT_GROUP_FIELDS = ["שם מלא", "מספר אנשים", "צד", "טלפון"];
+const GUEST_EXPORT_HEADERS = [
+  ...IMPORT_GROUP_FIELDS,
+  "קטגוריית קבוצה",
+  "צריכים הסעה",
+  "נקודת איסוף",
+];
+
+/** Native exports include private columns and a separate sheet of individual guest details. */
 export async function readGuestSpreadsheetText(file: Blob & { name: string }): Promise<string> {
   const sheets = await readSheets(file);
-  const text = sheets.map((sheet) => rowsToCsv(sheet.data)).join("\n");
+  const exported = sheets.find(
+    ({ sheet, data }) =>
+      sheet === "מוזמנים" && GUEST_EXPORT_HEADERS.every((field) => data[0]?.includes(field)),
+  );
+  let text: string;
+  if (exported) {
+    const columns = IMPORT_GROUP_FIELDS.map((field) => exported.data[0].indexOf(field));
+    text = rowsToCsv(exported.data.map((row) => columns.map((column) => row[column] ?? null)));
+  } else {
+    // General workbooks may split the guest list across multiple worksheets.
+    text = sheets.map((sheet) => rowsToCsv(sheet.data)).join("\n");
+  }
   if (text.length > MAX_GUEST_TEXT_CHARS) {
     throw new Error("תוכן הקובץ ארוך מדי לניתוח. פצלו את הרשימה לקבצים קטנים יותר.");
   }
