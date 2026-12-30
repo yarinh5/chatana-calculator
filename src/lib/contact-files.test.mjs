@@ -139,6 +139,56 @@ test("a broken card boundary never returns a partial phone export or leaks field
 
 const limit = 5 * 1024 * 1024;
 
+test("phone exports restore UTF-8 split inside display and given names before decoding", async () => {
+  const name = Buffer.from("דנה");
+  const symbol = Buffer.from("🌷");
+  for (const photoSize of [20, limit]) {
+    const photo = "PHOTO;ENCODING=b:" + "A".repeat(photoSize);
+    const file = new File(
+      [
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:",
+        name.subarray(0, 1),
+        "\r\n ",
+        name.subarray(1),
+        " לוי ",
+        symbol.subarray(0, 2),
+        "\r\n\t",
+        symbol.subarray(2),
+        "\r\nN:לוי;",
+        name.subarray(0, 3),
+        "\r\n\t",
+        name.subarray(3),
+        ";;;\r\n",
+        photo,
+        "\r\n TEL:0501111111\r\nNOTE:private\r\n\tTEL:0502222222\r\nTEL:0503333333\r\nEND:VCARD",
+      ],
+      "phone.vcf",
+    );
+    assert.deepEqual(await readContactFiles([file]), [
+      { fullName: "דנה לוי 🌷", givenName: "דנה", phones: ["0503333333"] },
+    ]);
+  }
+});
+
+test("a broken sequence or missing fold marker still rejects the complete contact batch", async () => {
+  for (const split of ["\r\n", "\r\n  ", "\r\n \r\n ", "\r\n X"]) {
+    const file = new File(
+      [
+        "BEGIN:VCARD\r\nFN:private",
+        Uint8Array.of(0xd7),
+        split,
+        Uint8Array.of(0x93),
+        "\r\nEND:VCARD",
+      ],
+      "private.vcf",
+    );
+    await assert.rejects(
+      readContactFiles([first, file]),
+      (error) => /קובץ 2 מתוך 2.*UTF-8/.test(error.message) && !/private|דנה/.test(error.message),
+    );
+  }
+});
+
 test("2,000 contacts with folded photos fit without reading the complete file into memory", async () => {
   const photo = "item1.PHOTO;ENCODING=b;TYPE=JPEG:AAAA" + "\r\n AAAAAAAA".repeat(300);
   const cards = Array.from({ length: 2_000 }, (_, index) =>

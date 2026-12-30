@@ -30,20 +30,42 @@ function readCsv(bytes: Uint8Array, confirmHebrew: () => boolean): RawContact[] 
   return parseContactCsv(text);
 }
 
+const CR = 13,
+  LF = 10,
+  SPACE = 32,
+  TAB = 9;
+
+function parseVCardBytes(bytes: Uint8Array): RawContact[] {
+  // RFC 6350 §3.2: some writers fold inside a UTF-8 character. Repair only
+  // those folds here. The parser needs other line breaks for quoted-printable
+  // values, detached continuations and property boundaries.
+  let length = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const byte = bytes[i];
+    if ((byte === CR || byte === LF) && bytes[i - 1] >= 0x80) {
+      const marker = i + (byte === CR && bytes[i + 1] === LF ? 2 : 1);
+      const next = bytes[marker + 1];
+      if ((bytes[marker] === SPACE || bytes[marker] === TAB) && next >= 0x80 && next < 0xc0) {
+        i = marker;
+        continue;
+      }
+    }
+    bytes[length++] = byte;
+  }
+  return parseVCardContacts(new TextDecoder().decode(bytes.subarray(0, length)));
+}
+
 // Keep the vCard parser's input bounded even when a phone embeds an entire photo
 // album. Keep the PHOTO header as a field boundary so the preceding name / number
 // cannot absorb a continuation. Only decode the retained UTF-8 bytes once complete.
 async function readVCard(file: File, isCurrent: () => boolean): Promise<RawContact[]> {
-  if (file.size <= MAX_EXCEL_FILE_BYTES) return parseVCardContacts(await file.text());
+  if (file.size <= MAX_EXCEL_FILE_BYTES)
+    return parseVCardBytes(new Uint8Array(await file.arrayBuffer()));
   const bytes = new Uint8Array(MAX_EXCEL_FILE_BYTES);
   const decoder = new TextDecoder();
   const chunkSize = 256 * 1024;
   let size = 0;
-  const CR = 13,
-    LF = 10,
-    SPACE = 32,
-    TAB = 9,
-    COLON = 58,
+  const COLON = 58,
     EQUALS = 61;
   let headerStart = 0;
   let lineStart = true;
@@ -89,7 +111,7 @@ async function readVCard(file: File, isCurrent: () => boolean): Promise<RawConta
       }
     }
   }
-  return parseVCardContacts(decoder.decode(bytes.subarray(0, size)));
+  return parseVCardBytes(bytes.subarray(0, size));
 }
 
 async function readFile(
