@@ -7,6 +7,7 @@ import {
 } from "./contact-import.ts";
 import type { GuestSide } from "./guest-domain.ts";
 import type { ImportedContact } from "./contact-import-request.ts";
+import { newSecureUuid } from "./secure-uuid.ts";
 import type { Database } from "../integrations/supabase/types.ts";
 
 type ContactRequest =
@@ -28,6 +29,8 @@ export type ContactDraftRow = {
 export type ContactDraftRecord = ContactDraftScope & {
   key: string;
   schemaVersion: 1;
+  /** Absent on device drafts saved before cross-tab checks were introduced. */
+  revision?: string;
   createdAt: number;
   expiresAt: number;
   rows: ContactDraftRow[];
@@ -124,6 +127,8 @@ export function readContactDraft(
   const draft = candidate as Partial<ContactDraftRecord>;
   if (
     draft.schemaVersion !== 1 ||
+    (draft.revision !== undefined &&
+      (typeof draft.revision !== "string" || !uuidPattern.test(draft.revision))) ||
     draft.key !== contactDraftKey(scope) ||
     draft.userId !== scope.userId ||
     draft.eventId !== scope.eventId ||
@@ -262,10 +267,68 @@ async function transact<T>(
   });
 }
 
-export async function saveContactDraft(draft: ContactDraftRecord): Promise<void> {
-  await transact<void>("readwrite", (store) => {
-    store.put(draft);
+export class ContactDraftConflict extends Error {
+  readonly latest: ContactDraftRecord | null;
+  constructor(latest: ContactDraftRecord | null) {
+    super("LOCAL_DRAFT_CONFLICT");
+    this.latest = latest;
+  }
+}
+
+export function sameContactDraft(
+  current: ContactDraftRecord | null,
+  expected: ContactDraftRecord | null,
+) {
+  if (!current || !expected) return current === expected;
+  if (current.key !== expected.key) return false;
+  if (current.revision || expected.revision) return current.revision === expected.revision;
+  // A legacy record has no revision. Compare the complete snapshot, not the creation time.
+  return JSON.stringify(current) === JSON.stringify(expected);
+}
+
+// The browser serializes readwrite transactions on this store across tabs. A separate
+// load before writing would let another tab remove or replace the draft in between.
+async function changeContactDraft(
+  scope: ContactDraftScope,
+  expected: ContactDraftRecord | null,
+  next: ContactDraftRecord | null,
+) {
+  const key = contactDraftKey(scope);
+  if (next && next.key !== key) throw new Error("LOCAL_DRAFT_SCOPE_MISMATCH");
+  const conflict = await transact<ContactDraftConflict | null>("readwrite", (store, finish) => {
+    const request = store.get(key);
+    request.onsuccess = () => {
+      const current = request.result ?? null;
+      if (!sameContactDraft(current, expected)) {
+        finish(new ContactDraftConflict(readContactDraft(current, scope)));
+        return;
+      }
+      if (next !== expected) {
+        if (next) store.put(next);
+        else store.delete(key);
+      }
+      finish(null);
+    };
   });
+  if (conflict) throw conflict;
+}
+
+export async function saveContactDraft(
+  draft: ContactDraftRecord,
+  expected: ContactDraftRecord | null = draft.revision ? draft : null,
+  replace = false,
+): Promise<ContactDraftRecord> {
+  // Opening or closing an unchanged draft still verifies that it exists, but must
+  // not invalidate other readers. Explicit replacement always starts a new revision.
+  const unchanged =
+    !replace &&
+    expected !== draft &&
+    expected &&
+    JSON.stringify({ ...expected, revision: undefined }) ===
+      JSON.stringify({ ...draft, revision: undefined });
+  const next = unchanged ? expected : { ...draft, revision: newSecureUuid() };
+  await changeContactDraft(draft, expected, next);
+  return next;
 }
 
 export async function loadContactDraft(
@@ -276,15 +339,14 @@ export async function loadContactDraft(
     const request = store.get(contactDraftKey(scope));
     request.onsuccess = () => finish(request.result);
   });
-  const draft = readContactDraft(candidate, scope);
-  if (candidate && !draft) await deleteContactDraft(scope);
-  return draft;
+  return readContactDraft(candidate, scope);
 }
 
-export async function deleteContactDraft(scope: ContactDraftScope): Promise<void> {
-  await transact<void>("readwrite", (store) => {
-    store.delete(contactDraftKey(scope));
-  });
+export async function deleteContactDraft(
+  scope: ContactDraftScope,
+  expected: ContactDraftRecord | null,
+): Promise<void> {
+  await changeContactDraft(scope, expected, null);
 }
 
 export async function clearAllContactDrafts(): Promise<void> {

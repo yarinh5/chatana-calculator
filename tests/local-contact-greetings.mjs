@@ -1,47 +1,19 @@
 // Start tests/local-browser-qa.mjs first, then run:
-// node tests/local-contact-greetings.mjs <wedding-os-qa directory> [Playwright package root] [--webkit]
+// node tests/local-contact-greetings.mjs <local QA directory> [Playwright package root] [--webkit] [--realtime]
 import assert from "node:assert/strict";
-import { checkCampaignRecovery } from "./campaign-subscription-recovery.mjs";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
+import { checkCampaignRecovery } from "./campaign-subscription-recovery.mjs";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const [, , directory, packageRoot] = process.argv.filter((arg) => arg !== "--webkit");
-if (
-  !directory ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
-    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )
-)
-  throw Error("Select the isolated wedding-os-qa workspace");
-
-function localKeys() {
-  try {
-    const status = execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    return JSON.parse(status);
-  } catch {
-    throw Error("Unable to read local Supabase status");
-  }
-}
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
-if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
-  throw Error("Local keys required");
-const app = "http://127.0.0.1:8097";
-const options = {
+const { API_URL, ANON_KEY, app, service, chromium, webkit } = localAuthFixture(false);
+const admin = service.auth.admin;
+const owner = createClient(API_URL, ANON_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
-};
-const admin = createClient(API_URL, SERVICE_ROLE_KEY, options).auth.admin;
-const owner = createClient(API_URL, ANON_KEY, options);
-const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
+});
 const engine = process.argv.includes("--webkit") ? "webkit" : "chromium";
-const browserType = require("playwright")[engine];
+const browserType = engine === "webkit" ? webkit : chromium;
 const contacts = [
   { name: "ג׳ני כהן", phone: "+972501000101", greeting: "ג׳ני" },
   { name: "משפחת לוי", phone: "+972501000102", greeting: "ג׳ורג׳" },
@@ -105,7 +77,9 @@ async function qaPage(browser, mobile, selection) {
     }
     return route.continue();
   });
-  await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+  await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321|45321)\/)/, (ws) =>
+    ws.close(),
+  );
   if (mobile && selection !== null)
     await context.addInitScript(
       (picked) => {

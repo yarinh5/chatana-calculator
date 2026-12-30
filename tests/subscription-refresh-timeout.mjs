@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 // Repeat the subscription read on return to the app, leaving all other requests intact.
 export async function interruptSubscriptionRefresh(page, apiUrl, waitForPause) {
-  assert.equal(apiUrl, "http://127.0.0.1:54321");
+  assert.ok(["http://127.0.0.1:54321", "http://127.0.0.1:45321"].includes(apiUrl));
   const pattern = apiUrl + "/rest/v1/subscriptions*";
   let failures = 0;
   await page.route(pattern, (route) => {

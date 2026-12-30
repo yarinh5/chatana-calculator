@@ -7,6 +7,8 @@ import {
   contactDraftKey,
   shouldPurgeContactDraft,
   saveContactDraft,
+  ContactDraftConflict,
+  deleteContactDraft,
   loadContactDraft,
   clearAllContactDrafts,
   frozenContactCategoryIsCurrent,
@@ -379,8 +381,11 @@ test("expired and malformed drafts from other accounts are marked for cleanup", 
   assert.equal(shouldPurgeContactDraft({ ...other, schemaVersion: 2 }, 1_001), true);
 });
 
-test("IndexedDB loading purges expired drafts across accounts, retains pending requests, and supports clearing all", async () => {
+function installDraftStorage(t) {
   const original = globalThis.indexedDB;
+  t.after(() => {
+    globalThis.indexedDB = original;
+  });
   const records = new Map();
   const database = {
     objectStoreNames: { contains: () => true },
@@ -450,51 +455,136 @@ test("IndexedDB loading purges expired drafts across accounts, retains pending r
       return request;
     },
   };
-  try {
-    const live = makeContactDraft({
-      ...scope,
-      now: Date.now(),
-      rows: [
-        {
-          fullName: "דנה לוי",
-          phones: ["+972541234567"],
-          normalizedPhones: ["+972541234567"],
-          status: "ready",
-          selectedPhone: "+972541234567",
-        },
-      ],
-      choices: { 0: "invite" },
-      phones: {},
-      groupSizes: {},
-      categoryIds: {},
-      sides: {},
-      requests: new Map([[0, request]]),
-      saved: new Set(),
-    });
-    const expired = makeContactDraft({
-      userId: "old-user",
-      eventId: "old-event",
-      now: 1_000,
-      rows: [],
-      choices: {},
-      phones: {},
-      groupSizes: {},
-      categoryIds: {},
-      sides: {},
-      requests: new Map(),
-      saved: new Set(),
-    });
-    await saveContactDraft(expired);
-    await saveContactDraft(live);
-    const loaded = await loadContactDraft(scope);
-    assert.deepEqual(loaded?.rows[0].request, request);
-    assert.equal(records.has(expired.key), false);
-    assert.equal(records.size, 1);
-    await clearAllContactDrafts();
+  return records;
+}
+
+test("IndexedDB loading purges expired drafts across accounts, retains pending requests, and supports clearing all", async (t) => {
+  const records = installDraftStorage(t);
+  const live = makeContactDraft({
+    ...scope,
+    now: Date.now(),
+    rows: [
+      {
+        fullName: "דנה לוי",
+        phones: ["+972541234567"],
+        normalizedPhones: ["+972541234567"],
+        status: "ready",
+        selectedPhone: "+972541234567",
+      },
+    ],
+    choices: { 0: "invite" },
+    phones: {},
+    groupSizes: {},
+    categoryIds: {},
+    sides: {},
+    requests: new Map([[0, request]]),
+    saved: new Set(),
+  });
+  const expired = makeContactDraft({
+    userId: "old-user",
+    eventId: "old-event",
+    now: 1_000,
+    rows: [],
+    choices: {},
+    phones: {},
+    groupSizes: {},
+    categoryIds: {},
+    sides: {},
+    requests: new Map(),
+    saved: new Set(),
+  });
+  await saveContactDraft(expired);
+  await saveContactDraft(live);
+  const loaded = await loadContactDraft(scope);
+  assert.deepEqual(loaded?.rows[0].request, request);
+  assert.equal(records.has(expired.key), false);
+  assert.equal(records.size, 1);
+  await clearAllContactDrafts();
+  assert.equal(records.size, 0);
+});
+
+test("closing another tab cannot restore a removed device draft or its pending requests", async (t) => {
+  const records = installDraftStorage(t);
+  const snapshot = makeContactDraft({ ...pendingImport, now: Date.now() });
+  for (const remove of [deleteContactDraft, clearAllContactDrafts]) {
+    const first = await saveContactDraft(snapshot);
+    const other = await loadContactDraft(scope);
+    assert.deepEqual(other, first);
+    assert.deepEqual(await saveContactDraft(snapshot, other), first);
+    await remove(scope, first);
+    assert.equal(await loadContactDraft(scope), null);
+    await assert.rejects(saveContactDraft(other), ContactDraftConflict);
+    await assert.rejects(
+      saveContactDraft(snapshot, other),
+      (e) => e instanceof ContactDraftConflict && e.latest === null,
+    );
+    await assert.rejects(
+      saveContactDraft({ ...snapshot, receipts: undefined }, other),
+      ContactDraftConflict,
+    );
     assert.equal(records.size, 0);
-  } finally {
-    globalThis.indexedDB = original;
   }
+});
+
+test("a different tab cannot overwrite or delete an updated, replaced or recreated draft with the same timestamps", async (t) => {
+  installDraftStorage(t);
+  const snapshot = makeContactDraft({ ...pendingImport, now: Date.now() });
+  const first = await saveContactDraft(snapshot);
+  const edited = makeContactDraft({
+    ...pendingImport,
+    now: snapshot.createdAt,
+    groupSizes: { 2: "3" },
+  });
+  const updated = await saveContactDraft(edited, first);
+  assert.notEqual(updated.revision, first.revision);
+  await assert.rejects(
+    saveContactDraft(snapshot, first),
+    (e) => e instanceof ContactDraftConflict && e.latest?.revision === updated.revision,
+  );
+  await assert.rejects(deleteContactDraft(scope, first), ContactDraftConflict);
+  assert.deepEqual((await loadContactDraft(scope)).rows[1].groupSize, "3");
+  const restored = await saveContactDraft(snapshot, updated);
+  assert.notEqual(restored.revision, first.revision);
+  await assert.rejects(deleteContactDraft(scope, first), ContactDraftConflict);
+  const replaced = await saveContactDraft(snapshot, restored, true);
+  assert.notEqual(replaced.revision, restored.revision);
+  await assert.rejects(saveContactDraft(snapshot, restored), ContactDraftConflict);
+  await deleteContactDraft(scope, replaced);
+  const recreated = await saveContactDraft(snapshot);
+  assert.notEqual(recreated.revision, replaced.revision);
+  await assert.rejects(saveContactDraft(edited, replaced), ContactDraftConflict);
+  await assert.rejects(deleteContactDraft(scope, replaced), ContactDraftConflict);
+  await assert.rejects(saveContactDraft(edited), ContactDraftConflict);
+  assert.deepEqual(await loadContactDraft(scope), recreated);
+});
+
+test("unversioned drafts retain pending requests and receive a revision on the first edit", async (t) => {
+  const records = installDraftStorage(t);
+  const snapshot = makeContactDraft({ ...pendingImport, now: Date.now() });
+  records.set(snapshot.key, structuredClone(snapshot));
+  const original = await loadContactDraft(scope);
+  assert.deepEqual(original, snapshot);
+  const edited = makeContactDraft({
+    ...pendingImport,
+    now: snapshot.createdAt,
+    groupSizes: { 2: "4" },
+  });
+  const updated = await saveContactDraft(edited, original);
+  assert.ok(updated.revision);
+  assert.deepEqual(updated.rows[0].request, request);
+  assert.deepEqual(updated.receipts, [firstReceipt]);
+  await assert.rejects(deleteContactDraft(scope, original), ContactDraftConflict);
+  assert.deepEqual(await loadContactDraft(scope), updated);
+});
+
+test("save checks the target user and event before writing a revision", async (t) => {
+  const records = installDraftStorage(t);
+  const draft = makeContactDraft({ ...pendingImport, now: Date.now() });
+  await assert.rejects(
+    saveContactDraft({ ...draft, key: "another:user" }),
+    /LOCAL_DRAFT_SCOPE_MISMATCH/,
+  );
+  assert.equal(records.size, 0);
 });
 
 test("unavailable IndexedDB rejects instead of presenting a saved draft", async () => {

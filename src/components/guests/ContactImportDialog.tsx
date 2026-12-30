@@ -36,11 +36,13 @@ import {
 } from "@/lib/contact-import-request";
 import {
   clearAllContactDrafts,
+  ContactDraftConflict,
   deleteContactDraft,
   frozenContactCategoryIsCurrent,
   loadContactDraft,
   makeContactDraft,
   purgeExpiredContactDrafts,
+  sameContactDraft,
   saveContactDraft,
   type ContactDraftRecord,
 } from "@/lib/contact-import-draft";
@@ -138,6 +140,7 @@ const DECISION_LABELS: Record<ContactDecision, string> = {
 };
 const CATEGORY_COLORS = ["#e11d48", "#d97706", "#059669", "#2563eb", "#7c3aed"];
 const BULK_UNASSIGNED = "__unassigned__";
+const DRAFT_CONFLICT_MESSAGE = "הטיוטה במכשיר נמחקה או השתנתה בחלון אחר. השמירה האוטומטית הופסקה.";
 
 function ContactAvatar({ photo, fullName }: { photo?: Blob; fullName: string }) {
   const [image, setImage] = useState<{ source: Blob; url: string } | null>(null);
@@ -391,9 +394,9 @@ export function ContactImportDialog({
   const [saving, setSaving] = useState(false);
   const [availableDraft, setAvailableDraft] = useState<ContactDraftRecord | null>(null);
   const [draftEnabled, setDraftEnabled] = useState(false);
-  const [draftStatus, setDraftStatus] = useState<"off" | "saving" | "saved" | "error" | "expired">(
-    "off",
-  );
+  const [draftStatus, setDraftStatus] = useState<
+    "off" | "saving" | "saved" | "error" | "expired" | "conflict"
+  >("off");
   const [picker, setPicker] = useState(browserContactPicker);
   const [includePhotos, setIncludePhotos] = useState(false);
   const [manualName, setManualName] = useState("");
@@ -401,7 +404,7 @@ export function ContactImportDialog({
   const fileVersion = useRef(0);
   const mounted = useRef(true);
   const saveInFlight = useRef(false);
-  const draftCreatedAt = useRef<number | null>(null);
+  const draftSession = useRef<{ createdAt: number; base: ContactDraftRecord | null } | null>(null);
   const draftWriteQueue = useRef<Promise<void>>(Promise.resolve());
   const draftWriteVersion = useRef(0);
   const confirmedRef = useRef(new Set<number>());
@@ -415,9 +418,17 @@ export function ContactImportDialog({
   scopeRef.current = scopeId;
   onImportedRef.current = onImported;
 
+  const stopConflictingDraft = useCallback((latest: ContactDraftRecord | null) => {
+    draftWriteVersion.current++;
+    draftSession.current = null;
+    setDraftEnabled(false);
+    setAvailableDraft(latest);
+    setDraftStatus("conflict");
+  }, []);
+
   const expireDeviceDraft = useCallback(() => {
     draftWriteVersion.current++;
-    draftCreatedAt.current = null;
+    draftSession.current = null;
     setDraftEnabled(false);
     setAvailableDraft(null);
     setDraftStatus("expired");
@@ -428,58 +439,71 @@ export function ContactImportDialog({
       });
   }, []);
 
-  const persistDraft = useCallback(async () => {
-    if (!userId || draftCreatedAt.current === null) throw new Error("LOCAL_DRAFT_UNAVAILABLE");
-    const now = Date.now();
-    const snapshot = makeContactDraft({
+  const persistDraft = useCallback(
+    async (replace = false) => {
+      const session = draftSession.current;
+      if (!userId || !session) throw new Error("LOCAL_DRAFT_UNAVAILABLE");
+      const now = Date.now();
+      const snapshot = makeContactDraft({
+        userId,
+        eventId: scopeId,
+        now,
+        createdAt: session.createdAt,
+        rows: rows ?? [],
+        choices,
+        phones,
+        groupSizes,
+        categoryIds,
+        sides,
+        requests: requests.current,
+        saved: confirmedRef.current,
+        receipts: includeReceipts ? currentReceipts.current : undefined,
+      });
+      if (snapshot.expiresAt <= now) {
+        expireDeviceDraft();
+        throw new Error("LOCAL_DRAFT_EXPIRED");
+      }
+      const version = ++draftWriteVersion.current;
+      setDraftStatus("saving");
+      const write = draftWriteQueue.current.then(async () => {
+        if (draftSession.current !== session) throw new ContactDraftConflict(null);
+        // Compare with the preceding committed write, not the version at render time.
+        if (snapshot.rows.length) {
+          session.base = await saveContactDraft(snapshot, session.base, replace);
+        } else {
+          await deleteContactDraft(snapshot, session.base);
+          session.base = null;
+        }
+      });
+      draftWriteQueue.current = write.catch(() => undefined);
+      try {
+        await write;
+        if (mounted.current && version === draftWriteVersion.current) {
+          if (snapshot.rows.length === 0) setAvailableDraft(null);
+          setDraftStatus("saved");
+        }
+      } catch (cause) {
+        if (mounted.current && draftSession.current === session) {
+          if (cause instanceof ContactDraftConflict) stopConflictingDraft(cause.latest);
+          else if (version === draftWriteVersion.current) setDraftStatus("error");
+        }
+        throw cause;
+      }
+    },
+    [
       userId,
-      eventId: scopeId,
-      now,
-      createdAt: draftCreatedAt.current,
-      rows: rows ?? [],
+      scopeId,
+      rows,
       choices,
       phones,
       groupSizes,
       categoryIds,
       sides,
-      requests: requests.current,
-      saved: confirmedRef.current,
-      receipts: includeReceipts ? currentReceipts.current : undefined,
-    });
-    if (snapshot.expiresAt <= now) {
-      expireDeviceDraft();
-      throw new Error("LOCAL_DRAFT_EXPIRED");
-    }
-    const version = ++draftWriteVersion.current;
-    setDraftStatus("saving");
-    const write = draftWriteQueue.current.then(() =>
-      snapshot.rows.length
-        ? saveContactDraft(snapshot)
-        : deleteContactDraft({ userId, eventId: scopeId }),
-    );
-    draftWriteQueue.current = write.catch(() => undefined);
-    try {
-      await write;
-      if (mounted.current && version === draftWriteVersion.current) {
-        if (snapshot.rows.length === 0) setAvailableDraft(null);
-        setDraftStatus("saved");
-      }
-    } catch (cause) {
-      if (mounted.current && version === draftWriteVersion.current) setDraftStatus("error");
-      throw cause;
-    }
-  }, [
-    userId,
-    scopeId,
-    rows,
-    choices,
-    phones,
-    groupSizes,
-    categoryIds,
-    sides,
-    includeReceipts,
-    expireDeviceDraft,
-  ]);
+      includeReceipts,
+      expireDeviceDraft,
+      stopConflictingDraft,
+    ],
+  );
 
   useEffect(() => {
     if (!userId) return;
@@ -550,7 +574,7 @@ export function ContactImportDialog({
     };
   }, [picker]);
 
-  const restoreSavedDraft = () => {
+  const restoreSavedDraft = async () => {
     if (!availableDraft || saving || reading || !userId) return;
     if (
       rows?.length &&
@@ -560,6 +584,22 @@ export function ContactImportDialog({
     if (availableDraft.expiresAt <= Date.now()) {
       expireDeviceDraft();
       return;
+    }
+    // The resume button can outlive a deletion in another tab. Recheck before
+    // copying names, pending import requests or destinations into the dialog.
+    setReading(true);
+    try {
+      const current = await loadContactDraft({ userId, eventId: scopeId });
+      if (!mounted.current) return;
+      if (!sameContactDraft(current, availableDraft)) {
+        stopConflictingDraft(current);
+        return;
+      }
+    } catch {
+      if (mounted.current) setError("לא הצלחנו לקרוא את הטיוטה מהמכשיר. נסו שוב.");
+      return;
+    } finally {
+      if (mounted.current) setReading(false);
     }
     const restoredRows = prepareContactPreview(
       availableDraft.rows.map((row) => ({
@@ -610,7 +650,7 @@ export function ContactImportDialog({
     setNotImported(0);
     setHistory([]);
     setFileName("טיוטה שמורה במכשיר");
-    draftCreatedAt.current = availableDraft.createdAt;
+    draftSession.current = { createdAt: availableDraft.createdAt, base: availableDraft };
     setDraftEnabled(true);
     setDraftStatus("saved");
     setAvailableDraft(null);
@@ -618,66 +658,75 @@ export function ContactImportDialog({
   };
 
   const enableDeviceDraft = async () => {
-    if (!userId || saving || reading || draftEnabled) return;
+    if (!userId || saving || reading || draftEnabled || draftSession.current) return;
     if (
       availableDraft &&
       !window.confirm("יש טיוטה שמורה במכשיר. יצירת טיוטה חדשה תחליף אותה. להמשיך?")
     )
       return;
-    draftCreatedAt.current = Date.now();
+    const session = { createdAt: Date.now(), base: availableDraft };
+    draftSession.current = session;
     try {
-      await persistDraft();
-      if (!mounted.current) return;
+      await persistDraft(true);
+      if (!mounted.current || draftSession.current !== session) return;
       setDraftEnabled(true);
       setAvailableDraft(null);
       setError("");
-    } catch {
-      if (mounted.current) setError("שמירת טיוטה במכשיר אינה זמינה. אפשר להמשיך בחלון הזה בלבד.");
+    } catch (cause) {
+      if (draftSession.current === session) draftSession.current = null;
+      if (mounted.current && !(cause instanceof ContactDraftConflict))
+        setError("שמירת טיוטה במכשיר אינה זמינה. אפשר להמשיך בחלון הזה בלבד.");
     }
   };
 
-  const removeDeviceDraft = async () => {
-    if (!userId || saving || (!draftEnabled && !availableDraft)) return;
+  const removeDeviceDraft = async (all = false) => {
+    if (!userId || saving || reading || (!all && !draftEnabled && !availableDraft)) return;
     if (
+      all &&
+      !window.confirm(
+        "כל טיוטות ייבוא אנשי הקשר שנשמרו בדפדפן הזה, גם מחשבונות אחרים, יימחקו. בחירות שכבר נשמרו ברשימת המוזמנים לא יימחקו. להמשיך?",
+      )
+    )
+      return;
+    if (
+      !all &&
       hasUnresolvedAttempt &&
       !window.confirm(
         "יש ניסיון שמירה שלא אומת. מחיקת הטיוטה תאבד את מזהה הבקשה לשחזור לאחר רענון. למחוק בכל זאת?",
       )
     )
       return;
-    try {
-      await draftWriteQueue.current;
-      await deleteContactDraft({ userId, eventId: scopeId });
+    const session = draftSession.current;
+    const removal = draftWriteQueue.current.then(async () => {
+      if (all) await clearAllContactDrafts();
+      else {
+        if (session !== draftSession.current) return;
+        await deleteContactDraft(
+          { userId, eventId: scopeId },
+          session ? session.base : availableDraft,
+        );
+      }
+      // Invalidate queued autosaves before letting them run behind a deletion.
+      draftSession.current = null;
+      draftWriteVersion.current++;
       if (!mounted.current) return;
       setDraftEnabled(false);
       setDraftStatus("off");
-      draftCreatedAt.current = null;
       setAvailableDraft(null);
       setError("");
-    } catch {
-      if (mounted.current) setError("מחיקת הטיוטה מהמכשיר נכשלה. נסו שוב.");
-    }
-  };
-
-  const removeAllDeviceDrafts = async () => {
-    if (
-      saving ||
-      !window.confirm(
-        "כל טיוטות ייבוא אנשי הקשר שנשמרו בדפדפן הזה, גם מחשבונות אחרים, יימחקו. בחירות שכבר נשמרו ברשימת המוזמנים לא יימחקו. להמשיך?",
-      )
-    )
-      return;
+    });
+    draftWriteQueue.current = removal.catch(() => undefined);
     try {
-      await draftWriteQueue.current;
-      await clearAllContactDrafts();
+      await removal;
+    } catch (cause) {
       if (!mounted.current) return;
-      setDraftEnabled(false);
-      setDraftStatus("off");
-      draftCreatedAt.current = null;
-      setAvailableDraft(null);
-      setError("");
-    } catch {
-      if (mounted.current) setError("מחיקת טיוטות אנשי הקשר מהמכשיר נכשלה. נסו שוב.");
+      if (cause instanceof ContactDraftConflict) stopConflictingDraft(cause.latest);
+      else
+        setError(
+          all
+            ? "מחיקת טיוטות אנשי הקשר מהמכשיר נכשלה. נסו שוב."
+            : "מחיקת הטיוטה מהמכשיר נכשלה. נסו שוב.",
+        );
     }
   };
 
@@ -1209,8 +1258,16 @@ export function ContactImportDialog({
       try {
         await persistDraft();
         if (mounted.current) onClose();
-      } catch {
-        if (mounted.current) setError("הטיוטה לא נשמרה במכשיר. נסו שוב או מחקו אותה במפורש.");
+      } catch (cause) {
+        if (!mounted.current) return;
+        if (cause instanceof ContactDraftConflict) {
+          if (
+            window.confirm(
+              DRAFT_CONFLICT_MESSAGE + "\nבחירות מקומיות שלא נשמרו יאבדו. לסגור בכל זאת?",
+            )
+          )
+            onClose();
+        } else setError("הטיוטה לא נשמרה במכשיר. נסו שוב או מחקו אותה במפורש.");
       }
       return;
     }
@@ -1336,6 +1393,12 @@ export function ContactImportDialog({
             סקירה ושמירה
           </TabsTrigger>
         </TabsList>
+        {draftStatus === "conflict" && (
+          <p role="alert" className="mt-3 rounded-xl bg-secondary p-3 text-sm">
+            {DRAFT_CONFLICT_MESSAGE} הבחירות בחלון הזה נשארו זמינות. לשמירה מחדש עברו ללשונית
+            הייבוא.
+          </p>
+        )}
         {draftStatus === "expired" && (
           <p role="alert" className="mt-3 rounded-xl bg-secondary p-3 text-sm">
             תוקף הטיוטה במכשיר פג. כדי לשמור בחירות חדשות, בחרו שוב בשמירת טיוטה בלשונית הייבוא.
@@ -1528,7 +1591,7 @@ export function ContactImportDialog({
                 <button
                   type="button"
                   onClick={() => void removeDeviceDraft()}
-                  disabled={saving}
+                  disabled={saving || reading || !userId}
                   className="min-h-10 rounded-lg border border-border px-3 disabled:opacity-50"
                 >
                   מחק טיוטה מהמכשיר
@@ -1552,8 +1615,8 @@ export function ContactImportDialog({
             </div>
             <button
               type="button"
-              onClick={() => void removeAllDeviceDrafts()}
-              disabled={saving}
+              onClick={() => void removeDeviceDraft(true)}
+              disabled={saving || reading || !userId}
               className="mt-2 text-xs text-muted-foreground underline disabled:opacity-50"
             >
               מחק את כל טיוטות אנשי הקשר מהמכשיר הזה
