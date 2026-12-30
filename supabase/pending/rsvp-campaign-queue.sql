@@ -345,6 +345,29 @@ begin
 end;
 $$;
 
+-- History and delayed delivery must agree about the approved set. Newly
+-- eligible groups cannot replace removed or changed recipients. The history
+-- caller only counts these rows and never returns their contact details.
+create function private.campaign_pending_targets(
+  _event_id uuid, _campaign_id uuid, _quote_id uuid, _draft jsonb
+) returns table (
+  guest_id uuid, revision uuid, phone text, first_name text, link_id uuid, expires_at timestamptz
+) language sql stable security invoker set search_path = pg_catalog
+as $$
+  select a.guest_id,a.revision,g.phone,nme.first_name,l.id,l.expires_at
+    from private.rsvp_campaign_attempts a
+    join public.guests g on g.id = a.guest_id and g.event_id = _event_id
+    left join public.guest_recipient_names nme on nme.guest_id = g.id and nme.event_id = _event_id
+      and nme.phone_snapshot = g.phone and position('$שם_פרטי' in _draft->>'template') > 0
+    left join public.guest_rsvps rv on rv.guest_id = g.id
+    left join public.guest_rsvp_links l on l.guest_id = g.id
+      and l.revoked_at is null and l.expires_at > statement_timestamp()
+    where a.campaign_id = _campaign_id and a.quote_id = _quote_id and a.status = 'queued'
+      and a.guest_updated_at = g.updated_at and a.name_updated_at is not distinct from nme.updated_at
+      and a.link_id is not distinct from l.id and a.issue_on_claim = (l.id is null)
+      and private.campaign_selected(_draft,g,rv)
+$$;
+
 -- Recover only the approved targets after a restart, never everyone currently
 -- matching the draft. No bearer token, hash, group title or RSVP details leave
 -- the database here. This read does not claim work or issue a personal link.
@@ -381,21 +404,11 @@ begin
   perform set_config('request.jwt.claim.sub',coalesce(previous_subject,''),true);
 
   select jsonb_agg(jsonb_build_object(
-      'guestId',g.id,'revision',a.revision,'phone',g.phone,'firstName',nme.first_name,
-      'linkId',l.id,'expiresAtMs',floor(extract(epoch from l.expires_at)*1000)::bigint
-    ) order by a.guest_id)
+      'guestId',t.guest_id,'revision',t.revision,'phone',t.phone,'firstName',t.first_name,
+      'linkId',t.link_id,'expiresAtMs',floor(extract(epoch from t.expires_at)*1000)::bigint
+    ) order by t.guest_id)
     into recipients
-    from private.rsvp_campaign_attempts a
-    join public.guests g on g.id = a.guest_id and g.event_id = _event_id
-    left join public.guest_recipient_names nme on nme.guest_id = g.id and nme.event_id = _event_id
-      and nme.phone_snapshot = g.phone and position('$שם_פרטי' in reservation.draft->>'template') > 0
-    left join public.guest_rsvps rv on rv.guest_id = g.id
-    left join public.guest_rsvp_links l on l.guest_id = g.id
-      and l.revoked_at is null and l.expires_at > statement_timestamp()
-    where a.campaign_id = _campaign_id and a.quote_id = _quote_id and a.status = 'queued'
-      and a.guest_updated_at = g.updated_at and a.name_updated_at is not distinct from nme.updated_at
-      and a.link_id is not distinct from l.id and a.issue_on_claim = (l.id is null)
-      and private.campaign_selected(reservation.draft,g,rv);
+    from private.campaign_pending_targets(_event_id,_campaign_id,_quote_id,reservation.draft) t;
 
   -- A simultaneous claim may just have issued the links. Its messages belong
   -- exclusively to the winner, not this reader.
@@ -708,6 +721,8 @@ begin
         when b.expires_ms <= floor(extract(epoch from statement_timestamp())*1000)::bigint then 'expired'
         when d.draft is null then 'draft'
         when private.campaign_can_edit(r.event_id,d.draft) is not true then 'access'
+        when (select count(*) from private.campaign_pending_targets(r.event_id,r.id,b.quote_id,d.draft))
+          <> b.recipient_count then 'recipients'
       end,
       'status', jsonb_build_object(
         'claimed', r.has_claims, 'cancelled', r.cancelled_at is not null,
@@ -960,6 +975,7 @@ end;
 $$;
 
 revoke all on function
+  private.campaign_pending_targets(uuid,uuid,uuid,jsonb),
   private.campaign_has_handoff(uuid,uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
   public.can_submit_campaign_attempt(uuid,uuid,uuid,uuid,uuid,integer,uuid),
   public.list_campaign_approvals(uuid,uuid),
@@ -977,6 +993,7 @@ revoke all on function
   public.apply_campaign_delivery_receipts(jsonb)
   from public,anon,authenticated;
 grant execute on function
+  private.campaign_pending_targets(uuid,uuid,uuid,jsonb),
   private.campaign_has_handoff(uuid,uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
   public.can_submit_campaign_attempt(uuid,uuid,uuid,uuid,uuid,integer,uuid),
   public.list_campaign_approvals(uuid,uuid),

@@ -23,7 +23,7 @@ const options = {
 const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
 const anon = createClient(API_URL, ANON_KEY, options);
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 
 // Requires the pending local campaign queue SQL. Only the review function is routed
 // in-process. Browser Auth, RPCs and the handler's store use real loopback services.
@@ -492,7 +492,17 @@ function reviewFixture(
       true,
     );
   }
-  return { calls, routeReview, verifyQueue, scheduled, editDraft, rejectFirst };
+  async function changePhone() {
+    checked(
+      await owner.rpc("update_workspace_guest_details", {
+        _guest_id: people[1].guestId,
+        _phone: "+972501000499",
+        _side: "משותף",
+      }),
+      "change destination after scheduling",
+    );
+  }
+  return { calls, routeReview, verifyQueue, scheduled, editDraft, rejectFirst, changePhone };
 }
 
 async function checkHistory(page, fixture, mobile) {
@@ -518,6 +528,18 @@ async function checkHistory(page, fixture, mobile) {
   }
 
   await openHistory("ממתין לביצוע");
+  await fixture.changePhone();
+  await button(region, "רענון מצב").click();
+  await region.getByText("הביצוע חסום", { exact: true }).waitFor();
+  await region.getByText(/פרטי נמען, קישור או תשובה להזמנה השתנו/).waitFor();
+  assert.ok(
+    await region.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    "Blocked history overflow",
+  );
+  assert.doesNotMatch(await region.innerText(), /501000499/);
+  expected.push("history");
+  assert.deepEqual(fixture.calls, expected);
+  fixture.verifyQueue(true);
   if (!mobile) {
     await fixture.editDraft();
     await openHistory("הביצוע חסום");
@@ -801,7 +823,7 @@ async function run(browser, mobile, scheduled = false) {
     }
   }
 }
-const browser = await chromium.launch();
+const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 try {
   await run(browser, true);
   await run(browser, false);

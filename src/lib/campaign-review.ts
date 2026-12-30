@@ -154,7 +154,7 @@ export type CampaignHistoryEntry = Pick<
   "quoteId" | "draftVersion" | "senderSource"
 > & {
   status: CampaignStatus;
-  blockedBy: "draft" | "expired" | "access" | null;
+  blockedBy: "draft" | "expired" | "access" | "recipients" | null;
 };
 
 // Only the IDs of groups already visible in this workspace's RSVP list.
@@ -176,7 +176,10 @@ export function validCampaignHistory(value: unknown): value is CampaignHistoryEn
       (row.blockedBy !== null &&
         (row.status.claimed ||
           row.status.cancelled ||
-          (row.blockedBy !== "draft" && row.blockedBy !== "expired" && row.blockedBy !== "access")))
+          (row.blockedBy !== "draft" &&
+            row.blockedBy !== "expired" &&
+            row.blockedBy !== "access" &&
+            row.blockedBy !== "recipients")))
     )
       return false;
     seen.add(row.quoteId);

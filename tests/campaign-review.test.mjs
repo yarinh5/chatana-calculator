@@ -233,7 +233,13 @@ test("history is actor scoped, contains summaries only and cannot request anothe
   assert.equal((await handler(request(body, { Authorization: "" }))).status, 401);
   assert.deepEqual(await (await handler(request(body))).json(), { history: [entry] });
   assert.deepEqual(calls, [{ actorId, eventId }]);
+  const blocked = { ...entry, blockedBy: "recipients", status: { ...status, claimed: false } };
+  const pending = fixture({ store: { history: async () => [blocked] } });
+  assert.deepEqual(await (await pending.handler(request(body))).json(), { history: [blocked] });
   for (const rows of [
+    [{ ...blocked, status }],
+    [{ ...blocked, status: { ...blocked.status, cancelled: true } }],
+    [{ ...blocked, guestId: "private" }],
     [entry, entry],
     [{ ...entry, phone: "private" }],
     [{ ...entry, status: { ...status, url: "secret" } }],

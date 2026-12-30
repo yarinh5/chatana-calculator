@@ -337,6 +337,13 @@ function linkCount(campaignId) {
   `),
   );
 }
+async function historyBlock(owner, pending) {
+  const rows = await store.history({ eventId: owner.eid, actorId: owner.actor });
+  const entry = rows.find((row) => row.quoteId === pending.quoteId);
+  assert.ok(entry);
+  assert.equal(entry.status.claimed, false);
+  return entry.blockedBy;
+}
 async function reserve(owner, batch) {
   const cap = capacity(owner.eid, batch.quote.targets.length);
   const booking = await plan(owner, cap, batch, batch.quote.scheduledAtMs - 1);
@@ -409,6 +416,7 @@ async function checkDeferredLinks(owner) {
   const stale = await scheduleForRestart(owner, group);
   const external = await issue(c, group[1].guestId);
   await rejected(resume(stale));
+  assert.equal(await historyBlock(owner, stale.pending), "recipients");
   assert.equal(linkCount(stale.pending.campaignId), 1);
   await verifyPublicLink(external.url.split("/").at(-1), group[1]);
   const unchanged = await store.load(eid, stale.pending.campaignId);
@@ -417,6 +425,7 @@ async function checkDeferredLinks(owner) {
 
   group[1].rsvpLink = { ...external, eventId: eid };
   const mixed = await scheduleForRestart(owner, group);
+  assert.equal(await historyBlock(owner, mixed.pending), null);
   assert.equal(linkCount(mixed.pending.campaignId), 1);
   const noProof = structuredClone(mixed);
   noProof.checks.recipients.find((row) => row.guestId === group[1].guestId).rsvpLink = null;
@@ -547,6 +556,7 @@ async function checkWorkerGuards(owner) {
   assert.equal(called, 1, "Change the name while the eligibility check is in progress");
   await assert.rejects(restart(pending, observed));
   assert.equal(called, 1, "A stale recipient must fail before a new policy check");
+  assert.equal(await historyBlock(owner, pending), "recipients");
   assert.equal(linkCount(pending.campaignId), 0);
   assert.equal(await store.cancel(eid, pending.campaignId), true);
   assert.equal(remaining(pending.capacityId), people.length);
@@ -567,6 +577,11 @@ async function checkRestartedWorker(owner) {
   const pending = await reserve(owner, await scenario(owner, people, "couple", "all", content));
   const { campaignId, capacityId } = pending;
   const [extra] = await audience(owner, 1, { deferLinks: true, offset: 301 });
+  assert.equal(
+    await historyBlock(owner, pending),
+    null,
+    "new groups must not change an existing approval",
+  );
   const oldQueue = await store.load(eid, campaignId);
   const approvedIds = new Set(people.map((p) => p.guestId));
   const proof = policyFor(consentEvidence(people));
@@ -976,6 +991,7 @@ async function checkPartialReplyAfterApproval() {
       owner,
       await scenario(owner, people, "central", "awaiting_only"),
     );
+    assert.equal(await historyBlock(owner, scheduled), null);
     if (when === "before restart") {
       await mark("partially_confirmed");
       await assert.rejects(restart(scheduled, verify));
@@ -992,12 +1008,25 @@ async function checkPartialReplyAfterApproval() {
       );
       assert.equal(observed, true);
     }
+    assert.equal(
+      await historyBlock(owner, scheduled),
+      "recipients",
+      "a partial reply has blocked the original selection",
+    );
     assert.equal(linkCount(scheduled.campaignId), 0);
     assert.equal(
       (await store.load(owner.eid, scheduled.campaignId)).jobs.some((job) => job.claimed),
       false,
     );
+    await mark("awaiting_response");
+    assert.equal(
+      await historyBlock(owner, scheduled),
+      null,
+      "current eligibility must be re-evaluated",
+    );
+    await mark("partially_confirmed");
     assert.equal(await store.cancel(owner.eid, scheduled.campaignId), true);
+    assert.equal(await historyBlock(owner, scheduled), null);
   }
   const legacy = await reserve(owner, await scenario(owner, people, "central", "unanswered"));
   const result = await restart(legacy, verify);

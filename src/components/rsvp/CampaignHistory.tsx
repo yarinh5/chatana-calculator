@@ -25,6 +25,7 @@ const blockingReasons = {
   draft: "הטיוטה השתנתה. התזמון הקודם לא יבוצע.",
   expired: "חלון הביצוע הסתיים.",
   access: "נדרשים מנוי פעיל והרשאות מתאימות לביצוע.",
+  recipients: "פרטי נמען, קישור או תשובה להזמנה השתנו. הקמפיין לא יישלח כל עוד יש אי־התאמה.",
 } as const;
 
 export function CampaignHistory(props: Props) {
