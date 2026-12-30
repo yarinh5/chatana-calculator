@@ -408,7 +408,7 @@ export function summarizeContactDecisions(
     if (saved.has(index)) summary.saved += 1;
   });
   summary.undecided = summary.eligible - summary.decided;
-  summary.percent = summary.eligible ? Math.round((summary.decided / summary.eligible) * 100) : 0;
+  summary.percent = summary.eligible ? (summary.decided / summary.eligible) * 100 : 0;
   return summary;
 }
 
@@ -641,7 +641,16 @@ function contactColumns(header: readonly string[]) {
   const nameColumn = headers.findIndex((key) => NAME_HEADERS.has(key));
   const firstNameColumn = headers.findIndex((key) => FIRST_NAME_HEADERS.has(key));
   const lastNameColumn = headers.findIndex((key) => LAST_NAME_HEADERS.has(key));
-  const phoneColumns = headers.flatMap((key, index) => (isPhoneHeader(key) ? [index] : []));
+  const labels = new Map<string, number>();
+  headers.forEach((key, index) => {
+    const field = /^phone\s*(\d+)\s*-\s*(?:label|type)$/.exec(key);
+    if (field) labels.set(field[1], index);
+  });
+  const phoneColumns = headers.flatMap((key, index) => {
+    if (!isPhoneHeader(key)) return [];
+    const field = /^phone\s*(\d+)\s*-\s*value$/.exec(key);
+    return [{ index, label: field ? labels.get(field[1]) : undefined }];
+  });
   if ((nameColumn < 0 && firstNameColumn < 0) || !phoneColumns.length) return null;
 
   return (row: string[]): RawContact => {
@@ -651,7 +660,17 @@ function contactColumns(header: readonly string[]) {
     return {
       fullName: displayName || structuredName,
       phones: phoneColumns
-        .flatMap((index) => (row[index] ?? "").split(":::"))
+        .flatMap(({ index, label }) => {
+          const values = (row[index] ?? "").split(":::");
+          if (label === undefined || !row[label]) return values;
+          const types = row[label].split(":::");
+          return values.filter((_, i) => {
+            const type = types.length === 1 ? types[0] : types[i];
+            return !/^(?:(?:(?:work|home|other)\s+)?fax|פקס(?: בבית| בעבודה)?)$/i.test(
+              type?.trim() ?? "",
+            );
+          });
+        })
         .map((phone) => phone.trim())
         .filter(Boolean),
       ...(givenName ? { givenName } : {}),
@@ -833,6 +852,8 @@ export function readVCardHeader(lines: readonly string[], index: number) {
   let inQuotes = false;
   let key: string | undefined;
   let quotedPrintable = false;
+  let fax = false;
+  let phone = false;
   const fragments: string[] = [];
   let start = 0;
   for (;;) {
@@ -847,7 +868,20 @@ export function readVCardHeader(lines: readonly string[], index: number) {
       if (key === undefined) key = part.replace(/^.*\./, "").toUpperCase();
       else if (/^ENCODING=(?:QUOTED-PRINTABLE|"QUOTED-PRINTABLE")$/i.test(part))
         quotedPrintable = true;
-      if (char === ":") return { key, quotedPrintable, index, value: line.slice(i + 1) };
+      else if (key === "TEL" && (!part.includes("=") || /^TYPE=/i.test(part))) {
+        // vCard 2.1 bare parameters and RFC 6350 §6.4.1 repeated or grouped types.
+        // A line may explicitly support both fax and phone service.
+        const types = part
+          .replace(/^TYPE=/i, "")
+          .replaceAll('"', "")
+          .split(",");
+        for (const type of types) {
+          if (/^fax$/i.test(type.trim())) fax = true;
+          if (/^(voice|cell|text|textphone)$/i.test(type.trim())) phone = true;
+        }
+      }
+      if (char === ":")
+        return { key, quotedPrintable, faxOnly: fax && !phone, index, value: line.slice(i + 1) };
       start = i + 1;
     }
     if (!/^[ \t]/.test(lines[index + 1])) {
@@ -892,7 +926,7 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
     if (!header) continue;
     index = header.index;
     const { key, quotedPrintable: quoted } = header;
-    const keep = key === "FN" || key === "N" || key === "TEL";
+    const keep = key === "FN" || key === "N" || (key === "TEL" && !header.faxOnly);
     // Consume continuations even for ignored fields. A NOTE may contain text resembling TEL.
     const parts: string[] = [];
     let part = header.value;

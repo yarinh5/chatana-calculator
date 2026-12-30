@@ -30,8 +30,8 @@ async function prepareStructured(dialog, activate, checkLayout) {
       await activate(dialog.locator("summary").filter({ hasText: "הדבקת רשימת אנשי קשר" }));
   };
   const table = [
-    "שם פרטי\tשם משפחה\tנייד\tטלפון 2\tהערות",
-    "דנה\tכהן\t0500015861\t0540015862\tTSV_LOCAL_ONLY",
+    "שם פרטי\tשם משפחה\tPhone 1 - Label\tPhone 1 - Value\tנייד\tטלפון 2\tהערות",
+    "דנה\tכהן\tWork Fax\t030015863\t0500015861\t0540015862\tTSV_LOCAL_ONLY",
   ].join("\n");
   stage = "malformed spreadsheet must not stage even the first row";
   await openPaste();
@@ -75,7 +75,8 @@ async function prepareStructured(dialog, activate, checkLayout) {
       "VERSION:3.0",
       "N:זיו;גל;;;",
       "FN:משפחת זיו",
-      "TEL:052-001-5863",
+      "TEL;TYPE=WORK,FAX:030015863",
+      "TEL;TYPE=CELL:052-001-5863",
       "NOTE:VCARD_LOCAL_ONLY",
       "END:VCARD",
       "BEGIN:VCARD",
@@ -121,7 +122,9 @@ async function exercise(browser, mobile, structured = false) {
     await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|45321)\/)/, (ws) => ws.close());
     await context.route("**/*", async (route) => {
       const request = route.request();
-      if (/TSV_LOCAL_ONLY|VCARD_LOCAL_ONLY/.test(request.url() + (request.postData() ?? ""))) {
+      if (
+        /TSV_LOCAL_ONLY|VCARD_LOCAL_ONLY|30015863/.test(request.url() + (request.postData() ?? ""))
+      ) {
         blocked++;
         return route.abort();
       }
@@ -242,6 +245,41 @@ async function exercise(browser, mobile, structured = false) {
       return;
     }
     if (mobile) {
+      stage = "one contact still open after a bulk choice, fax-only card excluded";
+      const contacts = Array.from({ length: 201 }, (_, i) =>
+        [
+          "BEGIN:VCARD",
+          "FN:" + (i === 200 ? "אחרונה" : "משפחה " + i),
+          "TEL:050" + (2000000 + i),
+          "END:VCARD",
+        ].join("\r\n"),
+      );
+      contacts.unshift("BEGIN:VCARD\r\nFN:משרד\r\nTEL;TYPE=FAX:030015863\r\nEND:VCARD");
+      await dialog.getByLabel("בחירת קובצי אנשי קשר").setInputFiles({
+        name: "many.vcf",
+        mimeType: "text/vcard",
+        buffer: Buffer.from(contacts.join("\r\n")),
+      });
+      const bar = dialog.getByRole("progressbar", { name: "התקדמות בבחירת אנשי קשר" });
+      await bar.waitFor();
+      assert.equal(await bar.getAttribute("aria-valuemax"), "201");
+      await activate(tab("סקירה ושמירה"));
+      await dialog.getByText("חסר מספר טלפון", { exact: true }).waitFor();
+      await dialog.getByLabel("חיפוש אנשי קשר לפי שם או טלפון").fill("משפחה");
+      await activate(button(dialog, "סימון להזמנה (200)"));
+      await activate(tab("בוחרים את המוזמנים"));
+      await dialog.getByText("200 מתוך 201 · מעל 99%", { exact: true }).waitFor();
+      assert.equal(await bar.getAttribute("aria-valuenow"), "200");
+      await checkLayout();
+      await activate(button(dialog, "להזמין"));
+      await dialog.getByText("201 מתוך 201 · 100%", { exact: true }).waitFor();
+      await activate(button(dialog, "בטל בחירה אחרונה"));
+      await dialog.getByText("200 מתוך 201 · מעל 99%", { exact: true }).waitFor();
+      page.once("dialog", (prompt) => prompt.accept());
+      await activate(button(dialog, "סגור וזרוק בחירות שלא נשמרו"));
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal((await guests()).length, 0);
+      await activate(button(page, "ייבוא אנשי קשר מהטלפון"));
       stage = "folded Hebrew name through the phone file fallback";
       const given = Buffer.from("איילת");
       await dialog.getByLabel("בחירת קובצי אנשי קשר").setInputFiles({

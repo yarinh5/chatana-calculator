@@ -25,7 +25,7 @@ import { type Guest, type GuestSide } from "@/hooks/useGuests";
 import { useAuth } from "@/hooks/use-auth";
 import type { GuestCategory } from "@/hooks/useGuestCategories";
 import { supabase } from "@/integrations/supabase/client";
-import { SIDES } from "@/lib/guest-domain";
+import { formatGuestRate, SIDES } from "@/lib/guest-domain";
 import {
   newContactImportRequestId,
   CONTACT_BATCH_SIZE,
@@ -1938,7 +1938,8 @@ export function ContactImportDialog({
                   {summary.invited} להזמנה
                 </span>
                 <span>
-                  {summary.decided} מתוך {summary.eligible} · {summary.percent}%
+                  {summary.decided} מתוך {summary.eligible} ·{" "}
+                  {formatGuestRate(summary.decided, summary.eligible, Math.round(summary.percent))}
                 </span>
               </div>
               <div

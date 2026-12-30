@@ -15,6 +15,7 @@ import {
   parsePastedContacts,
   parseVCardContacts,
   prepareContactPreview,
+  reviewContactSelection,
   rewindContactDecision,
   summarizeContactDecisions,
   summarizeInvitedByCategory,
@@ -170,6 +171,22 @@ test("progress handles undecided and zero eligible contacts", () => {
   const empty = summarizeContactDecisions([], {}, new Set());
   assert.equal(empty.undecided, 0);
   assert.equal(empty.percent, 0);
+});
+
+test("a large contact review is complete only after the final eligible decision", () => {
+  const rows = prepareContactPreview(
+    Array.from({ length: 201 }, (_, i) => ({ fullName: "אור", phones: ["050" + (1000000 + i)] })),
+    [],
+  );
+  const choices = { 0: "invite" };
+  const first = summarizeContactDecisions(rows, choices, new Set());
+  assert.ok(first.percent > 0 && first.percent < 1);
+  for (let i = 1; i < 200; i++) choices[i] = "skip";
+  const almost = summarizeContactDecisions(rows, choices, new Set());
+  assert.equal(almost.undecided, 1);
+  assert.ok(almost.percent > 99 && almost.percent < 100);
+  choices[200] = "decline";
+  assert.equal(summarizeContactDecisions(rows, choices, new Set()).percent, 100);
 });
 
 test("invited category summary follows draft order and separates saved from pending", () => {
@@ -378,6 +395,21 @@ test("pasting a phone spreadsheet keeps structured greetings, multiple destinati
   assert.ok(!JSON.stringify(result).includes("סודי"));
 });
 
+test("numbered export types apply only to the corresponding phone values", () => {
+  const csv = [
+    "Name,Phone 1 - Label,Phone 1 - Value,Email 1 - Label,Phone 2 - Value",
+    "יעל,Fax ::: Mobile,030001234 ::: 0500012345,Fax,0520012345",
+    "אור,Work Fax,030001234,Fax,",
+    "טל,Voice/Fax,030001234,Fax,",
+  ].join("\n");
+  const raw = parseContactCsv(csv);
+  assert.deepEqual(
+    raw.map((row) => row.phones),
+    [["0500012345", "0520012345"], [], ["030001234"]],
+  );
+  assert.deepEqual(parsePastedContacts(csv), { ok: false, line: 3, format: "table" });
+});
+
 test("column headers are required to infer more than one number and must match every pasted row", () => {
   const table = 'Phone 1 - Value,Name,First Name,Email\n0500010001,"כהן, דנה",דנה,private';
   assert.deepEqual(parsePastedContacts(table), {
@@ -515,6 +547,56 @@ test("parses Google Contacts CSV and semicolon separated exports", () => {
   assert.deepEqual(parseContactCsv("שם;טלפון\nאורי;0501234567"), [
     { fullName: "אורי", phones: ["0501234567"] },
   ]);
+});
+
+test("fax-only vCard destinations never become invitations, matches or duplicates", () => {
+  const cards = [
+    "BEGIN:VCARD",
+    "VERSION:2.1",
+    "FN:יעל",
+    "TEL;WORK;FAX:030001234",
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "VERSION:3.0",
+    "FN:נועה",
+    "TEL;TYPE=work,Fax:030001234",
+    "item1.TEL;TYPE=CELL,PREF:0500012345",
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "VERSION:4.0",
+    "FN:שחר",
+    'TEL;TYPE="work,f',
+    ' ax":tel:+97230001234',
+    'TEL;X-LABEL="fax;TYPE=FAX":0520012345',
+    "END:VCARD",
+  ].join("\r\n");
+  const raw = parseVCardContacts(cards);
+  assert.deepEqual(
+    raw.map((row) => row.phones),
+    [[], ["0500012345"], ["0520012345"]],
+  );
+  assert.deepEqual(parsePastedContacts(cards), { ok: true, contacts: raw });
+  const rows = prepareContactPreview(raw, [{ id: "another", phone: "030001234" }]);
+  assert.deepEqual(
+    rows.map((row) => row.status),
+    ["missing_phone", "ready", "ready"],
+  );
+  assert.deepEqual(reviewContactSelection(rows, {}, new Set(), "", "all").eligible, [1, 2]);
+});
+
+test("a phone explicitly shared with fax remains usable irrespective of parameter order", () => {
+  for (const type of [
+    'TYPE="voice,fax"',
+    "TYPE=FAX;TYPE=cell",
+    "VOICE;FAX",
+    "TYPE=FAX,text",
+    "TYPE=textphone,FAX",
+  ]) {
+    const [row] = parseVCardContacts(
+      ["BEGIN:VCARD", "FN:גל", "TEL;" + type + ":030001234", "END:VCARD"].join("\n"),
+    );
+    assert.deepEqual(row.phones, ["030001234"]);
+  }
 });
 
 test("parses folded vCards and N fallback without importing unrelated fields", () => {

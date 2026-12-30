@@ -99,6 +99,31 @@ test("contact spreadsheets use structured names when display names are blank and
   ]);
 });
 
+test("Excel export phone labels match by number even when reordered", async () => {
+  const file = await workbook("contacts.xlsx", [
+    {
+      sheet: "אנשי קשר",
+      data: toExcelSheetData(
+        ["Name", "Phone 1 - Value", "Phone 2 - Type", "Phone 2 - Value", "Phone 1 - Type"],
+        [
+          {
+            Name: "דנה",
+            "Phone 1 - Value": "030001234",
+            "Phone 2 - Type": "Mobile",
+            "Phone 2 - Value": "0500012345",
+            "Phone 1 - Type": "Home Fax",
+          },
+          { Name: "אור", "Phone 2 - Type": "פקס", "Phone 2 - Value": "030001234" },
+        ],
+      ),
+    },
+  ]);
+  assert.deepEqual(await readContactSpreadsheet(file), [
+    { fullName: "דנה", phones: ["0500012345"] },
+    { fullName: "אור", phones: [] },
+  ]);
+});
+
 test("reads Excel contacts from first sheet without saving or guessing a missing leading zero", async () => {
   const file = await workbook("contacts.xlsx", [
     {
