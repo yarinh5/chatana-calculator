@@ -74,6 +74,7 @@ import {
   addSeatingCandidateGroups,
   assertSeatingCandidateCount,
   filterSeatingCandidates,
+  indexSeatingRsvps,
   remainingSeatingCandidateCount,
   type SeatingCandidateMode,
 } from "@/lib/seating-guest-filter";
@@ -811,6 +812,10 @@ function Studio({
       rsvpSource.rows,
     ],
   );
+  const candidateResponses = useMemo(
+    () => (requiresRsvp && rsvpReady ? indexSeatingRsvps(rsvpSource.rows) : undefined),
+    [requiresRsvp, rsvpReady, rsvpSource.rows],
+  );
   const candidateIds = useMemo(
     () => new Set(candidateGuests.map((guest) => guest.id)),
     [candidateGuests],
@@ -824,10 +829,10 @@ function Studio({
           guest,
           assignedByGroup.get(guest.id) ?? 0,
           candidateMode,
-          requiresRsvp ? rsvpSource.rows : undefined,
+          candidateResponses,
         ) > 0,
     );
-  }, [candidateGuests, dragSearch, assignedByGroup, candidateMode, requiresRsvp, rsvpSource.rows]);
+  }, [candidateGuests, dragSearch, assignedByGroup, candidateMode, candidateResponses]);
   const selectedCandidateId = candidateIds.has(selectedGuestId) ? selectedGuestId : "";
   const bulkCandidates = candidateGuests.filter(
     (guest) =>
@@ -835,7 +840,7 @@ function Studio({
         guest,
         assignedByGroup.get(guest.id) ?? 0,
         candidateMode,
-        requiresRsvp ? rsvpSource.rows : undefined,
+        candidateResponses,
       ) > 0,
   );
   const bulkCandidateIds = new Set(bulkCandidates.map((guest) => guest.id));
@@ -850,7 +855,7 @@ function Studio({
           guest,
           assignedByGroup.get(guest.id) ?? 0,
           candidateMode,
-          requiresRsvp ? rsvpSource.rows : undefined,
+          candidateResponses,
         ),
       0,
     );
@@ -860,7 +865,7 @@ function Studio({
         selectedCandidate,
         assignedByGroup.get(selectedCandidate.id) ?? 0,
         candidateMode,
-        requiresRsvp ? rsvpSource.rows : undefined,
+        candidateResponses,
       )
     : 0;
   const availableMembers = useMemo(
@@ -875,7 +880,7 @@ function Studio({
             guest,
             assignedByGroup.get(guest.id) ?? 0,
             candidateMode,
-            requiresRsvp ? rsvpSource.rows : undefined,
+            candidateResponses,
           ) > 0
         );
       }),
@@ -886,8 +891,7 @@ function Studio({
       plan.assignments,
       assignedByGroup,
       candidateMode,
-      requiresRsvp,
-      rsvpSource.rows,
+      candidateResponses,
     ],
   );
   const selectedCandidateMemberId = availableMembers.some(
@@ -895,14 +899,9 @@ function Studio({
   )
     ? selectedMemberId
     : "";
-  const rsvpGuestIds = useMemo(
-    () => new Set(rsvpSource.rows.map((row) => row.guest_id)),
-    [rsvpSource.rows],
-  );
-  const missingRsvpCount =
-    requiresRsvp && rsvpReady
-      ? guestSource.allGuests.filter((guest) => !rsvpGuestIds.has(guest.id)).length
-      : 0;
+  const missingRsvpCount = candidateResponses
+    ? guestSource.allGuests.filter((guest) => !candidateResponses.has(guest.id)).length
+    : 0;
   const selectedAssignments = selected
     ? plan.assignments.filter((item) => item.tableId === selected.id)
     : [];
@@ -1682,7 +1681,7 @@ function Studio({
           guest,
           assignedByGroup.get(guest.id) ?? 0,
           candidateMode,
-          requiresRsvp ? rsvpSource.rows : undefined,
+          candidateResponses,
         )
       : 0;
     if (!canEdit || !guestDataReady || !guest || remaining < 1) {
@@ -1724,7 +1723,7 @@ function Studio({
           guest,
           assignedByGroup.get(guest.id) ?? 0,
           candidateMode,
-          requiresRsvp ? rsvpSource.rows : undefined,
+          candidateResponses,
         );
         valid = count > 0 && (seated.get(table.id) ?? 0) + count <= table.capacity;
       } catch {
@@ -1801,7 +1800,7 @@ function Studio({
       guest,
       assignedByGroup.get(guest.id) ?? 0,
       candidateMode,
-      requiresRsvp ? rsvpSource.rows : undefined,
+      candidateResponses,
     );
     try {
       assertSeatingCandidateCount(
@@ -1809,7 +1808,7 @@ function Studio({
         assignedByGroup.get(guest.id) ?? 0,
         count,
         candidateMode,
-        requiresRsvp ? rsvpSource.rows : undefined,
+        candidateResponses,
       );
       commit(
         addSeatingAssignment(plan, guestSizes, {
@@ -1840,7 +1839,7 @@ function Studio({
         assignedByGroup.get(guest.id) ?? 0,
         guestCount,
         candidateMode,
-        requiresRsvp ? rsvpSource.rows : undefined,
+        candidateResponses,
       );
       const next = addSeatingAssignment(plan, guestSizes, {
         id: newSecureUuid(),
@@ -1903,7 +1902,7 @@ function Studio({
         assignedByGroup.get(memberGuest.id) ?? 0,
         1,
         candidateMode,
-        requiresRsvp ? rsvpSource.rows : undefined,
+        candidateResponses,
       );
       const next = addSeatingAssignment(plan, guestSizes, {
         id: newSecureUuid(),
@@ -2974,7 +2973,7 @@ function Studio({
                         guest,
                         assignedByGroup.get(guest.id) ?? 0,
                         candidateMode,
-                        requiresRsvp ? rsvpSource.rows : undefined,
+                        candidateResponses,
                       );
                       return (
                         <li key={guest.id}>
@@ -3535,7 +3534,7 @@ function Studio({
                                 guest,
                                 assignedByGroup.get(guest.id) ?? 0,
                                 candidateMode,
-                                requiresRsvp ? rsvpSource.rows : undefined,
+                                candidateResponses,
                               );
                               return (
                                 <option key={guest.id} value={guest.id} disabled={free === 0}>
@@ -3602,7 +3601,7 @@ function Studio({
                                 guest,
                                 assignedByGroup.get(guest.id) ?? 0,
                                 candidateMode,
-                                requiresRsvp ? rsvpSource.rows : undefined,
+                                candidateResponses,
                               );
                               return (
                                 <label

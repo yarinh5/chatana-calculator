@@ -13,13 +13,24 @@ export type SeatingCandidateGuest = {
 };
 
 export type SeatingCandidateRsvp = SeatingRsvpResponse;
+type CandidateRsvps = readonly SeatingCandidateRsvp[] | ReadonlyMap<string, SeatingCandidateRsvp>;
+
+/** Index once per snapshot. Keep the first answer, as in the single-guest lookup. */
+export function indexSeatingRsvps(rows: readonly SeatingCandidateRsvp[]) {
+  const byGuest = new Map<string, SeatingCandidateRsvp>();
+  for (const row of rows) {
+    const id = row.guest_id;
+    if (!byGuest.has(id)) byGuest.set(id, row);
+  }
+  return byGuest;
+}
 
 /** A filter changes who may be newly seated, never existing assignments. */
 export function remainingSeatingCandidateCount(
   guest: Pick<SeatingCandidateGuest, "id" | "group_size">,
   assignedCount: number,
   mode: SeatingCandidateMode,
-  rsvpRows?: readonly SeatingCandidateRsvp[],
+  rsvpRows?: CandidateRsvps,
 ): number {
   if (
     !Number.isSafeInteger(guest.group_size) ||
@@ -31,8 +42,11 @@ export function remainingSeatingCandidateCount(
   let limit = guest.group_size;
   if (mode === "confirmed" || mode === "awaiting") {
     if (!rsvpRows) throw new Error("נתוני אישורי ההגעה אינם זמינים לסינון");
-    const rsvp = rsvpRows.find((row) => row.guest_id === guest.id);
-    if (!rsvp || !rsvpMatchesGroup(guest.group_size, rsvp)) return 0;
+    const rsvp =
+      "get" in rsvpRows
+        ? rsvpRows.get(guest.id)
+        : rsvpRows.find((row) => row.guest_id === guest.id);
+    if (!rsvp || rsvp.guest_id !== guest.id || !rsvpMatchesGroup(guest.group_size, rsvp)) return 0;
     if (mode === "confirmed") limit = rsvp.confirmed_count ?? 0;
     else if (!isUnansweredRsvp(rsvp.status)) return 0;
   }
@@ -44,7 +58,7 @@ export function assertSeatingCandidateCount(
   assignedCount: number,
   requestedCount: number,
   mode: SeatingCandidateMode,
-  rsvpRows?: readonly SeatingCandidateRsvp[],
+  rsvpRows?: CandidateRsvps,
 ): void {
   if (!Number.isSafeInteger(requestedCount) || requestedCount < 1)
     throw new Error("יש להזין מספר מוזמנים חיובי ושלם");
@@ -101,6 +115,7 @@ export function addSeatingCandidateGroups<T extends SeatingCandidateGuest>(
     ]),
   );
   const seatingGuests = guests.map((guest) => ({ id: guest.id, groupSize: guest.group_size }));
+  const answers = rsvpRows && indexSeatingRsvps(rsvpRows);
   let next = plan;
   for (const id of selectedIds) {
     const guest = eligible.get(id);
@@ -108,8 +123,8 @@ export function addSeatingCandidateGroups<T extends SeatingCandidateGuest>(
     const assignedCount = next.assignments
       .filter((item) => item.guestId === id)
       .reduce((sum, item) => sum + item.count, 0);
-    const count = remainingSeatingCandidateCount(guest, assignedCount, mode, rsvpRows);
-    assertSeatingCandidateCount(guest, assignedCount, count, mode, rsvpRows);
+    const count = remainingSeatingCandidateCount(guest, assignedCount, mode, answers);
+    assertSeatingCandidateCount(guest, assignedCount, count, mode, answers);
     next = addSeatingAssignment(next, seatingGuests, {
       id: createId(),
       tableId,

@@ -4,6 +4,7 @@ import {
   addSeatingCandidateGroups,
   assertSeatingCandidateCount,
   filterSeatingCandidates,
+  indexSeatingRsvps,
   remainingSeatingCandidateCount,
 } from "../src/lib/seating-guest-filter.ts";
 
@@ -259,4 +260,67 @@ test("mismatched snapshots exclude only the affected groups in RSVP filters", ()
   assert.equal(remainingSeatingCandidateCount(guests[2], 0, "awaiting", stale), 0);
   assert.equal(remainingSeatingCandidateCount(guests[0], 0, "all", stale), 4);
   assert.equal(remainingSeatingCandidateCount(guests[2], 0, "awaiting", rsvps), 1);
+});
+
+for (const mode of ["confirmed", "awaiting"]) {
+  test(`1,003 groups use linear RSVP reads for the ${mode} list and bulk assignment`, () => {
+    const groups = Array.from({ length: 1003 }, (_, i) => ({
+      ...guests[0],
+      id: `group-${i}`,
+    }));
+    let reads = 0;
+    const rows = groups.map(({ id }) => ({
+      get guest_id() {
+        reads++;
+        return id;
+      },
+      group_size: 4,
+      status: mode === "confirmed" ? "partially_confirmed" : "sent",
+      confirmed_count: mode === "confirmed" ? 2 : null,
+    }));
+    const last = groups.at(-1);
+    const plan = {
+      tables: [{ id: "t", capacity: 50, locked: false }],
+      objects: [],
+      assignments: [{ id: "old", tableId: "other", guestId: last.id, count: 1 }],
+    };
+    const selected = groups.slice(-10).map((group) => group.id);
+    const count = mode === "confirmed" ? 2 : 4;
+    const answers = indexSeatingRsvps(rows);
+    const available = groups.map((guest) =>
+      remainingSeatingCandidateCount(guest, guest === last ? 1 : 0, mode, answers),
+    );
+    assert.equal(available.at(-1), count - 1);
+    assert.equal(
+      available.reduce((a, b) => a + b, 0),
+      count * groups.length - 1,
+    );
+    assert.ok(reads <= 2 * rows.length, `interactive list read RSVP IDs ${reads} times`);
+    reads = 0;
+    let serial = 0;
+    const next = addSeatingCandidateGroups(
+      plan,
+      groups,
+      selected,
+      "t",
+      mode,
+      "",
+      rows,
+      () => `assignment-${++serial}`,
+    );
+    assert.deepEqual(
+      next.assignments.slice(1).map(({ guestId, count }) => [guestId, count]),
+      selected.map((id) => [id, id === last.id ? count - 1 : count]),
+    );
+    assert.ok(reads <= 3 * rows.length, `bulk assignment read RSVP IDs ${reads} times`);
+  });
+}
+
+test("indexed counts retain missing, inconsistent, partial and unanswered RSVP checks", () => {
+  const answers = indexSeatingRsvps([rsvps[0], { ...rsvps[1], group_size: 3 }, rsvps[2]]);
+  assert.equal(remainingSeatingCandidateCount(guests[0], 1, "confirmed", answers), 1);
+  assert.equal(remainingSeatingCandidateCount(guests[1], 0, "confirmed", answers), 0);
+  assert.equal(remainingSeatingCandidateCount(guests[2], 0, "awaiting", answers), 1);
+  assert.equal(remainingSeatingCandidateCount(guests[3], 0, "awaiting", answers), 0);
+  assert.throws(() => assertSeatingCandidateCount(guests[0], 1, 2, "confirmed", answers), /חורג/);
 });
