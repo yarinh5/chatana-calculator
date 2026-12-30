@@ -4,7 +4,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -12,6 +11,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { useAuth } from "@/hooks/use-auth";
+import { workspaceSelectionKey as storageKey } from "@/lib/workspace-selection";
 
 export type WorkspaceCapability = Database["public"]["Enums"]["workspace_capability"];
 export type WorkspaceRole = Database["public"]["Enums"]["workspace_role"];
@@ -44,14 +44,12 @@ type WorkspaceState = {
     signal: AbortSignal,
   ) => Promise<boolean>;
   refreshAndSelectWorkspace: (eventId: string, signal: AbortSignal) => Promise<boolean>;
-  clearSelection: () => void;
 };
 
 const WorkspaceContext = createContext<WorkspaceState | undefined>(undefined);
 const EMPTY_WORKSPACES: WorkspaceAccess[] = [];
 
 const queryKey = (userId: string | null | undefined) => ["workspace-access", userId] as const;
-const storageKey = (userId: string) => `wb-active-workspace:${userId}`;
 
 async function fetchWorkspaceAccess(): Promise<WorkspaceAccess[]> {
   const { data, error } = await supabase.rpc("list_my_workspace_access");
@@ -69,7 +67,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const userId = user?.id ?? null;
   const queryClient = useQueryClient();
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const previousUserId = useRef<string | null>(null);
 
   const query = useQuery<WorkspaceAccess[], Error>({
     queryKey: queryKey(userId),
@@ -83,10 +80,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const hasWorkspaceData = !!query.data;
 
   useEffect(() => {
-    if (previousUserId.current && previousUserId.current !== userId) {
-      localStorage.removeItem(storageKey(previousUserId.current));
-    }
-    previousUserId.current = userId;
     if (!userId) {
       setSelectedEventId(null);
       return;
@@ -128,11 +121,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     [userId, workspaces],
   );
-
-  const clearSelection = useCallback(() => {
-    if (userId) localStorage.removeItem(storageKey(userId));
-    setSelectedEventId(null);
-  }, [userId]);
 
   const refresh = useCallback(async () => {
     if (!userId) return;
@@ -215,7 +203,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       refresh,
       saveEventDetail,
       refreshAndSelectWorkspace,
-      clearSelection,
     };
   }, [
     activeWorkspace,
@@ -227,7 +214,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     saveEventDetail,
     refreshAndSelectWorkspace,
     selectWorkspace,
-    clearSelection,
     workspaces,
   ]);
 

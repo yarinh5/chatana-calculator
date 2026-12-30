@@ -47,9 +47,8 @@ export function AppTopBar({
   sticky?: boolean;
   beforeLeave?: () => boolean;
 }) {
-  const { profile, isAdmin, signOut } = useAuth();
-  const { workspaces, activeEventId, activeWorkspace, can, selectWorkspace, clearSelection } =
-    useWorkspace();
+  const { profile, isAdmin, signOut, signOutStatus } = useAuth();
+  const { workspaces, activeEventId, activeWorkspace, can, selectWorkspace } = useWorkspace();
   const navigate = useNavigate();
   const location = useLocation();
   const onAdmin = location.pathname.startsWith("/admin");
@@ -106,9 +105,7 @@ export function AppTopBar({
   };
   const logOut = async () => {
     if (beforeLeave && !beforeLeave()) return;
-    clearSelection();
-    await signOut();
-    navigate("/login");
+    if (await signOut()) navigate("/login", { replace: true });
   };
 
   return (
@@ -184,6 +181,7 @@ export function AppTopBar({
           <button
             type="button"
             onClick={logOut}
+            disabled={signOutStatus === "pending"}
             className="hidden min-h-9 items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring lg:inline-flex"
           >
             <LogOut size={14} aria-hidden="true" /> התנתק
@@ -210,13 +208,28 @@ export function AppTopBar({
                 </DropdownMenuItem>
               ))}
               {links.length > 0 && <DropdownMenuSeparator />}
-              <DropdownMenuItem onSelect={logOut} className="min-h-11 cursor-pointer rounded-lg">
+              <DropdownMenuItem
+                onSelect={logOut}
+                disabled={signOutStatus === "pending"}
+                className="min-h-11 cursor-pointer rounded-lg"
+              >
                 <LogOut aria-hidden="true" /> התנתק
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       </div>
+      {signOutStatus === "failed" && (
+        <div
+          role="alert"
+          className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 border-t border-border px-4 py-1 text-sm"
+        >
+          <span className="text-destructive">ההתנתקות נכשלה. החשבון עדיין מחובר במכשיר הזה.</span>
+          <button type="button" className="min-h-11 font-semibold underline" onClick={logOut}>
+            נסו להתנתק שוב
+          </button>
+        </div>
+      )}
       {hasUnsavedSettings && (
         <div
           role="alert"
