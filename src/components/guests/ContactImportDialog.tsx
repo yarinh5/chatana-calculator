@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "framer-motion";
 import { DraftExitGuard, type DraftLeaveGuard } from "@/components/DraftExitGuard";
 import {
   ArrowLeft,
@@ -108,6 +108,27 @@ const REDUCED_CARD_VARIANTS = {
   exit: { opacity: 1 },
 };
 
+function SwipeCardFrame({ choice, children }: { choice: CardTransition; children: ReactNode }) {
+  // AnimatePresence retains the departing card and its handlers until the spring finishes.
+  const present = useIsPresent();
+  const reducedMotion = useReducedMotion();
+  return (
+    <motion.div
+      inert={!present}
+      custom={choice}
+      variants={reducedMotion ? REDUCED_CARD_VARIANTS : CARD_VARIANTS}
+      initial="enter"
+      animate="center"
+      exit="exit"
+      transition={
+        reducedMotion ? { duration: 0 } : { type: "spring", stiffness: 390, damping: 32, mass: 0.8 }
+      }
+    >
+      {children}
+    </motion.div>
+  );
+}
+
 // Restoring a draft compacts its rows. Older groups have no index in the new review.
 type ContactReceipt = ImportedContact & { index?: number };
 
@@ -196,9 +217,11 @@ function ContactAvatar({ photo, fullName }: { photo?: Blob; fullName: string }) 
 function ContactDialogFrame({
   children,
   onEscape,
+  onSecondaryTouch,
 }: {
   children: ReactNode;
   onEscape?: () => void;
+  onSecondaryTouch?: () => void;
 }) {
   const trigger = useRef<HTMLElement | null>(null);
   return (
@@ -207,6 +230,10 @@ function ContactDialogFrame({
         <Dialog.Content
           aria-modal="true"
           aria-describedby={undefined}
+          onPointerDownCapture={(event) => {
+            // A second finger also cancels a swipe when it lands on a control or the backdrop.
+            if (event.pointerType === "touch" && !event.isPrimary) onSecondaryTouch?.();
+          }}
           onOpenAutoFocus={() => {
             trigger.current =
               document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1040,6 +1067,12 @@ export function ContactImportDialog({
     );
   }
 
+  const resetSwipe = () => {
+    swipeStart.current = null;
+    setDragX(0);
+    setDragging(false);
+  };
+
   const choose = (index: number, choice: ContactDecision) => {
     if (
       !rows ||
@@ -1051,9 +1084,7 @@ export function ContactImportDialog({
     )
       return;
     if (choices[index] === choice) return;
-    swipeStart.current = null;
-    setDragX(0);
-    setDragging(false);
+    resetSwipe();
     setBulkMessage("");
     setCardTransition(choice);
     setHistory((previous) => [...previous, { index, previous: choices[index] }]);
@@ -1064,9 +1095,7 @@ export function ContactImportDialog({
     if (saving || reading || readOnlyRef.current || saveInFlight.current || !history.length) return;
     const result = rewindContactDecision(choices, history, locked);
     if (!result) return;
-    swipeStart.current = null;
-    setDragX(0);
-    setDragging(false);
+    resetSwipe();
     setBulkMessage("");
     setCardTransition("undo");
     setChoices(result.choices);
@@ -1276,9 +1305,7 @@ export function ContactImportDialog({
       setSelectedExisting(new Map());
       setRows(nextRows);
       setStep(nextRows.some((row) => row.status === "ready") ? "choose" : "review");
-      swipeStart.current = null;
-      setDragX(0);
-      setDragging(false);
+      resetSwipe();
       setChoices({});
       setPhones({});
       setGroupSizes({});
@@ -1585,7 +1612,7 @@ export function ContactImportDialog({
     );
 
   return (
-    <ContactDialogFrame onEscape={() => void discard()}>
+    <ContactDialogFrame onEscape={() => void discard()} onSecondaryTouch={resetSwipe}>
       {exitGuard}
       <Tabs
         dir="rtl"
@@ -2018,19 +2045,7 @@ export function ContactImportDialog({
                 )}
                 <AnimatePresence mode="wait" initial={false} custom={cardTransition}>
                   {current && (
-                    <motion.div
-                      key={`${lastSource}:${currentIndex}`}
-                      custom={cardTransition}
-                      variants={reducedMotion ? REDUCED_CARD_VARIANTS : CARD_VARIANTS}
-                      initial="enter"
-                      animate="center"
-                      exit="exit"
-                      transition={
-                        reducedMotion
-                          ? { duration: 0 }
-                          : { type: "spring", stiffness: 390, damping: 32, mass: 0.8 }
-                      }
-                    >
+                    <SwipeCardFrame key={`${lastSource}:${currentIndex}`} choice={cardTransition}>
                       <motion.div
                         animate={{
                           x: reducedMotion ? 0 : dragX,
@@ -2044,6 +2059,7 @@ export function ContactImportDialog({
                         data-card-index={currentIndex}
                         onPointerDown={(event) => {
                           if (
+                            !event.isPrimary ||
                             (event.target as HTMLElement).closest("button, select, input, label") ||
                             readOnly ||
                             saving ||
@@ -2072,12 +2088,10 @@ export function ContactImportDialog({
                         onPointerUp={(event) => {
                           const start = swipeStart.current;
                           if (!start || start.pointerId !== event.pointerId) return;
-                          swipeStart.current = null;
+                          resetSwipe();
                           if (event.currentTarget.hasPointerCapture(event.pointerId)) {
                             event.currentTarget.releasePointerCapture(event.pointerId);
                           }
-                          setDragX(0);
-                          setDragging(false);
                           const choice = classifyContactSwipe(
                             event.clientX - start.x,
                             event.clientY - start.y,
@@ -2085,10 +2099,11 @@ export function ContactImportDialog({
                           );
                           if (choice) choose(currentIndex, choice);
                         }}
-                        onPointerCancel={() => {
-                          swipeStart.current = null;
-                          setDragX(0);
-                          setDragging(false);
+                        onPointerCancel={(event) => {
+                          if (swipeStart.current?.pointerId === event.pointerId) resetSwipe();
+                        }}
+                        onLostPointerCapture={(event) => {
+                          if (swipeStart.current?.pointerId === event.pointerId) resetSwipe();
                         }}
                         style={{ touchAction: "pan-y" }}
                         className={`relative z-10 rounded-2xl border p-5 shadow-sm ${
@@ -2261,7 +2276,7 @@ export function ContactImportDialog({
                           החליקו ימינה להזמנה או שמאלה לדחייה. אפשר לבחור גם במקשי החצים.
                         </p>
                       </motion.div>
-                    </motion.div>
+                    </SwipeCardFrame>
                   )}
                 </AnimatePresence>
               </div>
