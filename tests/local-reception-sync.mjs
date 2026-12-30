@@ -63,6 +63,44 @@ async function station(actor, sharedId) {
   return { page, card, amount, count, search, show, focus, update, requests };
 }
 
+// The actual write finishes on the local server before another operator acts.
+// Only its HTTP response is delayed. Realtime and masked reads stay enabled.
+async function holdSave(station, submit, whilePending) {
+  const target = rpc + "set_workspace_guest_reception*";
+  const release = Promise.withResolvers();
+  const committed = Promise.withResolvers();
+  const delivered = Promise.withResolvers();
+  const hold = async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await route.fetch({ maxRedirects: 0 });
+    committed.resolve(response.ok());
+    await release.promise;
+    await route.fulfill({ response });
+    await response.dispose();
+    delivered.resolve();
+  };
+  await station.page.route(target, hold);
+  try {
+    await submit();
+    assert.ok(
+      await Promise.race([
+        committed.promise,
+        station.page.waitForTimeout(8000).then(
+          () => false,
+          () => false,
+        ),
+      ]),
+    );
+    await station.card.getByText("שומרים...").waitFor();
+    await whilePending();
+  } finally {
+    release.resolve();
+    await Promise.race([delivered.promise, station.page.waitForTimeout(2000)]);
+    await station.page.unroute(target, hold);
+  }
+  await station.card.getByText("שומרים...").waitFor({ state: "hidden" });
+}
+
 try {
   const owner = await account();
   const editor = await account();
@@ -101,21 +139,30 @@ try {
   const read = async () => (await owner.rpc("list_workspace_guests", scope))[0];
 
   stage = "a second station receives a partial check-in without pressing refresh";
-  await a.update(1);
-  await b.show(1);
-  assert.equal(await b.count.inputValue(), "1");
-  assert.equal(await b.search.inputValue(), group);
-  assert.equal((await read()).arrived_count, 1);
-
-  stage = "new gift reaches the owner without disturbing the open card";
-  await b.amount.fill("460");
-  await b.card.getByLabel("אמצעי תשלום").selectOption("מזומן");
-  await button(b.card, "שמור מתנה").click();
-  await b.page.getByText("460 ₪", { exact: true }).waitFor();
-  await a.page.getByText("460 ₪", { exact: true }).waitFor({ timeout: 6500 });
+  await holdSave(
+    a,
+    async () => {
+      await a.count.fill("1");
+      await button(a.card, "שמור הגעה חלקית").click();
+    },
+    async () => {
+      await b.show(1);
+      assert.equal(await b.count.inputValue(), "1");
+      assert.equal(await b.search.inputValue(), group);
+      assert.equal((await read()).arrived_count, 1);
+      stage = "new gift reaches the owner while the arrival response is in flight";
+      await b.amount.fill("460");
+      await b.card.getByLabel("אמצעי תשלום").selectOption("מזומן");
+      await button(b.card, "שמור מתנה").click();
+      await b.page.getByText("460 ₪", { exact: true }).waitFor();
+      await a.page.getByText("460 ₪", { exact: true }).waitFor({ timeout: 6500 });
+      assert.equal(await a.amount.inputValue(), "460");
+    },
+  );
+  stage = "late arrival response cannot undo a more recent gift in the owner view";
   assert.equal(await a.amount.inputValue(), "460");
   assert.equal((await read()).gift_amount, 460);
-  console.log("PASS automatic arrival and gift across two authenticated browser sessions");
+  console.log("PASS automatic arrival and gift survive out-of-order responses in two sessions");
 
   stage = "remote changes preserve both drafts and require explicit review";
   await b.count.fill("2");
@@ -148,13 +195,28 @@ try {
 
   stage = "a gift-restricted event manager still sees arrivals without gift details";
   const [member] = await owner.rpc("list_workspace_members", scope);
-  await owner.rpc("update_event_member_role", {
-    _member_id: member.member_id,
-    _role: "event_manager",
-  });
-  await b.focus();
-  await b.amount.waitFor({ state: "hidden" });
-  await b.show(3);
+  let maskedReads;
+  await holdSave(
+    b,
+    async () => {
+      await b.amount.fill("500");
+      await button(b.card, "שמור מתנה").click();
+    },
+    async () => {
+      await a.page.getByText("500 ₪", { exact: true }).waitFor();
+      await owner.rpc("update_event_member_role", {
+        _member_id: member.member_id,
+        _role: "event_manager",
+      });
+      await b.focus();
+      await b.amount.waitFor({ state: "hidden" });
+      await b.show(3);
+      maskedReads = b.requests("list_guest_gifts");
+    },
+  );
+  stage = "the delayed unmasked response cannot restore hidden gifts at the same revision";
+  assert.equal(await b.amount.count(), 0);
+  assert.equal(b.requests("list_guest_gifts"), maskedReads);
   const access = await editor.rpc("list_workspace_guests", scope);
   assert.equal(access[0].can_view_gifts, false);
   assert.equal(access[0].gift_amount, null);
@@ -166,10 +228,10 @@ try {
   await b.card.getByText("2 מתוך 4 הגיעו").waitFor({ timeout: 21000 });
   assert.ok(b.requests("list_workspace_guests") > guestReads);
   assert.equal(b.requests("list_guest_gifts"), ledgerReads);
-  assert.equal(await b.page.getByText("460 ₪", { exact: true }).count(), 0);
-  assert.equal(b.requests("set_workspace_guest_reception"), 1);
+  assert.equal(await b.page.getByText("500 ₪", { exact: true }).count(), 0);
+  assert.equal(b.requests("set_workspace_guest_reception"), 2);
   assert.equal(a.requests("set_workspace_guest_reception"), 3);
-  assert.equal((await read()).gift_amount, 460);
+  assert.equal((await read()).gift_amount, 500);
   console.log("PASS restricted operator sees the next change without access to gifts");
 
   stage = "failed refresh keeps the operator's draft and blocks editing until recovery";
@@ -205,11 +267,19 @@ try {
   b.page.once("dialog", (d) => d.accept());
   await button(b.page, "רענון רשימת המוזמנים").click();
   await missing.waitFor({ state: "hidden" });
-  assert.equal(b.requests("set_workspace_guest_reception"), 1);
+  assert.equal(b.requests("set_workspace_guest_reception"), 2);
   console.log("PASS group removal warns before discarding the open draft");
 } catch (error) {
   // Do not log credentials, invitation links or request bodies.
-  throw Error("Reception sync failed at " + stage + " (" + error.name + ")");
+  throw Error(
+    "Reception sync failed at " +
+      stage +
+      " (" +
+      error.name +
+      ", " +
+      error.stack?.match(/local-reception-sync\.mjs:\d+/)?.[0] +
+      ")",
+  );
 } finally {
   try {
     await browser.close();

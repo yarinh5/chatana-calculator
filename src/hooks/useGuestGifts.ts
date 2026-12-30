@@ -167,8 +167,19 @@ export function useGuestGifts(eventId: string | null) {
     [eventId],
   );
 
+  // A guest save can finish after this ledger was hidden or the workspace changed.
+  // An obsolete refresh must not issue a read or supersede the current request.
+  const activeLedger = useRef<typeof readLedger | null>(null);
+  useLayoutEffect(() => {
+    activeLedger.current = readLedger;
+    return () => {
+      activeLedger.current = null;
+    };
+  }, [readLedger]);
+
   const refresh = useCallback(
-    async (background?: AbortSignal) => (await readLedger(background)) !== null,
+    async (background?: AbortSignal) =>
+      activeLedger.current === readLedger && (await readLedger(background)) !== null,
     [readLedger],
   );
 

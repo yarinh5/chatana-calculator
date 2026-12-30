@@ -170,6 +170,26 @@ export function useGuests(
     setRefreshing(false);
   }
 
+  function applyGuestSave(submitted: Guest, confirmed: Guest, version: number) {
+    discardPendingGuestRead();
+    setGuests((previous) => {
+      if (version !== contextVersion.current) return previous;
+      return previous.map((row) => {
+        if (row.id !== submitted.id) return row;
+        // A list refresh may already include another operator's subsequent write.
+        // Even at the same revision, a newer read can have narrower permissions.
+        let next = row.updated_at === submitted.updated_at ? confirmed : row;
+        if (row.can_view_gifts === false || confirmed.can_view_gifts === false) {
+          next = { ...next, can_view_gifts: false, gift_amount: 0, payment_method: null };
+        }
+        if (row.can_view_attendance === false || confirmed.can_view_attendance === false) {
+          next = { ...next, can_view_attendance: false, arrived: null, arrived_count: null };
+        }
+        return next;
+      });
+    });
+  }
+
   const addGuest = async (guest: NewGuest): Promise<boolean> => {
     if (!eventId || guard()) return false;
     const version = contextVersion.current;
@@ -273,12 +293,7 @@ export function useGuests(
       if (error || !data || data.id !== id || data.event_id !== eventId)
         throw error ?? new Error("Guest mismatch");
       const updated = rowToGuest(data);
-      discardPendingGuestRead();
-      setGuests((previous) =>
-        version === contextVersion.current
-          ? previous.map((row) => (row.id === id ? updated : row))
-          : previous,
-      );
+      applyGuestSave(guest, updated, version);
       onCommitted?.(updated.updated_at);
       return true;
     } catch {
@@ -332,10 +347,7 @@ export function useGuests(
       if (error || !data || data.id !== id || data.event_id !== eventId || !data.updated_at)
         throw error ?? new Error("Guest mismatch");
       const updated = rowToGuest(data);
-      discardPendingGuestRead();
-      setGuests((prev) =>
-        version === contextVersion.current ? prev.map((g) => (g.id === id ? updated : g)) : prev,
-      );
+      applyGuestSave(current, updated, version);
       onCommitted?.(updated.updated_at);
       return true;
     } catch {
