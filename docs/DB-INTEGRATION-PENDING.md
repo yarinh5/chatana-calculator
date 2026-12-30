@@ -451,3 +451,8 @@ from private.document_cleanup_jobs;
 
 - אומת `Wedding / ehafotldengktjwzjkch` במצב פעיל. הגדרות `list_workspace_rsvps_with_link_id`, `get_workspace_rsvp_campaign_draft` ו־`save_workspace_rsvp_campaign_draft` תואמות לסביבת הבדיקה. לכל השלוש יש הרשאת הפעלה ל־authenticated ו־anon חסום. הקריאה הייתה ממטא־דאטה בלבד.
 - `private.rsvp_campaign_runs` ו־`public.list_campaign_delivery_details` אינן מותקנות ב־Wedding. התור נשאר בהצעה המקומית בלבד. לאחר אישורו יש לבדוק סינון לפי מאשר ואירוע, חסימת הכנת תזכורות לצופה או למנוי שפג, הסרת קבוצה והגעת תשובה במהלך בחירה. בחירה ב־`manual_awaiting_only` נתמכת כבר בחוזה השמירה הקיים.
+
+### DB-06 · חבילה 244 · גרסת קמפיין שכבר אושרה
+
+- הקובץ `supabase/pending/rsvp-campaign-queue.sql` נבדק בסביבה מבודדת בלבד. `read_campaign_draft_inputs` בודקת בבקשת תמחור אם הגרסה כבר הוקצתה לפי `campaign_active_draft_idx`. גם שמירת ההצעה מפעילה בדיקה זו. ביטול לפני תחילת הטיפול ממשיך לאפשר אישור חדש.
+- בטרם פריסה נדרשים אישור לתור ולספק, אימות הרשאות ובדיקת תחרות בין שמירת הצעה לאישור. לא נוספה מיגרציה ל־Wedding.
