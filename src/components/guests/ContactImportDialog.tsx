@@ -55,7 +55,9 @@ import {
   lastUndoableContactDecision,
   canCorrectContact,
   classifyContactSwipe,
+  compactPhoneInput,
   contactDuplicateOptions,
+  contactSearch,
   correctContactPreview,
   getPendingInvitedContactIndexes,
   getContactReviewWindow,
@@ -261,11 +263,11 @@ function ContactDialogFrame({
 
 type ContactCorrection = { fullName: string; phone: string };
 
-function phoneOption(phone: string) {
+function phoneOption(phone: string, matchesSearch = false) {
   const valid = !!normalizePhone(phone);
   return (
     <option key={phone} value={phone} disabled={!valid}>
-      {valid ? phone : `${phone} (מספר לא תקין)`}
+      {valid ? (matchesSearch ? `${phone} · תואם לחיפוש` : phone) : `${phone} (מספר לא תקין)`}
     </option>
   );
 }
@@ -1004,6 +1006,10 @@ export function ContactImportDialog({
         .join(" · "),
     };
   }, [rows, latestStart]);
+  const phoneQuery = useMemo(
+    () => (compactPhoneInput(reviewSearch) ? contactSearch(reviewSearch) : null),
+    [reviewSearch],
+  );
   const review = useMemo(
     () =>
       rows && step === "review"
@@ -1015,9 +1021,10 @@ export function ContactImportDialog({
             reviewFilter,
             sharedPhones,
             reviewStart,
+            phones,
           )
         : { matches: [], eligible: [], phoneMismatches: new Set<number>() },
-    [rows, step, choices, locked, reviewSearch, reviewFilter, sharedPhones, reviewStart],
+    [rows, step, choices, locked, reviewSearch, reviewFilter, sharedPhones, reviewStart, phones],
   );
   const reviewWindow = getContactReviewWindow(review.matches.length, reviewPage, REVIEW_PAGE_SIZE);
   const filtered = latestOnly || !!reviewSearch.trim() || reviewFilter !== "all";
@@ -2284,7 +2291,7 @@ export function ContactImportDialog({
                               className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
                               dir="ltr"
                             >
-                              {current.normalizedPhones.map(phoneOption)}
+                              {current.normalizedPhones.map((phone) => phoneOption(phone))}
                             </select>
                           </label>
                         )}
@@ -2547,6 +2554,7 @@ export function ContactImportDialog({
                 <input
                   type="search"
                   aria-label="חיפוש אנשי קשר לפי שם או טלפון"
+                  dir={phoneQuery ? "ltr" : "rtl"}
                   placeholder="חיפוש לפי שם או טלפון"
                   autoComplete="off"
                   value={reviewSearch}
@@ -2699,14 +2707,17 @@ export function ContactImportDialog({
                     : [];
                 const shared = !!displayedPhone && sharedPhones.has(displayedPhone);
                 const undecided = !choices[index] && !isAttempted;
+                const mismatchId = review.phoneMismatches.has(index)
+                  ? `contact-phone-mismatch-${index}`
+                  : undefined;
                 return (
                   <div key={`${index}-${row.fullName}`} className="rounded-lg bg-secondary/50 p-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
                         <p className="break-words font-medium">{row.fullName || "ללא שם"}</p>
-                        {review.phoneMismatches.has(index) && (
-                          <p className="text-xs text-muted-foreground">
-                            החיפוש תואם למספר אחר בכרטיס. בדקו את המספר שמוצג כאן לפני בחירה ידנית.
+                        {mismatchId && (
+                          <p id={mismatchId} className="text-xs font-medium text-primary-deep">
+                            החיפוש תואם למספר אחר בכרטיס. בדקו את המספר להזמנה לפני הבחירה.
                           </p>
                         )}
                         {!blocked &&
@@ -2717,15 +2728,39 @@ export function ContactImportDialog({
                               {undecided ? " · נדרשת בחירה ידנית" : " · בדקו למי מיועדת ההזמנה"}
                             </p>
                           )}
-                        {displayedPhone && !matchingPhones.length && (
-                          <bdi dir="ltr" className="text-xs tabular-nums text-muted-foreground">
-                            {displayedPhone}
-                          </bdi>
+                        {!blocked && row.normalizedPhones.length > 1 ? (
+                          <label className="mt-2 block text-xs">
+                            מספר להזמנה
+                            <select
+                              aria-label={`מספר להזמנה עבור ${row.fullName}`}
+                              aria-describedby={mismatchId}
+                              value={phones[index] ?? row.selectedPhone ?? ""}
+                              onChange={(event) => changeContactPhone(index, event.target.value)}
+                              disabled={saving || reading || readOnly || isSaved || isAttempted}
+                              dir="ltr"
+                              className="mt-1 block min-h-11 max-w-full rounded-lg border border-border bg-card px-2 text-sm"
+                            >
+                              <option value="" disabled>
+                                בחרו מספר
+                              </option>
+                              {row.normalizedPhones.map((phone) =>
+                                phoneOption(phone, !!mismatchId && !!phoneQuery?.("", [phone])),
+                              )}
+                            </select>
+                          </label>
+                        ) : (
+                          displayedPhone &&
+                          !matchingPhones.length && (
+                            <bdi dir="ltr" className="text-xs tabular-nums text-muted-foreground">
+                              {displayedPhone}
+                            </bdi>
+                          )
                         )}
                       </div>
                       {row.status === "ready" && !isSaved ? (
                         <select
                           aria-label={`החלטה עבור ${row.fullName}`}
+                          aria-describedby={mismatchId}
                           data-contact-decision={index}
                           value={choices[index] ?? ""}
                           onChange={(event) => {
@@ -2826,23 +2861,6 @@ export function ContactImportDialog({
                     )}
                     {row.status === "ready" && choices[index] === "invite" && (
                       <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-                        {row.normalizedPhones.length > 1 && (
-                          <label className="col-span-2 text-xs sm:col-span-3">
-                            מספר להזמנה
-                            <select
-                              value={phones[index] ?? row.selectedPhone ?? ""}
-                              onChange={(event) => changeContactPhone(index, event.target.value)}
-                              disabled={saving || readOnly || isSaved || isAttempted}
-                              dir="ltr"
-                              className="mt-1 min-h-9 w-full rounded-lg border border-border bg-card px-2"
-                            >
-                              <option value="" disabled>
-                                בחרו מספר
-                              </option>
-                              {row.normalizedPhones.map(phoneOption)}
-                            </select>
-                          </label>
-                        )}
                         <label className="min-w-0 text-xs">
                           כמות בקבוצה
                           <input

@@ -21,7 +21,7 @@ const structuredGuests = [
 ];
 let stage;
 
-async function prepareStructured(dialog, activate, checkLayout) {
+async function prepareStructured(dialog, activate, checkLayout, useSecond) {
   const field = dialog.getByLabel("רשימת שמות וטלפונים", { exact: true });
   const append = button(dialog, "הוספת הרשימה לבדיקה");
   const tab = (name) => dialog.getByRole("tab", { name, exact: true });
@@ -57,7 +57,50 @@ async function prepareStructured(dialog, activate, checkLayout) {
   ]);
   assert.equal(await number.inputValue(), structuredGuests[0].phone);
   await checkLayout();
-  await activate(button(dialog, "להזמין"));
+  if (useSecond) {
+    stage = "search for the second number before choosing an invitation";
+    await activate(tab("סקירה ושמירה"));
+    const search = dialog.getByLabel("חיפוש אנשי קשר לפי שם או טלפון");
+    const decision = dialog.getByLabel("החלטה עבור דנה כהן");
+    const filter = dialog.getByLabel("סינון לפי החלטה");
+    await filter.selectOption("undecided");
+    await search.fill("דנה");
+    assert.equal(await search.getAttribute("dir"), "rtl");
+    await search.fill("054-001 5862");
+    assert.equal(await search.getAttribute("dir"), "ltr");
+    await decision.waitFor();
+    assert.equal(await number.count(), 1);
+    assert.equal(await number.inputValue(), structuredGuests[0].phone);
+    const mismatch = dialog.getByText(/החיפוש תואם למספר אחר בכרטיס/);
+    await mismatch.waitFor();
+    assert.equal(
+      await number.locator("option").filter({ hasText: "תואם לחיפוש" }).getAttribute("value"),
+      "+972540015862",
+    );
+    assert.ok(await button(dialog, "סימון להזמנה (0)").isDisabled());
+    await checkLayout();
+    await number.selectOption("+972540015862");
+    await mismatch.waitFor({ state: "hidden" });
+    assert.equal(await number.locator("option").filter({ hasText: "תואם לחיפוש" }).count(), 0);
+    assert.equal(await decision.inputValue(), "");
+    await search.fill("+972 50 001 5861");
+    await mismatch.waitFor();
+    assert.equal(await number.inputValue(), "+972540015862");
+    await search.fill("00158");
+    await mismatch.waitFor({ state: "hidden" });
+    await decision.selectOption("invite");
+    await decision.waitFor({ state: "hidden" });
+    await activate(button(dialog, "ניקוי חיפוש וסינון"));
+    assert.equal(await number.inputValue(), "+972540015862");
+    stage = "choose the greeting for the selected number only";
+    await activate(button(dialog, "בדיקת שמות לפנייה"));
+    const review = dialog.page().getByRole("dialog", { name: "שמות לפנייה אישית" });
+    const name = review.getByLabel("שם לפנייה עבור דנה כהן");
+    assert.equal(await name.inputValue(), "");
+    await name.fill("דני");
+    await activate(button(review, "החילו על הטיוטה"));
+    await review.waitFor({ state: "hidden" });
+  } else await activate(button(dialog, "להזמין"));
 
   stage = "additional pasted cards, one duplicate";
   await activate(tab("ייבוא"));
@@ -193,7 +236,10 @@ async function exercise(browser, mobile, structured = false) {
       assert.equal(await button(dialog, "בחרו אנשי קשר מהמכשיר").count(), 0);
     }
     if (structured) {
-      await prepareStructured(dialog, activate, checkLayout);
+      await prepareStructured(dialog, activate, checkLayout, mobile);
+      const expected = mobile
+        ? [{ ...structuredGuests[0], phone: "+972540015862", greeting: "דני" }, structuredGuests[1]]
+        : structuredGuests;
       stage = "one explicit structured save, names match selected destinations";
       assert.equal(blocked, 0);
       assert.equal(imports.length, 0);
@@ -204,12 +250,13 @@ async function exercise(browser, mobile, structured = false) {
       saving = false;
       assert.equal(imports.length, 1);
       assert.equal(imports[0]._event_id, event_id);
-      assert.doesNotMatch(JSON.stringify(imports), /רשומה כפולה|540015862|LOCAL_ONLY/);
+      assert.doesNotMatch(JSON.stringify(imports), /רשומה כפולה|LOCAL_ONLY/);
+      assert.ok(!JSON.stringify(imports).includes(mobile ? "500015861" : "540015862"));
       const batch = imports[0]._contacts;
       const groups = await guests();
       const names = await user.rpc("list_workspace_guest_recipient_names", scope);
       for (const list of [batch, groups, names]) assert.equal(list.length, 2);
-      for (const { name, phone, greeting } of structuredGuests) {
+      for (const { name, phone, greeting } of expected) {
         const payload = batch.find((row) => row._full_name === name);
         assert.equal(payload?._phone, phone);
         assert.equal(payload._first_name, greeting);
@@ -228,7 +275,7 @@ async function exercise(browser, mobile, structured = false) {
       await message.fill("היי $שם פרטי, נשמח לראותך! $קישור");
       for (const sender of [/מספר WhatsApp Business מרכזי/, /מספר WhatsApp Business של הזוג/]) {
         await dialog.getByRole("radio", { name: sender }).check();
-        for (const { name, greeting } of structuredGuests) {
+        for (const { name, greeting } of expected) {
           await people.selectOption(groups.find((row) => row.full_name === name).id);
           await dialog
             .locator("pre")

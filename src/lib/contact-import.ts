@@ -285,6 +285,7 @@ export function reviewContactSelection(
   filter: ContactReviewFilter,
   shared: ReadonlySet<string> = sharedContactPhones(rows),
   startIndex = 0,
+  selectedPhones: Readonly<Record<number, string>> = {},
 ) {
   const matches: number[] = [];
   const eligible: number[] = [];
@@ -299,6 +300,18 @@ export function reviewContactSelection(
     if (filter !== "all" && filter !== status) return;
     if (!include(row.fullName, row.phones)) return;
     matches.push(index);
+    // A search can match a valid alternative without changing the destination.
+    const selected = selectedPhones[index] ?? row.selectedPhone;
+    if (
+      ready &&
+      row.normalizedPhones.length > 1 &&
+      selected &&
+      include("", row.normalizedPhones) &&
+      !include("", [selected])
+    ) {
+      phoneMismatches.add(index);
+      return;
+    }
     // A picker or file can supply an invalid line alongside a usable number.
     // Keep the card searchable, but never bulk select a different destination.
     if (

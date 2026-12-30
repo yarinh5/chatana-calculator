@@ -13,8 +13,8 @@ import {
   switchContactForPhone,
 } from "../src/lib/contact-import.ts";
 
-function expectedReview(matches, eligible) {
-  return { matches, eligible, phoneMismatches: new Set() };
+function expectedReview(matches, eligible, mismatches = []) {
+  return { matches, eligible, phoneMismatches: new Set(mismatches) };
 }
 
 function sample() {
@@ -48,12 +48,25 @@ test("search preserves original indexes and excludes ambiguous destinations from
   assert.deepEqual(search("כהן"), expectedReview([2, 7], [7]));
   assert.deepEqual(search("כהן", "undecided"), expectedReview([7], [7]));
   assert.deepEqual(search("כהן", "blocked"), expectedReview([2], []));
-  assert.deepEqual(search("+1 415-555-2671"), expectedReview([1], []));
+  assert.deepEqual(search("+1 415-555-2671"), expectedReview([1], [], [1]));
   assert.deepEqual(search("052-222 2222"), expectedReview([1], []));
   assert.deepEqual(search("+972 50 123-4567"), expectedReview([0, 2], []));
   assert.deepEqual(search("private"), expectedReview([], []));
   assert.deepEqual(search("  "), expectedReview([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [7, 8]));
   assert.deepEqual(rows, before);
+});
+
+test("phone search follows the chosen destination across filters without changing it", () => {
+  const rows = sample();
+  const chosen = { 1: "+14155552671" };
+  const search = (query) =>
+    reviewContactSelection(rows, { 1: "invite" }, new Set(), query, "invite", undefined, 1, chosen);
+  assert.deepEqual(search("001 415-555-2671"), expectedReview([1], []));
+  assert.deepEqual(search("052-222-2222"), expectedReview([1], [], [1]));
+  assert.deepEqual(search("Lee"), expectedReview([1], []));
+  assert.deepEqual(search(""), expectedReview([1], []));
+  assert.deepEqual(chosen, { 1: "+14155552671" });
+  assert.equal(rows[1].selectedPhone, "+972522222222");
 });
 
 test("a search hitting only a rejected number cannot bulk invite a different destination", () => {
