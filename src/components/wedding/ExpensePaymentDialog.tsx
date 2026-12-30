@@ -124,8 +124,6 @@ export function ExpensePaymentDialog({
   const [depositError, setDepositError] = useState<string | null>(null);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
-  const expenseRef = useRef(expense);
-  expenseRef.current = expense;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -133,18 +131,6 @@ export function ExpensePaymentDialog({
       mountedRef.current = false;
     };
   }, []);
-
-  useEffect(() => {
-    setEditingDeposit(false);
-    setDepositError(null);
-    const current = depositDraftFromExpense(expenseRef.current);
-    setDepositDraft(current);
-    setDepositBaseline(current);
-  }, [expense.id]);
-
-  useEffect(() => {
-    if (readOnly) setEditingDeposit(false);
-  }, [readOnly]);
 
   async function runMutation(
     action: () => Promise<boolean>,
@@ -301,6 +287,14 @@ export function ExpensePaymentDialog({
           </button>
         </div>
 
+        {readOnly && (
+          <p
+            role="status"
+            className="mb-3 rounded-xl bg-secondary/50 px-3 py-2 text-sm text-muted-foreground"
+          >
+            התשלומים ופרטי המקדמה זמינים לצפייה בלבד.
+          </p>
+        )}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <MiniCard label="מחיר" value={formatILS(finance.price)} />
           <MiniCard label="שולם" value={formatILS(finance.totalPaid)} />

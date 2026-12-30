@@ -320,6 +320,11 @@ export function WeddingCalculator({
         (subscription.canUsePayments || subscription.isExpired)
       : readOnly);
   const canManagePayments = canOpenPayments && canEditPayments && !effectiveReadOnly;
+  const canManageExpenses = canEditExpenses && !effectiveReadOnly;
+  // Scope drafts to actual write access. A transient subscription read error
+  // disables writes without turning a pending edit into a new editing session.
+  const expenseAccess = readOnly || !canEditExpenses || subscription?.isExpired ? "view" : "edit";
+  const canConfirmDeletion = canManageExpenses && (!deletion?.payments.length || canManagePayments);
   const canEditVendorLink =
     canViewVendors && canEditVendors && canEditExpenses && !effectiveReadOnly;
   const canAddExpense =
@@ -446,6 +451,18 @@ export function WeddingCalculator({
   const [openExpenseId, setOpenExpenseId] = useState<string | null>(null);
   const [paymentNoticeUnavailable, setPaymentNoticeUnavailable] = useState(false);
   const handledPaymentNoticeRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!canConfirmDeletion) setDeletion(null);
+    if (expenseAccess === "view") setShowMarket(false);
+    if (!canViewExpenses || !canViewPayments || subscription?.isTrialActive) setOpenExpenseId(null);
+  }, [
+    canConfirmDeletion,
+    expenseAccess,
+    canViewExpenses,
+    canViewPayments,
+    subscription?.isTrialActive,
+  ]);
 
   useEffect(() => {
     setShowMarket(false);
@@ -930,6 +947,7 @@ export function WeddingCalculator({
   async function confirmDeletion() {
     if (
       !deletion ||
+      !canConfirmDeletion ||
       !isLifecycleActive(deletion.context) ||
       (deleting.current && isLifecycleActive(deleting.current))
     )
@@ -1348,6 +1366,7 @@ export function WeddingCalculator({
         )}
 
         <ExpensesTable
+          key={expenseAccess}
           expenses={expenses}
           expectedGuests={expectedGuests}
           mealGuestCount={totalGuestsForCost}
@@ -1355,7 +1374,7 @@ export function WeddingCalculator({
           onDelete={askDelete}
           totalExpenses={totalExpenses}
           costPerGuest={costPerGuest}
-          readOnly={effectiveReadOnly || !canEditExpenses}
+          readOnly={!canManageExpenses}
           financeById={financeById}
           canUsePayments={canOpenPayments}
           canViewPayments={canViewPayments}
@@ -1379,7 +1398,7 @@ export function WeddingCalculator({
           onReset={() => askDelete()}
           onPrint={() => window.print()}
           onExport={exportJSON}
-          readOnly={effectiveReadOnly || !canEditExpenses}
+          readOnly={!canManageExpenses}
         />
 
         <footer className="mt-12 text-center text-xs text-muted-foreground">
@@ -1389,7 +1408,7 @@ export function WeddingCalculator({
         </footer>
       </div>
 
-      {showMarket && !readOnly && canEditExpenses && (
+      {showMarket && expenseAccess === "edit" && (
         <MarketModal
           covered={!!upgradeReason}
           key={canViewBudget ? eventId : "examples"}
@@ -1409,7 +1428,7 @@ export function WeddingCalculator({
 
       {openExpense && paymentsLoaded && canOpenPayments && (
         <ExpensePaymentDialog
-          key={`${eventId}:${openExpense.id}`}
+          key={`${eventId}:${openExpense.id}:${canManagePayments ? "edit" : "view"}`}
           today={today}
           expense={{
             id: openExpense.id,
@@ -1434,7 +1453,7 @@ export function WeddingCalculator({
             )
           }
           payments={byExpense.get(openExpense.id) ?? []}
-          readOnly={effectiveReadOnly || !canEditPayments}
+          readOnly={!canManagePayments}
           onClose={() => setOpenExpenseId(null)}
           onUpdateExpense={(patch) => updateExpense(openExpense.id, patch)}
           onAddPayment={async (payment) => {
@@ -1452,7 +1471,7 @@ export function WeddingCalculator({
         />
       )}
 
-      {deletion && isLifecycleActive(deletion.context) && (
+      {deletion && canConfirmDeletion && isLifecycleActive(deletion.context) && (
         <ConfirmDialog
           title={deletion.reset ? "לאפס את כל ההוצאות?" : "למחוק את ההוצאה?"}
           message={
@@ -2417,7 +2436,7 @@ function ExpenseCard({
   const { editing, draft, setDraft, saving, isPerGuest, numericValue, save, start, cancel } =
     useExpenseEditor(expense, mealGuestCount, showVendor && canEditVendorLink, onUpdate);
 
-  if (editing) {
+  if (editing && !readOnly) {
     return (
       <div className={cn("rounded-2xl p-3 ring-1 ring-border", cat.tint)}>
         <input
@@ -2612,7 +2631,7 @@ function ExpenseRow({
   const { editing, draft, setDraft, saving, isPerGuest, numericValue, save, start, cancel } =
     useExpenseEditor(expense, mealGuestCount, showVendor && canEditVendorLink, onUpdate);
 
-  if (editing) {
+  if (editing && !readOnly) {
     return (
       <tr className={cn("border-t border-border", cat.tint)}>
         <td className="px-3 py-2 text-muted-foreground tabular-nums">{index}</td>
