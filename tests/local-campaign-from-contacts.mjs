@@ -8,7 +8,8 @@ import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { createCampaignReviewHandler } from "../supabase/functions/_shared/rsvp-campaign-review.ts";
 import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
-import { buildWhatsAppTemplate } from "../supabase/functions/_shared/rsvp-campaign-template.ts";
+import { createWhatsAppTemplateTransport } from "../supabase/functions/_shared/rsvp-campaign-whatsapp.ts";
+import { signedStatusCallback } from "./campaign-status-fixture.mjs";
 import { localCampaignStack } from "./campaign-local-stack.mjs";
 
 const [, , directory, packageRoot] = process.argv.filter(
@@ -129,6 +130,11 @@ function bridge(scope, recipients, senderSource, source) {
   const senderId = randomUUID();
   const quoteId = randomUUID();
   const store = createCampaignStore(service, linkOrigin);
+  const routeIds =
+    senderSource === "central"
+      ? { accountId: "100", phoneNumberId: "101" }
+      : { accountId: "200", phoneNumberId: "202" };
+  const callback = signedStatusCallback(store, senderId, routeIds);
   const deliveries = new Map();
   const calls = [];
   const consents = recipients.map((r) => ({ guestId: r.guestId, consentedPhone: r.phone }));
@@ -200,16 +206,13 @@ function bridge(scope, recipients, senderSource, source) {
         return consents.find((p) => p.guestId === request.guestId)?.consentedPhone ?? null;
       },
     },
-    transport: {
+    transport: createWhatsAppTemplateTransport({
       concurrency: 2,
       timeoutMs: 8000,
-      async submit(job) {
-        const person = recipients.find((p) => p.phone === job.phone);
-        assert.ok(person && !deliveries.has(person.guestId));
-        assert.ok(
-          job.senderSource === senderSource && job.senderId === senderId && job.quoteId === quoteId,
-        );
-        const payload = buildWhatsAppTemplate(job, {
+      resolve(scope) {
+        assert.deepEqual(scope, { senderId, senderSource, quoteId });
+        return {
+          ...routeIds,
           status: "APPROVED",
           name: source ? "qa_reminder" : "qa_invitation",
           language: "he",
@@ -220,20 +223,32 @@ function bridge(scope, recipients, senderSource, source) {
           senderSource,
           senderId,
           quoteId,
-        });
+        };
+      },
+      async postTemplate(route, payload, signal) {
+        assert.deepEqual(route, routeIds);
+        assert.equal(signal.aborted, false);
+        const person = recipients.find((p) => p.phone.slice(1) === payload.to);
+        assert.ok(person && !deliveries.has(person.guestId));
         const [greeting, link] = payload.template.components[0].parameters;
         assert.ok(payload.to === person.phone.slice(1) && greeting.text === person.first);
         assert.ok(link.text.startsWith(linkOrigin));
-        assert.ok(
-          job.body === template.replace("$שם פרטי", person.first).replace("$קישור", link.text),
-        );
+        assert.equal(payload.template.name, source ? "qa_reminder" : "qa_invitation");
+        assert.equal(payload.template.components[0].parameters.length, 2);
         const path = link.text.slice(linkOrigin.length);
         assert.ok(/^\/rsvp\/[A-Za-z0-9_-]{43}$/.test(path));
-        const providerMessageId = "qa-" + randomUUID();
+        const providerMessageId = "wamid." + randomUUID();
+        const message_status = ["accepted", "held_for_quality_assessment", "paused"][
+          deliveries.size % 3
+        ];
         deliveries.set(person.guestId, { path, providerMessageId });
-        return { kind: "accepted", providerMessageId };
+        return Response.json({
+          messaging_product: "whatsapp",
+          contacts: [{ input: payload.to, wa_id: payload.to }],
+          messages: [{ id: providerMessageId, message_status }],
+        });
       },
-    },
+    }),
   });
   async function intercept(route) {
     const request = route.request();
@@ -268,14 +283,16 @@ function bridge(scope, recipients, senderSource, source) {
     });
   }
   const status = () => store.draftStatus(scope, quoteId);
-  const markDelivered = (limit = recipients.length) =>
-    store.receiveStatuses(
-      recipients.slice(0, limit).map((recipient, index) => ({
-        senderId,
-        providerMessageId: deliveries.get(recipient.guestId).providerMessageId,
-        status: index ? "read" : "delivered",
-      })),
-    );
+  const markDelivered = async (limit = recipients.length) => {
+    const updates = recipients
+      .slice(0, limit)
+      .map((recipient, index) => [
+        deliveries.get(recipient.guestId).providerMessageId,
+        index ? "read" : "delivered",
+        recipient.phone.slice(1),
+      ]);
+    return (await callback(updates)) === 200;
+  };
   return { deliveries, calls, intercept, markDelivered, status };
 }
 

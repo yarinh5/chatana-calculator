@@ -3,14 +3,15 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { localCampaignStack } from "./campaign-local-stack.mjs";
 import { runCampaignScheduler } from "../supabase/functions/_shared/rsvp-campaign-scheduler.ts";
 import { createCampaignDispatcher } from "../supabase/functions/_shared/rsvp-campaign-dispatch.ts";
+import { createWhatsAppTemplateTransport } from "../supabase/functions/_shared/rsvp-campaign-whatsapp.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import { createClient } from "@supabase/supabase-js";
 import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
-import { createWhatsAppStatusHandler } from "../supabase/functions/_shared/rsvp-campaign-webhook.ts";
+import { signedStatusCallback } from "./campaign-status-fixture.mjs";
 import { checkSavedAudience } from "./campaign-draft-scenarios.mjs";
 import { plannedCampaignInstant } from "../src/lib/rsvp-campaign.ts";
 import { summarizeCampaignQueue } from "../supabase/functions/_shared/rsvp-campaign-queue.ts";
@@ -66,68 +67,16 @@ async function account() {
   );
   return { c, actor: user.id, eid: id };
 }
-// Use only synthetic sender bindings. No network, credentials or provider registration.
-function signedStatusCallback(senderId) {
-  const appSecret = randomUUID();
-  const handle = createWhatsAppStatusHandler({
-    appSecret,
-    verifyToken: randomUUID(),
-    maxAgeSeconds: 7 * 24 * 3600,
-    maxFutureSkewSeconds: 30,
-    store,
-    resolveSender: async (account, phone) =>
-      account === "100" && phone === "200" ? senderId : null,
-  });
-  return async (updates, validSignature = true) => {
-    const body = JSON.stringify({
-      object: "whatsapp_business_account",
-      entry: [
-        {
-          id: "100",
-          changes: [
-            {
-              field: "messages",
-              value: {
-                messaging_product: "whatsapp",
-                metadata: { phone_number_id: "200" },
-                statuses: updates.map(([id, status]) => ({
-                  id,
-                  status,
-                  timestamp: String(Math.floor(Date.now() / 1000)),
-                  recipient_id: "972500000000",
-                })),
-              },
-            },
-          ],
-        },
-      ],
-    });
-    const signature = createHmac("sha256", validSignature ? appSecret : randomUUID())
-      .update(body)
-      .digest("hex");
-    const response = await handle(
-      new Request(origin + "/webhook", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Hub-Signature-256": "sha256=" + signature,
-        },
-        body,
-      }),
-    );
-    return response.status;
-  };
-}
 
 async function checkBulkReceipts(owner, quote, messages, otherSenderId) {
   const { eid } = owner;
   const ids = messages.map((message) => message.providerMessageId);
-  const callback = signedStatusCallback(quote.senderId);
+  const callback = signedStatusCallback(store, quote.senderId);
   const count = async () => summarizeCampaignQueue(await store.load(eid, quote.campaignId)).counts;
   const previous = () => store.previousInvitations({ eventId: eid, actorId: owner.actor });
   const updates = ids.map((id, i) => [id, ["sent", "delivered", "read", "failed"][i % 4]]);
   assert.equal(await callback(updates, false), 401);
-  assert.equal(await signedStatusCallback(otherSenderId)(updates), 200);
+  assert.equal(await signedStatusCallback(store, otherSenderId)(updates), 200);
   assert.equal((await count()).queued, 100);
   const historyStatus = async () =>
     (await store.history({ eventId: eid, actorId: owner.actor })).find(
@@ -1062,7 +1011,10 @@ async function checkDraftFiltersAndSchedule() {
   const before = await quote(unsent, [extra], terms);
   // Both a and e fail. Only a also has a manual contact mark. Group d was sent.
   assert.equal(
-    await signedStatusCallback(senderId)([
+    await signedStatusCallback(
+      store,
+      senderId,
+    )([
       [messageFor(a).providerMessageId, "failed"],
       [messageFor(e).providerMessageId, "failed"],
       [messageFor(d).providerMessageId, "sent"],
@@ -1319,6 +1271,84 @@ async function checkManualReminderChanges() {
   );
   console.log("PASS selected reminders retain the response filter through claim and dispatch");
 }
+async function checkWhatsAppResponses() {
+  const owner = await account();
+  const people = await audience(owner, 5, { deferLinks: true });
+  const batch = await scenario(owner, people, "couple");
+  const pending = await reserve(owner, batch);
+  const policy = policyFor(consentEvidence(people));
+  const { senderId, senderSource, quoteId, campaignId } = batch.quote;
+  const route = { accountId: "250", phoneNumberId: "251" };
+  const calls = [];
+  const id = "wamid." + randomUUID();
+  const transport = createWhatsAppTemplateTransport({
+    concurrency: 2,
+    timeoutMs: 4000,
+    resolve: () => ({
+      ...route,
+      senderId,
+      senderSource,
+      quoteId,
+      sourceTemplate: template,
+      status: "APPROVED",
+      name: "invitation",
+      language: "he",
+      body: "שלום {{1}} {{2}}",
+    }),
+    async postTemplate(_route, payload) {
+      const index = people.findIndex((person) => person.phone.slice(1) === payload.to);
+      calls.push(index);
+      switch (index) {
+        case 0:
+          return Response.json({
+            messaging_product: "whatsapp",
+            messages: [{ id, message_status: "held_for_quality_assessment" }],
+          });
+        case 1:
+          return Response.json({ error: { code: 132001 } }, { status: 400 });
+        case 2:
+          throw Error("Simulated loss after submission");
+        case 3:
+          return Response.json({
+            messages: [{ id: "wamid." + randomUUID() }],
+            contacts: [{ input: people[0].phone.slice(1) }],
+          });
+        default:
+          return new Response("{");
+      }
+    },
+  });
+  const dispatcher = createCampaignDispatcher(store, transport);
+  const run = () => dispatcher.resumePending(pending, policy, Date.now());
+  assert.deepEqual(await run(), { accepted: 1, rejected: 1, unresolved: 3 });
+  assert.deepEqual(await run(), { accepted: 0, rejected: 0, unresolved: 0 });
+  assert.deepEqual(calls.sort(), [0, 1, 2, 3, 4]);
+  const jobs = async () => {
+    const queue = await store.load(owner.eid, campaignId);
+    return people.map(({ guestId }) => queue.jobs.find((row) => row.guestId === guestId));
+  };
+  const before = await jobs();
+  assert.deepEqual(
+    before.map((row) => row.status),
+    ["queued", "failed", "queued", "queued", "queued"],
+  );
+  assert.ok(before[0].providerMessageId === id);
+  assert.ok(before.slice(2).every((row) => row.claimed && row.providerMessageId === null));
+  const callback = signedStatusCallback(store, senderId, route);
+  const receipt = [[id, "delivered", people[0].phone.slice(1)]];
+  assert.equal(await callback(receipt, false), 401);
+  assert.equal((await jobs())[0].status, "queued");
+  assert.equal(await callback(receipt), 200);
+  assert.equal(await callback(receipt), 200);
+  assert.deepEqual(
+    (await jobs()).map((row) => row.status),
+    ["delivered", "failed", "queued", "queued", "queued"],
+  );
+  console.log(
+    "PASS WhatsApp held response, refusal, three uncertain outcomes, no automatic replay, signed status",
+  );
+}
+
 async function checkLateConsent() {
   const owner = await account();
   const people = await audience(owner, 1, { deferLinks: true });
@@ -1440,6 +1470,7 @@ try {
   await checkPartialReplyAfterApproval();
   await checkMissingGroup();
   await checkManualReminderChanges();
+  await checkWhatsAppResponses();
   await checkSavedAudience({
     account,
     ok,
@@ -1691,7 +1722,7 @@ try {
   }
   const providerMessageId = "test." + randomUUID();
   const accepted = { kind: "accepted", providerMessageId };
-  const callback = signedStatusCallback(q.senderId);
+  const callback = signedStatusCallback(store, q.senderId);
   assert.equal(await callback([[providerMessageId, "sent"]]), 503);
   assert.ok(
     (await store.load(eid, cid)).jobs.every(

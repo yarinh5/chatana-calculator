@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { validReviewId } from "../../../src/lib/campaign-review.ts";
 import { validProviderMessageId } from "./rsvp-campaign-queue.ts";
+import { validWhatsAppAccountId } from "./rsvp-campaign-whatsapp.ts";
 import type { createCampaignStore, VerifiedCampaignStatus } from "./rsvp-campaign-store.ts";
 
 type Services = {
@@ -86,10 +87,6 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-function accountId(value: unknown): value is string {
-  return typeof value === "string" && /^\d{1,32}$/.test(value);
-}
-
 function statusGroups(value: unknown, now: number, options: Services) {
   if (!record(value) || value.object !== "whatsapp_business_account" || !Array.isArray(value.entry))
     return null;
@@ -112,9 +109,9 @@ function statusGroups(value: unknown, now: number, options: Services) {
       if (
         data.messaging_product !== "whatsapp" ||
         !Array.isArray(data.statuses) ||
-        !accountId(entry.id) ||
+        !validWhatsAppAccountId(entry.id) ||
         !record(data.metadata) ||
-        !accountId(data.metadata.phone_number_id)
+        !validWhatsAppAccountId(data.metadata.phone_number_id)
       )
         return null;
       const phone = data.metadata.phone_number_id;
