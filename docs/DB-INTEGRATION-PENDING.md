@@ -446,3 +446,8 @@ from private.document_cleanup_jobs;
 ב־Wedding הושוו בקריאה בלבד הגדרות `list_my_workspace_access`, `list_workspace_guests` ו־`list_guest_gifts` לסביבה המקומית אחרי נרמול סיומות שורה. נמצאה התאמה בכל השלוש. בכולן הרשאת הפעלה ל־`authenticated` וחסימה ל־`anon`. פונקציית `admin-actions` פעילה בגרסה 4 עם אימות JWT. קטעי `requireAdmin`, `list_users` ו־`get_user_event` זהים. הקובץ המלא שונה, ובגרסת הריפו יש גם ייבוא של קוד ניקוי המסמכים המשותף. לא בוצעה פריסה.
 
 נדרשים חשבון בדיקה עם הרשאת ניהול ובעלים של שני אירועי בדיקה כדי לאמת את הצפייה מול Wedding. יש לבדוק את בחירת האירוע המפורש, המוזמנים, המתנות ומניעת עריכה, כולל חזרה לאירוע האישי אחרי צפייה. אין צורך בשינוי מסד לצורך הפרדת העדפות במכשיר.
+
+### DB-06 · חבילה 243 · סיכום מענה והכנת תזכורת
+
+- אומת `Wedding / ehafotldengktjwzjkch` במצב פעיל. הגדרות `list_workspace_rsvps_with_link_id`, `get_workspace_rsvp_campaign_draft` ו־`save_workspace_rsvp_campaign_draft` תואמות לסביבת הבדיקה. לכל השלוש יש הרשאת הפעלה ל־authenticated ו־anon חסום. הקריאה הייתה ממטא־דאטה בלבד.
+- `private.rsvp_campaign_runs` ו־`public.list_campaign_delivery_details` אינן מותקנות ב־Wedding. התור נשאר בהצעה המקומית בלבד. לאחר אישורו יש לבדוק סינון לפי מאשר ואירוע, חסימת הכנת תזכורות לצופה או למנוי שפג, הסרת קבוצה והגעת תשובה במהלך בחירה. בחירה ב־`manual_awaiting_only` נתמכת כבר בחוזה השמירה הקיים.
