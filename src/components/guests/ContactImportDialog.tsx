@@ -140,11 +140,12 @@ type ContactImportDialogProps = {
   weddingDate: string | null;
   existingGuests: Guest[];
   readOnly: boolean;
+  listUnavailable: boolean;
   categories: readonly GuestCategory[];
   categoriesAvailable: boolean;
   canManageCategories: boolean;
   onCreateCategory: (name: string, color: string) => Promise<GuestCategory | null>;
-  onImported: () => Promise<boolean>;
+  reloadGuests: () => Promise<boolean>;
   onClose: () => void;
 };
 
@@ -394,16 +395,23 @@ export function ContactImportDialog({
   onRetrySubscription,
   weddingDate,
   existingGuests,
-  readOnly,
+  readOnly: accessReadOnly,
+  listUnavailable,
   categories,
   categoriesAvailable,
   canManageCategories,
   onCreateCategory,
-  onImported,
+  reloadGuests,
   onClose,
 }: ContactImportDialogProps) {
   const { user } = useAuth();
   const userId = user?.id ?? null;
+  const readOnly = accessReadOnly || listUnavailable;
+  const retryList = listUnavailable && !accessReadOnly;
+  const retryAction = onRetrySubscription ?? (retryList ? reloadGuests : undefined);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const retryPending = useRef(false);
+  const [retrying, setRetrying] = useState(false);
   const [rows, setRows] = useState<ContactPreview[] | null>(null);
   const [choices, setChoices] = useState<Record<number, ContactDecision>>({});
   const [phones, setPhones] = useState<Record<number, string>>({});
@@ -441,12 +449,15 @@ export function ContactImportDialog({
   const canPrepare = canPrepareCampaign && !readOnly && !!userId;
   const keepCampaignOpen = canPrepare || !!onRetrySubscription;
   const includeReceipts = canPrepareCampaign || !!onRetrySubscription;
+  // Preserve opt-ins across a failed read. Permission loss still clears the audience.
+  const keepSelection = keepCampaignOpen || (retryList && canPrepareCampaign && !!userId);
   useEffect(() => {
-    if (!keepCampaignOpen) {
-      setPreparing(null);
-      setSelectedExisting((current) => (current.size ? new Map() : current));
-    } else if (preparing) campaignTitle.current?.focus();
+    if (!keepCampaignOpen) setPreparing(null);
+    else if (preparing) campaignTitle.current?.focus();
   }, [preparing, keepCampaignOpen]);
+  useEffect(() => {
+    if (!keepSelection) setSelectedExisting((current) => (current.size ? new Map() : current));
+  }, [keepSelection]);
   const [replayed, setReplayed] = useState(false);
   const [notImported, setNotImported] = useState(0);
   const [attempted, setAttempted] = useState<number[]>([]);
@@ -510,12 +521,27 @@ export function ContactImportDialog({
   const requests = useRef(new Map<number, ContactRequest>());
   const readOnlyRef = useRef(readOnly);
   const scopeRef = useRef(scopeId);
-  const onImportedRef = useRef(onImported);
   const swipeStart = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const reducedMotion = useReducedMotion();
   readOnlyRef.current = readOnly;
   scopeRef.current = scopeId;
-  onImportedRef.current = onImported;
+  useEffect(() => {
+    if (retryAction && !saving && !retrying && !preparing) {
+      retryButton.current?.scrollIntoView({ block: "center" });
+    }
+  }, [retryAction, saving, retrying, preparing]);
+
+  const retryRead = async () => {
+    if (!retryAction || saving || retryPending.current) return;
+    retryPending.current = true;
+    setRetrying(true);
+    try {
+      await retryAction();
+    } finally {
+      retryPending.current = false;
+      if (mounted.current) setRetrying(false);
+    }
+  };
 
   const stopConflictingDraft = useCallback((latest: ContactDraftRecord | null) => {
     draftWriteVersion.current++;
@@ -1498,25 +1524,14 @@ export function ContactImportDialog({
           `שמירת ${confirmedThisAttempt} קבוצות אומתה בסבב הזה. לחצו שוב על שמירה כדי לבדוק את הקבוצות שנותרו עם אותם מזהי בקשה. שמירה קודמת לא תדרוס תיקונים.`,
         );
     } finally {
-      if (refreshNeeded && mounted.current && scopeRef.current === startingScope) {
-        try {
-          if (
-            !(await onImportedRef.current()) &&
-            mounted.current &&
-            scopeRef.current === startingScope
-          )
-            setError((previous) =>
-              `${previous} רשימת המוזמנים לא התרעננה; רעננו אותה ידנית.`.trim(),
-            );
-        } catch {
-          if (mounted.current && scopeRef.current === startingScope)
-            setError((previous) =>
-              `${previous} רשימת המוזמנים לא התרעננה; רעננו אותה ידנית.`.trim(),
-            );
-        }
+      try {
+        // useGuests owns the read error. Never replay a confirmed import to refresh the list.
+        if (refreshNeeded && mounted.current && scopeRef.current === startingScope)
+          await reloadGuests();
+      } finally {
+        saveInFlight.current = false;
+        if (mounted.current) setSaving(false);
       }
-      saveInFlight.current = false;
-      if (mounted.current) setSaving(false);
     }
   };
 
@@ -1681,6 +1696,28 @@ export function ContactImportDialog({
           <p role="alert" className="mt-2 text-sm text-destructive">
             שמירת הטיוטה במכשיר נכשלה. אל תרעננו לפני שמירת המוזמנים.
           </p>
+        )}
+        {retryAction && (
+          <div role="alert" className="mt-3 rounded-xl bg-secondary p-3 text-sm">
+            <p>
+              {onRetrySubscription
+                ? "לא הצלחנו לבדוק את המנוי. בדקו שוב כדי להמשיך בייבוא."
+                : "רשימת המוזמנים לא התעדכנה. רעננו אותה כדי להמשיך בלי לייבא שוב."}
+            </p>
+            <button
+              type="button"
+              ref={retryButton}
+              disabled={saving || retrying}
+              aria-busy={retrying}
+              onClick={() => void retryRead()}
+              className="mt-2 inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm font-semibold text-primary-deep disabled:opacity-50"
+            >
+              {retrying && (
+                <Loader2 size={16} className="motion-safe:animate-spin" aria-hidden="true" />
+              )}
+              {onRetrySubscription ? "בדיקה חוזרת של המנוי" : "רענון רשימת המוזמנים"}
+            </button>
+          </div>
         )}
         {error && (
           <p
@@ -3007,7 +3044,7 @@ export function ContactImportDialog({
                   : "רענון הדף או סגירת החלון יאבדו את מזהה הבקשה; לפני ייבוא מחדש בדקו אם המוזמן כבר מופיע ברשימה."}
               </p>
             )}
-            {readOnly && (
+            {readOnly && !retryAction && (
               <p className="text-sm text-destructive">
                 סביבת העבודה במצב צפייה בלבד. שמירת מוזמנים אינה זמינה.
               </p>

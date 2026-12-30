@@ -2,9 +2,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
+import { interruptSubscriptionRefresh } from "./subscription-refresh-timeout.mjs";
 
 assert.ok(process.argv.includes("--realtime"), "Use the isolated wedding-os-qa-sync stack");
-const { app, API_URL, account, chromium, webkit, cleanupAccounts } = localAuthFixture(false);
+const { app, API_URL, account, chromium, webkit, cleanupAccounts, service, checked } =
+  localAuthFixture(false);
 const mobile = process.argv.includes("--webkit");
 const browser = await (mobile ? webkit : chromium).launch();
 const button = (root, name) => root.getByRole("button", { name, exact: true });
@@ -262,7 +264,68 @@ try {
   await page.reload();
   await review(["חבר,0501000802", "שירה,0501000805"]);
   await button(dialog, "סימון להזמנה (1)").click();
+  await check(second).check();
+  stage = "failed list refresh after a successful contact import";
+  const guestRead = API_URL + "/rest/v1/rpc/list_workspace_guests**";
+  const releaseRetry = Promise.withResolvers();
+  let reads = 0;
+  await page.route(guestRead, async (route) => {
+    if (route.request().method() === "OPTIONS") return route.fallback();
+    reads++;
+    if (reads === 2) await releaseRetry.promise;
+    if (reads <= 2) return route.fulfill({ status: 408, json: { message: "Local read timeout" } });
+    return route.fallback();
+  });
   await button(dialog, "שמור את המוזמן שנבחר").click();
+  const retry = button(dialog, "רענון רשימת המוזמנים");
+  const locked = async () => {
+    assert.equal(await selected.count(), 0);
+    assert.equal(await button(dialog, "הכנת הודעה לקבוצות שנשמרו").count(), 0);
+    assert.deepEqual(writes, [importContacts]);
+  };
+  await retry.waitFor({ timeout: 4000 });
+  await locked();
+  assert.equal((await guests()).length, initialGroups.length + 2);
+  stage = "one read on double click and another failed refresh";
+  try {
+    const request = page.waitForRequest(
+      (req) => req.method() === "POST" && req.url().includes("/rpc/list_workspace_guests"),
+    );
+    await retry.evaluate((element) => {
+      element.click();
+      element.click();
+    });
+    await request;
+    assert.ok(await retry.isDisabled());
+    await locked();
+  } finally {
+    releaseRetry.resolve();
+  }
+  await retry.click();
+  await selected.waitFor();
+  assert.equal(reads, 3);
+  await page.unroute(guestRead);
+  assert.equal(await retry.count(), 0);
+  assert.ok(await check(second).isChecked());
+  assert.deepEqual(writes, [importContacts]);
+  stage = "subscription interruption in the import review";
+  const resume = button(dialog, "בדיקה חוזרת של המנוי");
+  await interruptSubscriptionRefresh(page, API_URL, () => resume.waitFor({ timeout: 16000 }));
+  await locked();
+  await resume.click();
+  await selected.waitFor();
+  assert.ok(await check(second).isChecked());
+  await selected.click();
+  const imported = (await guests()).find((row) => row.full_name === "שירה");
+  await verifyRecipients({ [second.id]: "אורי", [imported.id]: "שירה" });
+  assert.deepEqual(writes, [importContacts]);
+  await close.click();
+  console.log(
+    "PASS list retry, subscription recovery, one import and retained explicit recipients",
+  );
+
+  stage = "new-only audience after removing an existing contact";
+  await check(second).uncheck();
   await button(dialog, "הכנת הודעה לקבוצות שנשמרו").click();
   const current = await guests();
   assert.equal(current.length, initialGroups.length + 2);
@@ -298,7 +361,7 @@ try {
     ),
   );
   console.log(
-    "PASS new-only default, explicit mixed audience, saved draft and changed number blocked",
+    "PASS new-only after deselection, explicit mixed audience, saved draft and changed number blocked",
   );
 
   stage = "review missing greetings for existing groups only";
@@ -470,6 +533,40 @@ try {
   assert.deepEqual(writes, [importContacts, saveDraft, saveNames, saveNames, saveNames]);
   assert.deepEqual(await draft(), saved);
   console.log("PASS simulated contact picker, filtered hints and concurrent edit protection");
+
+  stage = "expired access after a failed subscription read clears the selected audience";
+  await page.reload();
+  await review(["טל,0501000810"]);
+  await check(multi).check();
+  const beforeExpiry = [...writes];
+  const savedBeforeExpiry = await draft();
+  const setExpiry = async (days) => {
+    const day = (offset) => new Date(Date.now() + offset * 86400000).toISOString();
+    checked(
+      await service
+        .from("subscriptions")
+        .update({ trial_started_at: day(-10), trial_expires_at: day(days) })
+        .eq("event_id", event_id)
+        .select("event_id")
+        .single(),
+      "move local trial date",
+    );
+  };
+  await interruptSubscriptionRefresh(page, API_URL, () => resume.waitFor({ timeout: 16000 }));
+  await setExpiry(-1);
+  await resume.click();
+  await dialog.getByText(/סביבת העבודה במצב צפייה בלבד/).waitFor();
+  assert.equal(await resume.count(), 0);
+  assert.equal(await selected.count(), 0);
+  assert.equal(await check(multi).count(), 0);
+  await setExpiry(11);
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await check(multi).waitFor();
+  assert.equal(await check(multi).isChecked(), false);
+  assert.ok(await selected.isDisabled());
+  assert.deepEqual(writes, beforeExpiry);
+  assert.deepEqual(await draft(), savedBeforeExpiry);
+  console.log("PASS confirmed expiry clears the selection, renewal requires a fresh choice");
 } catch (error) {
   // Never print account details, group identifiers or phone numbers from browser traces.
   const line = error.stack?.match(/local-existing-contact-campaign\.mjs:(\d+)/)?.[1];

@@ -1092,18 +1092,17 @@ export default function GuestList({
           scopeId={workspace.activeEventId ?? eventId}
           canPrepareCampaign={canRetainCampaign && subscription.canEdit}
           onRetrySubscription={
-            canRetainCampaign && subscription.error && !guestsError
-              ? subscription.refresh
-              : undefined
+            canRetainCampaign && subscription.error ? subscription.refresh : undefined
           }
           weddingDate={workspace.activeWorkspace?.wedding_date ?? null}
           existingGuests={allGuests}
-          readOnly={effectiveReadOnly || !!guestsError}
+          readOnly={effectiveReadOnly}
+          listUnavailable={!!guestsError}
           categories={guestCategories.categories}
           categoriesAvailable={categoriesAvailable}
           canManageCategories={canManageCategories}
           onCreateCategory={guestCategories.create}
-          onImported={reloadGuests}
+          reloadGuests={reloadGuests}
           onClose={() => setShowContacts(false)}
         />
       )}
