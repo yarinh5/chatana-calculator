@@ -228,7 +228,12 @@ export function GuestDetailsDialog({
   const deleteMember = async (member: GuestMember) => {
     if (readOnly || savingMemberId) return;
     const warning = canViewGifts ? " מתנות משויכות יישמרו בקבוצה ללא שיוך אישי." : "";
-    if (!window.confirm(`למחוק את המשתתף מהפירוט האישי?${warning}`)) return;
+    if (
+      !window.confirm(
+        `למחוק את המשתתף מהפירוט האישי?\nהשיבוצים האישיים שלו יימחקו מכל סקיצות ההושבה.${warning}\nכדי לשמור מקום לקבוצה, בחרו קודם ״הסרת השם בלבד״ בשולחן ושמרו את הסקיצה.`,
+      )
+    )
+      return;
     setSavingMemberId(member.id);
     try {
       await onDeleteMember(member.id);

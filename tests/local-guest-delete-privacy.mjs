@@ -1,81 +1,18 @@
-// Start tests/local-browser-qa.mjs first, then run:
-// node tests/local-guest-delete-privacy.mjs <wedding-os-qa directory> [Playwright package root]
+// node tests/local-guest-delete-privacy.mjs <local QA directory> [Playwright root] [--realtime] [--webkit]
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { resolve } from "node:path";
-import { createClient } from "@supabase/supabase-js";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const [, , directory, packageRoot] = process.argv;
-if (
-  !directory ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
-    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )
-)
-  throw Error("Select the isolated wedding-os-qa workspace");
-
-function localKeys() {
-  try {
-    return JSON.parse(
-      execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    );
-  } catch {
-    throw Error("Unable to read local Supabase status");
-  }
-}
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
-if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
-  throw Error("Local keys required");
-
-const app = "http://127.0.0.1:8097";
-const options = {
-  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
-};
-const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
-const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
+const { API_URL, app, checked, account, cleanupAccounts, chromium, webkit } =
+  localAuthFixture(false);
 const group = "משפחת אביבי";
 const member = "עדי אביבי";
 const plain = "משפחת ברוש";
 const note = "הקדשה פרטית של אביבי";
 const amount = 637.42;
 const method = "PayBox";
-const created = [];
 const button = (root, name) => root.getByRole("button", { name, exact: true });
 const ledger = (page) => page.getByRole("region", { name: "מתנות מפורטות" });
-
-function checked({ error, data }, action) {
-  if (error)
-    throw Error("Local fixture failed at " + action + " (" + (error.code ?? "unknown") + ")");
-  return data;
-}
-async function account() {
-  const email = "qa-delete-" + randomUUID() + "@example.test";
-  const password = randomUUID() + randomUUID();
-  const { user } = checked(
-    await service.auth.admin.createUser({ email, password, email_confirm: true }),
-    "create user",
-  );
-  created.push(user.id);
-  const client = createClient(API_URL, ANON_KEY, options);
-  checked(await client.auth.signInWithPassword({ email, password }), "sign in");
-  return {
-    id: user.id,
-    email,
-    password,
-    client,
-    async rpc(name, args) {
-      return checked(await client.rpc(name, args), name);
-    },
-  };
-}
 
 async function seed(owner, manager) {
   const { id } = checked(
@@ -111,6 +48,38 @@ async function seed(owner, manager) {
     "guest member",
   );
   const giftId = randomUUID();
+  const tableId = randomUUID();
+  const place = {
+    id: randomUUID(),
+    tableId,
+    guestId: guest.id,
+    memberId: person.id,
+    count: 1,
+    seatNumber: 2,
+  };
+  await owner.rpc("save_seating_layout", {
+    ...scope,
+    _layout_id: randomUUID(),
+    _expected_version: null,
+    _activate: true,
+    _name: "סקיצה לבדיקה",
+    _plan: {
+      tables: [
+        {
+          id: tableId,
+          number: 23,
+          name: "שולחן פרטי",
+          shape: "round",
+          capacity: 3,
+          x: 250,
+          y: 200,
+          rotation: 0,
+        },
+      ],
+      objects: [],
+      assignments: [place],
+    },
+  });
   await owner.rpc("save_guest_gift", {
     ...scope,
     _guest_id: guest.id,
@@ -137,6 +106,8 @@ async function seed(owner, manager) {
     assert.deepEqual(guests.map((row) => row.full_name).sort(), [...expectedGroups].sort());
     const people = await owner.rpc("list_workspace_guest_members", scope);
     const gifts = await owner.rpc("list_guest_gifts", scope);
+    const [layout] = await owner.rpc("list_seating_layouts", scope);
+    assert.deepEqual(layout.plan.assignments, expectedGroups.includes(group) ? [place] : []);
     if (!expectedGroups.includes(group)) {
       assert.equal(people.length, 0);
       assert.equal(gifts.length, 0);
@@ -170,7 +141,9 @@ async function guestsPage(browser, account, sharedId) {
     const origin = new URL(route.request().url()).origin;
     return origin === app || origin === API_URL ? route.continue() : route.abort();
   });
-  await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+  await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321|45321)\/)/, (ws) =>
+    ws.close(),
+  );
   const page = await context.newPage();
   try {
     await page.goto(app + "/login");
@@ -186,12 +159,15 @@ async function guestsPage(browser, account, sharedId) {
   return page;
 }
 
-async function confirmDelete(page, trigger, accept, canSeeGifts) {
+async function confirmDelete(page, trigger, accept, canSeeGifts, personal = false) {
   const prompt = page.waitForEvent("dialog", { timeout: 6000 }).then(async (dialog) => {
     const text = dialog.message();
     if (accept) await dialog.accept();
     else await dialog.dismiss();
     assert.equal(dialog.type(), "confirm");
+    assert.match(text, /שיבוצ.*סקיצות/);
+    assert.doesNotMatch(text, /שולחן פרטי|מושב 2|שולחן 23/);
+    if (personal) assert.match(text, /הסרת השם בלבד/);
     if (canSeeGifts) assert.match(text, /מתנות/);
     else assert.doesNotMatch(text, /מתנה|מתנות|כספ|תשלום|₪|637|PayBox|gift/i);
   });
@@ -240,7 +216,7 @@ async function checkManager(page, verify) {
   await dialog.getByText("1 מתוך 1 משתתפים פורטו").waitFor();
   const name = dialog.getByLabel("שם משתתף").first();
   assert.equal(await name.inputValue(), member);
-  await confirmDelete(page, button(dialog, "מחק"), true, false);
+  await confirmDelete(page, button(dialog, "מחק"), true, false, true);
   await denial.waitFor();
   await dialog.getByText("1 מתוך 1 משתתפים פורטו").waitFor();
   assert.equal(await name.inputValue(), member);
@@ -273,7 +249,7 @@ async function checkOwner(page, verify) {
   assert.equal(requests, 1);
 }
 
-const browser = await chromium.launch();
+const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 try {
   const owner = await account();
   const manager = await account();
@@ -286,16 +262,7 @@ try {
   try {
     await browser.close();
   } finally {
-    // The owner cannot be removed while the workspace still has collaborators.
-    let failed = false;
-    for (const id of created.reverse()) {
-      try {
-        checked(await service.auth.admin.deleteUser(id), "remove local user");
-      } catch {
-        failed = true;
-      }
-    }
-    if (failed) throw Error("Local account cleanup failed");
+    await cleanupAccounts();
   }
 }
 console.log(

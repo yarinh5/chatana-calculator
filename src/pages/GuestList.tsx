@@ -512,7 +512,7 @@ export default function GuestList({
     const warning = canViewGifts ? " גם מתנות המשויכות לקבוצה יימחקו." : "";
     if (
       !window.confirm(
-        `למחוק את קבוצת ההזמנה ״${guest.full_name}״ ואת פירוט המשתתפים שלה?${warning}`,
+        `למחוק את קבוצת ההזמנה ״${guest.full_name}״ ואת פירוט המשתתפים שלה?\nכל שיבוצי הקבוצה יימחקו מכל סקיצות ההושבה.${warning}`,
       )
     )
       return false;
