@@ -30,6 +30,7 @@ import {
   checklistForWedding,
   daysUntilDate,
   groupTasksForTimeline,
+  parseDateISO,
   saveTaskDraft,
   summarizeTasks,
   tasksForCalendarDate,
@@ -202,9 +203,14 @@ function TaskPlanner({
     (!canViewVendor && form.vendorId !== undefined) ||
     (!canViewPayment && form.paymentId !== undefined);
   const editingVersionRef = useRef<number | null>(null);
-  const [formOpen, setFormOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [editorKey, setEditorKey] = useState<number | null>(null);
+  const dueDateInput = useRef<HTMLInputElement>(null);
+  const [feedback, setFeedback] = useState<{
+    kind: "error" | "notice" | "date";
+    message: string;
+  } | null>(null);
+  const showError = (message: string) => setFeedback({ kind: "error", message });
+  const showNotice = (message: string) => setFeedback({ kind: "notice", message });
   const createIdRef = useRef<string | null>(null);
   const pendingCreateRef = useRef<WeddingTask | null>(null);
   const checklistIdsRef = useRef(new Map<string, string>());
@@ -230,8 +236,22 @@ function TaskPlanner({
   );
   const timeline = useMemo(() => groupTasksForTimeline(tasks), [tasks]);
 
+  function openEditor() {
+    // Native date segments survive a React value of "" across two undated drafts.
+    setEditorKey((previous) => (previous ?? 0) + 1);
+    setFeedback(null);
+  }
+
   async function saveTask() {
     if (!canEdit || hiddenLinkEdit) return;
+    // A partially edited native date and an intentionally cleared one both have value="".
+    const input = dueDateInput.current;
+    if (input && (input.validity.badInput || (input.value && !parseDateISO(input.value)))) {
+      setFeedback({ kind: "date", message: "השלימו תאריך יעד תקין או נקו את השדה כולו." });
+      input.focus();
+      return;
+    }
+    setFeedback(null);
     const current = original;
     const next: WeddingTask = pendingCreateRef.current ?? {
       id: editingId ?? (createIdRef.current ??= newSecureUuid()),
@@ -278,7 +298,7 @@ function TaskPlanner({
       if (!mountedRef.current) return;
       if (!result.ok) {
         if (!editingId && result.ambiguous) pendingCreateRef.current = next;
-        setError(result.message);
+        showError(result.message);
         return;
       }
       createIdRef.current = null;
@@ -286,11 +306,10 @@ function TaskPlanner({
       setForm(EMPTY_FORM);
       setEditingId(null);
       editingVersionRef.current = null;
-      setFormOpen(false);
-      setError(null);
-      setNotice(result.message);
+      setEditorKey(null);
+      showNotice(result.message);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "שמירת המשימה נכשלה");
+      showError(reason instanceof Error ? reason.message : "שמירת המשימה נכשלה");
     }
   }
 
@@ -300,21 +319,20 @@ function TaskPlanner({
     const refreshed = await taskStore.refresh();
     if (!mountedRef.current) return;
     if (!refreshed) {
-      setError("לא הצלחנו לבדוק אם המשימה נשמרה. נסו שוב מאוחר יותר.");
+      showError("לא הצלחנו לבדוק אם המשימה נשמרה. נסו שוב מאוחר יותר.");
       return;
     }
     const stored = refreshed.find((task) => task.id === pending.id);
     if (stored && taskMatchesReadback(pending, stored, canViewVendor, canViewPayment)) {
       pendingCreateRef.current = null;
       createIdRef.current = null;
-      setFormOpen(false);
+      setEditorKey(null);
       setForm(EMPTY_FORM);
-      setError(null);
-      setNotice("המשימה נמצאה שמורה בסביבת העבודה.");
+      showNotice("המשימה נמצאה שמורה בסביבת העבודה.");
       return;
     }
     pendingCreateRef.current = null;
-    setError(
+    showError(
       stored
         ? "המשימה נמצאה עם פרטים שונים. סגרו את הטופס ופתחו אותה מהרשימה כדי לבדוק לפני עריכה."
         : "המשימה לא נמצאה שמורה. אפשר לבדוק את הטופס ולנסות שוב.",
@@ -325,7 +343,7 @@ function TaskPlanner({
     if (!canEdit) return;
     const current = tasks.find((item) => item.id === task.id);
     if (!current) {
-      setError("המשימה אינה זמינה עוד. רעננו את הרשימה.");
+      showError("המשימה אינה זמינה עוד. רעננו את הרשימה.");
       return;
     }
     createIdRef.current = null;
@@ -342,28 +360,27 @@ function TaskPlanner({
       vendorId: undefined,
       paymentId: undefined,
     });
-    setFormOpen(true);
-    setError(null);
+    openEditor();
   }
 
   async function removeTask(task: WeddingTask) {
     if (!canEdit || !window.confirm(`למחוק את המשימה "${task.title}"?`)) return;
     const current = tasks.find((item) => item.id === task.id);
     if (!current) {
-      setError("המשימה אינה זמינה עוד. רעננו את הרשימה.");
+      showError("המשימה אינה זמינה עוד. רעננו את הרשימה.");
       return;
     }
     const result = await taskStore.remove(current);
     if (!mountedRef.current) return;
     if (!result.ok) {
-      setError(result.message);
+      showError(result.message);
       return;
     }
-    setNotice(result.message);
+    showNotice(result.message);
     if (editingId === task.id) {
       setEditingId(null);
       editingVersionRef.current = null;
-      setFormOpen(false);
+      setEditorKey(null);
       setForm(EMPTY_FORM);
     }
   }
@@ -373,7 +390,7 @@ function TaskPlanner({
     try {
       const templates = checklistForWedding(weddingDate, tasks);
       if (!templates.length) {
-        setNotice("כל משימות התבנית כבר נמצאות ברשימה.");
+        showNotice("כל משימות התבנית כבר נמצאות ברשימה.");
         return;
       }
       let saved = 0;
@@ -384,16 +401,15 @@ function TaskPlanner({
         const result = await taskStore.save({ ...template, id }, null);
         if (!mountedRef.current) return;
         if (!result.ok) {
-          setError(`${saved} משימות נוספו. ${result.message} לחצו שוב כדי להמשיך.`);
+          showError(`${saved} משימות נוספו. ${result.message} לחצו שוב כדי להמשיך.`);
           return;
         }
         checklistIdsRef.current.delete(key);
         saved += 1;
       }
-      setError(null);
-      setNotice(`${saved} משימות התבנית נשמרו.`);
+      showNotice(`${saved} משימות התבנית נשמרו.`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "לא ניתן להוסיף את התבנית");
+      showError(reason instanceof Error ? reason.message : "לא ניתן להוסיף את התבנית");
     }
   }
 
@@ -401,16 +417,13 @@ function TaskPlanner({
     if (!canEdit || status === task.status) return;
     const current = tasks.find((item) => item.id === task.id);
     if (!current) {
-      setError("המשימה אינה זמינה עוד. רעננו את הרשימה.");
+      showError("המשימה אינה זמינה עוד. רעננו את הרשימה.");
       return;
     }
     const result = await taskStore.setStatus(current, status);
     if (!mountedRef.current) return;
-    if (!result.ok) setError(result.message);
-    else {
-      setError(null);
-      setNotice(result.message);
-    }
+    if (!result.ok) showError(result.message);
+    else showNotice(result.message);
   }
 
   const renderTaskCard = (task: WeddingTask) => (
@@ -510,8 +523,7 @@ function TaskPlanner({
             editingVersionRef.current = null;
             createIdRef.current = newSecureUuid();
             pendingCreateRef.current = null;
-            setFormOpen(true);
-            setError(null);
+            openEditor();
           }}
           className="inline-flex items-center gap-1 rounded-full bg-gold/15 px-4 py-2 text-sm ring-1 ring-gold/40 disabled:opacity-40"
         >
@@ -554,14 +566,14 @@ function TaskPlanner({
           ))}
         </div>
       </div>
-      {error && (
+      {feedback?.kind === "error" && (
         <p role="alert" className="mb-4 rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
-          {error}
+          {feedback.message}
         </p>
       )}
-      {notice && (
+      {feedback?.kind === "notice" && (
         <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm">
-          {notice}
+          {feedback.message}
         </p>
       )}
       {(vendorLoading || paymentLoading || assigneeLoading) && (
@@ -585,8 +597,8 @@ function TaskPlanner({
           </button>
         </div>
       )}
-      {formOpen && (
-        <section className="mb-6 rounded-2xl border border-border bg-card p-4">
+      {editorKey !== null && (
+        <section key={editorKey} className="mb-6 rounded-2xl border border-border bg-card p-4">
           <h2 className="mb-3 font-semibold">{editingId ? "עריכת משימה" : "משימה חדשה"}</h2>
           <fieldset
             disabled={!canEdit || !!pendingCreateRef.current}
@@ -603,17 +615,29 @@ function TaskPlanner({
                 className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2"
               />
             </label>
-            <label className="text-sm">
-              תאריך יעד
+            <div className="text-sm">
+              <label htmlFor="task-due-date">תאריך יעד</label>
               <input
+                ref={dueDateInput}
+                id="task-due-date"
                 type="date"
+                aria-invalid={feedback?.kind === "date"}
+                aria-describedby={feedback?.kind === "date" ? "task-date-error" : undefined}
                 value={form.dueDate}
+                onInput={() => {
+                  if (feedback?.kind === "date") setFeedback(null);
+                }}
                 onChange={(event) =>
                   setForm((current) => ({ ...current, dueDate: event.target.value }))
                 }
                 className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2"
               />
-            </label>
+              {feedback?.kind === "date" && (
+                <p id="task-date-error" role="alert" className="mt-1 text-sm text-destructive">
+                  {feedback.message}
+                </p>
+              )}
+            </div>
             <label className="text-sm">
               קטגוריה
               <input
@@ -786,10 +810,10 @@ function TaskPlanner({
               type="button"
               disabled={taskStore.saving || !!pendingCreateRef.current}
               onClick={() => {
-                setFormOpen(false);
+                setEditorKey(null);
                 setEditingId(null);
                 editingVersionRef.current = null;
-                setError(null);
+                setFeedback(null);
                 createIdRef.current = null;
               }}
               className="rounded-full border border-border px-4 py-2 text-sm"
@@ -1081,7 +1105,7 @@ function TaskCalendar({
                   key={task.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-card p-2 text-sm"
                 >
-                  <span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">
                     {task.title} · {STATUS[task.status]}
                   </span>
                   {canEdit && (
@@ -1106,7 +1130,7 @@ function TaskCalendar({
                 key={task.id}
                 className="flex flex-wrap items-center justify-between gap-2 text-sm"
               >
-                <span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">
                   {task.title} · {STATUS[task.status]}
                 </span>
                 {canEdit && (
