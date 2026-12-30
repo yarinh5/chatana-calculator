@@ -1,6 +1,8 @@
 import { invitationOriginIssue } from "@/lib/invitation-origin";
 
 const notice = {
+  deployment:
+    "זו כתובת של גרסת בדיקה. ייתכן שפתיחת הקישור תדרוש כניסה ל־Vercel או שהכתובת תפסיק לפעול.",
   device: "כתובת זו נפתחת במכשיר הנוכחי בלבד.",
   network: "כתובת זו שייכת לרשת מקומית. מחוץ לרשת ייתכן שהקישור לא ייפתח.",
   insecure: "האתר אינו פתוח בכתובת HTTPS מתאימה לשיתוף.",

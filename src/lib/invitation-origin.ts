@@ -1,5 +1,5 @@
 /** A local check only. DNS, hosting and the public route still need deployment QA. */
-export type InvitationOriginIssue = "device" | "network" | "insecure";
+export type InvitationOriginIssue = "device" | "network" | "insecure" | "deployment";
 
 export function invitationOriginIssue(origin: string): InvitationOriginIssue | null {
   let url: URL;
@@ -10,6 +10,9 @@ export function invitationOriginIssue(origin: string): InvitationOriginIssue | n
   }
   if (url.origin !== origin) return "insecure";
   const host = url.hostname.replace(/\.$/, "");
+  // Branch and build URLs can require Vercel sign-in or expire. The project's
+  // stable wed-calculator.vercel.app origin is separate from those deployments.
+  if (/^wed-calculator-[a-z0-9-]+\.vercel\.app$/.test(host)) return "deployment";
   if (host === "localhost" || host.endsWith(".localhost") || host === "[::1]" || host === "[::]")
     return "device";
 

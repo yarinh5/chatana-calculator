@@ -5,8 +5,12 @@ import { createCampaignStore } from "../../supabase/functions/_shared/rsvp-campa
 
 const service = { rpc: () => assert.fail("Checking an origin must not access the database") };
 
-test("local RSVP origins are for preview only, before any campaign operation", () => {
+test("local and deployment-specific RSVP origins are for testing only, before any campaign operation", () => {
   for (const [kind, origins] of Object.entries({
+    deployment: [
+      "https://wed-calculator-abcdef123-demo-team.vercel.app",
+      "https://wed-calculator-git-codex-wedding-os-offline-demo.vercel.app",
+    ],
     device: [
       "http://127.0.0.1:8097",
       "https://localhost:8080",
@@ -51,6 +55,8 @@ test("local RSVP origins are for preview only, before any campaign operation", (
 
 test("public HTTPS and names that only resemble local addresses keep working", () => {
   for (const origin of [
+    "https://wed-calculator.vercel.app",
+    "https://wed-calculator-qa.vercel.app.example.test",
     "https://wedding.example.test",
     "https://localhost.example.test:8443",
     "https://172.15.1.1",

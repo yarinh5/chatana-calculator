@@ -12,7 +12,8 @@ let stage = "setup";
 
 // The browser sees the requested site origin. Every response comes from loopback.
 // Never follow redirects or forward a request to the simulated site or WhatsApp.
-async function exercise(origin, lan) {
+async function exercise(origin, environment) {
+  const testOnly = environment !== "public";
   stage = "fixtures";
   const owner = await account();
   const [{ event_id, event_name }] = await owner.rpc("list_my_workspace_access");
@@ -35,7 +36,8 @@ async function exercise(origin, lan) {
     let attemptedShare = false;
     // WebKit blocks HTTPS pages from reaching HTTP loopback before Playwright
     // sees the request. Point only its Supabase URL at a same-origin QA proxy.
-    const proxy = process.argv.includes("--webkit") && !lan ? origin + "/__qa_api" : null;
+    const proxy =
+      process.argv.includes("--webkit") && environment !== "LAN" ? origin + "/__qa_api" : null;
     const serveLocally = async (session) => {
       await session.routeWebSocket(/.*/, (ws) => ws.close());
       await session.route("**/*", async (route) => {
@@ -99,8 +101,10 @@ async function exercise(origin, lan) {
     const warning = dialog.getByText(/לבדיקה בלבד/);
     stage = "warning before issue";
     await dialog.waitFor();
-    if (lan) await warning.first().waitFor();
+    if (testOnly) await warning.first().waitFor();
     else assert.equal(await warning.count(), 0);
+    if (environment === "deployment")
+      assert.ok(await dialog.getByText(/כניסה ל־Vercel/).isVisible());
     stage = "issue personal link";
     await button(dialog, "יצירת קישור אישי").click();
     const link = await dialog.getByLabel("קישור אישי לאישור הגעה").inputValue();
@@ -126,7 +130,7 @@ async function exercise(origin, lan) {
     await button(dialog, "העתק הודעה").click();
     assert.deepEqual(await calls(), { clipboard: [message], windows: [] });
     stage = "WhatsApp eligibility";
-    if (lan) {
+    if (testOnly) {
       assert.ok(await warning.first().isVisible());
       assert.ok(await open.isDisabled());
       await open.evaluate((button) => button.click());
@@ -147,7 +151,7 @@ async function exercise(origin, lan) {
     assert.equal(state.last_contact_at, null);
     assert.equal(state.last_reminder_at, null);
     assert.equal(state.status, "not_sent");
-    if (!lan) {
+    if (!testOnly) {
       stage = "guest follows the exact invitation from the simulated WhatsApp handoff";
       const [[target]] = (await calls()).windows;
       const destination = new URL(target).searchParams.get("text").split("\n").at(-1);
@@ -176,7 +180,7 @@ async function exercise(origin, lan) {
     }
     console.log(
       "PASS simulated",
-      lan ? "LAN" : "HTTPS",
+      environment,
       "personal RSVP link, clipboard, sharing guard, unchanged status",
     );
   } finally {
@@ -184,8 +188,9 @@ async function exercise(origin, lan) {
   }
 }
 try {
-  await exercise("https://wedding.example.test", false);
-  await exercise("http://192.168.1.249:8080", true);
+  await exercise("https://wed-calculator-abcdef123-demo-team.vercel.app", "deployment");
+  await exercise("https://wedding.example.test", "public");
+  await exercise("http://192.168.1.249:8080", "LAN");
 } catch (error) {
   // Omit browser diagnostics, which can include tokens and fixture credentials.
   throw Error("Local RSVP sharing failed at " + stage + " (" + error.name + ")");
