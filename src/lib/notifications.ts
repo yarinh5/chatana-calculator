@@ -17,6 +17,8 @@ export const DEFAULT_ENABLED_NOTICE_CATEGORIES: readonly NoticeCategory[] = [
   "wedding",
 ];
 
+export type SeatingNoticeFocus = "confirmed" | "unassigned" | "conflicts";
+
 export type Notice = {
   id: string;
   category: NoticeCategory;
@@ -26,6 +28,7 @@ export type Notice = {
   path: string;
   expenseId?: string;
   taskId?: string;
+  seatingFocus?: SeatingNoticeFocus;
 };
 
 /** Applies the user's display preferences without mutating source notices. */
@@ -54,6 +57,8 @@ export function noticeLinkState(notice: Notice, eventId: string) {
   if (notice.category === "payment" && notice.expenseId)
     return { paymentNotice: { eventId, expenseId: notice.expenseId } };
   if (notice.category === "rsvp") return { rsvpNotice: { eventId, filter: "unanswered" as const } };
+  if (notice.category === "seating" && notice.seatingFocus)
+    return { seatingNotice: { eventId, focus: notice.seatingFocus } };
   return undefined;
 }
 
@@ -61,7 +66,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 function noticeTarget(
   state: unknown,
-  key: "paymentNotice" | "taskNotice" | "rsvpNotice",
+  key: "paymentNotice" | "taskNotice" | "rsvpNotice" | "seatingNotice",
   eventId: string | null,
 ) {
   if (!state || typeof state !== "object" || !(key in state)) return undefined;
@@ -76,6 +81,19 @@ function noticeTarget(
   )
     return null;
   return target;
+}
+
+export function resolveSeatingNoticeTarget(
+  state: unknown,
+  eventId: string | null,
+  canViewGuests: boolean,
+  canViewRsvp: boolean,
+): SeatingNoticeFocus | null {
+  const target = noticeTarget(state, "seatingNotice", eventId);
+  if (!canViewGuests || !target || !("focus" in target)) return null;
+  const focus = target.focus;
+  if (focus === "confirmed" && canViewRsvp) return focus;
+  return focus === "conflicts" || focus === "unassigned" ? focus : null;
 }
 
 export function resolvePaymentNoticeTarget(
@@ -228,6 +246,7 @@ export function createNotices(input: NoticeInput): Notice[] {
       notices.push({
         id: `seating:unseated:${seating.unseatedKey}`,
         category: "seating",
+        seatingFocus: seating.confirmedUnseated === null ? "unassigned" : "confirmed",
         severity: "soon",
         title:
           seating.confirmedUnseated === null
@@ -242,6 +261,7 @@ export function createNotices(input: NoticeInput): Notice[] {
       notices.push({
         id: `seating:conflicts:${seating.conflictsKey}`,
         category: "seating",
+        seatingFocus: "conflicts",
         severity: "urgent",
         title: "חריגות בסידורי ההושבה",
         detail: issues.join(" • "),

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import {
   ArrowDown,
   ArrowLeft,
@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
 import { SeatDiagram } from "@/components/seating/SeatDiagram";
+import { SeatingNoticeReview } from "@/components/seating/SeatingNoticeReview";
+import { resolveSeatingNoticeTarget } from "@/lib/notifications";
 import { TableSideEditor } from "@/components/seating/TableSideEditor";
 import { LargeTableSeatEditor } from "@/components/seating/LargeTableSeatEditor";
 import { GroupPlacesEditor } from "@/components/seating/GroupPlacesEditor";
@@ -430,6 +432,13 @@ function Studio({
   permissionError: boolean;
 }) {
   const [layoutState, setLayoutState] = useState<LayoutState>(() => firstSeatingLayout(EMPTY_PLAN));
+  const location = useLocation();
+  const noticeFocus = resolveSeatingNoticeTarget(
+    location.state,
+    eventId,
+    canViewGuests,
+    canViewRsvp,
+  );
   const [layoutLoading, setLayoutLoading] = useState(true);
   const [layoutSaving, setLayoutSaving] = useState(false);
   const [layoutError, setLayoutError] = useState<string | null>(null);
@@ -520,6 +529,7 @@ function Studio({
   const isMobile = useIsMobile();
   const mobilePanelRef = useRef<HTMLElement | null>(null);
   const pendingAssignmentFocus = useRef<string | null>(null);
+  const pendingNoticeFocus = useRef<"details" | "guest" | null>(null);
   const [newObjectKind, setNewObjectKind] = useState<HallObject["kind"]>("dance_floor");
   const [viewport, setViewport] = useState<Viewport>(INITIAL_VIEW);
   const [snapEnabled, setSnapEnabled] = useState(false);
@@ -668,6 +678,9 @@ function Studio({
     setSeatChoice(null);
   }, [selectedId, selected?.capacity]);
   const selectedObject = plan.objects.find((object) => object.id === selectedObjectId) ?? null;
+  const detailTitle = selected
+    ? seatingTableLabel(selected)
+    : selectedObject?.label.trim() || "פרטי הסקיצה";
   const showMobileSheet = isMobile && mobileSheetOpen && !!(selected || selectedObject);
   useEffect(() => {
     if (!showMobileSheet) return;
@@ -691,9 +704,15 @@ function Studio({
   useEffect(() => {
     const id = pendingAssignmentFocus.current;
     pendingAssignmentFocus.current = null;
-    if (!id) return;
+    const notice = pendingNoticeFocus.current;
+    pendingNoticeFocus.current = null;
+    if (!id && !notice) return;
     const row = mobilePanelRef.current?.querySelector<HTMLElement>(
-      `[data-seating-assignment="${CSS.escape(id)}"]`,
+      id
+        ? `[data-seating-assignment="${CSS.escape(id)}"]`
+        : notice === "guest"
+          ? "[data-seating-guest]"
+          : "[data-seating-details]",
     );
     row?.focus({ preventScroll: true });
     row?.scrollIntoView({ block: "center" });
@@ -973,6 +992,32 @@ function Studio({
     setMobileSheetOpen(false);
     setGroupPreview(null);
     setSelectedBulkGuestIds([]);
+  }
+
+  function inspectNoticeItem(key: SeatingItemKey, assignmentId?: string) {
+    pendingAssignmentFocus.current = assignmentId ?? null;
+    pendingNoticeFocus.current = "details";
+    selectItem(key);
+    if (isMobile) setMobileSheetOpen(true);
+  }
+
+  function prepareNoticeAssignment(
+    tableId: string,
+    guestId: string,
+    count: number,
+    mode: "confirmed" | "unassigned",
+  ) {
+    if (!canEdit || !guestDataReady || noticeFocus !== mode || (mode === "confirmed" && !rsvpReady))
+      return;
+    setCandidateMode(mode);
+    setSelectedGuestId(guestId);
+    setGuestCount(count);
+    setSelectedMemberId("");
+    setSelectedBulkGuestIds([]);
+    setDragSearch("");
+    selectItem(`table:${tableId}`);
+    pendingNoticeFocus.current = "guest";
+    if (isMobile) setMobileSheetOpen(true);
   }
 
   function onMobileSheetKeyDown(event: React.KeyboardEvent<HTMLElement>) {
@@ -1974,6 +2019,22 @@ function Studio({
     commit({ ...plan, assignments: plan.assignments.filter((item) => item.id !== assignmentId) });
   }
 
+  function seatingNoticeStatus() {
+    if (layoutLoading) return "טוענים את הסקיצה הפעילה…";
+    if (!layoutState.activeId) return "אין כרגע סקיצה פעילה לאירוע.";
+    if (currentDraft.id !== layoutState.activeId)
+      return "כדי לבדוק את ההתראה חזרו לסקיצה הפעילה בבחירת החלופות.";
+    const checkReplies = noticeFocus !== "unassigned" && canViewRsvp;
+    if (guestDataReady && (!checkReplies || rsvpReady)) return null;
+    if (
+      guestSource.error ||
+      sourceRefreshFailed ||
+      (checkReplies && (rsvpSource.error || rsvpSource.rowsRefreshError))
+    )
+      return "לא ניתן לבדוק את ההתראה כרגע. נסו לרענן את נתוני המוזמנים.";
+    return "בודקים את השיבוצים מול נתוני המוזמנים…";
+  }
+
   function layoutStatus() {
     if (layoutLoading) return "טוענים חלופות הושבה שמורות מהאירוע.";
     if (currentDraft.conflict)
@@ -2040,6 +2101,26 @@ function Studio({
             רענון חלופות
           </button>
         </div>
+      )}
+      {noticeFocus && !layoutError && !currentDraft.conflict && (
+        <SeatingNoticeReview
+          key={location.key}
+          focus={noticeFocus}
+          plan={plan}
+          summary={seatingSummary}
+          guests={guestSource.allGuests}
+          guestNames={guestNames}
+          assigned={assignedByGroup}
+          occupied={seated}
+          responses={canViewRsvp ? rsvpSource.rows : null}
+          reconciliation={rsvpReconciliation}
+          conflictTargets={conflictTargets}
+          warnings={warnings}
+          canEdit={canEdit}
+          status={seatingNoticeStatus()}
+          onInspect={inspectNoticeItem}
+          onPrepare={prepareNoticeAssignment}
+        />
       )}
       {layoutNotice && (
         <p
@@ -2900,9 +2981,7 @@ function Studio({
           ref={mobilePanelRef}
           role={showMobileSheet ? "dialog" : undefined}
           aria-modal={showMobileSheet ? "true" : undefined}
-          aria-label={
-            showMobileSheet ? `פרטי ${selected?.name ?? selectedObject?.label}` : undefined
-          }
+          aria-label={showMobileSheet ? `פרטי ${detailTitle}` : undefined}
           onKeyDown={onMobileSheetKeyDown}
           className={`rounded-2xl border border-border bg-card p-4 ${
             showMobileSheet
@@ -2914,9 +2993,7 @@ function Studio({
         >
           {showMobileSheet && (
             <div className="mb-3 flex items-center justify-between gap-3 border-b border-border pb-3 md:hidden">
-              <strong className="min-w-0 truncate text-base">
-                {selected?.name ?? selectedObject?.label}
-              </strong>
+              <strong className="min-w-0 truncate text-base">{detailTitle}</strong>
               <button
                 type="button"
                 data-seating-sheet-close
@@ -3015,8 +3092,8 @@ function Studio({
               )}
             </section>
           )}
-          <h2 className="mb-3 font-semibold">
-            {selectedObject?.label ?? selected?.name ?? "פרטי הסקיצה"}
+          <h2 data-seating-details tabIndex={-1} className="mb-3 font-semibold">
+            {detailTitle}
           </h2>
           {selectedObject ? (
             <div className="space-y-3 text-sm">
@@ -3554,6 +3631,7 @@ function Studio({
                         <label className="block">
                           קבוצת הזמנה
                           <select
+                            data-seating-guest
                             value={selectedCandidateId}
                             onChange={(event) => {
                               setSelectedGuestId(event.target.value);

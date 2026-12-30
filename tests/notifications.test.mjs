@@ -8,6 +8,7 @@ import {
   DEFAULT_ENABLED_NOTICE_CATEGORIES,
   projectNoticesForDisplay,
   resolvePaymentNoticeTarget,
+  resolveSeatingNoticeTarget,
   noticeLinkState,
   resolveTaskNoticeTarget,
   isUnansweredNotice,
@@ -113,6 +114,29 @@ test("seating notices distinguish unassigned confirmations from capacity and can
   assert.match(both[0].detail, /מעל הקיבולת/);
   assert.match(both[0].detail, /מעבר לאישור/);
   assert.match(both[0].detail, /מקומות חסרים/);
+  const eventId = "209187ae-0348-4dd0-878b-10f81cf085f7";
+  const other = "15871c5b-394d-44d5-b60e-deba8bd90ca9";
+  for (const [notice, focus] of [
+    [missing[0], "confirmed"],
+    [invited[0], "unassigned"],
+    [both[0], "conflicts"],
+  ]) {
+    const state = noticeLinkState(notice, eventId);
+    assert.deepEqual(state, { seatingNotice: { eventId, focus } });
+    assert.equal(resolveSeatingNoticeTarget(state, eventId, true, true), focus);
+    assert.equal(
+      resolveSeatingNoticeTarget(state, eventId, true, false),
+      focus === "confirmed" ? null : focus,
+    );
+    assert.equal(resolveSeatingNoticeTarget(state, eventId, false, true), null);
+    assert.equal(resolveSeatingNoticeTarget(state, other, true, true), null);
+  }
+  for (const state of [
+    undefined,
+    { seatingNotice: { eventId, focus: "all" } },
+    { seatingNotice: null },
+  ])
+    assert.equal(resolveSeatingNoticeTarget(state, eventId, true, true), null);
   assert.deepEqual(
     projectNoticesForDisplay(both, new Set(["seating"]), new Set([missing[0].id]), "seating", false)
       .visible,

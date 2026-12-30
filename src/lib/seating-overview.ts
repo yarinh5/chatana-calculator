@@ -24,6 +24,14 @@ export type SeatingOverview = {
 
 type Group = { id: string; group_size: number };
 
+export function seatingConfirmationTotals(
+  responses: readonly SeatingRsvpResponse[] | null,
+  capacity: number,
+) {
+  const confirmed = responses?.reduce((sum, row) => sum + (row.confirmed_count ?? 0), 0) ?? null;
+  return { confirmed, shortage: Math.max(0, (confirmed ?? 0) - capacity) };
+}
+
 /** Aggregate descriptions only. No guest names or table notes are needed outside the studio. */
 export function seatingIssueLabels(summary: SeatingOverview): string[] {
   const parts: string[] = [];
@@ -104,11 +112,10 @@ export function summarizeActiveSeating(
   ) {
     throw new Error("אישורי ההגעה אינם תואמים לרשימת המוזמנים.");
   }
-  let confirmedTotal = 0;
+  const { confirmed, shortage } = seatingConfirmationTotals(responses, summary.seatCapacity);
   const missing: string[] = [];
   for (const group of guests) {
     const answer = answers.get(group.id);
-    confirmedTotal += answer?.confirmed_count ?? 0;
     const mode = answer ? "confirmed" : "all";
     const remaining = remainingSeatingCandidateCount(
       group,
@@ -130,7 +137,6 @@ export function summarizeActiveSeating(
       w.kind === "table_object_overlap",
   ).length;
   const conflicts = reconciliation?.conflicts ?? [];
-  const shortage = Math.max(0, confirmedTotal - summary.seatCapacity);
   const conflictParts = warnings.map(warningPart);
   for (const row of conflicts)
     conflictParts.push(`rsvp:${row.guestId}:${row.confirmed}:${row.seated}`);
@@ -143,7 +149,7 @@ export function summarizeActiveSeating(
     invited,
     seated: invited - unseated,
     unseated,
-    confirmed: responses === null ? null : confirmedTotal,
+    confirmed,
     confirmedUnseated: reconciliation?.confirmedUnseated ?? null,
     overCapacityTables,
     conflictingGroups: conflicts.length,
