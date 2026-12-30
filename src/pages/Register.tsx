@@ -61,15 +61,12 @@ export default function Register() {
         else toast.error("ההרשמה נכשלה. בדקו את הפרטים ונסו שוב.");
         return;
       }
-      if (data.session) {
-        toast.success("נרשמת בהצלחה");
-        return;
-      }
+      setPassword("");
+      setConfirm("");
+      if (data.session) return;
       setConfirmation({ email: address, invite: safeRedirect });
       // Reloading this tab while waiting for mail must not re-arm the redirect.
       if (safeRedirect) navigate("/register", { replace: true });
-      setPassword("");
-      setConfirm("");
     } catch {
       toast.error("לא הצלחנו לאשר את ההרשמה. בדקו את החיבור ואת תיבת המייל.");
     } finally {

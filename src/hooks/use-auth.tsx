@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useCallback,
   useRef,
@@ -34,11 +35,77 @@ type AuthState = {
 
 const AuthContext = createContext<AuthState | undefined>(undefined);
 
+// Keep the original login, invitation or recovery flow mounted but inert until
+// we know which account may continue. Escape cannot dismiss verification.
+function AccountCheck({
+  failed,
+  signOutStatus,
+  retry,
+  logout,
+}: {
+  failed: boolean;
+  signOutStatus: AuthState["signOutStatus"];
+  retry: () => void;
+  logout: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      dir="rtl"
+      aria-labelledby="account-check"
+      onCancel={(e) => e.preventDefault()}
+      className="m-auto w-[calc(100%-2rem)] max-w-sm space-y-4 rounded-xl border border-border bg-card p-6 text-center text-foreground backdrop:bg-background"
+    >
+      <h1 id="account-check" role={failed ? "alert" : "status"} className="text-lg font-semibold">
+        {failed ? "לא הצלחנו לאמת את פרטי החשבון" : "בודקים את פרטי החשבון…"}
+      </h1>
+      {failed && (
+        <>
+          <p className="text-sm text-muted-foreground">
+            אפשר לנסות שוב בלי להזין סיסמה או להתנתק ולבחור חשבון אחר.
+          </p>
+          {signOutStatus === "failed" && (
+            <p role="alert" className="text-sm text-destructive">
+              ההתנתקות נכשלה. בדקו את החיבור ונסו שוב.
+            </p>
+          )}
+          <div className="flex flex-wrap justify-center gap-3">
+            <button
+              type="button"
+              disabled={signOutStatus === "pending"}
+              onClick={retry}
+              className="min-h-11 rounded-lg bg-primary px-4 font-semibold text-primary-foreground disabled:opacity-60"
+            >
+              בדיקה חוזרת
+            </button>
+            <button
+              type="button"
+              disabled={signOutStatus === "pending"}
+              onClick={logout}
+              className="min-h-11 px-3 font-semibold underline"
+            >
+              {signOutStatus === "pending" ? "מתנתקים…" : "התנתק"}
+            </button>
+          </div>
+        </>
+      )}
+    </dialog>
+  );
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [verification, setVerification] = useState<"checking" | "failed" | "ready">("checking");
+  const [attempt, setAttempt] = useState(0);
+  const loading = verification !== "ready";
   const [recoverySession, setRecoverySession] = useState<Session | null>(null);
   const [suspended, setSuspended] = useState(false);
   const [signOutStatus, setSignOutStatus] = useState<AuthState["signOutStatus"]>("idle");
@@ -79,36 +146,51 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (target: Session) => {
       if (target !== activeSession.current) return;
       const request = ++profileRequest.current;
-      const current = () => target === activeSession.current && request === profileRequest.current;
       const userId = target.user.id;
-      try {
-        const [{ data: prof }, { data: roles }] = await Promise.all([
-          supabase
-            .from("profiles")
-            .select("id,email,full_name,is_active,created_at")
-            .eq("id", userId)
-            .maybeSingle(),
-          supabase.from("user_roles").select("role").eq("user_id", userId),
-        ]);
-        if (!current()) return;
+      const [profileRead, roleRead] = await Promise.allSettled([
+        supabase
+          .from("profiles")
+          .select("id,email,full_name,is_active,created_at")
+          .eq("id", userId)
+          .maybeSingle(),
+        supabase.from("user_roles").select("role").eq("user_id", userId),
+      ]);
+      if (target !== activeSession.current || request !== profileRequest.current) return;
+      const prof =
+        profileRead.status === "fulfilled" && !profileRead.value.error
+          ? profileRead.value.data
+          : undefined;
+      const roles =
+        roleRead.status === "fulfilled" && !roleRead.value.error ? roleRead.value.data : undefined;
 
-        if (prof && !prof.is_active) {
-          setProfile(null);
-          setIsAdmin(false);
-          setSuspended(true);
-          await endSession(target, true);
-          return;
-        }
-
-        setProfile(prof);
-        setIsAdmin(!!prof && !!roles?.some((role) => role.role === "admin"));
-      } catch {
-        if (!current()) return;
+      if (prof?.id === userId && prof.is_active === false) {
         setProfile(null);
         setIsAdmin(false);
-      } finally {
-        if (current()) setLoading(false);
+        setSuspended(true);
+        await endSession(target, true);
+        return;
       }
+
+      // A successful empty read is definitive. Never substitute a default role.
+      if (
+        (prof !== undefined && (prof?.id !== userId || prof.is_active !== true)) ||
+        (roles !== undefined && !roles?.some(({ role }) => role === "admin" || role === "user"))
+      ) {
+        setProfile(null);
+        setIsAdmin(false);
+        setVerification("failed");
+        return;
+      }
+      if (!prof || !roles) {
+        // On a transient background failure keep the verified same-account flow.
+        // A successful role read still takes effect if admin was removed.
+        if (roles && !roles.some(({ role }) => role === "admin")) setIsAdmin(false);
+        setVerification((state) => (state === "ready" ? state : "failed"));
+        return;
+      }
+      setProfile(prof);
+      setIsAdmin(roles.some(({ role }) => role === "admin"));
+      setVerification("ready");
     },
     [endSession],
   );
@@ -160,7 +242,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSuspended(false);
         setProfile(null);
         setIsAdmin(false);
-        setLoading(!!newSession);
+        setVerification(newSession ? "checking" : "ready");
       }
       setSession(newSession);
     });
@@ -174,23 +256,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Keep database requests outside the synchronous Auth callback.
   useEffect(() => {
     if (session && !suspended) void loadProfile(session);
-  }, [session, suspended, loadProfile]);
+  }, [session, suspended, loadProfile, attempt]);
 
+  const verified = loading ? null : session;
   const value = useMemo<AuthState>(
     () => ({
-      session,
-      user: session?.user ?? null,
+      session: verified,
+      user: verified?.user ?? null,
       profile,
       isAdmin,
       loading,
-      isPasswordRecovery: !!session && recoverySession?.access_token === session.access_token,
+      isPasswordRecovery: !!verified && recoverySession?.access_token === verified.access_token,
       signOutStatus,
-      signOut: async () => !!session && endSession(session),
+      signOut: async () => !!verified && endSession(verified),
       refreshProfile: async () => {
-        if (session) await loadProfile(session);
+        if (verified) await loadProfile(verified);
       },
     }),
-    [session, profile, isAdmin, loading, recoverySession, loadProfile, signOutStatus, endSession],
+    [verified, profile, isAdmin, loading, recoverySession, loadProfile, signOutStatus, endSession],
   );
 
   if (suspended && session) {
@@ -219,7 +302,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     );
   }
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {children}
+      {session && loading && (
+        <AccountCheck
+          failed={verification === "failed"}
+          signOutStatus={signOutStatus}
+          retry={() => {
+            setVerification("checking");
+            setAttempt((previous) => previous + 1);
+          }}
+          logout={() => void endSession(session)}
+        />
+      )}
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth() {

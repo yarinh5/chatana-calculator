@@ -66,7 +66,7 @@ export default function Login() {
         else toast.error("הכניסה נכשלה. נסו שוב.");
         return;
       }
-      toast.success("ברוך הבא!");
+      setPassword("");
     } catch {
       toast.error("לא הצלחנו להתחבר. בדקו את החיבור ונסו שוב.");
     } finally {
