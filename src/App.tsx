@@ -12,6 +12,7 @@ import {
 import { Loader2 } from "lucide-react";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { safeReturnPage } from "@/lib/safe-redirect";
+import { invitationPage, sitePage } from "@/lib/public-pages";
 
 const WorkspaceLayout = lazy(() => import("./WorkspaceLayout"));
 const Landing = lazy(() => import("@/pages/Landing"));
@@ -143,5 +144,13 @@ const router = createBrowserRouter(
 );
 
 export default function App() {
+  useEffect(() => {
+    // A workspace invitation can turn into a login or a dashboard without a reload.
+    const updateTitle = () => {
+      document.title = (invitationPage(router.state.location.pathname) ?? sitePage).title;
+    };
+    updateTitle();
+    return router.subscribe(updateTitle);
+  }, []);
   return <RouterProvider router={router} />;
 }

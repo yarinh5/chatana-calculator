@@ -86,6 +86,18 @@ async function invitation() {
     _group_size: 2,
   });
   const [{ token }] = await owner.rpc("issue_guest_rsvp_link", { _guest_id: guest.id });
+  // Before any client scripts run, a real invitation has the exact same
+  // static response as an unknown token. Do not log either body on failure.
+  const previewHtml = async (key) => {
+    const res = await fetch(app + "/rsvp/" + key, { redirect: "error" });
+    assert.ok(res.ok && res.headers.get("referrer-policy") === "strict-origin");
+    return res.text();
+  };
+  const html = await previewHtml(token);
+  assert.ok(html === (await previewHtml("qa-wedding-invalid")));
+  assert.ok(
+    html.includes("אישור הגעה לחתונה") && !html.includes(token) && !html.includes("משפחת שקד"),
+  );
   const login = await open("/login");
   await login.page.locator('input[type="email"]').fill(owner.email);
   await login.page.locator('input[type="password"]').fill(owner.password);
@@ -105,6 +117,7 @@ async function invitation() {
   for (const state of [undefined, session]) {
     const { page, context, api } = await open("/rsvp/" + token, state);
     await page.getByText("משפחת שקד", { exact: true }).waitFor();
+    assert.ok((await page.title()).includes("אישור הגעה לחתונה"));
     assert.deepEqual(
       api,
       ["/rest/v1/rpc/get_public_rsvp"],

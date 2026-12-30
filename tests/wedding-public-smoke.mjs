@@ -2,7 +2,6 @@
 // --hosted-wedding checks the public app instead. Both targets use a new browser
 // context and only one anonymous API read per viewport with a known invalid token.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { preview } from "vite";
@@ -19,17 +18,6 @@ const join = "/workspace/join/" + invalid;
 const login = "/login?redirect=" + join;
 const site = hosted ? "https://wed-calculator.vercel.app" : "http://127.0.0.1:8098";
 
-// Apply the release configuration to the local preview. The hosted check
-// reads the actual response headers and never injects simulated rules.
-function previewHeaders() {
-  const config = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
-  const policy = config.headers
-    ?.find(({ source }) => source === "/(.*)")
-    ?.headers.find(({ key }) => key.toLowerCase() === "referrer-policy");
-  assert.equal(policy?.value, "strict-origin", "Expected an origin-only policy for all paths");
-  return { [policy.key]: policy.value };
-}
-
 async function verify(browser, mobile) {
   // Playwright disposes fetched responses when their browser context closes.
   const staticAssets = new Map();
@@ -43,6 +31,7 @@ async function verify(browser, mobile) {
   const failures = [];
   const forwarded = new Set();
   const unprotected = new Set();
+  const previewIssues = new Set();
   const missing = [];
   let calls = 0;
   try {
@@ -97,6 +86,39 @@ async function verify(browser, mobile) {
       const policy = await response.headerValue("referrer-policy");
       if (path.includes(invalid) && !["strict-origin", "no-referrer"].includes(policy))
         unprotected.add(path.split("/")[1].split("?")[0]);
+      // Link preview clients see the initial HTML, before the router or auth can run.
+      if ([join, "/", "/rsvp", "/workspace", login, "/rsvp/" + invalid].includes(path)) {
+        const expected =
+          path === join
+            ? "הזמנה לתכנון משותף"
+            : path === "/rsvp/" + invalid
+              ? "אישור הגעה לחתונה"
+              : "תכנון חתונה";
+        const head = (await response.text()).split("</head>")[0];
+        const valid = await page.evaluate(
+          ({ head, expected }) => {
+            const doc = new DOMParser().parseFromString(head, "text/html");
+            const meta = (name) =>
+              doc.querySelector(`meta[name="${name}"],meta[property="${name}"]`)?.content;
+            return (
+              doc.title.includes(expected) &&
+              doc.title.includes("Wedding Budget IL") &&
+              meta("og:title") === doc.title &&
+              meta("og:description") === meta("description") &&
+              !!meta("description") &&
+              (expected === "תכנון חתונה" ||
+                (meta("robots")?.includes("noindex") && meta("robots")?.includes("nofollow")))
+            );
+          },
+          { head, expected },
+        );
+        if (
+          !valid ||
+          head.includes(invalid) ||
+          /מחירי שוק 2025|מחירים אמיתיים|רווח מהמעטפות/.test(head)
+        )
+          previewIssues.add(expected);
+      }
     };
     const fit = async (path) => {
       assert.ok(
@@ -154,6 +176,8 @@ async function verify(browser, mobile) {
       await visit(path);
       await loginReady();
       assert.equal(new URL(page.url()).searchParams.get("redirect"), join);
+      if ((await page.title()).includes("הזמנה לתכנון משותף"))
+        failures.push("Invitation title persisted after login redirect");
     }
     const response = page.waitForResponse(
       (r) => r.url() === api && r.request().method() === "POST",
@@ -166,6 +190,8 @@ async function verify(browser, mobile) {
     await fit("public RSVP");
     assert.equal(calls, 1);
     if (missing.length) failures.push("Routes rendered Not Found: " + missing.join(", "));
+    if (previewIssues.size)
+      failures.push("Incorrect public link metadata: " + Array.from(previewIssues).join(", "));
     if (unprotected.size)
       failures.push("Missing invitation response policy: " + Array.from(unprotected).join(", "));
     if (forwarded.size)
@@ -184,14 +210,12 @@ async function verify(browser, mobile) {
 const server = hosted
   ? null
   : await preview({
-      configFile: false,
       envFile: false,
       preview: {
         host: "127.0.0.1",
         port: 8098,
         strictPort: true,
         open: false,
-        headers: previewHeaders(),
       },
     });
 try {

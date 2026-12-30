@@ -5,5 +5,9 @@
       "headers": [{ "key": "Referrer-Policy", "value": "strict-origin" }]
     }
   ],
-  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+  "rewrites": [
+    { "source": "/rsvp/([^/]+)", "destination": "/rsvp-invitation.html" },
+    { "source": "/workspace/join/([^/]+)", "destination": "/workspace-invitation.html" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
 }
