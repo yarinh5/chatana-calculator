@@ -143,6 +143,7 @@ export function RsvpCampaignDraft({
   onRetrySubscription,
   eventId,
   initialAudience,
+  reminderGuestIds,
   importedGuestIds,
   importReview,
   rowsWarning,
@@ -159,6 +160,7 @@ export function RsvpCampaignDraft({
 }: {
   eventId: string;
   initialAudience: "all" | "awaiting_only";
+  reminderGuestIds?: readonly string[];
   leaveGuard: DraftLeaveGuard;
   importWarning?: string | null;
   onRetrySubscription?: () => Promise<void>;
@@ -187,6 +189,7 @@ export function RsvpCampaignDraft({
   // Apply a contact selection once, even if the first draft fetch needs a retry.
   // Reloading the saved version explicitly must restore its own recipients.
   const importSelection = useRef(importedGuestIds);
+  const reminderSelection = useRef(reminderGuestIds);
   const keepImported = importReview?.keep;
   const [audienceKind, setSelectionKind] = useState<StoredAudienceKind>(defaultAudience.current);
   const selectionKind = isMainAudience(audienceKind) ? audienceKind : "manual";
@@ -388,10 +391,11 @@ export function RsvpCampaignDraft({
     setDraftLoading(true);
     setDraftLoadError(false);
     const imported = draftRequest.savedOnly ? undefined : importSelection.current;
+    const reminder = draftRequest.savedOnly ? undefined : reminderSelection.current;
     void (async () => {
       const saved = await readCampaignDraft(eventId);
       if (cancelled || lifecycle !== lifecycleRef.current) return;
-      if (saved && !imported) {
+      if ((saved && !imported) || reminder) {
         // A partner can add a group and save it while our list is open.
         // Never reconcile the new IDs against the list from before that save.
         const [ready] = await Promise.all([
@@ -423,10 +427,12 @@ export function RsvpCampaignDraft({
             venueName: "",
             weddingDate: previousWeddingDateRef.current ?? "",
           };
-      if (imported) {
-        draft.selectionKind = "manual";
+      const selected = reminder ?? imported;
+      if (selected) {
+        draft.selectionKind = reminder ? manualCampaignKinds.awaiting_only : "manual";
         draft.category = "";
-        draft.manualGuestIds = [...imported];
+        draft.manualGuestIds = [...selected];
+        if (reminder) draft.plannedSendLocal = "";
       }
       setSelectionKind(draft.selectionKind);
       setCategory(draft.category);
@@ -508,6 +514,7 @@ export function RsvpCampaignDraft({
       const warning = [
         "הגרסה השמורה תחליף את הנוסח, הנמענים והגדרות הטיוטה בחלון הזה.",
         importedGuestIds && "ייתכן שהיא כוללת קבוצות מחוץ לייבוא הנוכחי.",
+        reminderGuestIds && "הגרסה השמורה עשויה לכלול גם קבוצות שכבר השיבו או שלא השתתפו בקמפיין.",
         importReview?.restricted && "הצמצום לקבוצות המאומתות יבוטל והרשימה תיבדק מחדש.",
         "לטעון את הגרסה השמורה?",
       ]
@@ -1217,6 +1224,12 @@ export function RsvpCampaignDraft({
               : "יש שינויי תכנון שלא נשמרו.")}
         {hasNameEdits && " עריכות לשמות פנייה נשמרות בנפרד. בדקו אותן לפני סגירה."}
       </p>
+      {reminderGuestIds && !draftRequest.savedOnly && savedDraftJson !== currentDraftJson && (
+        <p className="rounded-xl bg-secondary/60 p-3 text-sm">
+          טיוטת תזכורת · הבחירה התחילה מהקבוצות שסוננו במעקב הקמפיין. בדקו את הנוסח ואת המספרים
+          העדכניים לפני שמירה. שמירה תעדכן את הטיוטה המשותפת לאירוע.
+        </p>
+      )}
       {importedGuestIds && savedDraftJson !== currentDraftJson && (
         <p className="rounded-xl bg-secondary/60 p-3 text-sm">
           {selectionKind === "manual" &&

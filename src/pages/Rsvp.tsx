@@ -91,7 +91,7 @@ function WorkspaceRsvp() {
   const [linkGuestId, setLinkGuestId] = useState<string | null>(null);
   const linkGuest =
     linkGuestId && canView ? rsvp.rows.find((row) => row.guest_id === linkGuestId) : null;
-  const [showCampaignDraft, setShowCampaignDraft] = useState(false);
+  const [campaignDraft, setCampaignDraft] = useState<{ reminderGuestIds?: string[] } | null>(null);
   const campaignLeaveGuard = useRef<(() => boolean) | null>(null);
   const [linkMutationVersion, setLinkMutationVersion] = useState(0);
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
@@ -215,13 +215,18 @@ function WorkspaceRsvp() {
 
             {canView &&
               eventId &&
-              (showCampaignDraft ? (
+              (campaignDraft ? (
                 <RsvpCampaignDraft
                   leaveGuard={campaignLeaveGuard}
                   key={eventId + (canEdit || retryCampaignSubscription ? "-edit" : "-view")}
                   onRetrySubscription={retryCampaignSubscription}
                   eventId={eventId}
                   initialAudience={filter === "unanswered" ? "awaiting_only" : "all"}
+                  reminderGuestIds={
+                    canEdit || retryCampaignSubscription
+                      ? campaignDraft.reminderGuestIds
+                      : undefined
+                  }
                   rows={rsvp.rows}
                   rowsSourceReady={!rsvp.rowsRefreshError}
                   rowsRefreshing={!rsvp.rowsVerified && !rsvp.rowsRefreshError}
@@ -231,15 +236,27 @@ function WorkspaceRsvp() {
                   weddingDate={workspace.activeWorkspace?.wedding_date ?? null}
                   linkMutationVersion={linkMutationVersion}
                   onIssueLink={rsvp.issueLink}
-                  onClose={() => setShowCampaignDraft(false)}
+                  onClose={() => setCampaignDraft(null)}
                 />
               ) : (
                 <>
-                  <Button variant="outline" onClick={() => setShowCampaignDraft(true)}>
+                  <Button variant="outline" onClick={() => setCampaignDraft({})}>
                     טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד
                   </Button>
                   {campaignReviewQA && (
-                    <CampaignHistory eventId={eventId} canEdit={canEdit} rows={rsvp.rows} />
+                    <CampaignHistory
+                      eventId={eventId}
+                      canEdit={canEdit}
+                      replies={{
+                        rows: rsvp.rowsLoadedHere ? rsvp.rows : [],
+                        ready: rsvp.rowsVerified,
+                        failed: !!rsvp.rowsRefreshError,
+                        refresh: rsvp.refresh,
+                        prepareReminder: canEdit
+                          ? (reminderGuestIds) => setCampaignDraft({ reminderGuestIds })
+                          : undefined,
+                      }}
+                    />
                   )}
                 </>
               ))}

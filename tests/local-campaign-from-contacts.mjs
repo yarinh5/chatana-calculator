@@ -337,6 +337,65 @@ async function verifyReplies(browser, recipients, qa, readRows, partial) {
   return { answers: after, status };
 }
 
+async function checkCampaignResponses(page, owner, args, recipients, saved, partial) {
+  stage = "campaign reply rate excludes the unrelated group";
+  await page.goto(app + "/rsvp");
+  await page.getByText("1/3 קבוצות", { exact: true }).waitFor();
+  await button(page, "מעקב קמפיינים").click();
+  await button(page, "פירוט לפי קבוצה").click();
+  const details = page.getByRole("region", { name: "מסירה לפי קבוצה", exact: true });
+  await details
+    .getByText("השיבו 1 מתוך 2 קבוצות (50%)", { exact: true })
+    .waitFor({ timeout: 5000 });
+  const groups = details.locator("li");
+  assert.equal(await groups.count(), 2);
+  await groups
+    .filter({ hasText: recipients[0].name })
+    .getByText(partial ? "אישרו חלקית" : "אישרו", { exact: true })
+    .waitFor();
+  const pending = groups.filter({ hasText: recipients[1].name });
+  await pending.getByText("נקראו", { exact: true }).waitFor();
+  await pending.getByText("טרם השיבו", { exact: true }).waitFor();
+  assert.ok(await details.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  stage = "independent delivery and response filters";
+  const replies = details.getByLabel("סינון לפי מענה", { exact: true });
+  const delivery = details.getByLabel("סינון לפי מצב מסירה", { exact: true });
+  const reminder = button(details, "הכנת תזכורת (1)");
+  await replies.selectOption("answered");
+  assert.equal(await groups.count(), 1);
+  assert.equal(await reminder.count(), 0);
+  await delivery.selectOption("read");
+  assert.equal(await groups.count(), 0);
+  await replies.selectOption("awaiting");
+  await pending.waitFor();
+  assert.equal(await groups.count(), 1);
+  stage = "reminder drafts select only delivered nonrespondents without replacing the saved plan";
+  await reminder.click();
+  const filter = page.getByLabel("סינון בתוך הבחירה הידנית");
+  await filter.waitFor();
+  assert.equal(await filter.inputValue(), "awaiting_only");
+  stage = "reminder editor opens with its title in view";
+  assert.ok(
+    await page
+      .getByRole("heading", { name: "טיוטת הודעה לאישורי הגעה", exact: true })
+      .evaluate((el) => {
+        const bounds = el.getBoundingClientRect();
+        return bounds.top >= 0 && bounds.bottom <= window.innerHeight;
+      }),
+  );
+  const preview = page.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
+  await preview.waitFor();
+  assert.equal(await preview.locator("option").count(), 1);
+  assert.equal(await preview.inputValue(), recipients[1].guestId);
+  assert.deepEqual(checked(await owner.rpc("get_workspace_rsvp_campaign_draft", args)), [saved]);
+  page.once("dialog", (dialog) => dialog.accept());
+  await button(page, "טען גרסה שמורה").click();
+  await page.getByText("כל שינויי התכנון נשמרו.", { exact: true }).waitFor();
+  assert.equal(await filter.inputValue(), "all");
+  assert.equal(await preview.locator("option").count(), 2);
+  await button(page, "סגירת הטיוטה").click();
+}
+
 async function seatConfirmed(page, person, count, mobile) {
   stage = "select confirmed guests in seating";
   await page.goto(app + "/seating");
@@ -817,12 +876,15 @@ async function run(browser, sender, large = false) {
       await button(history, "פירוט לפי קבוצה").click();
       const details = history.getByRole("region", { name: "מסירה לפי קבוצה" });
       await details.getByText("מוצגות 1–25 מתוך 1003", { exact: true }).waitFor();
+      await details.getByText("השיבו 0 מתוך 1003 קבוצות (0%)", { exact: true }).waitFor();
+      await button(details, "הכנת תזכורת (1003)").waitFor();
       assert.equal(await details.locator("li").count(), 25);
       await button(details, "הבא").click();
       await details.getByText("מוצגות 26–50 מתוך 1003", { exact: true }).waitFor();
       const lookup = details.getByLabel("חיפוש קבוצת הזמנה", { exact: true });
       await lookup.fill(recipients[1002].name);
       await details.getByText(recipients[1002].name, { exact: true }).waitFor();
+      await button(details, "הכנת תזכורת (1)").waitFor();
       await details.locator("li").getByText("נקראו", { exact: true }).waitFor();
       assert.equal(await details.locator("li").count(), 1);
       await lookup.fill("");
@@ -852,6 +914,10 @@ async function run(browser, sender, large = false) {
     // Keep full confirmation on desktop. On mobile, more people arrive than confirmed.
     const partial = mobile;
     const { answers, status } = await verifyReplies(browser, recipients, qa, readRows, partial);
+    await Promise.race([
+      checkCampaignResponses(page, owner, args, recipients, saved, partial),
+      failed.promise,
+    ]);
     const confirmed = partial ? 1 : 4;
     const [person] = recipients;
     await seatConfirmed(page, person, confirmed, mobile);
@@ -889,7 +955,7 @@ async function run(browser, sender, large = false) {
     assert.deepEqual(await layouts(), savedLayouts);
     assert.deepEqual(await readRows(), answers);
     assert.deepEqual(await qa.status(), status);
-    assert.deepEqual(qa.calls, ["quote", "confirm"]);
+    assert.deepEqual(qa.calls, ["quote", "confirm", "history", "deliveryDetails"]);
   } finally {
     try {
       await context?.close();

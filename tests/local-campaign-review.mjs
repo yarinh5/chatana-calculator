@@ -623,6 +623,16 @@ function reviewFixture(
   return {
     calls,
     replyFromGuest,
+    async recordLateReply() {
+      checked(
+        await owner.rpc("set_guest_rsvp_state", {
+          _guest_id: people[0].guestId,
+          _status: "declined",
+          _confirmed_count: 0,
+        }),
+        "record a late reply while switching to a reminder",
+      );
+    },
     routeReview,
     verifyQueue,
     scheduled,
@@ -678,6 +688,7 @@ async function checkDeliveryDetails(region, fixture, mobile, expected) {
   const second = groups.filter({ hasText: "משפחת גפן" });
   await first.getByText(mobile ? "נמסרו ללא אישור קריאה" : "נכשלו", { exact: true }).waitFor();
   await second.getByText("נקראו", { exact: true }).waitFor();
+  await button(details, mobile ? "הכנת תזכורת (2)" : "הכנת תזכורת (1)").waitFor();
   assert.equal(await groups.count(), 2);
   assert.ok(!/50100040|qa-provider-|\/rsvp\/|\$קישור/.test(await details.innerText()));
   assert.ok(await region.evaluate((el) => el.scrollWidth <= el.clientWidth), "Details overflow");
@@ -696,6 +707,7 @@ async function checkDeliveryDetails(region, fixture, mobile, expected) {
   await filter.selectOption(mobile ? "delivered" : "failed");
   await first.waitFor();
   assert.equal(await groups.count(), 1);
+  assert.equal(await button(details, "הכנת תזכורת (1)").count(), mobile ? 1 : 0);
   await filter.selectOption("all");
   await second.waitFor();
   assert.equal(await groups.count(), 2);
@@ -1091,6 +1103,59 @@ async function exercise(page, credentials, mobile, fixture) {
     await filter.selectOption("unanswered");
     await countIs(2);
     assert.equal(await preview.locator("option").count(), 2);
+    await filter.selectOption("all");
+    await button(page, "סגירת הטיוטה").click();
+    await button(page, "מעקב קמפיינים").click();
+    await button(page, "פירוט לפי קבוצה").click();
+    const details = page.getByRole("region", { name: "מסירה לפי קבוצה", exact: true });
+    const rate = details.getByText("השיבו 1 מתוך 2 קבוצות (50%)", { exact: true });
+    await rate.waitFor();
+    const replyFilter = details.getByLabel("סינון לפי מענה");
+    const remind = button(details, "הכנת תזכורת (1)");
+    await replyFilter.selectOption("awaiting");
+    assert.equal(await details.locator("li").count(), 1);
+    if (mobile) {
+      // The reply arrives after the operator reviews the list, before draft hydration.
+      const draftUrl = API_URL + "/rest/v1/rpc/get_workspace_rsvp_campaign_draft";
+      const release = Promise.withResolvers();
+      const pause = async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        await release.promise;
+        await route.continue();
+      };
+      await page.route(draftUrl, pause);
+      try {
+        await Promise.all([
+          page.waitForRequest((r) => r.url() === draftUrl && r.method() === "POST"),
+          remind.click(),
+        ]);
+        await fixture.recordLateReply();
+      } finally {
+        release.resolve();
+        await page.unroute(draftUrl, pause);
+      }
+      await page.getByText(/מתאימות כעת 0 מתוך 1 קבוצות שבחרתם/).waitFor();
+      assert.equal(await preview.count(), 0);
+      await stats.getByText("2/2 קבוצות", { exact: true }).waitFor();
+    } else {
+      assert.equal(await remind.count(), 0, "A failed delivery is not a reminder");
+      const listUrl = API_URL + "/rest/v1/rpc/list_workspace_rsvps_with_link_id**";
+      const offline = (route) => route.abort("failed");
+      await page.route(listUrl, offline);
+      try {
+        await button(page.locator("main header"), "רענון").click();
+        await details.getByText(/לא ניתן לאמת את המענה/).waitFor({ timeout: 15000 });
+        assert.equal(await rate.count(), 0);
+        assert.equal(await details.locator("li").count(), 0);
+        assert.equal(await replyFilter.isDisabled(), true);
+      } finally {
+        await page.unroute(listUrl, offline);
+      }
+      await button(details, "רענון תשובות").click();
+      await rate.waitFor();
+      assert.equal(await replyFilter.inputValue(), "awaiting");
+      await details.locator("li").getByText("משפחת שקד", { exact: true }).waitFor();
+    }
     console.log(
       "PASS personal invitation, independent public reply, delivery state and reminder audience",
       mobile ? "mobile" : "desktop",
