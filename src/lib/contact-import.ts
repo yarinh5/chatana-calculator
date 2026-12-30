@@ -287,6 +287,7 @@ export function reviewContactSelection(
 ) {
   const matches: number[] = [];
   const eligible: number[] = [];
+  const phoneMismatches = new Set<number>();
   const include = contactSearch(search);
   rows.forEach((row, index) => {
     const ready = row.status === "ready";
@@ -295,10 +296,24 @@ export function reviewContactSelection(
     if (filter !== "all" && filter !== status) return;
     if (!include(row.fullName, row.phones)) return;
     matches.push(index);
+    // A picker or file can supply an invalid line alongside a usable number.
+    // Keep the card searchable, but never bulk select a different destination.
+    if (
+      row.normalizedPhones.length > 0 &&
+      row.phones.length > row.normalizedPhones.length &&
+      include("", row.phones) &&
+      !include(
+        "",
+        row.phones.filter((phone) => normalizePhone(phone)),
+      )
+    ) {
+      phoneMismatches.add(index);
+      return;
+    }
     if (undecided && row.normalizedPhones.length === 1 && !shared.has(row.normalizedPhones[0]))
       eligible.push(index);
   });
-  return { matches, eligible };
+  return { matches, eligible, phoneMismatches };
 }
 
 export function inviteContactSelection(

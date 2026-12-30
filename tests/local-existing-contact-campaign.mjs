@@ -143,9 +143,8 @@ try {
     assert.equal(await preview.count(), 0);
   }
 
-  stage = "one contact with a shared line and two distinct existing destinations";
-  if (mobile) {
-    await page.evaluate(() => {
+  async function reviewPicker(selection) {
+    await page.evaluate((contacts) => {
       Object.defineProperty(navigator, "contacts", {
         value: {
           async getProperties() {
@@ -158,19 +157,69 @@ try {
               !options.multiple
             )
               throw Error("Unexpected picker");
-            return [
-              {
-                name: ["בית משותף"],
-                tel: ["0501000803", "0501000801", "+972501000802", "050-100-0802"],
-              },
-            ];
+            return contacts;
           },
         },
       });
-    });
+    }, selection);
     await button(page, "ייבוא אנשי קשר מהטלפון").tap();
     await button(dialog, "בחרו אנשי קשר מהמכשיר").tap();
     await dialog.getByRole("tab", { name: "סקירה ושמירה" }).tap();
+  }
+
+  stage = "searching a rejected line must not bulk select an unrelated destination";
+  if (mobile) {
+    await reviewPicker([
+      { name: ["אור לוי"], tel: ["050222222", "0521234567"] },
+      { name: ["אור כהן"], tel: ["0501000802", "050222222"] },
+    ]);
+  } else {
+    await review(
+      ["אור לוי,050222222,0521234567", "אור כהן,0501000802,050222222"],
+      "שם,טלפון,טלפון 2",
+    );
+  }
+  const phoneSearch = dialog.getByLabel("חיפוש אנשי קשר לפי שם או טלפון");
+  await phoneSearch.fill("050-222-222");
+  await check(second).waitFor();
+  const decision = dialog.getByLabel("החלטה עבור אור לוי");
+  await decision.waitFor();
+  assert.equal(await button(dialog, "סימון להזמנה (1)").count(), 0);
+  assert.equal(await button(dialog, "בחירת הקבוצות הקיימות בתוצאות (1)").count(), 0);
+  assert.ok(await button(dialog, "סימון להזמנה (0)").isDisabled());
+  assert.equal(await decision.inputValue(), "");
+  assert.equal(await check(second).isChecked(), false);
+  assert.equal(await dialog.getByText(/החיפוש תואם למספר אחר בכרטיס/).count(), 2);
+  assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await phoneSearch.fill("אור");
+  await button(dialog, "סימון להזמנה (1)").waitFor();
+  await button(dialog, "בחירת הקבוצות הקיימות בתוצאות (1)").waitFor();
+  await phoneSearch.fill("+972 50 100 0802");
+  await button(dialog, "בחירת הקבוצות הקיימות בתוצאות (1)").click();
+  assert.ok(await check(second).isChecked());
+  await check(second).uncheck();
+  await phoneSearch.fill("050222222");
+  await check(second).check();
+  await selected.click();
+  await verifyRecipients({ [second.id]: "אורי" });
+  await close.click();
+  await decision.selectOption("invite");
+  assert.equal(await decision.inputValue(), "invite");
+  assert.deepEqual(writes, []);
+  assert.deepEqual(await guests(), initialGroups);
+  console.log(
+    "PASS rejected phone stays searchable, both bulk actions skip it, individual review works",
+  );
+  await page.reload();
+
+  stage = "one contact with a shared line and two distinct existing destinations";
+  if (mobile) {
+    await reviewPicker([
+      {
+        name: ["בית משותף"],
+        tel: ["0501000803", "0501000801", "+972501000802", "050-100-0802"],
+      },
+    ]);
   } else {
     await review(
       ["בית משותף,0501000803,0501000801,+972501000802"],

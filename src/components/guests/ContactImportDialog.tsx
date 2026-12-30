@@ -989,7 +989,7 @@ export function ContactImportDialog({
     () =>
       rows && step === "review"
         ? reviewContactSelection(rows, choices, locked, reviewSearch, reviewFilter, sharedPhones)
-        : { matches: [], eligible: [] },
+        : { matches: [], eligible: [], phoneMismatches: new Set<number>() },
     [rows, step, choices, locked, reviewSearch, reviewFilter, sharedPhones],
   );
   const reviewWindow = getContactReviewWindow(review.matches.length, reviewPage, REVIEW_PAGE_SIZE);
@@ -1003,12 +1003,12 @@ export function ContactImportDialog({
     for (const index of review.matches) {
       // Searching a second number must not silently select the first number on a card.
       const numbers = rows?.[index].normalizedPhones;
-      if (numbers?.length !== 1) continue;
+      if (numbers?.length !== 1 || review.phoneMismatches.has(index)) continue;
       const match = existingOptions.get(index)?.get(numbers[0]);
       if (match) groups.set(match.guestId, match);
     }
     return groups;
-  }, [existingOptions, review.matches, rows]);
+  }, [existingOptions, review, rows]);
   const staleExisting = [...selectedExisting.values()].some(
     ({ guestId, phone }) => existingByPhone.get(phone)?.id !== guestId,
   );
@@ -2604,6 +2604,11 @@ export function ContactImportDialog({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
                         <p className="break-words font-medium">{row.fullName || "ללא שם"}</p>
+                        {review.phoneMismatches.has(index) && (
+                          <p className="text-xs text-muted-foreground">
+                            החיפוש תואם למספר אחר בכרטיס. בדקו את המספר שמוצג כאן לפני בחירה ידנית.
+                          </p>
+                        )}
                         {!blocked &&
                           !isSaved &&
                           (shared || (undecided && row.normalizedPhones.length > 1)) && (

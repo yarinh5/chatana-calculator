@@ -3,6 +3,7 @@ import test from "node:test";
 import { makeContactDraft, readContactDraft } from "../src/lib/contact-import-draft.ts";
 import {
   contactDuplicateOptions,
+  fromPickedContacts,
   getPendingInvitedContactIndexes,
   inviteContactSelection,
   prepareContactPreview,
@@ -11,6 +12,10 @@ import {
   separateContactNumbers,
   switchContactForPhone,
 } from "../src/lib/contact-import.ts";
+
+function expectedReview(matches, eligible) {
+  return { matches, eligible, phoneMismatches: new Set() };
+}
 
 function sample() {
   const rows = prepareContactPreview(
@@ -38,17 +43,48 @@ test("search preserves original indexes and excludes ambiguous destinations from
   const before = structuredClone(rows);
   const search = (value, filter = "all") =>
     reviewContactSelection(rows, {}, new Set(), value, filter);
-  assert.deepEqual(search("  leE gREEN "), { matches: [1], eligible: [] });
-  assert.deepEqual(search("דנה  כהן"), { matches: [2], eligible: [] });
-  assert.deepEqual(search("כהן"), { matches: [2, 7], eligible: [7] });
-  assert.deepEqual(search("כהן", "undecided"), { matches: [7], eligible: [7] });
-  assert.deepEqual(search("כהן", "blocked"), { matches: [2], eligible: [] });
-  assert.deepEqual(search("+1 415-555-2671"), { matches: [1], eligible: [] });
-  assert.deepEqual(search("052-222 2222"), { matches: [1], eligible: [] });
-  assert.deepEqual(search("+972 50 123-4567"), { matches: [0, 2], eligible: [] });
-  assert.deepEqual(search("private"), { matches: [], eligible: [] });
-  assert.deepEqual(search("  "), { matches: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], eligible: [7, 8] });
+  assert.deepEqual(search("  leE gREEN "), expectedReview([1], []));
+  assert.deepEqual(search("דנה  כהן"), expectedReview([2], []));
+  assert.deepEqual(search("כהן"), expectedReview([2, 7], [7]));
+  assert.deepEqual(search("כהן", "undecided"), expectedReview([7], [7]));
+  assert.deepEqual(search("כהן", "blocked"), expectedReview([2], []));
+  assert.deepEqual(search("+1 415-555-2671"), expectedReview([1], []));
+  assert.deepEqual(search("052-222 2222"), expectedReview([1], []));
+  assert.deepEqual(search("+972 50 123-4567"), expectedReview([0, 2], []));
+  assert.deepEqual(search("private"), expectedReview([], []));
+  assert.deepEqual(search("  "), expectedReview([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [7, 8]));
   assert.deepEqual(rows, before);
+});
+
+test("a search hitting only a rejected number cannot bulk invite a different destination", () => {
+  const rows = prepareContactPreview(
+    fromPickedContacts([
+      { name: ["אור לוי"], tel: ["050222222", "0521234567"] },
+      { name: ["אור כהן"], tel: ["+972 50 100 0802", "050-222-222"] },
+      { name: ["אור"], tel: ["0502222226", "+972 50 222 2226"] },
+    ]),
+    [{ id: "existing", phone: "0501000802" }],
+  );
+  const select = (query) => reviewContactSelection(rows, {}, new Set(), query, "all");
+  const number = select("050-222-222");
+  assert.deepEqual(number.matches, [0, 1, 2]);
+  assert.deepEqual(number.eligible, [2]);
+  assert.deepEqual(number.phoneMismatches, new Set([0, 1]));
+  assert.deepEqual(select("אור").eligible, [0, 2]);
+  assert.deepEqual(select("052-123-4567").eligible, [0]);
+  assert.deepEqual(select("+972501000802").phoneMismatches, new Set());
+  assert.deepEqual(select("0501000802").matches, [1]);
+});
+
+test("searching a valid international dialing prefix keeps equivalent lines selectable", () => {
+  const rows = prepareContactPreview(
+    [{ fullName: "Alex", phones: ["00441234567891", "+441234567891"] }],
+    [],
+  );
+  assert.deepEqual(
+    reviewContactSelection(rows, {}, new Set(), "0", "all"),
+    expectedReview([0], [0]),
+  );
 });
 
 test("a filtered-out duplicate still requires a manual decision for the first row", () => {
@@ -97,6 +133,7 @@ test("choosing a shared phone's other name needs a new decision and preserves se
   assert.deepEqual(reviewContactSelection(next.rows, next.choices, new Set(), "כהן", "undecided"), {
     matches: [2],
     eligible: [],
+    phoneMismatches: new Set(),
   });
   const back = contactDuplicateOptions(
     next.rows,
@@ -299,16 +336,17 @@ test("status filters separate unresolved choices from duplicates, existing guest
   const choices = Object.freeze({ 0: "invite", 7: "skip" });
   const locked = new Set([8]);
   const filter = (status) => reviewContactSelection(rows, choices, locked, "", status);
-  assert.deepEqual(filter("undecided"), { matches: [1], eligible: [] });
-  assert.deepEqual(filter("blocked"), { matches: [2, 3, 4, 5, 6, 9], eligible: [] });
-  assert.deepEqual(filter("invite"), { matches: [0], eligible: [] });
-  assert.deepEqual(filter("skip"), { matches: [7], eligible: [] });
+  assert.deepEqual(filter("undecided"), expectedReview([1], []));
+  assert.deepEqual(filter("blocked"), expectedReview([2, 3, 4, 5, 6, 9], []));
+  assert.deepEqual(filter("invite"), expectedReview([0], []));
+  assert.deepEqual(filter("skip"), expectedReview([7], []));
   assert.deepEqual(filter("all").eligible, []);
   assert.deepEqual(locked, new Set([8]));
   for (const decision of ["decline", "maybe"]) {
     assert.deepEqual(reviewContactSelection(rows, { 7: decision }, locked, "כהן", decision), {
       matches: [7],
       eligible: [],
+      phoneMismatches: new Set(),
     });
   }
 });
@@ -317,7 +355,7 @@ test("an empty search result cannot add choices or consume the preceding undo", 
   const choices = { 0: "maybe" };
   const history = [{ index: 0, previous: "decline" }];
   const result = reviewContactSelection(sample(), choices, new Set(), "אין התאמה", "all");
-  assert.deepEqual(result, { matches: [], eligible: [] });
+  assert.deepEqual(result, expectedReview([], []));
   const next = inviteContactSelection(choices, history, result.eligible);
   assert.deepEqual(next.choices, choices);
   assert.deepEqual(rewindContactDecision(next.choices, next.history, new Set()).choices, {

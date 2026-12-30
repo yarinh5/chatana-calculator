@@ -93,6 +93,7 @@ test("filling a missing name keeps the selected contact's numbers and local phot
   assert.deepEqual(reviewContactSelection([result.row], {}, new Set(), "", "undecided"), {
     matches: [0],
     eligible: [],
+    phoneMismatches: new Set(),
   });
 });
 
@@ -169,7 +170,7 @@ test("corrected contacts stay undecided until explicit bulk selection and resume
   const choices = { 0: "decline" };
   const locked = new Set([2]);
   const review = reviewContactSelection(revised, choices, locked, "0501234567", "undecided");
-  assert.deepEqual(review, { matches: [1], eligible: [1] });
+  assert.deepEqual(review, { matches: [1], eligible: [1], phoneMismatches: new Set() });
   assert.deepEqual(getPendingInvitedContactIndexes(revised, choices, new Set()), []);
   const scope = { eventId: "event", userId: "user" };
   const draft = makeContactDraft({
