@@ -1,3 +1,5 @@
+import { wholeAgorot } from "./agorot.ts";
+
 /** Financial amounts are ILS. `null` means the source was not loaded or not defined. */
 export type FinancialLineInput = {
   id: string;
@@ -30,7 +32,8 @@ function cents(value: number, label: string): number {
   if (!Number.isFinite(value) || value < 0) {
     throw new RangeError(`${label} must be a finite nonnegative amount`);
   }
-  const result = Math.round(value * 100);
+  // Read exact decimal amounts before applying legacy sub-agora rounding.
+  const result = wholeAgorot(value) ?? Math.round(value * 100);
   if (!Number.isSafeInteger(result)) throw new RangeError(`${label} is too large`);
   return result;
 }

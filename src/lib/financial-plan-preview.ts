@@ -1,3 +1,4 @@
+import { canStoreAgorot, parseAgorot } from "./agorot.ts";
 import { getEffectivePrice } from "./expense-pricing.ts";
 import { buildFinancialSnapshot, type FinancialSnapshot } from "./financial-domain.ts";
 
@@ -14,8 +15,8 @@ export function parseOptionalPlanTarget(raw: string): number | null | undefined 
   const value = raw.trim();
   if (!value) return null;
   if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(value)) return undefined;
-  const amount = Number(value);
-  return Number.isSafeInteger(Math.round(amount * 100)) ? amount : undefined;
+  const amount = parseAgorot(value);
+  return canStoreAgorot(amount) ? amount / 100 : undefined;
 }
 
 /** Session-only projection. Saved commitments and payments remain the source of truth. */
