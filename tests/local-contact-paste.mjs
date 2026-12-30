@@ -1,9 +1,11 @@
-// Start tests/local-browser-qa.mjs on wedding-os-qa-auth first.
-// node tests/local-contact-paste.mjs <QA directory> [Playwright package root] [--webkit]
+// Start tests/local-browser-qa.mjs on wedding-os-qa-auth or wedding-os-qa-sync first.
+// node tests/local-contact-paste.mjs <QA directory> [Playwright package root] [--realtime] [--webkit]
 import assert from "node:assert/strict";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const { API_URL, app, account, cleanupAccounts, chromium, webkit } = localAuthFixture(true);
+const { API_URL, app, account, cleanupAccounts, chromium, webkit } = localAuthFixture(
+  !process.argv.includes("--realtime"),
+);
 const engine = process.argv.includes("--webkit") ? webkit : chromium;
 const selected = "רוני שהם";
 const declined = "שירה לביא";
@@ -13,9 +15,90 @@ const firstLine = selected + " 0500015841";
 const invalid = firstLine + "\n" + privateText;
 const corrected = [firstLine, declined + ",0520015842", duplicate + "\t+972500015841"].join("\n");
 const button = (root, name) => root.getByRole("button", { name, exact: true });
+const structuredGuests = [
+  { name: "דנה כהן", phone: "+972500015861", greeting: "דנה" },
+  { name: "משפחת זיו", phone: "+972520015863", greeting: "גל" },
+];
 let stage;
 
-async function exercise(browser, mobile) {
+async function prepareStructured(dialog, activate, checkLayout) {
+  const field = dialog.getByLabel("רשימת שמות וטלפונים", { exact: true });
+  const append = button(dialog, "הוספת הרשימה לבדיקה");
+  const tab = (name) => dialog.getByRole("tab", { name, exact: true });
+  const openPaste = async () => {
+    if (!(await field.isVisible()))
+      await activate(dialog.locator("summary").filter({ hasText: "הדבקת רשימת אנשי קשר" }));
+  };
+  const table = [
+    "שם פרטי\tשם משפחה\tנייד\tטלפון 2\tהערות",
+    "דנה\tכהן\t0500015861\t0540015862\tTSV_LOCAL_ONLY",
+  ].join("\n");
+  stage = "malformed spreadsheet must not stage even the first row";
+  await openPaste();
+  const malformed = table + "\nשורה חסרה";
+  await field.fill(malformed);
+  await activate(append);
+  const alert = dialog.getByRole("alert");
+  await alert.waitFor();
+  assert.match(await alert.innerText(), /שורה 3/);
+  assert.ok(!(await alert.innerText()).includes("TSV_LOCAL_ONLY"));
+  assert.equal(await field.inputValue(), malformed);
+  assert.ok(await tab("בוחרים את המוזמנים").isDisabled());
+  await checkLayout();
+
+  stage = "structured spreadsheet names and phone options";
+  await field.fill(table);
+  await activate(append);
+  await dialog.getByRole("heading", { name: "דנה כהן", exact: true }).waitFor();
+  const number = dialog.getByLabel("מספר להזמנה");
+  assert.deepEqual(await number.locator("option").allTextContents(), [
+    "+972500015861",
+    "+972540015862",
+  ]);
+  assert.equal(await number.inputValue(), structuredGuests[0].phone);
+  await checkLayout();
+  await activate(button(dialog, "להזמין"));
+
+  stage = "additional pasted cards, one duplicate";
+  await activate(tab("ייבוא"));
+  await openPaste();
+  assert.equal(await field.inputValue(), "");
+  const brokenCard = "BEGIN:VCARD\nFN:לא לשמור\nTEL:0520015899\nNOTE:VCARD_LOCAL_ONLY";
+  await field.fill(brokenCard);
+  await activate(append);
+  await alert.filter({ hasText: "כרטיסים שלמים" }).waitFor();
+  assert.ok(!(await alert.innerText()).includes("VCARD_LOCAL_ONLY"));
+  assert.equal(await field.inputValue(), brokenCard);
+  await field.fill(
+    [
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      "N:זיו;גל;;;",
+      "FN:משפחת זיו",
+      "TEL:052-001-5863",
+      "NOTE:VCARD_LOCAL_ONLY",
+      "END:VCARD",
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      "FN:רשומה כפולה",
+      "TEL:+972520015863",
+      "END:VCARD",
+    ].join("\n"),
+  );
+  await activate(append);
+  await dialog.getByRole("heading", { name: "משפחת זיו", exact: true }).waitFor();
+  await activate(button(dialog, "להזמין"));
+  await activate(tab("סקירה ושמירה"));
+  await dialog.getByText("3 בייבוא", { exact: true }).waitFor();
+  await dialog.getByText("מספר כפול בייבוא", { exact: true }).waitFor();
+  for (const { name } of structuredGuests)
+    assert.equal(await dialog.getByLabel("החלטה עבור " + name).inputValue(), "invite");
+  assert.equal(await dialog.getByLabel("החלטה עבור רשומה כפולה").count(), 0);
+  assert.doesNotMatch(await dialog.innerText(), /TSV_LOCAL_ONLY|VCARD_LOCAL_ONLY/);
+  await checkLayout();
+}
+
+async function exercise(browser, mobile, structured = false) {
   stage = "local setup";
   const user = await account();
   const [{ event_id }] = await user.rpc("list_my_workspace_access");
@@ -30,19 +113,30 @@ async function exercise(browser, mobile) {
   });
   try {
     const imports = [];
-    // Loopback is normally trusted, unlike the phone's HTTP Wi-Fi link.
-    if (mobile)
-      await context.addInitScript(() => {
-        Object.defineProperty(window, "isSecureContext", { value: false });
-      });
+    // Give the browser a non-secure origin like the phone's Wi-Fi link.
+    // Route every asset to loopback. No DNS, new listener or public test host.
+    const site = mobile ? "http://phone.test:8097" : app;
     let blocked = 0;
     let saving = false;
     await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|45321)\/)/, (ws) => ws.close());
-    await context.route("**/*", (route) => {
+    await context.route("**/*", async (route) => {
       const request = route.request();
+      if (/TSV_LOCAL_ONLY|VCARD_LOCAL_ONLY/.test(request.url() + (request.postData() ?? ""))) {
+        blocked++;
+        return route.abort();
+      }
       const { origin, pathname } = new URL(request.url());
       const read = ["GET", "HEAD"].includes(request.method());
-      if (origin === app && read) return route.continue();
+      if (origin === site && read) {
+        if (!mobile) return route.continue();
+        const url = app + request.url().slice(site.length);
+        // Chromium needs a real local document response for requests to the
+        // local QA API. WebKit instead resolves rewritten module URLs as
+        // cross-origin, so serve its assets at the original test origin.
+        if (engine.name() === "chromium") return route.continue({ url });
+        const response = await route.fetch({ url, maxRedirects: 0 });
+        return route.fulfill({ response });
+      }
       if (origin === API_URL) {
         if (request.method() === "OPTIONS" || pathname.startsWith("/auth/"))
           return route.continue();
@@ -67,11 +161,17 @@ async function exercise(browser, mobile) {
     page.setDefaultTimeout(12000);
     const activate = (locator) => (mobile ? locator.tap() : locator.click());
     stage = "guest list login";
-    await page.goto(app + "/guests");
+    await page.goto(site + "/guests");
+    stage = "browser security context";
+    assert.equal(await page.evaluate(() => window.isSecureContext), !mobile);
+    assert.equal(await page.evaluate(() => location.origin), site);
+    stage = "render login";
     await page.locator('input[type="email"]').fill(user.email);
     await page.locator('input[type="password"]').fill(user.password);
     await activate(button(page, "התחבר"));
-    await page.waitForURL(app + "/guests");
+    stage = "return to guests route";
+    await page.waitForURL(site + "/guests");
+    stage = "open contact import";
     await activate(button(page, "ייבוא אנשי קשר מהטלפון"));
     const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
     const tab = (name) => dialog.getByRole("tab", { name, exact: true });
@@ -86,9 +186,63 @@ async function exercise(browser, mobile) {
       );
     };
     if (mobile) {
-      stage = "folded Hebrew name through the phone file fallback";
       await dialog.getByText(/הקישור הזה נפתח ב־HTTP/).waitFor();
       assert.equal(await button(dialog, "בחרו אנשי קשר מהמכשיר").count(), 0);
+    }
+    if (structured) {
+      await prepareStructured(dialog, activate, checkLayout);
+      stage = "one explicit structured save, names match selected destinations";
+      assert.equal(blocked, 0);
+      assert.equal(imports.length, 0);
+      assert.equal((await guests()).length, 0);
+      saving = true;
+      await activate(button(dialog, "שמור 2 מוזמנים שנבחרו"));
+      await dialog.getByText("2 מוזמנים כבר נשמרו במערכת").waitFor();
+      saving = false;
+      assert.equal(imports.length, 1);
+      assert.equal(imports[0]._event_id, event_id);
+      assert.doesNotMatch(JSON.stringify(imports), /רשומה כפולה|540015862|LOCAL_ONLY/);
+      const batch = imports[0]._contacts;
+      const groups = await guests();
+      const names = await user.rpc("list_workspace_guest_recipient_names", scope);
+      for (const list of [batch, groups, names]) assert.equal(list.length, 2);
+      for (const { name, phone, greeting } of structuredGuests) {
+        const payload = batch.find((row) => row._full_name === name);
+        assert.equal(payload?._phone, phone);
+        assert.equal(payload._first_name, greeting);
+        const guest = groups.find((row) => row.full_name === name);
+        assert.equal(guest?.phone, phone);
+        const recipient = names.find((row) => row.guest_id === guest.id);
+        assert.equal(recipient?.phone_snapshot, phone);
+        assert.equal(recipient.first_name, greeting);
+      }
+      stage = "both sender previews include just the two selected contacts";
+      await activate(button(dialog, "הכנת הודעה לקבוצות שנשמרו"));
+      const people = dialog.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
+      await people.waitFor();
+      assert.equal(await people.locator("option").count(), 2);
+      const message = dialog.getByRole("textbox", { name: "נוסח ההודעה", exact: true });
+      await message.fill("היי $שם פרטי, נשמח לראותך! $קישור");
+      for (const sender of [/מספר WhatsApp Business מרכזי/, /מספר WhatsApp Business של הזוג/]) {
+        await dialog.getByRole("radio", { name: sender }).check();
+        for (const { name, greeting } of structuredGuests) {
+          await people.selectOption(groups.find((row) => row.full_name === name).id);
+          await dialog
+            .locator("pre")
+            .filter({ hasText: "היי " + greeting + ", נשמח לראותך! [קישור אישי ייווצר בעת שליחה]" })
+            .waitFor();
+        }
+      }
+      await checkLayout();
+      assert.equal(imports.length, 1);
+      const replies = await user.rpc("list_workspace_rsvps", scope);
+      assert.equal(replies.length, 2);
+      assert.ok(replies.every((row) => !row.link_active && !row.last_reminder_at));
+      assert.equal(blocked, 0);
+      return;
+    }
+    if (mobile) {
+      stage = "folded Hebrew name through the phone file fallback";
       const given = Buffer.from("איילת");
       await dialog.getByLabel("בחירת קובצי אנשי קשר").setInputFiles({
         name: "phone.vcf",
@@ -217,6 +371,8 @@ try {
         engine.name(),
         viewport,
       );
+      await exercise(browser, mobile, true);
+      console.log("PASS structured contact paste, greeting and privacy", engine.name(), viewport);
     } catch (error) {
       // Assertion and browser messages can contain account or contact data.
       throw Error(engine.name() + " " + viewport + " failed at " + stage + " (" + error.name + ")");

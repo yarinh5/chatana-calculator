@@ -1130,9 +1130,13 @@ export function ContactImportDialog({
     const parsed = parsePastedContacts(pastedList);
     if (!parsed.ok) {
       setPasteError(
-        parsed.line
-          ? `בדקו את שורה ${parsed.line}. כתבו שם ואחריו מספר טלפון אחד תקין. הרשימה עדיין לא נוספה.`
-          : "הדביקו לפחות שם אחד ומספר טלפון.",
+        parsed.format === "vcard"
+          ? "לא הצלחנו לקרוא את כרטיסי הקשר. הדביקו כרטיסים שלמים בלבד, או בחרו קובץ VCF. הרשימה עדיין לא נוספה."
+          : parsed.format === "table"
+            ? `בדקו את שורה ${parsed.line}. ודאו שמספר העמודות תואם לכותרת ושיש שם ומספר טלפון תקין. הרשימה עדיין לא נוספה.`
+            : parsed.line
+              ? `בדקו את שורה ${parsed.line}. כתבו שם ואחריו מספר טלפון אחד תקין. הרשימה עדיין לא נוספה.`
+              : "הדביקו לפחות שם אחד ומספר טלפון.",
       );
       const input = pasteInput.current;
       if (input && parsed.line) {
@@ -1665,8 +1669,9 @@ export function ContactImportDialog({
                 רשימת שמות וטלפונים
               </label>
               <p id="contact-paste-hint" className="text-sm text-muted-foreground">
-                כתבו שם וטלפון בכל שורה. אפשר להפריד ביניהם ברווח, בפסיק או בטאב. הרשימה תישאר
-                במכשיר עד שתבחרו את מי לשמור.
+                הדביקו שם וטלפון בכל שורה, כרטיסי vCard שלמים או טבלה עם שורת כותרות. בטבלה אפשר
+                לכלול שם פרטי, שם משפחה וכמה עמודות טלפון. הרשימה תישאר במכשיר עד שתבחרו את מי
+                לשמור.
               </p>
               <textarea
                 id="contact-paste"

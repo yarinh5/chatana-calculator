@@ -628,23 +628,111 @@ function isPhoneHeader(header: string): boolean {
   );
 }
 
-/** Only parse deliberately supplied name/phone pairs. Never guess from a chat or keep a partial list. */
+/** Use identical column selection for an export and for rows copied from it. */
+function contactColumns(header: readonly string[]) {
+  const headers = header.map((cell) => cell.trim().toLowerCase());
+  const nameColumn = headers.findIndex((key) => NAME_HEADERS.has(key));
+  const firstNameColumn = headers.findIndex((key) => FIRST_NAME_HEADERS.has(key));
+  const lastNameColumn = headers.findIndex((key) => LAST_NAME_HEADERS.has(key));
+  const phoneColumns = headers.flatMap((key, index) => (isPhoneHeader(key) ? [index] : []));
+  if ((nameColumn < 0 && firstNameColumn < 0) || !phoneColumns.length) return null;
+
+  return (row: string[]): RawContact => {
+    const givenName = row[firstNameColumn]?.trim();
+    const displayName = row[nameColumn]?.trim();
+    const structuredName = [givenName, row[lastNameColumn]?.trim()].filter(Boolean).join(" ");
+    return {
+      fullName: displayName || structuredName,
+      phones: phoneColumns
+        .flatMap((index) => (row[index] ?? "").split(":::"))
+        .map((phone) => phone.trim())
+        .filter(Boolean),
+      ...(givenName ? { givenName } : {}),
+    };
+  };
+}
+
+function contactDelimiter(source: string) {
+  let delimiter = ",";
+  let width = 0;
+  for (const candidate of [",", ";", "\t"]) {
+    const columns = parseDelimited(source, candidate, true)[0]?.length ?? 0;
+    if (columns > width) {
+      delimiter = candidate;
+      width = columns;
+    }
+  }
+  return delimiter;
+}
+
+function pastedTable(headerLine: string) {
+  const delimiter = contactDelimiter(headerLine);
+  const header = parseDelimited(headerLine, delimiter, true)[0];
+  if (!header) return null;
+  const read = contactColumns(header);
+  if (!read) return null;
+  const simple = header.length === 2 && NAME_HEADERS.has(header[0].trim().toLowerCase());
+  const parse = (line: string) => {
+    // Preserve edge tabs. A missing cell must not shift a private value into a phone field.
+    const row = parseDelimited(line, delimiter)[0];
+    if (!row || row.length !== header.length) return null;
+    const contact = read(row);
+    if (
+      !/\p{L}/u.test(contact.fullName) ||
+      contact.fullName.replace(/\D/g, "").length >= 7 ||
+      !contact.phones.length ||
+      contact.phones.some((phone) => !normalizePhone(phone))
+    )
+      return null;
+    return contact;
+  };
+  return { delimiter, simple, parse };
+}
+
+/** Only parse deliberately supplied contacts. Never guess from a chat or keep a partial list. */
 export function parsePastedContacts(
   text: string,
-): { ok: true; contacts: RawContact[] } | { ok: false; line: number | null } {
+):
+  | { ok: true; contacts: RawContact[] }
+  | { ok: false; line: number | null; format?: "table" | "vcard" } {
+  if (/^\s*BEGIN:VCARD(?:\r|\n|\u2028|\u2029|$)/i.test(text)) {
+    try {
+      const cards = parseVCardContacts(text.trim().replace(/[\u2028\u2029]/g, "\n"), {
+        strictPaste: true,
+      });
+      if (cards.length) return { ok: true, contacts: cards };
+    } catch {
+      // Never echo clipboard contents or pass broken vCard lines to the free-text parser.
+    }
+    return { ok: false, line: null, format: "vcard" };
+  }
   const contacts: RawContact[] = [];
   let first = true;
+  let table: ReturnType<typeof pastedTable> = null;
   for (const [index, raw] of text.split(/\r\n?|[\n\u2028\u2029]/).entries()) {
-    const line = raw.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+    const source = raw.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+    const line = source.trim();
     if (!line) continue;
+    if (first) {
+      first = false;
+      table = pastedTable(source);
+      if (table) continue;
+    }
+    // A simple name/phone header can precede free-text pairs too. Use the
+    // column delimiter when present so a comma inside a name stays in the name.
+    if (table && (!table.simple || source.includes(table.delimiter))) {
+      try {
+        const contact = table.parse(source);
+        if (contact) {
+          contacts.push(contact);
+          continue;
+        }
+      } catch {
+        // An unmatched quote cannot consume another recipient's line.
+      }
+      return { ok: false, line: index + 1, format: "table" };
+    }
     const cells = line.split(/[,\t;]/).map((part) => part.trim());
-    const header =
-      first &&
-      cells.length === 2 &&
-      NAME_HEADERS.has(cells[0].toLowerCase()) &&
-      isPhoneHeader(cells[1].toLowerCase());
-    first = false;
-    if (header) continue;
 
     let [fullName, phone] = cells;
     if (cells.length === 1) {
@@ -681,43 +769,18 @@ export function parseContactCsv(text: string): RawContact[] {
   const source = text.replace(/^\uFEFF/, "");
   if (source.includes("\uFFFD") || source.includes("\0"))
     throw new Error(CONTACT_CSV_ENCODING_ERROR);
-  let delimiter = ",";
-  let width = 0;
-  for (const candidate of [",", ";", "\t"]) {
-    const columns = parseDelimited(source, candidate, true)[0]?.length ?? 0;
-    if (columns > width) {
-      delimiter = candidate;
-      width = columns;
-    }
-  }
-  const rows = parseDelimited(source, delimiter);
+  const rows = parseDelimited(source, contactDelimiter(source));
   if (!rows.length) return [];
 
-  const headers = rows[0].map((cell) => cell.trim().toLowerCase());
-  const nameColumn = headers.findIndex((header) => NAME_HEADERS.has(header));
-  const firstNameColumn = headers.findIndex((header) => FIRST_NAME_HEADERS.has(header));
-  const lastNameColumn = headers.findIndex((header) => LAST_NAME_HEADERS.has(header));
-  const phoneColumns = headers.flatMap((header, index) => (isPhoneHeader(header) ? [index] : []));
-  if ((nameColumn < 0 && firstNameColumn < 0) || !phoneColumns.length) {
+  const read = contactColumns(rows[0]);
+  if (!read) {
     throw new Error("לא נמצאו עמודות שם וטלפון בקובץ אנשי הקשר");
   }
 
   return rows
     .slice(1)
     .filter((row) => row.some((cell) => cell.trim()))
-    .map((row) => {
-      const givenName = firstNameColumn >= 0 ? (row[firstNameColumn] ?? "").trim() : "";
-      const displayName = row[nameColumn]?.trim();
-      const structuredName = [givenName, row[lastNameColumn]?.trim()].filter(Boolean).join(" ");
-      return {
-        fullName: displayName || structuredName,
-        phones: phoneColumns
-          .flatMap((index) => (row[index] ?? "").split(":::"))
-          .map((phone) => phone.trim())
-          .filter(Boolean),
-        ...(givenName ? { givenName } : {}),
-      };
-    });
+    .map(read);
 }
 
 function unescapeVCard(value: string): string {
@@ -791,7 +854,7 @@ export function readVCardHeader(lines: readonly string[], index: number) {
 }
 
 /** Read only names and telephones from UTF-8 vCards, including 2.1 quoted-printable exports. */
-export function parseVCardContacts(text: string): RawContact[] {
+export function parseVCardContacts(text: string, { strictPaste = false } = {}): RawContact[] {
   const lines = text.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/);
   const contacts: RawContact[] = [];
   let card: RawContact | null = null;
@@ -807,6 +870,8 @@ export function parseVCardContacts(text: string): RawContact[] {
     if (/^END:VCARD$/i.test(line)) {
       if (!card) throw new Error(VCARD_BOUNDARY_ERROR);
       card.fullName ||= [card.givenName, familyName].filter(Boolean).join(" ");
+      if (strictPaste && !card.fullName && !card.phones.some(Boolean))
+        throw new Error(VCARD_BOUNDARY_ERROR);
       contacts.push(card);
       card = null;
       continue;
@@ -814,6 +879,7 @@ export function parseVCardContacts(text: string): RawContact[] {
 
     // A folded property needs a real first line. Never promote a detached
     // continuation after an empty line to a new name or phone number.
+    if (strictPaste && !card && line.trim()) throw new Error(VCARD_BOUNDARY_ERROR);
     if (!card || !line || /^[ \t]/.test(line)) continue;
     const header = readVCardHeader(lines, index);
     if (!header) continue;

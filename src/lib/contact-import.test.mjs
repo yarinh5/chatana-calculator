@@ -347,6 +347,90 @@ test("manual paste rejects an ambiguous line as a whole with only its physical l
   }
 });
 
+test("a simple column header preserves punctuation without breaking existing mixed pairs", () => {
+  const contacts = [{ fullName: "כהן, דנה", phones: ["0501234567"] }];
+  assert.deepEqual(parsePastedContacts("שם\tנייד\nכהן, דנה\t0501234567"), { ok: true, contacts });
+  assert.deepEqual(parsePastedContacts('Name,Phone\n"כהן, דנה",0501234567'), {
+    ok: true,
+    contacts,
+  });
+  assert.equal(parsePastedContacts("שם\tנייד\nכהן, דנה 0521234567\t0501234567").ok, false);
+});
+
+test("pasting a phone spreadsheet keeps structured greetings, multiple destinations and order", () => {
+  const table = [
+    "שם פרטי\tשם משפחה\tנייד\tטלפון 2\tהערות",
+    "רוני\tכהן\t0500010001\t+44 7700 900456\tסודי",
+    'שירה\tרו"ח\t0520010002\t\t',
+    "קבוצה\tנוספת\t+972500010001\t\t",
+  ].join("\r\n");
+  const result = parsePastedContacts("\uFEFF\n" + table);
+  assert.deepEqual(result, { ok: true, contacts: parseContactCsv(table) });
+  assert.deepEqual(result.contacts[0], {
+    fullName: "רוני כהן",
+    givenName: "רוני",
+    phones: ["0500010001", "+44 7700 900456"],
+  });
+  assert.deepEqual(
+    prepareContactPreview(result.contacts, []).map((r) => r.status),
+    ["ready", "ready", "duplicate_import"],
+  );
+  assert.ok(!JSON.stringify(result).includes("סודי"));
+});
+
+test("column headers are required to infer more than one number and must match every pasted row", () => {
+  const table = 'Phone 1 - Value,Name,First Name,Email\n0500010001,"כהן, דנה",דנה,private';
+  assert.deepEqual(parsePastedContacts(table), {
+    ok: true,
+    contacts: [{ fullName: "כהן, דנה", givenName: "דנה", phones: ["0500010001"] }],
+  });
+  for (const broken of [
+    "0500010002,שירה",
+    '0500010002,"שירה,שירה,private',
+    "0500010002,שירה 0500010003,שירה,private",
+    "0521234567:::bad,שירה,שירה,private",
+    "0521234567,שירה,שירה,private,0500010003",
+    ",שירה,שירה,private",
+  ]) {
+    const result = parsePastedContacts(table + "\n\n" + broken);
+    assert.equal(result.ok, false);
+    assert.equal(result.line, 4);
+    assert.ok(!JSON.stringify(result).includes("private"));
+  }
+});
+
+test("multiple pasted vCards keep only contact fields and refuse a partial or mixed clipboard", () => {
+  const card = [
+    "BEGIN:VCARD",
+    "VERSION:3.0",
+    "N:לוי;טל;;;",
+    "TEL:0500010001",
+    "item1.TEL:tel:+972520010002",
+    "NOTE:private",
+    "EMAIL:private",
+    "PHOTO:private",
+    "END:VCARD",
+  ].join("\r\n");
+  assert.deepEqual(parsePastedContacts("\n" + card + "\n\n" + card), {
+    ok: true,
+    contacts: Array.from({ length: 2 }, () => ({
+      givenName: "טל",
+      fullName: "טל לוי",
+      phones: ["0500010001", "+972520010002"],
+    })),
+  });
+  for (const extra of [
+    "BEGIN:VCARD\nFN:private",
+    "private 0520010002",
+    "END:VCARD",
+    "BEGIN:VCARD\nEND:VCARD",
+  ]) {
+    const result = parsePastedContacts(card + "\n" + extra);
+    assert.ok(!result.ok);
+    assert.ok(!JSON.stringify(result).includes("private"));
+  }
+});
+
 test("phone line separators cannot merge a prior guest's number into a different recipient", () => {
   const parsed = parsePastedContacts("אור 0500000001\u2028דנה,0520000002\u2029צוות 2\t0540000003");
   assert.ok(parsed.ok);
