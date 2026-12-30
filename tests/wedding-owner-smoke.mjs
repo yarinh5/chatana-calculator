@@ -1,4 +1,5 @@
-// node tests/wedding-owner-smoke.mjs <isolated wedding-os-qa directory> [Playwright package root]
+// node tests/wedding-owner-smoke.mjs <isolated wedding-os-qa directory> [Playwright package root] [--webkit]
+// --realtime selects the isolated wedding-os-qa-sync stack. WebSockets stay blocked.
 // --wedding in place of the directory requires a dedicated, empty QA owner account.
 // Both targets serve the release build over loopback. Only Auth login/logout may mutate state.
 import { mkdtempSync, rmSync } from "node:fs";
@@ -8,12 +9,14 @@ import { createRequire } from "node:module";
 import { build, loadEnv, preview } from "vite";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const [, , target, packageRoot] = process.argv;
+const [, , target, packageRoot] = process.argv.filter(
+  (arg) => arg !== "--webkit" && arg !== "--realtime",
+);
 const live = target === "--wedding";
 const app = "http://127.0.0.1:8099";
 const wedding = "https://ehafotldengktjwzjkch.supabase.co";
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 let stage = "configuration";
 class CheckFailed extends Error {}
 function check(ok, reason) {
@@ -216,7 +219,8 @@ async function monitor(context, api, account) {
           sub.plan === "premium" ? sub.premium_expires_at : sub.trial_expires_at,
         );
         check(Number.isFinite(expires), "Invalid expiry");
-        status = expires <= Date.now() ? "expired" : sub.plan;
+        check(["trial", "premium"].includes(sub.plan), "Unexpected subscription plan");
+        status = expires <= Date.now() ? sub.plan + "_expired" : sub.plan;
       }
       seen.add(name);
       await route.fulfill({ response });
@@ -234,6 +238,45 @@ async function monitor(context, api, account) {
       return status;
     },
   };
+}
+
+// Empty accounts still exercise all gates without persisting a guest or a check-in.
+async function checkGuestAccess(page, plan) {
+  const expired = plan.endsWith("_expired");
+  const button = (root, name) => root.getByRole("button", { name, exact: true });
+  const title = plan === "premium_expired" ? "תקופת ה-Premium הסתיימה" : "תקופת הניסיון הסתיימה";
+  if (expired) await page.getByText(title, { exact: true }).waitFor();
+  const expectOffer = async () => {
+    const name = !expired
+      ? 'מצב "מי הגיע" זמין ב-Premium'
+      : plan === "premium_expired"
+        ? title
+        : title + " 💍";
+    const offer = page.getByRole("dialog", { name, exact: true });
+    await offer.waitFor();
+    await offer.getByText(plan === "premium_expired" ? "₪39.90" : "₪99", { exact: true }).waitFor();
+    check(
+      (await offer.getByRole("link").getAttribute("href")) === "/pricing",
+      "Unexpected pricing link",
+    );
+    await button(offer, "לא עכשיו").click();
+    await offer.waitFor({ state: "hidden" });
+  };
+  stage = "guest form access";
+  await button(page, "הוסף אורח").click();
+  if (expired) await expectOffer();
+  else {
+    const heading = page.getByRole("heading", { name: "הוסף אורח", exact: true });
+    await heading.waitFor();
+    await button(page, "ביטול").click();
+    await heading.waitFor({ state: "hidden" });
+  }
+  stage = "reception access";
+  await button(page, "מצב יום החתונה").click();
+  if (plan === "premium") {
+    await button(page, "חזרה לניהול").click();
+    await button(page, "מצב יום החתונה").waitFor();
+  } else await expectOffer();
 }
 
 async function exercise(browser, api, account, mobile, expectedPlan) {
@@ -281,7 +324,7 @@ async function exercise(browser, api, account, mobile, expectedPlan) {
         );
         check(
           (await page.getByRole("button", { name: "שמור סקיצה", exact: true }).isDisabled()) ===
-            (network.plan() === "expired"),
+            network.plan()?.endsWith("_expired"),
           "Seating access mismatch",
         );
       }
@@ -299,10 +342,11 @@ async function exercise(browser, api, account, mobile, expectedPlan) {
             ? /^ניסיון חינם · \d+ ימים$/
             : /^פג תוקף$/;
       check(plan && expected.test((await badge.innerText()).trim()), "Wrong plan label");
+      if (path === "guests") await checkGuestAccess(page, plan);
       if (path === "workspace")
         check(
           (await page.getByRole("button", { name: "צור קישור הזמנה" }).isDisabled()) ===
-            (plan === "expired"),
+            plan.endsWith("_expired"),
           "Invitation access mismatch",
         );
       stage = path + " reads";
@@ -325,6 +369,16 @@ async function exercise(browser, api, account, mobile, expectedPlan) {
         "RTL or width failure",
       );
     }
+    stage = "subscription extension";
+    await nav.locator('a[href="/pricing"]').click();
+    await page.waitForURL(app + "/pricing");
+    await page.getByRole("heading", { name: "מסלולי גישה" }).waitFor();
+    await nav.locator('a[href="/pricing"]').waitFor();
+    const extension = page.getByRole("heading", { name: "הארכת Premium", exact: true });
+    if (network.plan().startsWith("premium")) {
+      await extension.waitFor();
+      await readyText(/^6 חודשים נוספים ב-₪39\.90/);
+    } else check((await extension.count()) === 0, "Trial was offered an extension");
     for (const path of ["/admin", "/admin/market-prices"]) {
       stage = "non-admin redirect " + path;
       await page.goto(app + path);
@@ -363,7 +417,12 @@ async function main() {
   const api = local?.API_URL ?? env.VITE_SUPABASE_URL;
   const key = local?.PUBLISHABLE_KEY ?? env.VITE_SUPABASE_PUBLISHABLE_KEY;
   check(
-    api === (live ? wedding : "http://127.0.0.1:54321") && key?.startsWith("sb_publishable_"),
+    api ===
+      (live
+        ? wedding
+        : process.argv.includes("--realtime")
+          ? "http://127.0.0.1:45321"
+          : "http://127.0.0.1:54321") && key?.startsWith("sb_publishable_"),
     "Unexpected Supabase configuration",
   );
   const outDir = mkdtempSync(join(tmpdir(), "wedding-owner-qa-"));
@@ -385,29 +444,32 @@ async function main() {
       build: { outDir },
       preview: { host: "127.0.0.1", port: 8099, strictPort: true, open: false },
     });
-    browser = await chromium.launch();
+    browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
+    console.log("Owner smoke", browser.browserType().name(), browser.version());
     const account = qaOwner ?? (await local.account());
     const event_id = local ? (await account.rpc("list_my_workspace_access"))[0].event_id : null;
     for (const mobile of [true, false])
       await exercise(browser, api, account, mobile, live ? null : "trial");
     if (local) {
-      for (const expired of [false, true]) {
+      for (const plan of ["trial_expired", "premium", "premium_expired"]) {
+        const premium = plan.startsWith("premium");
+        const day = (offset) => new Date(Date.now() + offset * 86400000).toISOString();
         local.checked(
           await local.service
             .from("subscriptions")
             .update({
-              plan: "premium",
-              premium_started_at: new Date(Date.now() - 86400000 * 2).toISOString(),
-              premium_expires_at: new Date(
-                Date.now() + (expired ? -1 : 1) * 86400000,
-              ).toISOString(),
+              plan: premium ? "premium" : "trial",
+              trial_started_at: day(-22),
+              trial_expires_at: day(-1),
+              premium_started_at: premium ? day(-2) : null,
+              premium_expires_at: premium ? day(plan === "premium" ? 1 : -1) : null,
             })
             .eq("event_id", event_id)
             .select("event_id")
             .single(),
           "local plan",
         );
-        await exercise(browser, api, account, expired, expired ? "expired" : "premium");
+        for (const mobile of [true, false]) await exercise(browser, api, account, mobile, plan);
       }
     }
   } finally {

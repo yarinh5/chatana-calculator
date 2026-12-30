@@ -1,4 +1,4 @@
-// After npm run build, run: node tests/wedding-public-smoke.mjs --wedding [Playwright package root]
+// After npm run build, run: node tests/wedding-public-smoke.mjs --wedding [Playwright package root] [--webkit]
 // --hosted-wedding checks the public app instead. Both targets use a new browser
 // context and only one anonymous API read per viewport with a known invalid token.
 import assert from "node:assert/strict";
@@ -7,12 +7,12 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { preview } from "vite";
 
-const [, , target, packageRoot] = process.argv;
+const [, , target, packageRoot] = process.argv.filter((arg) => arg !== "--webkit");
 const hosted = target === "--hosted-wedding";
 if (!hosted && target !== "--wedding")
   throw Error("Select --wedding (local build) or --hosted-wedding (public site)");
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const api = "https://ehafotldengktjwzjkch.supabase.co/rest/v1/rpc/get_public_rsvp";
 const invalid = "qa-wedding-invalid";
 const join = "/workspace/join/" + invalid;
@@ -195,8 +195,9 @@ const server = hosted
       },
     });
 try {
-  const browser = await chromium.launch();
+  const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
+    console.log("Public smoke", browser.browserType().name(), browser.version());
     const failures = [];
     for (const mobile of [true, false]) failures.push(...(await verify(browser, mobile)));
     assert.equal(failures.length, 0, "Wedding public smoke checks failed");
