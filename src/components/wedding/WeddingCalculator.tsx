@@ -41,6 +41,7 @@ import { cn } from "@/lib/utils";
 import { useGuests } from "@/hooks/useGuests";
 import { useGuestSettings, type GuestSettings } from "@/hooks/useGuestSettings";
 import { useExpensePayments } from "@/hooks/useExpensePayments";
+import { useSyncPaymentNotices } from "@/hooks/usePaymentNoticeSource";
 import { useFinancialPlans } from "@/hooks/useFinancialPlans";
 import { useVendors } from "@/hooks/useVendors";
 import { FinancialPlanPreview } from "@/components/wedding/FinancialPlanPreview";
@@ -431,6 +432,12 @@ export function WeddingCalculator({
     updatePayment,
     deletePayment,
   } = useExpensePayments(canOpenPayments ? eventId : null);
+  useSyncPaymentNotices(
+    canOpenPayments ? eventId : null,
+    user?.id ?? null,
+    expensesDataEventId === eventId ? expenses : null,
+    paymentsLoaded ? payments : null,
+  );
   const plans = useFinancialPlans(
     eventId,
     canEditBudget && !effectiveReadOnly,

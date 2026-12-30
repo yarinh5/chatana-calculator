@@ -1,5 +1,5 @@
 // Start tests/local-browser-qa.mjs first, then run:
-// node tests/local-gift-balance.mjs <wedding-os-qa directory> [Playwright package root]
+// node tests/local-gift-balance.mjs <wedding-os-qa directory> [Playwright package root] [--realtime [--payment-notices]] [--webkit]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -11,6 +11,8 @@ import { createClient } from "@supabase/supabase-js";
 const [, , directory, packageRoot] = process.argv;
 // Use --realtime with the isolated wedding-os-qa-sync stack on 45321.
 const realtime = process.argv.includes("--realtime");
+const paymentNotices = process.argv.includes("--payment-notices");
+if (paymentNotices && !realtime) throw Error("Use --realtime for notice checks");
 const project = realtime ? "wedding-os-qa-sync" : "wedding-os-qa";
 const port = realtime ? 45321 : 54321;
 if (
@@ -43,7 +45,7 @@ const options = {
 };
 const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 function checked({ error, data }, action) {
   if (error)
     throw Error(
@@ -127,6 +129,7 @@ async function seed(userId, credentials, premium) {
         name: "ספק לבדיקה",
         category: "photo",
         price: 5000,
+        ...(paymentNotices ? { balance_date: "2025-02-02" } : {}),
       })
       .select("id")
       .single(),
@@ -365,6 +368,7 @@ async function checkDashboardPayments(page, mobile, fixture, stream) {
   const open = mobile
     ? button(page, "ניהול תשלומים")
     : page.getByTitle("ניהול תשלומים", { exact: true });
+  if (paymentNotices) return checkPaymentNotices(page, fixture, stream, totals, open, history);
   if (stream) return checkPaymentStream(page, fixture, stream, totals, open, history);
   await open.click();
   await history.waitFor();
@@ -637,6 +641,124 @@ async function watchPaymentStream(context, eventId) {
     },
     changes: () => changes,
   };
+}
+
+async function checkPaymentNotices(page, fixture, stream, totals, open, history) {
+  const notices = page.getByRole("region", { name: "התראות באירוע" });
+  const overdue = notices.getByText("תשלום באיחור", { exact: true });
+  const health = page.getByRole("region", { name: "מדד מצב החתונה" });
+  async function check(due, late) {
+    await health
+      .getByText(`${due} הוצאות עם יתרה מתוזמנת · ${late} באיחור`, { exact: true })
+      .waitFor({ timeout: 5000 });
+    await overdue.waitFor({ state: late ? "visible" : "hidden", timeout: 3000 });
+  }
+  await stream.waitForJoin(1);
+  await check(1, 1);
+  // Hold a real projection read that still contains the old debt. The calculator
+  // uses a different, more detailed payment projection for the edit dialog.
+  const stale = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  let hold = true;
+  const pattern = API_URL + "/rest/v1/expense_payments?*";
+  await page.route(pattern, async (route) => {
+    const request = route.request();
+    const fields = new URL(request.url()).searchParams.get("select") ?? "";
+    if (
+      !hold ||
+      request.method() !== "GET" ||
+      !fields.includes("expenses!inner") ||
+      fields.includes("payment_method")
+    )
+      return route.continue();
+    hold = false;
+    const response = await route.fetch({ maxRedirects: 0 });
+    stale.resolve(response.ok() && (await response.json()).length === 2);
+    await release.promise;
+    // A cancelled fetch no longer has a client waiting for its response.
+    await route.fulfill({ response }).catch(() => {});
+    finished.resolve();
+  });
+  try {
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true })),
+    );
+    assert.equal(
+      await Promise.race([stale.promise, page.waitForTimeout(6000)]),
+      true,
+      "Expected a pending notice read",
+    );
+    await withEditor(fixture, async (editor) => {
+      const payments = () => editor.from("expense_payments");
+      const { id } = checked(
+        await payments()
+          .insert({
+            expense_id: fixture.expenseId,
+            amount: 3999.86,
+            payment_date: fixture.today,
+            payment_type: "יתרה",
+          })
+          .select("id")
+          .single(),
+        "settle overdue balance",
+      );
+      await totals(5000, 0, 600.17);
+      console.log(
+        "Peer settled all 5000. Checking dashboard notice and health without navigation.",
+      );
+      await check(0, 0);
+      release.resolve();
+      await finished.promise;
+      await page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
+      await check(0, 0);
+      checked(await payments().delete().eq("id", id).select("id").single(), "reopen balance");
+      await totals(1000.14, 3999.86, 600.17);
+      await check(1, 1);
+    });
+  } finally {
+    release.resolve();
+    await page.unroute(pattern);
+  }
+  await open.click();
+  await history.waitFor();
+  const dialog = history.locator("xpath=ancestor::div[.//button[@aria-label='סגור']][1]");
+  const edit = button(dialog, "עריכת פרטי מקדמה ויתרה");
+  await edit.click();
+  await dialog.getByLabel("תאריך יתרה").fill(fixture.future);
+  await button(dialog, "שמור פרטי מקדמה").click();
+  await edit.waitFor();
+  await button(dialog, "סגור").click();
+  await check(1, 0);
+  assert.equal(await notices.getByText("תשלום קרוב", { exact: true }).count(), 0);
+  await stream.duringOutage(async () => {
+    await open.click();
+    await edit.click();
+    await dialog.getByLabel("תאריך יתרה").fill("2025-02-02");
+    await button(dialog, "שמור פרטי מקדמה").click();
+    await edit.waitFor();
+    await check(1, 1);
+    await button(dialog, "תשלום חדש").click();
+    await dialog.getByLabel("סכום", { exact: true }).fill("3999.86");
+    await button(dialog, "שמור תשלום").click();
+    await totals(5000, 0, 600.17);
+    await check(0, 0);
+    await button(dialog, "סגור").click();
+    await button(page, "איפוס הכל").click();
+    await button(page, "כן, אפס הכל").click();
+    await page
+      .getByText(/^אין הוצאות עדיין/)
+      .filter({ visible: true })
+      .waitFor({ timeout: 6000 });
+    await health
+      .getByText("אין הוצאות שמורות לבדיקת תשלומים", { exact: true })
+      .waitFor({ timeout: 5000 });
+  });
 }
 
 async function checkPaymentStream(page, fixture, stream, totals, open, history) {
@@ -933,7 +1055,7 @@ async function run(browser, mobile, premium) {
     }
   }
 }
-const browser = await chromium.launch();
+const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 try {
   if (realtime) {
     for (const mobile of [false, true]) await run(browser, mobile, true);
@@ -945,7 +1067,11 @@ try {
 } finally {
   await browser.close();
 }
-if (realtime)
+if (paymentNotices)
+  console.log(
+    "PASS payment balance, notices and score after peer payment, delayed read, deletion, rescheduling, owner payment and reset with the stream paused",
+  );
+else if (realtime)
   console.log(
     "PASS real payment streaming, missed write, late POST after deletion, desktop and mobile",
   );
