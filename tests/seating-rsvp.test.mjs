@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { reconcileSeatingRsvp } from "../src/lib/seating-rsvp.ts";
+import { reconcileSeatingRsvp, seatingConflictTargets } from "../src/lib/seating-rsvp.ts";
 
 const guests = [
   { id: "confirmed", groupSize: 3 },
@@ -85,4 +85,41 @@ test("reconciliation does not mutate the layout or source rows", () => {
   assert.equal(result.conflicts.length, 2);
   assert.deepEqual(assignments, before);
   assert.equal(responses[2].confirmed_count, 1);
+});
+
+test("a split family links once per affected table and prefers the editable allotment to a named seat", () => {
+  const table = { id: "a", number: 9, name: "משפחה" };
+  const earlier = { id: "b", number: 2, name: "" };
+  const member = {
+    id: "first",
+    guestId: "family",
+    tableId: "a",
+    memberId: "member",
+    seatNumber: 2,
+    count: 1,
+  };
+  const block = { ...member, id: "allotment", memberId: null, seatNumber: null, count: 2 };
+  const plan = {
+    tables: [table, earlier],
+    assignments: [
+      member,
+      block,
+      { ...member, id: "other", memberId: "other-member", tableId: "b" },
+      { ...block, id: "different", guestId: "different" },
+    ],
+  };
+  const conflict = {
+    guestId: "family",
+    confirmed: 2,
+    seated: 4,
+    excess: 2,
+    status: "partially_confirmed",
+  };
+  const targets = seatingConflictTargets(plan, [conflict]);
+  assert.deepEqual(targets.get("family"), [
+    { table: earlier, count: 1, assignmentId: "other" },
+    { table, count: 3, assignmentId: "allotment" },
+  ]);
+  assert.equal(targets.has("different"), false);
+  assert.equal(seatingConflictTargets(plan, []).size, 0);
 });

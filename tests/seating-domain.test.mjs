@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addSeatingAssignment,
+  splitSeatingAssignment,
   alignSeatingItems,
   assessSeating,
   backgroundPlacement,
@@ -830,6 +831,82 @@ test("capacity reduction preserves assignments and exposes a repair warning", ()
   assert.deepEqual(assessSeating(reduced, guests), [
     { kind: "over_capacity", tableId: "t1", excess: 1 },
   ]);
+});
+
+test("a partial release keeps the original group id, named seat, and other tables unchanged", () => {
+  const plan = {
+    ...empty,
+    tables: [
+      { ...table, capacity: 3 },
+      { ...table, id: "other" },
+    ],
+    assignments: [
+      slot("member", "g1", 1, "m1", 1),
+      slot("family", "g1", 4),
+      { ...slot("other-seat", "g2", 1), tableId: "other" },
+    ],
+  };
+  const before = structuredClone(plan);
+  const current = [{ ...guests[0], groupSize: 3 }, guests[1]];
+  const next = splitSeatingAssignment(plan, current, "family", 2, null);
+  assert.deepEqual(next.assignments, [
+    plan.assignments[0],
+    slot("family", "g1", 2),
+    plan.assignments[2],
+  ]);
+  assert.deepEqual(
+    assessSeating(next, current).filter(
+      (w) => w.kind === "over_capacity" || w.kind === "group_over_assigned",
+    ),
+    [],
+  );
+  assert.deepEqual(plan, before);
+});
+
+test("split transfer checks the new table before applying either side of the move", () => {
+  const plan = {
+    ...empty,
+    tables: [
+      table,
+      { ...table, id: "other", capacity: 1 },
+      { ...table, id: "locked", locked: true },
+    ],
+    assignments: [slot("family", "g1", 3)],
+  };
+  const groups = [{ ...guests[0], groupSize: 3 }];
+  const target = { tableId: "other", id: "split" };
+  const change = (count, dest) => splitSeatingAssignment(plan, groups, "family", count, dest);
+  const original = structuredClone(plan);
+  assert.throws(() => change(2, target), /אין מספיק מקומות/);
+  assert.throws(() => change(1, { ...target, tableId: "t1" }), /אחר/);
+  assert.throws(() => change(1, { ...target, tableId: "locked" }), /נעול/);
+  assert.throws(() => change(1, { ...target, tableId: "missing" }), /לא נמצא/);
+  assert.throws(() => change(1, { ...target, id: "family" }), /כפול/);
+  assert.throws(() => splitSeatingAssignment(plan, guests, "family", 1, target), /חורגת/);
+  const next = change(1, target);
+  assert.deepEqual(next.assignments, [
+    slot("family", "g1", 2),
+    { ...slot("split", "g1", 1), tableId: "other" },
+  ]);
+  assert.deepEqual(plan, original);
+});
+
+test("partial changes never release an entire row, a named or numbered place, or a locked table", () => {
+  const change = (row, count, locked = false) =>
+    splitSeatingAssignment(
+      { ...empty, tables: [{ ...table, locked }], assignments: [row] },
+      guests,
+      "a",
+      count,
+      null,
+    );
+  const family = slot("a", "g1", 2);
+  for (const count of [0, -1, 0.5, 2, 3, Number.NaN]) assert.throws(() => change(family, count));
+  assert.throws(() => change({ ...family, memberId: "m1" }, 1));
+  assert.throws(() => change({ ...family, seatNumber: 1 }, 1));
+  assert.throws(() => change(family, 1, true), /נעול/);
+  assert.throws(() => change({ ...family, id: "another" }, 1));
+  assert.throws(() => change({ ...family, guestId: "unknown" }, 1));
 });
 
 test("a refreshed smaller invitation group warns without deleting seats and blocks more assignments", () => {

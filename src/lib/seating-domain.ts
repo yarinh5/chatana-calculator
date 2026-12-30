@@ -1033,6 +1033,42 @@ export function addSeatingAssignment(
   return { ...plan, assignments: [...plan.assignments, assignment] };
 }
 
+/** Release part of an unnamed allotment, or move it as a single undoable edit. */
+export function splitSeatingAssignment(
+  plan: SeatingPlan,
+  guests: readonly SeatingGuest[],
+  assignmentId: string,
+  count: number,
+  destination: { tableId: string; id: string } | null,
+): SeatingPlan {
+  const source = plan.assignments.find((row) => row.id === assignmentId);
+  if (!source || source.memberId !== null || source.seatNumber !== null)
+    throw new Error("אפשר לפצל רק מקומות ללא שיבוץ אישי או מספר מושב.");
+  const table = plan.tables.find((item) => item.id === source.tableId);
+  if (!table) throw new Error("שולחן המקור לא נמצא.");
+  if (table.locked) throw new Error("שולחן המקור נעול לעריכה.");
+  if (!guests.some((guest) => guest.id === source.guestId))
+    throw new Error("קבוצת ההזמנה אינה זמינה.");
+  if (!positiveInteger(source.count) || !positiveInteger(count) || count >= source.count)
+    throw new Error("בחרו מספר שלם של מקומות והשאירו לפחות מקום אחד בשיבוץ הנוכחי.");
+  if (destination?.tableId === table.id) throw new Error("בחרו שולחן אחר להעברה.");
+  const reduced = {
+    ...plan,
+    assignments: plan.assignments.map((row) =>
+      row === source ? { ...row, count: row.count - count } : row,
+    ),
+  };
+  // A release can repair a layout after the group or table shrank. Moves must
+  // still pass the usual group size, destination lock and capacity checks.
+  if (!destination) return reduced;
+  return addSeatingAssignment(reduced, guests, {
+    ...source,
+    id: destination.id,
+    tableId: destination.tableId,
+    count,
+  });
+}
+
 /** A capacity reduction keeps assignments and lets the UI show a warning. */
 export function changeTableCapacity(
   plan: SeatingPlan,

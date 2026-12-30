@@ -1,4 +1,5 @@
 import { rsvpMatchesGroup, type RsvpStatus } from "./rsvp.ts";
+import type { SeatingPlan, SeatingTable } from "./seating-domain.ts";
 
 export type SeatingRsvpGuest = { id: string; groupSize: number };
 export type SeatingRsvpAssignment = { guestId: string; count: number };
@@ -23,6 +24,41 @@ export type SeatingRsvpReconciliation = {
   groupsWithoutRsvp: number;
   groupsWithUnknownCount: number;
 };
+
+type ConflictTarget = { table: SeatingTable; count: number; assignmentId: string };
+
+/** One jump per family and table, even when several members have numbered seats. */
+export function seatingConflictTargets(
+  plan: SeatingPlan,
+  conflicts: readonly SeatingRsvpConflict[],
+) {
+  const targets = new Map<string, ConflictTarget[]>();
+  if (!conflicts.length) return targets;
+  const tables = new Map(plan.tables.map((table) => [table.id, table]));
+  const groups = new Map(
+    conflicts.map(({ guestId }) => [guestId, new Map<string, ConflictTarget>()]),
+  );
+  for (const assignment of plan.assignments) {
+    const group = groups.get(assignment.guestId);
+    const table = tables.get(assignment.tableId);
+    if (!group || !table) continue;
+    const row = group.get(table.id);
+    if (!row) {
+      group.set(table.id, { table, count: assignment.count, assignmentId: assignment.id });
+    } else {
+      row.count += assignment.count;
+      if (assignment.count > 1 && assignment.memberId === null && assignment.seatNumber === null)
+        row.assignmentId = assignment.id;
+    }
+  }
+  for (const [guestId, group] of groups) {
+    targets.set(
+      guestId,
+      [...group.values()].sort((a, b) => a.table.number - b.table.number),
+    );
+  }
+  return targets;
+}
 
 /** Reconcile loaded RSVP responses with a local layout without changing assignments. */
 export function reconcileSeatingRsvp(
