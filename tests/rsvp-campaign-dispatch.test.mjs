@@ -30,6 +30,8 @@ function claimBatch(size) {
     phone: "+97250000000" + index,
     linkExpiresAtMs: Date.now() + 60000,
     body: "Private synthetic " + index,
+    template: "Private synthetic $שם_פרטי",
+    parameters: [String(index)],
   }));
   return {
     queue: {
@@ -157,6 +159,8 @@ test("immediate handoff binds out-of-order replies to the correct attempt and se
     assert.equal(message.senderId, senderId);
     assert.equal(message.phone, batch.messages[index].phone);
     assert.equal(message.body, batch.messages[index].body);
+    assert.equal(message.template, batch.messages[index].template);
+    assert.deepEqual(message.parameters, batch.messages[index].parameters);
     await wait(index === 0 ? 25 : 1);
     busy--;
     return index === 1

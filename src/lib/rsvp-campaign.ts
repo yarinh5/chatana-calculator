@@ -468,8 +468,8 @@ export function prepareSelectedCampaignPreview(
   selected: readonly SelectedCampaignRecipient[],
   template: string,
   variables: CampaignVariables,
-  options: { linkMode?: "issued" | "placeholder" } = {},
-): Omit<RecipientPreview, "fullName">[] {
+  options: { linkMode?: "issued" | "placeholder"; includeParameters?: boolean } = {},
+): (Omit<RecipientPreview, "fullName"> & { parameters?: readonly string[] })[] {
   if (!template.trim()) throw new Error("יש להזין תוכן הודעה");
   if (
     containsPersonalRsvpLink(
@@ -536,16 +536,24 @@ export function prepareSelectedCampaignPreview(
         }
       }
     }
+    // Only the worker needs the original values. Never parse them back out of
+    // the rendered message or add personal parameters to a preview placeholder.
+    const parameters: string[] | undefined =
+      options.includeParameters && options.linkMode !== "placeholder" && !problems.length
+        ? []
+        : undefined;
     const message = problems.length
       ? null
-      : template.replace(
-          CAMPAIGN_TOKEN_PATTERN,
-          (token) => values[TOKENS[token as keyof typeof TOKENS]],
-        );
+      : template.replace(CAMPAIGN_TOKEN_PATTERN, (token) => {
+          const value = values[TOKENS[token as keyof typeof TOKENS]];
+          parameters?.push(value);
+          return value;
+        });
     return {
       guestId: candidate.guestId,
       normalizedPhone,
       message,
+      ...(parameters ? { parameters } : {}),
       problems,
     };
   });

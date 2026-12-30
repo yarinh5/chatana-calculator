@@ -22,6 +22,8 @@ export type CampaignTransport = {
       attemptKey: string;
       phone: string;
       body: string;
+      template: string;
+      parameters: readonly string[];
     }>,
     signal: AbortSignal,
   ): Promise<{ kind: "accepted"; providerMessageId: string } | { kind: "rejected" | "timeout" }>;
@@ -136,6 +138,8 @@ export function createCampaignDispatcher(
                 attemptKey: job.key,
                 phone: message.phone,
                 body: message.body,
+                template: message.template,
+                parameters: message.parameters,
               },
               controller.signal,
             ),

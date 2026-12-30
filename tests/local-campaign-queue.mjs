@@ -715,6 +715,19 @@ async function checkRestartedWorker(owner) {
     const prefix =
       "שלום " + person.firstName + ", אלון ונועה · גן העמק · 07/04/2028 " + origin + "/rsvp/";
     const token = message.body.slice(prefix.length);
+    const expected = [
+      person.firstName,
+      "אלון ונועה",
+      "גן העמק",
+      "07/04/2028",
+      origin + "/rsvp/" + token,
+    ];
+    assert.ok(
+      message.template === content.template &&
+        message.parameters?.length === expected.length &&
+        expected.every((value, index) => message.parameters[index] === value),
+      "the worker must preserve ordered personal values after restart",
+    );
     assert.ok(
       message.phone === person.consentedPhone &&
         message.body.startsWith(prefix) &&

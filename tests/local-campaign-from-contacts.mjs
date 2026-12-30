@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { createCampaignReviewHandler } from "../supabase/functions/_shared/rsvp-campaign-review.ts";
 import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
+import { buildWhatsAppTemplate } from "../supabase/functions/_shared/rsvp-campaign-template.ts";
 import { localCampaignStack } from "./campaign-local-stack.mjs";
 
 const [, , directory, packageRoot] = process.argv.filter(
@@ -208,9 +209,25 @@ function bridge(scope, recipients, senderSource, source) {
         assert.ok(
           job.senderSource === senderSource && job.senderId === senderId && job.quoteId === quoteId,
         );
-        const prefix = template.replace("$שם פרטי", person.first).replace("$קישור", linkOrigin);
-        assert.ok(job.body.startsWith(prefix));
-        const path = job.body.slice(prefix.length);
+        const payload = buildWhatsAppTemplate(job, {
+          status: "APPROVED",
+          name: source ? "qa_reminder" : "qa_invitation",
+          language: "he",
+          body: source
+            ? "היי {{1}}, נשמח לקבל את תשובתך כאן {{2}}"
+            : "היי {{1}}, נשמח לראותך! {{2}}",
+          sourceTemplate: template.replace("$שם פרטי", "$שם_פרטי"),
+          senderSource,
+          senderId,
+          quoteId,
+        });
+        const [greeting, link] = payload.template.components[0].parameters;
+        assert.ok(payload.to === person.phone.slice(1) && greeting.text === person.first);
+        assert.ok(link.text.startsWith(linkOrigin));
+        assert.ok(
+          job.body === template.replace("$שם פרטי", person.first).replace("$קישור", link.text),
+        );
+        const path = link.text.slice(linkOrigin.length);
         assert.ok(/^\/rsvp\/[A-Za-z0-9_-]{43}$/.test(path));
         const providerMessageId = "qa-" + randomUUID();
         deliveries.set(person.guestId, { path, providerMessageId });

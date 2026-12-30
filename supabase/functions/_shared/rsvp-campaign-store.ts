@@ -271,6 +271,7 @@ function outboundMessages(
       }),
       current.template,
       current.variables,
+      { includeParameters: true },
     ).map((row) => [row.guestId, row]),
   );
   return claims.map((job) => {
@@ -278,7 +279,8 @@ function outboundMessages(
     const linkExpiresAtMs = linkExpiry.get(job.guestId);
     if (!linkExpiresAtMs || !Number.isSafeInteger(linkExpiresAtMs))
       throw new Error("Invalid link expiry");
-    if (!row?.message || !row.normalizedPhone) throw new Error("Invalid outbound message");
+    if (!row?.message || !row.normalizedPhone || !row.parameters?.length)
+      throw new Error("Invalid outbound message");
     return {
       key: job.key,
       linkExpiresAtMs,
@@ -286,6 +288,8 @@ function outboundMessages(
       senderId: current.senderId,
       phone: row.normalizedPhone,
       body: row.message,
+      template: current.template,
+      parameters: row.parameters,
     };
   });
 }
