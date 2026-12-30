@@ -95,6 +95,8 @@ async function publicFlow(browser, eventId, mobile) {
       assert.ok(await save.isDisabled(), "Invalid partial count accepted: " + value);
     }
     await count.fill("2");
+    await partial.click();
+    assert.equal(await count.inputValue(), "2", "Reselecting partial must keep the draft count");
     await note.fill("שמחים להגיע");
     await dietary.fill("מנה טבעונית");
     pauseSubmit = Promise.withResolvers();
@@ -116,6 +118,8 @@ async function publicFlow(browser, eventId, mobile) {
     await page.reload();
     await waitGuest(first);
     assert.equal(await count.inputValue(), "2");
+    await partial.click();
+    assert.equal(await count.inputValue(), "2", "Reselecting partial must keep the saved count");
     assert.equal(await note.inputValue(), "שמחים להגיע");
     assert.equal(await dietary.inputValue(), "מנה טבעונית");
     await yes.click();

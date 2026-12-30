@@ -308,7 +308,9 @@ export default function PublicRsvp() {
                 disabled={fieldsDisabled || rsvp.group_size <= 1}
                 onClick={() =>
                   setDraft((prev) =>
-                    prev ? { ...prev, status: "partially_confirmed", confirmedCount: 1 } : prev,
+                    prev && prev.status !== "partially_confirmed"
+                      ? { ...prev, status: "partially_confirmed", confirmedCount: 1 }
+                      : prev,
                   )
                 }
               />
