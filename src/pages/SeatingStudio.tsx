@@ -24,6 +24,7 @@ import { resolveSeatingNoticeTarget } from "@/lib/notifications";
 import { TableSideEditor } from "@/components/seating/TableSideEditor";
 import { LargeTableSeatEditor } from "@/components/seating/LargeTableSeatEditor";
 import { GroupPlacesEditor } from "@/components/seating/GroupPlacesEditor";
+import { ExistingPlaceMember } from "@/components/seating/ExistingPlaceMember";
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import { useGuests } from "@/hooks/useGuests";
@@ -38,6 +39,7 @@ import {
   assessSeating,
   alignSeatingItems,
   addSeatingAssignment,
+  setSeatingAssignmentMember,
   splitSeatingAssignment,
   backgroundPlacement,
   changeHallSettings,
@@ -894,6 +896,10 @@ function Studio({
         candidateResponses,
       )
     : 0;
+  const assignedMemberIds = useMemo(
+    () => new Set(plan.assignments.map((row) => row.memberId)),
+    [plan.assignments],
+  );
   const availableMembers = useMemo(
     () =>
       memberSource.members.filter((member) => {
@@ -901,7 +907,7 @@ function Studio({
         return (
           !!guest &&
           candidateIds.has(guest.id) &&
-          !plan.assignments.some((assignment) => assignment.memberId === member.id) &&
+          !assignedMemberIds.has(member.id) &&
           remainingSeatingCandidateCount(
             guest,
             assignedByGroup.get(guest.id) ?? 0,
@@ -914,7 +920,7 @@ function Studio({
       memberSource.members,
       guestSource.allGuests,
       candidateIds,
-      plan.assignments,
+      assignedMemberIds,
       assignedByGroup,
       candidateMode,
       candidateResponses,
@@ -2005,10 +2011,36 @@ function Studio({
     }
   }
 
+  function changePlaceMember(assignment: SeatingAssignment, memberId: string | null) {
+    if (
+      !canEdit ||
+      !memberDataReady ||
+      !selected ||
+      selected.locked ||
+      selected.id !== assignment.tableId
+    )
+      return;
+    try {
+      const next = setSeatingAssignmentMember(
+        plan,
+        guestSizes,
+        assignment.id,
+        memberId,
+        newSecureUuid,
+      );
+      pendingAssignmentFocus.current = memberId
+        ? (next.assignments.find((row) => row.memberId === memberId)?.id ?? null)
+        : assignment.id;
+      commit(next);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "עדכון השם במקום הקיים נכשל");
+    }
+  }
+
   function changeSeat(assignmentId: string, seat: string) {
     if (!canEdit || !memberDataReady || !selected || selected.locked) return;
     const assignment = plan.assignments.find((item) => item.id === assignmentId);
-    if (!assignment?.memberId) return;
+    if (!assignment || (!assignment.memberId && assignment.seatNumber === null)) return;
     try {
       const without = {
         ...plan,
@@ -3943,6 +3975,7 @@ function Studio({
                           assignment.memberId && !memberSource.error && !memberSource.loading
                             ? memberSource.members.find((item) => item.id === assignment.memberId)
                             : null;
+                        const placeName = member?.full_name?.trim() || guest?.full_name || "משתתף";
                         return (
                           <li
                             key={assignment.id}
@@ -3959,19 +3992,19 @@ function Studio({
                             </p>
                             {canEdit && !selected.locked && (
                               <div className="mt-2 flex flex-wrap gap-2">
-                                {assignment.memberId &&
+                                {(assignment.memberId || assignment.seatNumber !== null) &&
                                   memberDataReady &&
                                   (selected.capacity > SEATING_SEAT_VISUAL_LIMIT ? (
                                     <LargeTableSeatEditor
                                       key={`${selected.id}:${assignment.id}:${assignment.seatNumber}:${selected.capacity}`}
                                       capacity={selected.capacity}
-                                      name={member?.full_name?.trim() || "משתתף"}
+                                      name={placeName}
                                       seatNumber={assignment.seatNumber}
                                       onSave={(seat) => changeSeat(assignment.id, seat)}
                                     />
                                   ) : (
                                     <select
-                                      aria-label={`מושב עבור ${member?.full_name?.trim() || "משתתף"}`}
+                                      aria-label={`מושב עבור ${placeName}`}
                                       value={assignment.seatNumber ?? ""}
                                       onChange={(event) =>
                                         changeSeat(assignment.id, event.target.value)
@@ -4024,6 +4057,15 @@ function Studio({
                                     </option>
                                   ))}
                                 </select>
+                                {assignment.memberId && memberDataReady && (
+                                  <button
+                                    type="button"
+                                    onClick={() => changePlaceMember(assignment, null)}
+                                    className="min-h-11 rounded border border-border px-2 py-1"
+                                  >
+                                    הסרת השם בלבד
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => removeAssignment(assignment.id)}
@@ -4033,6 +4075,22 @@ function Studio({
                                 </button>
                               </div>
                             )}
+                            {canEdit &&
+                              memberDataReady &&
+                              guest &&
+                              !selected.locked &&
+                              (!isMobile || showMobileSheet) &&
+                              assignment.memberId === null && (
+                                <ExistingPlaceMember
+                                  key={`${currentDraft.id}:${assignment.id}:${assignment.count}`}
+                                  group={guest.full_name}
+                                  members={(memberSource.membersByGuest[guest.id] ?? []).filter(
+                                    (person) =>
+                                      person.full_name?.trim() && !assignedMemberIds.has(person.id),
+                                  )}
+                                  onAssign={(id) => changePlaceMember(assignment, id)}
+                                />
+                              )}
                             {canEdit &&
                               !selected.locked &&
                               (!isMobile || showMobileSheet) &&

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addSeatingAssignment,
+  setSeatingAssignmentMember,
   splitSeatingAssignment,
   alignSeatingItems,
   assessSeating,
@@ -881,6 +882,58 @@ test("capacity reduction preserves assignments and exposes a repair warning", ()
   assert.deepEqual(assessSeating(reduced, guests), [
     { kind: "over_capacity", tableId: "t1", excess: 1 },
   ]);
+});
+
+test("naming an existing place at full capacity keeps the other seats and the group's total", () => {
+  const family = [{ id: "g1", groupSize: 3, memberIds: ["m1", "m2"] }];
+  const original = slot("named", "g1", 1, "m1", 1);
+  const block = slot("family", "g1", 2);
+  const plan = { ...empty, assignments: [original, block] };
+  const before = structuredClone(plan);
+  const next = setSeatingAssignmentMember(plan, family, block.id, "m2", () => "new");
+  assert.deepEqual(next.assignments, [
+    original,
+    { ...block, count: 1 },
+    slot("new", "g1", 1, "m2"),
+  ]);
+  assert.deepEqual(plan, before);
+  assert.deepEqual(assessSeating(next, family), []);
+  assert.throws(
+    () => setSeatingAssignmentMember(plan, family, block.id, "m2", () => "family"),
+    /כפול/,
+  );
+});
+
+test("a single place keeps its seat and id when naming, clearing and reassigning it", () => {
+  const fixed = slot("chair", "g2", 1, null, 3);
+  const plan = { ...empty, assignments: [fixed] };
+  const change = (current, member) =>
+    setSeatingAssignmentMember(current, guests, fixed.id, member, () =>
+      assert.fail("unexpected new row"),
+    );
+  const named = change(plan, "m2");
+  assert.deepEqual(named.assignments, [{ ...fixed, memberId: "m2" }]);
+  assert.throws(() => change(named, "m3"));
+  const cleared = change(named, null);
+  assert.deepEqual(cleared, plan);
+  assert.deepEqual(change(cleared, "m3").assignments, [{ ...fixed, memberId: "m3" }]);
+  assert.throws(() => change(cleared, null));
+});
+
+test("an existing place cannot bypass member identity, capacity, or lock checks", () => {
+  const plan = { ...empty, assignments: [slot("group", "g2", 1), slot("named", "g2", 1, "m2")] };
+  const before = structuredClone(plan);
+  const change = (patch, member = "m3", groups = guests) =>
+    setSeatingAssignmentMember({ ...plan, ...patch }, groups, "group", member, () => "new");
+  assert.throws(() => change({}, "m1"), /אינו שייך/);
+  assert.throws(() => change({}, "m2"), /כבר שובץ/);
+  assert.throws(() => change({}, ""));
+  assert.throws(() => change({}, "m3", [{ id: "g2", groupSize: 2 }]), /אינו שייך/);
+  assert.throws(() => change({ tables: [{ ...table, locked: true }] }), /נעול/);
+  assert.throws(() => change({ tables: [{ ...table, capacity: 1 }] }), /אין מספיק/);
+  assert.throws(() => change({}, "m3", [{ ...guests[1], groupSize: 1 }]), /חורגת/);
+  assert.throws(() => change({ assignments: [] }));
+  assert.deepEqual(plan, before);
 });
 
 test("a partial release keeps the original group id, named seat, and other tables unchanged", () => {

@@ -1123,6 +1123,36 @@ export function splitSeatingAssignment(
   });
 }
 
+/** Name one already-counted place, or return it to its group without freeing the seat. */
+export function setSeatingAssignmentMember(
+  plan: SeatingPlan,
+  guests: readonly SeatingGuest[],
+  assignmentId: string,
+  memberId: string | null,
+  newId: () => string,
+): SeatingPlan {
+  const source = plan.assignments.find((row) => row.id === assignmentId);
+  if (!source || !positiveInteger(source.count)) throw new Error("השיבוץ אינו זמין.");
+  if (memberId === null) {
+    if (!source.memberId || source.count !== 1) throw new Error("למקום הזה אין שיוך אישי.");
+  } else if (!memberId || source.memberId !== null) {
+    throw new Error("בחרו משתתף ומקום ללא שיוך אישי.");
+  }
+
+  // Validate against the plan with exactly this place taken out. The caller
+  // commits only the final plan, so a full table needs no temporary vacancy.
+  const split = source.count > 1;
+  const reduced = split
+    ? splitSeatingAssignment(plan, guests, assignmentId, 1, null)
+    : { ...plan, assignments: plan.assignments.filter((row) => row !== source) };
+  return addSeatingAssignment(reduced, guests, {
+    ...source,
+    id: split ? newId() : source.id,
+    memberId,
+    count: 1,
+  });
+}
+
 /** A capacity reduction keeps assignments and lets the UI show a warning. */
 export function changeTableCapacity(
   plan: SeatingPlan,
