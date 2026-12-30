@@ -92,11 +92,31 @@ test("each gift counts once, each family once per method and once overall", () =
     [2.22, 1.11, 1.11],
   );
   assert.equal(report.entries[0].name, "קבוצה a");
+  assert.equal(report.methodByGuest.get("a"), "Bit (3.33 ₪) · PayBox (3.33 ₪)");
+  assert.equal(report.methodByGuest.get("b"), "Bit (1.11 ₪) · לא צוין (0.01 ₪)");
+  assert.equal(report.methodByGuest.has("c"), false);
   assert.deepEqual(summarizeGiftMethods("A", []), {
     total: 0,
     giftedGroups: 0,
     byPaymentMethod: [],
   });
+});
+
+test("a single digital method retains its exact name even across several gifts", () => {
+  const rows = [
+    gift("01", "a", 0.1, "Bit"),
+    gift("02", "a", 0.2, "Bit"),
+    gift("03", "b", 0.03, "PayBox"),
+  ];
+  const report = groupGiftLedger("A", rows, [group("a", 0.3), group("b", 0.03)]);
+  assert.deepEqual(
+    [...report.methodByGuest],
+    [
+      ["a", "Bit"],
+      ["b", "PayBox"],
+    ],
+  );
+  assert.equal(report.summary.total, 0.33);
 });
 
 test("a different event, incomplete groups, a repeated page or malformed row cannot produce gift totals", () => {

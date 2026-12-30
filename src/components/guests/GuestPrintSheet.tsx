@@ -2,17 +2,24 @@ import { useEffect, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import type { Guest } from "@/hooks/useGuests";
 import { arrivalCount } from "@/lib/wedding-day";
-import { formatGiftAmount, recordedGiftCents } from "@/lib/gifts";
+import { GroupGiftSummary } from "./GroupGiftSummary";
 
 type Props = {
   guests: readonly Guest[] | null;
   filtered: boolean;
   canViewAttendance: boolean;
-  canViewGifts: boolean;
+  giftMethods: ReadonlyMap<string, string> | null;
+  missingGiftData: boolean;
 };
 
 /** Browser print snapshots must include every match, independent of the screen's row limit. */
-export function GuestPrintSheet({ guests, filtered, canViewAttendance, canViewGifts }: Props) {
+export function GuestPrintSheet({
+  guests,
+  filtered,
+  canViewAttendance,
+  giftMethods,
+  missingGiftData,
+}: Props) {
   const [printing, setPrinting] = useState(false);
   useEffect(() => {
     // Also covers Ctrl+P. Browsers can take the snapshot before React's next render.
@@ -55,6 +62,7 @@ export function GuestPrintSheet({ guests, filtered, canViewAttendance, canViewGi
             {filtered ? "לפי הסינון הנוכחי" : "כל הרשימה"} · קבוצות הזמנה {guests.length} · מוזמנים{" "}
             {guests.reduce((sum, g) => sum + g.group_size, 0)}
           </p>
+          {missingGiftData && <p>פירוט המתנות לא אומת ולכן אינו כלול בהדפסה.</p>}
           <table>
             <thead>
               <tr>
@@ -63,7 +71,7 @@ export function GuestPrintSheet({ guests, filtered, canViewAttendance, canViewGi
                 <th>צד</th>
                 <th style={{ width: "22%" }}>טלפון</th>
                 {canViewAttendance && <th>הגיעו</th>}
-                {canViewGifts && <th>מתנה</th>}
+                {giftMethods && <th>מתנה</th>}
               </tr>
             </thead>
             <tbody>
@@ -78,9 +86,9 @@ export function GuestPrintSheet({ guests, filtered, canViewAttendance, canViewGi
                   {canViewAttendance && (
                     <td>{g.arrived === null ? "טרם סומן" : arrivalCount(g)}</td>
                   )}
-                  {canViewGifts && (
+                  {giftMethods && (
                     <td>
-                      <PrintedGift guest={g} />
+                      <GroupGiftSummary amount={g.gift_amount} method={giftMethods.get(g.id)} />
                     </td>
                   )}
                 </tr>
@@ -91,17 +99,5 @@ export function GuestPrintSheet({ guests, filtered, canViewAttendance, canViewGi
       )}
     </section>,
     document.body,
-  );
-}
-
-function PrintedGift({ guest }: { guest: Guest }) {
-  const cents = recordedGiftCents(guest.gift_amount);
-  if (cents === "empty") return <>—</>;
-  if (cents === "invalid") return <>סכום לבדיקה</>;
-  return (
-    <>
-      {formatGiftAmount(cents / 100)}
-      {guest.payment_method && <div>{guest.payment_method}</div>}
-    </>
   );
 }

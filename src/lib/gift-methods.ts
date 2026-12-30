@@ -1,5 +1,10 @@
 import { canStoreAgorot, wholeAgorot } from "./agorot.ts";
-import { listRecordedGifts, type GiftLedgerEntry, type GiftLedgerInput } from "./gifts.ts";
+import {
+  formatGiftAmount,
+  listRecordedGifts,
+  type GiftLedgerEntry,
+  type GiftLedgerInput,
+} from "./gifts.ts";
 
 export type MethodGift = {
   id: string;
@@ -9,11 +14,11 @@ export type MethodGift = {
   payment_method: string | null;
 };
 
-type MethodBucket = { cents: number; entries: number; groups: Set<string> };
+type MethodBucket = { cents: number; entries: number; groups: Map<string, number> };
 type Group = Omit<GiftLedgerInput, "payment_method"> & { event_id: string };
 
 // Both RPC readers order by gift ID. A repeated page or foreign row invalidates the chart.
-export function summarizeGiftMethods(
+function collectGiftMethods(
   eventId: string,
   rows: readonly MethodGift[],
   groups?: readonly Group[],
@@ -41,10 +46,14 @@ export function summarizeGiftMethods(
     totalCents += cents;
     totals.set(row.guest_id, (totals.get(row.guest_id) ?? 0) + cents);
     const label = row.payment_method?.trim() || "לא צוין";
-    const bucket = methods.get(label) ?? { cents: 0, entries: 0, groups: new Set<string>() };
+    const bucket = methods.get(label) ?? {
+      cents: 0,
+      entries: 0,
+      groups: new Map<string, number>(),
+    };
     bucket.cents += cents;
     bucket.entries += 1;
-    bucket.groups.add(row.guest_id);
+    bucket.groups.set(row.guest_id, (bucket.groups.get(row.guest_id) ?? 0) + cents);
     methods.set(label, bucket);
   }
 
@@ -70,7 +79,18 @@ export function summarizeGiftMethods(
       entries: bucket.entries,
     };
   }).sort((a, b) => b.total - a.total || a.label.localeCompare(b.label, "he"));
-  return { total: totalCents / 100, giftedGroups: totals.size, byPaymentMethod };
+  return {
+    summary: { total: totalCents / 100, giftedGroups: totals.size, byPaymentMethod },
+    methods,
+  };
+}
+
+export function summarizeGiftMethods(
+  eventId: string,
+  rows: readonly MethodGift[],
+  groups?: readonly Group[],
+) {
+  return collectGiftMethods(eventId, rows, groups).summary;
 }
 
 export type GiftMethodSummary = ReturnType<typeof summarizeGiftMethods>;
@@ -80,7 +100,30 @@ export function groupGiftLedger<T extends MethodGift>(
   rows: readonly T[],
   groups: readonly Group[],
 ) {
-  const summary = summarizeGiftMethods(eventId, rows, groups);
+  const { summary, methods } = collectGiftMethods(eventId, rows, groups);
+  // The legacy group column merges Bit and PayBox and loses split payments.
+  // Use only verified, positive ledger entries for per-family method labels.
+  const breakdown = new Map<string, { label: string; cents: number }[]>();
+  for (const [label, bucket] of methods) {
+    for (const [guestId, cents] of bucket.groups) {
+      if (!canStoreAgorot(cents)) throw new Error("Gift method subtotal cannot be represented");
+      const parts = breakdown.get(guestId) ?? [];
+      parts.push({ label, cents });
+      breakdown.set(guestId, parts);
+    }
+  }
+  const methodByGuest = new Map<string, string>();
+  for (const [id, parts] of breakdown) {
+    parts.sort((a, b) => b.cents - a.cents || a.label.localeCompare(b.label, "he"));
+    methodByGuest.set(
+      id,
+      parts.length === 1
+        ? parts[0].label
+        : parts
+            .map(({ label, cents }) => `${label} (${formatGiftAmount(cents / 100)})`)
+            .join(" · "),
+    );
+  }
   const byId = new Map(groups.map((group) => [group.id, group]));
   const entries = listRecordedGifts(
     rows.map((row) => {
@@ -97,7 +140,11 @@ export function groupGiftLedger<T extends MethodGift>(
     }),
   );
   const records = new Map(rows.map((row) => [row.id, row]));
-  return { summary, entries: entries.map((entry) => ({ ...entry, gift: records.get(entry.id)! })) };
+  return {
+    summary,
+    methodByGuest,
+    entries: entries.map((entry) => ({ ...entry, gift: records.get(entry.id)! })),
+  };
 }
 
 export const checkFilters = {

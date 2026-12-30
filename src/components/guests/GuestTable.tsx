@@ -14,9 +14,12 @@ import {
   type GuestAgeGroup,
 } from "@/lib/guest-domain";
 import type { GuestMember } from "@/hooks/useGuestMembers";
+import { GroupGiftSummary } from "./GroupGiftSummary";
 
 type Props = {
   guests: Guest[];
+  giftMethods: ReadonlyMap<string, string> | null;
+  detailedGiftGuestIds: ReadonlySet<string>;
   receptionConflicts: ReadonlySet<string>;
   membersByGuest?: Record<string, GuestMember[]>;
   readOnly?: boolean;
@@ -232,9 +235,11 @@ function ArrivalEditor({
 
 function GiftEditor({
   g,
+  giftMethods,
+  detailedGiftGuestIds,
   onUpdate,
   readOnly,
-}: {
+}: Pick<Props, "giftMethods" | "detailedGiftGuestIds"> & {
   g: Guest;
   onUpdate: Props["onUpdate"];
   readOnly?: boolean;
@@ -248,10 +253,22 @@ function GiftEditor({
   const persistedAmount = storedGiftDraftAmount(g.gift_amount);
   const amount = dirty ? amountDraft : persistedAmount;
   const method = dirty ? methodDraft : (g.payment_method ?? "");
+  const detailed = detailedGiftGuestIds.has(g.id);
+  const locked = detailed || !giftMethods;
+  if (!dirty && locked) {
+    if (!giftMethods)
+      return <span className="text-xs text-muted-foreground">ממתינים לאימות המתנות</span>;
+    return (
+      <div className="min-w-0 text-sm">
+        <GroupGiftSummary amount={g.gift_amount} method={giftMethods.get(g.id)} />
+        {!readOnly && <p className="text-xs text-muted-foreground">לעריכה עברו ל״מתנות מפורטות״</p>}
+      </div>
+    );
+  }
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (readOnly || !dirty || saving) return;
+    if (readOnly || !dirty || saving || locked) return;
     let parsed: ReturnType<typeof parseGiftDraft>;
     try {
       parsed = parseGiftDraft(amount, method, PAYMENT_METHODS);
@@ -277,7 +294,7 @@ function GiftEditor({
       <input
         type="text"
         inputMode="decimal"
-        disabled={readOnly || saving}
+        disabled={readOnly || saving || locked}
         className="min-h-9 w-24 rounded-lg border border-border bg-background px-2 text-sm"
         value={amount}
         onChange={(event) => {
@@ -291,7 +308,7 @@ function GiftEditor({
         aria-label={`סכום מתנה עבור ${g.full_name}`}
       />
       <select
-        disabled={readOnly || saving}
+        disabled={readOnly || saving || locked}
         className="min-h-9 rounded-lg border border-border bg-background px-2 text-sm"
         value={method}
         onChange={(event) => {
@@ -314,7 +331,7 @@ function GiftEditor({
       {!readOnly && (
         <button
           type="submit"
-          disabled={!dirty || saving || needsReview}
+          disabled={!dirty || saving || needsReview || locked}
           className="min-h-9 rounded-lg border border-border px-2 text-xs font-medium hover:bg-secondary disabled:opacity-50"
         >
           {saving ? "שומר…" : "שמור מתנה"}
@@ -337,7 +354,8 @@ function GiftEditor({
       {dirty && !saving && (
         <span className="basis-full text-xs text-muted-foreground">
           פרטי המתנה בשדות הם טיוטה. ברשימה כרגע {formatGiftAmount(g.gift_amount ?? 0)} ·{" "}
-          {g.payment_method ?? "ללא אמצעי תשלום"}.
+          {giftMethods ? (giftMethods.get(g.id) ?? "ללא אמצעי תשלום") : "פירוט המתנות לא אומת"}.
+          {detailed && " לקבוצה יש מתנות מפורטות. ערכו אותן בנפרד."}
         </span>
       )}
       {saved &&
@@ -406,6 +424,8 @@ function memberMealSummary(members: GuestMember[]) {
 
 function GuestCard({
   g,
+  giftMethods,
+  detailedGiftGuestIds,
   members,
   receptionConflicts,
   onUpdate,
@@ -441,7 +461,13 @@ function GuestCard({
           />
         )}
         {canViewGifts && (
-          <GiftEditor g={g} onUpdate={onUpdate} readOnly={receptionReadOnly || !canEditGifts} />
+          <GiftEditor
+            g={g}
+            giftMethods={giftMethods}
+            detailedGiftGuestIds={detailedGiftGuestIds}
+            onUpdate={onUpdate}
+            readOnly={receptionReadOnly || !canEditGifts}
+          />
         )}
         <button
           onClick={() => onOpenDetails(g)}
@@ -472,6 +498,8 @@ const GROUPS_PER_STEP = 50;
 
 export function GuestTable({
   guests,
+  giftMethods,
+  detailedGiftGuestIds,
   receptionConflicts,
   membersByGuest = {},
   onUpdate,
@@ -518,6 +546,8 @@ export function GuestTable({
           <GuestCard
             key={g.id}
             g={g}
+            giftMethods={giftMethods}
+            detailedGiftGuestIds={detailedGiftGuestIds}
             receptionConflicts={receptionConflicts}
             members={membersByGuest[g.id] ?? []}
             onUpdate={onUpdate}
@@ -580,6 +610,8 @@ export function GuestTable({
                   <td colSpan={2} className="p-3">
                     <GiftEditor
                       g={g}
+                      giftMethods={giftMethods}
+                      detailedGiftGuestIds={detailedGiftGuestIds}
                       onUpdate={onUpdate}
                       readOnly={readOnly || !canEditGifts || receptionConflicts.has(g.id)}
                     />

@@ -11,13 +11,13 @@ export function ExportMenu({
   guests,
   printableCount,
   membersByGuest = {},
-  canViewGifts = true,
+  giftMethods,
   canViewAttendance = true,
 }: {
   guests: Guest[];
   printableCount: number;
   membersByGuest?: Record<string, GuestMember[]>;
-  canViewGifts?: boolean;
+  giftMethods: ReadonlyMap<string, string> | null;
   canViewAttendance?: boolean;
 }) {
   const [exporting, setExporting] = useState(false);
@@ -45,9 +45,9 @@ export function ExportMenu({
           base["הגעה"] = g.arrived === true ? "הגיע" : g.arrived === false ? "לא הגיע" : "טרם";
           base["הגיעו בפועל"] = g.arrived_count ?? "";
         }
-        if (canViewGifts) {
-          base["מתנה"] = Number(g.gift_amount) || 0;
-          base["אמצעי תשלום"] = g.payment_method ?? "";
+        if (giftMethods) {
+          base["מתנה"] = g.gift_amount ?? 0;
+          base["אמצעי תשלום"] = giftMethods.get(g.id) ?? "";
         }
         return base;
       });

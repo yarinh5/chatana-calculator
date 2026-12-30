@@ -9,6 +9,7 @@ import {
 } from "react";
 import { Link, useBlocker } from "react-router-dom";
 import { ReceptionAssignmentDialog } from "./ReceptionAssignmentDialog";
+import { GroupGiftSummary } from "./GroupGiftSummary";
 import type { AssignReceptionPlaces } from "@/hooks/useActiveSeatingLayout";
 import type { ReceptionTarget } from "@/lib/reception-assignment";
 import { Check, Gift, Search, X } from "lucide-react";
@@ -48,7 +49,7 @@ export function WeddingDayMode({
   onAttendanceBlocked,
   canViewGifts,
   giftsReadOnly,
-  giftsLedgerReady,
+  giftMethods,
   detailedGiftGuestIds,
   seating,
   onRefreshLayout,
@@ -75,7 +76,7 @@ export function WeddingDayMode({
   onAttendanceBlocked?: () => void;
   canViewGifts: boolean;
   giftsReadOnly?: boolean;
-  giftsLedgerReady: boolean;
+  giftMethods: ReadonlyMap<string, string> | null;
   detailedGiftGuestIds: ReadonlySet<string>;
   seating: ReceptionSeating;
   onRefreshLayout: () => Promise<{ id: string; version: number } | null | undefined>;
@@ -102,6 +103,7 @@ export function WeddingDayMode({
   const openId = details?.id;
   const [arrivalDraft, setArrivalDraft] = useState<string | null>(null);
   const [giftDraft, setGiftDraft] = useState<GiftDraft | null>(null);
+  const giftsLedgerReady = !!giftMethods;
   const [draftRevision, setDraftRevision] = useState<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -749,7 +751,7 @@ export function WeddingDayMode({
                       שמור הגעה חלקית
                     </button>
                   </div>
-                  {gift && (
+                  {gift && (giftDraft || !detailedGiftGuestIds.has(guest.id)) && (
                     <div className="flex flex-wrap items-end gap-2 border-t border-border pt-3">
                       <Gift size={17} className="mb-2 text-gold" />
                       <label className="text-sm">
@@ -821,9 +823,18 @@ export function WeddingDayMode({
                     </div>
                   )}
                   {canViewGifts && detailedGiftGuestIds.has(guest.id) && (
-                    <p className="text-xs text-muted-foreground">
-                      לקבוצה יש מתנות מפורטות. ערכו אותן באזור מתנות מפורטות ברשימת המוזמנים הרגילה.
-                    </p>
+                    <div className="space-y-1 text-sm">
+                      {giftMethods && (
+                        <GroupGiftSummary
+                          amount={guest.gift_amount}
+                          method={giftMethods.get(guest.id)}
+                        />
+                      )}
+                      <p className="text-xs text-muted-foreground">
+                        לקבוצה יש מתנות מפורטות. ערכו אותן באזור מתנות מפורטות ברשימת המוזמנים
+                        הרגילה.
+                      </p>
+                    </div>
                   )}
                   {canViewGifts && !giftsLedgerReady && (
                     <p className="text-xs text-muted-foreground">

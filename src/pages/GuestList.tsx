@@ -434,6 +434,7 @@ export default function GuestList({
     allGuests,
   ]);
   const completeGiftSummary = giftSummary?.invalidGiftRows === 0 ? giftSummary : null;
+  const giftMethods = canViewGifts ? (giftLedger?.methodByGuest ?? null) : null;
 
   const dayStats = useMemo(
     () => ({
@@ -487,7 +488,11 @@ export default function GuestList({
       toast.error("אין הרשאה לעריכת מתנות");
       return false;
     }
-    if (touchesGift && guestGifts.loadedEventId === eventId && detailedGiftGuestIds.has(id)) {
+    if (touchesGift && !giftMethods) {
+      toast.error("רעננו את פירוט המתנות לפני עריכה.");
+      return false;
+    }
+    if (touchesGift && detailedGiftGuestIds.has(id)) {
       toast.error("לקבוצה יש מתנות מפורטות. ערכו אותן באזור ׳מתנות מפורטות׳ בהמשך העמוד.");
       return false;
     }
@@ -599,7 +604,8 @@ export default function GuestList({
         <GuestPrintSheet
           guests={printable}
           filtered={filter !== "all" || !!searchTerm.trim()}
-          canViewGifts={canViewGifts}
+          giftMethods={giftMethods}
+          missingGiftData={canViewGifts && !giftMethods}
           canViewAttendance={canViewAttendance}
         />
       )}
@@ -729,7 +735,7 @@ export default function GuestList({
             onAttendanceBlocked={() => openBlocked("attendance")}
             canViewGifts={canViewGifts}
             giftsReadOnly={giftsReadOnly}
-            giftsLedgerReady={guestGifts.loadedEventId === eventId && !guestGifts.error}
+            giftMethods={giftMethods}
             detailedGiftGuestIds={detailedGiftGuestIds}
             seating={receptionSeating}
             onRefreshLayout={seating.refreshLayout}
@@ -972,14 +978,25 @@ export default function GuestList({
                     <span role="status" className="text-sm text-muted-foreground">
                       טוענים פירוט אישי לפני ייצוא...
                     </span>
+                  ) : canViewGifts && giftDetailsLoading ? (
+                    <span role="status" className="text-sm text-muted-foreground">
+                      בודקים את פירוט המתנות לפני ייצוא…
+                    </span>
                   ) : (
-                    <ExportMenu
-                      guests={allGuests}
-                      printableCount={printable?.length ?? 0}
-                      membersByGuest={guestMembers.membersByGuest}
-                      canViewGifts={canViewGifts}
-                      canViewAttendance={canViewAttendance}
-                    />
+                    <>
+                      <ExportMenu
+                        guests={allGuests}
+                        printableCount={printable?.length ?? 0}
+                        membersByGuest={guestMembers.membersByGuest}
+                        giftMethods={giftMethods}
+                        canViewAttendance={canViewAttendance}
+                      />
+                      {canViewGifts && !giftMethods && (
+                        <p role="status" className="mt-1 text-xs text-muted-foreground">
+                          פירוט המתנות לא אומת. הייצוא וההדפסה זמינים ללא מתנות.
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -1033,6 +1050,8 @@ export default function GuestList({
             )}
             <GuestTable
               guests={guests}
+              giftMethods={giftMethods}
+              detailedGiftGuestIds={detailedGiftGuestIds}
               receptionConflicts={receptionConflicts}
               membersByGuest={memberDataReady ? guestMembers.membersByGuest : {}}
               onUpdate={handleUpdateGuest}
