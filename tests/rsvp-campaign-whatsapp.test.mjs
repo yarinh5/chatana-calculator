@@ -41,16 +41,16 @@ const credential = {
   senderSource: job.senderSource,
   accountId: approved.accountId,
   phoneNumberId: approved.phoneNumberId,
-  accessToken: "fake.couple-credential",
+  readAccessToken: () => "fake.couple-credential",
 };
 
-function client(send, resolve = () => approved, resolveCredential = () => credential) {
+function client(send, resolve = () => approved, resolveRegistration = () => credential) {
   return createWhatsAppTemplateTransport({
     concurrency: 1,
     timeoutMs: 1000,
     graphVersion: "v23.0",
     resolve,
-    resolveCredential,
+    resolveRegistration,
     send,
   });
 }
@@ -66,7 +66,11 @@ test("template preflight checks the exact sender and body without credentials or
     calls++;
     return null;
   };
-  const accepts = (resolve) => client(unused, resolve, unused).canPrepareTemplate(scope);
+  const accepts = (resolve) =>
+    client(unused, resolve, () => ({
+      ...credential,
+      readAccessToken: unused,
+    })).canPrepareTemplate(scope);
   assert.equal(
     accepts(() => approved),
     true,
@@ -99,6 +103,63 @@ test("template preflight checks the exact sender and body without credentials or
   assert.equal(calls, 0);
 });
 
+test("a matching registration is required before pricing and rechecked without fallback at handoff", async () => {
+  let reads = 0;
+  let posts = 0;
+  for (const senderSource of ["central", "couple"]) {
+    const { senderId, quoteId, template } = job;
+    const scope = { senderId, senderSource, quoteId, template };
+    const route = {
+      senderId,
+      senderSource,
+      accountId: approved.accountId,
+      phoneNumberId: approved.phoneNumberId,
+    };
+    const active = {
+      ...route,
+      readAccessToken() {
+        reads++;
+        return "fake";
+      },
+    };
+    let current = active;
+    const lookups = [];
+    const transport = client(
+      async () => {
+        posts++;
+        return Response.json(response);
+      },
+      () => ({ ...approved, senderSource }),
+      (input) => {
+        lookups.push(input);
+        if (current === undefined) throw Error("private");
+        return current;
+      },
+    );
+    for (const invalid of [
+      null,
+      undefined,
+      { ...active, readAccessToken: null },
+      { ...active, senderId: "other" },
+      { ...active, senderSource: senderSource === "central" ? "couple" : "central" },
+      { ...active, accountId: "205" },
+      { ...active, phoneNumberId: "987" },
+    ]) {
+      current = active;
+      assert.equal(transport.canPrepareTemplate(scope), true);
+      current = invalid;
+      assert.deepEqual(
+        await transport.submit({ ...job, senderSource }, new AbortController().signal),
+        rejected,
+      );
+      assert.equal(transport.canPrepareTemplate(scope), "sender_unavailable");
+    }
+    assert.ok(lookups.length > 0);
+    for (const input of lookups) assert.deepEqual(input, route);
+  }
+  assert.deepEqual([reads, posts], [0, 0]);
+});
+
 test("only the configured sender route and verified positional template reach the client", async () => {
   for (const senderSource of ["central", "couple"]) {
     const route =
@@ -122,7 +183,7 @@ test("only the configured sender route and verified positional template reach th
       },
       (scope) => {
         credentials.push(scope);
-        return { ...sender, accessToken };
+        return { ...sender, readAccessToken: () => accessToken };
       },
     );
     assert.deepEqual(await transport.submit({ ...job, senderSource }, signal), accepted);
@@ -165,12 +226,12 @@ test("the transport requires an explicit sender registry, version and HTTP clien
     timeoutMs: 1000,
     graphVersion: "v23.0",
     resolve: () => approved,
-    resolveCredential: () => credential,
+    resolveRegistration: () => credential,
     send: async () => Response.json(response),
   };
   for (const invalid of [
     { send: undefined },
-    { resolveCredential: undefined },
+    { resolveRegistration: undefined },
     ...[null, "", "23.0", "v23.0/", "v23.0?x=", "v23.0/../v2.0"].map((graphVersion) => ({
       graphVersion,
     })),
@@ -187,17 +248,22 @@ test("an absent, malformed or misrouted credential rejects locally before the HT
   for (const lookup of [
     () => null,
     () => {
-      throw Error(credential.accessToken);
+      throw Error(credential.readAccessToken());
     },
     ...[
       { accountId: "104" },
       { phoneNumberId: "208" },
       { senderSource: "central" },
       { senderId: "someone-else" },
-      { accessToken: "" },
-      { accessToken: null },
-      { accessToken: "invalid\r\nheader" },
-      { accessToken: "two tokens" },
+      { readAccessToken: () => "" },
+      { readAccessToken: () => null },
+      { readAccessToken: () => "invalid\r\nheader" },
+      { readAccessToken: () => "two tokens" },
+      {
+        readAccessToken: () => {
+          throw Error("unavailable");
+        },
+      },
     ].map((edit) => () => ({ ...credential, ...edit })),
   ]) {
     const transport = client(
@@ -241,7 +307,7 @@ test("a redirect, lost connection or authorization error is unresolved without a
   for (const reply of [
     () => Response.redirect("https://example.invalid/", 307),
     () => {
-      throw new Error(credential.accessToken);
+      throw new Error(credential.readAccessToken());
     },
     () => Response.json({ error: { code: 190 } }, { status: 401 }),
   ]) {

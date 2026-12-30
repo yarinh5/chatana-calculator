@@ -301,7 +301,7 @@ function outboundMessages(
 type TemplateScope = Readonly<
   Pick<CampaignQuote, "senderId" | "senderSource" | "quoteId"> & { template: string }
 >;
-export type CampaignTemplateCheck = (scope: TemplateScope) => boolean;
+export type CampaignTemplateCheck = (scope: TemplateScope) => boolean | "sender_unavailable";
 type PolicyLimits = {
   timeoutMs: number;
   concurrency?: number;
@@ -311,7 +311,10 @@ type PolicyLimits = {
 
 export class CampaignQuoteBlocked extends Error {
   readonly reason:
-    "campaign_links_unavailable" | "campaign_draft_reserved" | "campaign_template_unavailable";
+    | "campaign_links_unavailable"
+    | "campaign_draft_reserved"
+    | "campaign_template_unavailable"
+    | "campaign_sender_unavailable";
 
   constructor(reason: CampaignQuoteBlocked["reason"]) {
     super(reason);
@@ -322,8 +325,10 @@ export class CampaignQuoteBlocked extends Error {
 // Generic test transports may have no external registry. WhatsApp checks the
 // approved binding independently of the eligibility service's template flag.
 function requireTemplate(check: CampaignTemplateCheck | undefined, scope: TemplateScope) {
-  if (check && check(scope) !== true)
-    throw new CampaignQuoteBlocked("campaign_template_unavailable");
+  if (!check) return;
+  const ready = check(scope);
+  if (ready === "sender_unavailable") throw new CampaignQuoteBlocked("campaign_sender_unavailable");
+  if (ready !== true) throw new CampaignQuoteBlocked("campaign_template_unavailable");
 }
 
 // Race only an independent lookup. A provider that ignores abort must never
@@ -363,7 +368,7 @@ async function workerChecks(
   policy: CampaignWorkerPolicy,
   publicOrigin: string,
   limits?: PolicyLimits,
-): Promise<CampaignChecks> {
+): Promise<CampaignChecks | null> {
   const {
     eventId,
     campaignId,
@@ -414,10 +419,12 @@ async function workerChecks(
       signal,
     ),
   );
+  if (decision.quoteId !== quoteId || decision.senderId !== senderId || decision.canSend !== true)
+    throw new Error("Invalid campaign decision");
+  // Only an explicit, correctly scoped refusal can be shown as a disconnected
+  // sender. Exceptions and malformed policy responses remain indeterminate.
+  if (decision.senderReady === false) return null;
   if (
-    decision.quoteId !== quoteId ||
-    decision.senderId !== senderId ||
-    decision.canSend !== true ||
     decision.senderReady !== true ||
     decision.templateAllowed !== true ||
     !Array.isArray(decision.consents) ||
@@ -719,7 +726,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
         issueOnClaim: linkId === null,
       })),
     };
-    let checks: CampaignChecks;
+    let checks: CampaignChecks | null;
     try {
       checks = await workerChecks(
         {
@@ -742,6 +749,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     } catch {
       throw Error("Campaign eligibility verification failed");
     }
+    if (checks === null) throw new CampaignQuoteBlocked("campaign_sender_unavailable");
     return plan(
       actorId,
       capacityId,
@@ -984,13 +992,14 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     if (!Number.isSafeInteger(nowMs) || nowMs >= batch.expiresAtMs)
       throw new Error("Invalid schedule or expired quote");
 
-    let current: CampaignChecks;
+    let current: CampaignChecks | null;
     try {
       current = await workerChecks(inputs, policy, publicOrigin, limits);
     } catch {
       // Provider-side failures may include contact data or personal URLs.
       throw new Error("Campaign eligibility verification failed");
     }
+    if (current === null) throw new CampaignQuoteBlocked("campaign_sender_unavailable");
     // Recheck the exact audience, links, authorization and approval at commit
     // time under lock, including changes that happened while verifying consent.
     return resume(

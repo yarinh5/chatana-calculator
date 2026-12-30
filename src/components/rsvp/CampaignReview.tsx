@@ -129,7 +129,7 @@ function ReviewActions({
   const [submitted, setSubmitted] = useState<{
     offer: CampaignOffer;
     plannedInstant: number | null;
-    templateUnavailable?: boolean;
+    canRequote?: boolean;
   } | null>(null);
   const [status, setStatus] = useState<CampaignStatus | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -214,9 +214,17 @@ function ReviewActions({
       ) {
         const reason = (await error.context.json().catch(() => null))?.error;
         if (!mounted.current || revision.current !== requesting) return;
+        if (reason === "campaign_sender_unavailable") {
+          if (action === "confirm")
+            setSubmitted((request) => request && { ...request, canRequote: true });
+          setMessage(
+            "מספר ה־WhatsApp שבחרתם אינו זמין כרגע. בדקו את החיבור למספר או בחרו מספר אחר ובדקו שוב את העלות.",
+          );
+          return;
+        }
         if (action === "confirm") {
           if (reason !== "campaign_template_unavailable") throw error;
-          setSubmitted((request) => request && { ...request, templateUnavailable: true });
+          setSubmitted((request) => request && { ...request, canRequote: true });
           setMessage("התבנית כבר אינה זמינה למספר שבחרתם. חזרו לבדיקת העלות כדי לקבל הצעה חדשה.");
           return;
         }
@@ -332,7 +340,7 @@ function ReviewActions({
               <CampaignDeliverySummary status={status} />
             </div>
           )}
-          {submitted.templateUnavailable ? (
+          {submitted.canRequote ? (
             <Button
               type="button"
               variant="outline"

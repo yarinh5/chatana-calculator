@@ -6,14 +6,16 @@ type Submission = Parameters<CampaignTransport["submit"]>[0];
 type Result = Awaited<ReturnType<CampaignTransport["submit"]>>;
 type Route = Readonly<{ accountId: string; phoneNumberId: string }>;
 type SenderRoute = Route & Pick<Submission, "senderId" | "senderSource">;
+type SenderRegistration = SenderRoute & { readAccessToken(): string | null };
 type Binding = Route & Parameters<typeof buildWhatsAppTemplate>[1];
 type Options = Pick<CampaignTransport, "concurrency" | "timeoutMs"> & {
   graphVersion: string;
   // Preloaded server registry. Resolve the same account + number used by the
   // webhook, synchronously, after the dispatcher's final authorization check.
   resolve(scope: Pick<Submission, "senderId" | "senderSource" | "quoteId">): Binding | null;
-  // The credential comes from a separate, trusted registry, never the draft.
-  resolveCredential(route: SenderRoute): (SenderRoute & { accessToken: string }) | null;
+  // This independent registry returns null for disconnected or revoked numbers.
+  // Read the secret lazily, only for a specific authorized handoff.
+  resolveRegistration(route: SenderRoute): SenderRegistration | null;
   send(request: Request): Promise<Response>;
 };
 
@@ -89,14 +91,14 @@ export function createWhatsAppTemplateTransport({
   timeoutMs,
   graphVersion,
   resolve,
-  resolveCredential,
+  resolveRegistration,
   send,
 }: Options): CampaignTransport {
   if (typeof graphVersion !== "string" || !/^v[1-9]\d*\.\d+$/.test(graphVersion))
     throw new Error("Invalid WhatsApp Graph API version");
   if (
     typeof resolve !== "function" ||
-    typeof resolveCredential !== "function" ||
+    typeof resolveRegistration !== "function" ||
     typeof send !== "function"
   )
     throw new Error("Missing WhatsApp template services");
@@ -115,17 +117,35 @@ export function createWhatsAppTemplateTransport({
       return null;
     return binding;
   }
+  function registrationFor({ senderId, senderSource, accountId, phoneNumberId }: Binding) {
+    const registration = resolveRegistration({ senderId, senderSource, accountId, phoneNumberId });
+    if (
+      !registration ||
+      registration.senderId !== senderId ||
+      registration.senderSource !== senderSource ||
+      registration.accountId !== accountId ||
+      registration.phoneNumberId !== phoneNumberId ||
+      typeof registration.readAccessToken !== "function"
+    )
+      return null;
+    return registration;
+  }
   return {
     concurrency,
     timeoutMs,
     canPrepareTemplate(scope) {
+      let binding;
       try {
-        const binding = resolveBinding(scope);
+        binding = resolveBinding(scope);
         if (!binding) return false;
         checkWhatsAppTemplate(scope, binding);
-        return true;
       } catch {
         return false;
+      }
+      try {
+        return registrationFor(binding) ? true : "sender_unavailable";
+      } catch {
+        return "sender_unavailable";
       }
     },
     async submit(job, signal) {
@@ -133,22 +153,15 @@ export function createWhatsAppTemplateTransport({
       let request: Request;
       let to: string;
       try {
-        const { senderId, senderSource } = job;
         const binding = resolveBinding(job);
         if (!binding) return rejected;
-        const { accountId, phoneNumberId } = binding;
+        const { phoneNumberId } = binding;
         const payload = buildWhatsAppTemplate(job, binding);
         if (signal.aborted) return uncertain;
-        const credential = resolveCredential({ senderId, senderSource, accountId, phoneNumberId });
-        if (
-          !credential ||
-          credential.senderId !== senderId ||
-          credential.senderSource !== senderSource ||
-          credential.accountId !== accountId ||
-          credential.phoneNumberId !== phoneNumberId ||
-          typeof credential.accessToken !== "string" ||
-          !/^[A-Za-z0-9._~+/-]+=*$/.test(credential.accessToken)
-        )
+        const registration = registrationFor(binding);
+        if (signal.aborted) return uncertain;
+        const accessToken = registration?.readAccessToken();
+        if (typeof accessToken !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(accessToken))
           return rejected;
         to = payload.to;
         // Keep the last consent check and HTTP handoff in the same turn.
@@ -158,7 +171,7 @@ export function createWhatsAppTemplateTransport({
           {
             method: "POST",
             headers: {
-              Authorization: "Bearer " + credential.accessToken,
+              Authorization: "Bearer " + accessToken,
               "Content-Type": "application/json",
             },
             body: JSON.stringify(payload),

@@ -236,6 +236,15 @@ test("no offer is persisted if the quoted sender cannot use the saved template",
   assert.equal(f.offers, 0);
 });
 
+test("a disconnected sender blocks pricing before the offer reaches storage", async (t) => {
+  const f = fixture(t, { size: 1, issueFirst: true });
+  await assert.rejects(
+    f.price({}, { canPrepareTemplate: () => "sender_unavailable" }),
+    /^Error: campaign_sender_unavailable$/,
+  );
+  assert.equal(f.offers, 0);
+});
+
 for (const scheduled of [false, true]) {
   test(
     "template removed during link checks stops " +

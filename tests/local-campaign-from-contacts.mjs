@@ -1,5 +1,5 @@
 // Run tests/local-browser-qa.mjs with --campaign-review on the isolated 46321 stack.
-// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--large | --draft-recovery | --reminder | --template]
+// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--large | --draft-recovery | --reminder | --template | --sender]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -13,7 +13,10 @@ import { signedStatusCallback } from "./campaign-status-fixture.mjs";
 import { localCampaignStack } from "./campaign-local-stack.mjs";
 
 const [, , directory, packageRoot] = process.argv.filter(
-  (arg) => !["--webkit", "--large", "--draft-recovery", "--reminder", "--template"].includes(arg),
+  (arg) =>
+    !["--webkit", "--large", "--draft-recovery", "--reminder", "--template", "--sender"].includes(
+      arg,
+    ),
 );
 const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, db } = localCampaignStack(directory);
 assert.equal(API_URL, "http://127.0.0.1:46321");
@@ -31,6 +34,8 @@ const button = (root, name) => root.getByRole("button", { name, exact: true });
 const message = "היי $שם פרטי, נשמח לראותך! $קישור";
 const reminderMode = process.argv.includes("--reminder");
 const templateMode = process.argv.includes("--template");
+const senderMode = process.argv.includes("--sender");
+const registryMode = templateMode || senderMode;
 const reminderMessage = "היי $שם פרטי, נשמח לקבל את תשובתך כאן $קישור";
 const contacts = [
   { first: "דנה", last: "לוי", phone: "+972501000451" },
@@ -138,7 +143,7 @@ function bridge(scope, recipients, senderSource, source) {
   const sender = { senderId, senderSource, ...routeIds };
   const accessToken = "qa-" + randomUUID();
   const callback = signedStatusCallback(store, senderId, routeIds);
-  const registry = { ready: !templateMode, checks: 0, credentials: 0, sends: 0 };
+  const registry = { ready: !registryMode, checks: 0, credentials: 0, sends: 0 };
   const deliveries = new Map();
   const calls = [];
   const consents = recipients.map((r) => ({ guestId: r.guestId, consentedPhone: r.phone }));
@@ -165,7 +170,7 @@ function bridge(scope, recipients, senderSource, source) {
     pricing: {
       async quote(request) {
         verifyScope(request);
-        if (templateMode) quoteId = randomUUID();
+        if (registryMode) quoteId = randomUUID();
         if (source) source.prices++;
         assert.equal(request.template, template.replace("$שם פרטי", "$שם_פרטי"));
         assert.deepEqual([...request.guestIds].sort(), recipients.map((p) => p.guestId).sort());
@@ -220,12 +225,13 @@ function bridge(scope, recipients, senderSource, source) {
         registry.checks++;
         return {
           ...routeIds,
-          status: !registry.ready && senderSource === "central" ? "PENDING" : "APPROVED",
+          status:
+            templateMode && !registry.ready && senderSource === "central" ? "PENDING" : "APPROVED",
           name: source ? "qa_reminder" : "qa_invitation",
           language: "he",
           body: source
             ? "היי {{1}}, נשמח לקבל את תשובתך כאן {{2}}"
-            : !registry.ready && senderSource === "couple"
+            : templateMode && !registry.ready && senderSource === "couple"
               ? "היי {{1}}, נוסח אחר {{2}}"
               : "היי {{1}}, נשמח לראותך! {{2}}",
           sourceTemplate: template.replace("$שם פרטי", "$שם_פרטי"),
@@ -234,10 +240,16 @@ function bridge(scope, recipients, senderSource, source) {
           quoteId,
         };
       },
-      resolveCredential(route) {
-        registry.credentials++;
+      resolveRegistration(route) {
         assert.deepEqual(route, sender);
-        return { ...sender, accessToken };
+        if (senderMode && !registry.ready) return null;
+        return {
+          ...sender,
+          readAccessToken() {
+            registry.credentials++;
+            return accessToken;
+          },
+        };
       },
       async send(request) {
         registry.sends++;
@@ -288,7 +300,9 @@ function bridge(scope, recipients, senderSource, source) {
     const body = await response.text();
     if (!preflight && !registry.ready && ["quote", "confirm"].includes(calls.at(-1))) {
       assert.equal(response.status, 409);
-      assert.deepEqual(JSON.parse(body), { error: "campaign_template_unavailable" });
+      assert.deepEqual(JSON.parse(body), {
+        error: senderMode ? "campaign_sender_unavailable" : "campaign_template_unavailable",
+      });
     } else if (
       !preflight &&
       source &&
@@ -359,12 +373,16 @@ async function prepare(dialog, recipients, sender) {
 
 async function approve(dialog, qa, readRows, count = 2) {
   const region = dialog.getByRole("region", { name: "עלות ואישור הקמפיין" });
-  if (templateMode) {
-    stage = "no offer until the sender has an approved matching WhatsApp template";
+  if (registryMode) {
+    stage = "no offer until the sender and WhatsApp template are available";
     await button(region, "בדיקת עלות לכל הנמענים").click();
     await region
       .getByRole("alert")
-      .filter({ hasText: "אין תבנית WhatsApp מאושרת שתואמת לנוסח ולמספר שבחרתם." })
+      .filter({
+        hasText: senderMode
+          ? "מספר ה־WhatsApp שבחרתם אינו זמין כרגע"
+          : "אין תבנית WhatsApp מאושרת שתואמת לנוסח ולמספר שבחרתם.",
+      })
       .waitFor();
     assert.deepEqual(qa.calls, ["quote"]);
     assert.ok(qa.registry.checks > 0);
@@ -387,11 +405,16 @@ async function approve(dialog, qa, readRows, count = 2) {
   const confirm = button(region, "אישור הקמפיין");
   assert.ok(await confirm.isDisabled());
   await region.getByRole("checkbox", { name: /בדקתי את הנמענים/ }).check();
-  if (templateMode) {
-    stage = "template withdrawn after offer, before confirmation";
+  if (registryMode) {
+    stage = "sender or template withdrawn after offer, before confirmation";
     qa.registry.ready = false;
     await confirm.click();
-    await region.getByRole("alert").filter({ hasText: "התבנית כבר אינה זמינה" }).waitFor();
+    await region
+      .getByRole("alert")
+      .filter({
+        hasText: senderMode ? "מספר ה־WhatsApp שבחרתם אינו זמין כרגע" : "התבנית כבר אינה זמינה",
+      })
+      .waitFor();
     assert.deepEqual(qa.calls, ["quote", "quote", "confirm"]);
     assert.equal(qa.registry.credentials, 0);
     assert.equal(qa.registry.sends, 0);
@@ -413,7 +436,7 @@ async function approve(dialog, qa, readRows, count = 2) {
   await region.getByText(/^האישור נקלט/).waitFor({ timeout: count > 2 ? 120000 : 12000 });
   assert.deepEqual(
     qa.calls,
-    templateMode ? ["quote", "quote", "confirm", "quote", "confirm"] : ["quote", "confirm"],
+    registryMode ? ["quote", "quote", "confirm", "quote", "confirm"] : ["quote", "confirm"],
   );
   assert.equal(qa.deliveries.size, count);
   assert.equal(new Set([...qa.deliveries.values()].map((d) => d.path)).size, count);
@@ -1031,7 +1054,8 @@ async function run(browser, sender, large = false) {
       }
     });
     await Promise.race([approve(dialog, qa, readRows, recipients.length), failed.promise]);
-    if (templateMode) {
+    if (registryMode) {
+      assert.equal(qa.registry.credentials, recipients.length);
       assert.equal(qa.registry.sends, recipients.length);
       assert.deepEqual(checked(await owner.rpc("get_workspace_rsvp_campaign_draft", args)), [
         saved,
@@ -1039,7 +1063,8 @@ async function run(browser, sender, large = false) {
       console.log(
         "PASS",
         sender,
-        "unavailable template blocked before offer, same draft approved once after registry recovery",
+        senderMode ? "disconnected number" : "unavailable template",
+        "blocked before offer and allocation, same draft approved once after recovery",
       );
       return;
     }

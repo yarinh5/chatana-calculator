@@ -878,7 +878,17 @@ async function checkDraftFiltersAndSchedule() {
   await assert.rejects(
     confirm(open, policyFor(consentEvidence(people), { templateAllowed: false })),
   );
-  await assert.rejects(confirm(open, policyFor(consentEvidence(people), { senderReady: false })));
+  await assert.rejects(
+    confirm(open, policyFor(consentEvidence(people), { senderReady: false })),
+    /campaign_sender_unavailable/,
+  );
+  await assert.rejects(
+    confirm(
+      open,
+      policyFor(consentEvidence(people), { senderId: randomUUID(), senderReady: false }),
+    ),
+    /Campaign eligibility verification failed/,
+  );
   await assert.rejects(confirm(open, policyFor(consentEvidence(people), { canSend: false })));
   await assert.rejects(
     createCampaignStore(service, "https://other.example.test").confirmDraft(
@@ -1281,6 +1291,7 @@ async function checkWhatsAppResponses() {
   const route = { accountId: "250", phoneNumberId: "251" };
   const calls = [];
   let approved = false;
+  let connected = false;
   let credentialReads = 0;
   const id = "wamid." + randomUUID();
   const transport = createWhatsAppTemplateTransport({
@@ -1298,9 +1309,17 @@ async function checkWhatsAppResponses() {
       language: "he",
       body: "שלום {{1}} {{2}}",
     }),
-    resolveCredential: () => {
-      credentialReads++;
-      return { ...route, senderId, senderSource, accessToken: "fake-couple-token" };
+    resolveRegistration: () => {
+      if (!connected) return null;
+      return {
+        ...route,
+        senderId,
+        senderSource,
+        readAccessToken() {
+          credentialReads++;
+          return "fake-couple-token";
+        },
+      };
     },
     async send(request) {
       assert.equal(request.url, "https://graph.facebook.com/v23.0/251/messages");
@@ -1342,12 +1361,19 @@ async function checkWhatsAppResponses() {
   assert.equal(waiting.jobs.length, people.length);
   assert.ok(waiting.jobs.every((job) => !job.claimed && job.status === "queued"));
   approved = true;
+  await assert.rejects(run(), /campaign_sender_unavailable/);
+  assert.equal(credentialReads, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(linkCount(campaignId), 0);
+  assert.equal(remaining(pending.capacityId), 0);
+  assert.deepEqual(await store.load(owner.eid, campaignId), waiting);
+  connected = true;
   assert.deepEqual(await run(), { accepted: 1, rejected: 1, unresolved: 3 });
   assert.deepEqual(await run(), { accepted: 0, rejected: 0, unresolved: 0 });
   assert.equal(linkCount(campaignId), people.length);
   assert.equal(credentialReads, people.length);
   console.log(
-    "PASS paused template preserves the reservation without links until approval returns",
+    "PASS paused template and disconnected number preserve one reservation without issuing links",
   );
   assert.deepEqual(calls.sort(), [0, 1, 2, 3, 4]);
   const jobs = async () => {

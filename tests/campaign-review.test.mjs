@@ -499,37 +499,39 @@ test("cancel requires an exact reference, successful write and verified unclaime
   }
 });
 
-test("template refusal allows repricing only after checking for a concurrent approval", async () => {
-  for (const [result, expected] of [
-    [null, 409],
-    [status, 200],
-    [undefined, 502],
-  ]) {
-    const { handler, calls } = fixture({
-      store: {
-        async confirmDraft() {
-          throw new CampaignQuoteBlocked("campaign_template_unavailable");
+for (const reason of ["campaign_template_unavailable", "campaign_sender_unavailable"]) {
+  test(reason + " allows repricing only after checking for a concurrent approval", async () => {
+    for (const [result, expected] of [
+      [null, 409],
+      [status, 200],
+      [undefined, 502],
+    ]) {
+      const { handler, calls } = fixture({
+        store: {
+          async confirmDraft() {
+            throw new CampaignQuoteBlocked(reason);
+          },
+          async draftStatus(scope, id) {
+            calls.push([scope, id]);
+            if (result === undefined) throw Error("private lookup details");
+            return result;
+          },
         },
-        async draftStatus(scope, id) {
-          calls.push([scope, id]);
-          if (result === undefined) throw Error("private lookup details");
-          return result;
-        },
-      },
-    });
-    const response = await handler(request(confirm));
-    assert.equal(response.status, expected);
-    assert.deepEqual(calls, [[{ actorId, eventId, draftVersion }, offer.quoteId]]);
-    assert.deepEqual(
-      await response.json(),
-      result === null
-        ? { error: "campaign_template_unavailable" }
-        : result
-          ? { status }
-          : { error: "campaign_review_unavailable" },
-    );
-  }
-});
+      });
+      const response = await handler(request(confirm));
+      assert.equal(response.status, expected);
+      assert.deepEqual(calls, [[{ actorId, eventId, draftVersion }, offer.quoteId]]);
+      assert.deepEqual(
+        await response.json(),
+        result === null
+          ? { error: reason }
+          : result
+            ? { status }
+            : { error: "campaign_review_unavailable" },
+      );
+    }
+  });
+}
 
 test("no default provider, no exception details or unexpected fields in review responses", async () => {
   const closed = fixture({ transport: undefined });
