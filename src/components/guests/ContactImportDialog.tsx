@@ -52,6 +52,7 @@ import {
   lastUndoableContactDecision,
   canCorrectContact,
   classifyContactSwipe,
+  contactDuplicateOptions,
   correctContactPreview,
   getPendingInvitedContactIndexes,
   getContactReviewWindow,
@@ -62,6 +63,7 @@ import {
   reviewContactSelection,
   rewindContactDecision,
   sharedContactPhones,
+  switchContactForPhone,
   summarizeContactDecisions,
   summarizeInvitedByCategory,
   type ContactDecision,
@@ -802,6 +804,15 @@ export function ContactImportDialog({
     }
     return matches;
   }, [existingGuests, scopeId]);
+  const duplicateOptions = useMemo(
+    () => contactDuplicateOptions(rows ?? [], existingByPhone, saved, uncertain, choices, phones),
+    [rows, existingByPhone, saved, uncertain, choices, phones],
+  );
+  const canCompareCurrent =
+    sharedDestination &&
+    [...duplicateOptions.values()].some(
+      ({ previous, phone }) => previous === currentIndex && phone === currentPhone,
+    );
   const locked = useMemo(() => {
     const indexes = new Set([...saved, ...uncertain]);
     rows?.forEach((row, index) => {
@@ -831,6 +842,49 @@ export function ContactImportDialog({
     setHistory(result.history);
     setChoices(result.choices);
     setBulkMessage("");
+  }
+
+  function replaceDuplicate(index: number) {
+    const option = duplicateOptions.get(index);
+    if (!rows || !option || saving || reading || readOnlyRef.current || saveInFlight.current)
+      return;
+    const { previous, phone } = option;
+    if (
+      [previous, index].some(
+        (i) => i !== null && (confirmedRef.current.has(i) || requests.current.has(i)),
+      )
+    )
+      return;
+    if (
+      !window.confirm(
+        [
+          previous === null
+            ? `להשתמש ב״${rows[index].fullName}״ למספר הפנוי \u2066${phone}\u2069?`
+            : `להשתמש ב״${rows[index].fullName}״ במקום ״${rows[previous].fullName}״ למספר \u2066${phone}\u2069?`,
+          previous !== null && choices[previous]
+            ? "ההחלטה הקודמת תתבטל. תוכלו לבחור מחדש אם להזמין את איש הקשר הזה."
+            : "אחרי האישור תוכלו לבחור אם להזמין את איש הקשר הזה.",
+          "השינוי יחול רק בטיוטת הייבוא. לא יישלחו הודעות.",
+        ].join("\n"),
+      )
+    )
+      return;
+    const next = switchContactForPhone(rows, choices, history, phones, index, option);
+    setRows(next.rows);
+    setChoices(next.choices);
+    setHistory(next.history);
+    setPhones(next.phones);
+    setBulkMessage("");
+    setCorrectedIndex(index);
+    // The newly available contact no longer matches the blocked-only filter.
+    if (reviewFilter === "blocked") {
+      setReviewFilter("all");
+      setReviewSearch("");
+      setReviewPage(Math.floor(index / REVIEW_PAGE_SIZE));
+    }
+    requestAnimationFrame(() =>
+      pane.current?.querySelector<HTMLSelectElement>(`[data-contact-decision="${index}"]`)?.focus(),
+    );
   }
 
   const choose = (index: number, choice: ContactDecision) => {
@@ -1845,6 +1899,19 @@ export function ContactImportDialog({
                         {sharedDestination && (
                           <p className="mt-3 rounded-xl bg-secondary p-3 text-sm" role="status">
                             המספר הזה הופיע אצל כמה אנשי קשר. בדקו למי מיועדת ההזמנה לפני הבחירה.
+                            {canCompareCurrent && (
+                              <button
+                                type="button"
+                                className="block min-h-11 font-semibold text-primary-deep underline underline-offset-4"
+                                onClick={() => {
+                                  resetReview();
+                                  setReviewSearch(currentPhone);
+                                  setStep("review");
+                                }}
+                              >
+                                השוואת אנשי הקשר עם המספר הזה
+                              </button>
+                            )}
                           </p>
                         )}
                         <div className="mt-4 grid gap-2 sm:grid-cols-2">
@@ -2146,7 +2213,10 @@ export function ContactImportDialog({
                 const isAttempted = uncertain.has(index);
                 const blocked = row.status !== "ready";
                 const displayedPhone =
-                  (blocked && row.matchedPhone) || phones[index] || row.selectedPhone;
+                  duplicateOptions.get(index)?.phone ||
+                  (blocked && row.matchedPhone) ||
+                  phones[index] ||
+                  row.selectedPhone;
                 const existing =
                   blocked && row.existingGuestId && displayedPhone
                     ? existingByPhone.get(displayedPhone)
@@ -2186,6 +2256,7 @@ export function ContactImportDialog({
                       {row.status === "ready" && !isSaved ? (
                         <select
                           aria-label={`החלטה עבור ${row.fullName}`}
+                          data-contact-decision={index}
                           value={choices[index] ?? ""}
                           onChange={(event) => {
                             if (event.target.value)
@@ -2211,6 +2282,17 @@ export function ContactImportDialog({
                         </span>
                       )}
                     </div>
+                    {duplicateOptions.has(index) && !readOnly && (
+                      <button
+                        type="button"
+                        disabled={saving || reading}
+                        aria-label={`לבחור באיש הקשר הזה · ${row.fullName}`}
+                        onClick={() => replaceDuplicate(index)}
+                        className="mt-1 min-h-11 rounded-lg border border-border bg-card px-3 text-xs font-semibold text-primary-deep disabled:opacity-50"
+                      >
+                        לבחור באיש הקשר הזה
+                      </button>
+                    )}
                     {canCorrectContact(row) && !isSaved && !isAttempted && !readOnly && (
                       <ContactCorrectionForm
                         row={row}

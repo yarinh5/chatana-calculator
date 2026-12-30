@@ -130,6 +130,92 @@ export function sharedContactPhones(rows: readonly ContactPreview[]) {
   return shared;
 }
 
+/** A local duplicate can replace at most one editable record. Check all its
+ * numbers, including ones hidden by search or already reserved by the server. */
+export function contactDuplicateOptions(
+  rows: readonly ContactPreview[],
+  existing: ReadonlyMap<string, unknown>,
+  saved: ReadonlySet<number>,
+  pending: ReadonlySet<number>,
+  choices: Readonly<Record<number, ContactDecision>>,
+  phones: Readonly<Record<number, string>>,
+) {
+  const owner = new Map<string, number>();
+  const reserved = new Set<string>();
+  rows.forEach((row, index) => {
+    if (
+      saved.has(index) ||
+      pending.has(index) ||
+      row.existingGuestId ||
+      row.status === "existing_guest" ||
+      row.status === "import_unavailable"
+    ) {
+      for (const phone of row.normalizedPhones) reserved.add(phone);
+    } else if (row.status === "ready") {
+      for (const phone of row.normalizedPhones) owner.set(phone, index);
+    }
+  });
+  const unavailable = (phone: string) => existing.has(phone) || reserved.has(phone);
+  const options = new Map<number, { previous: number | null; phone: string }>();
+  rows.forEach((row, index) => {
+    if (row.status !== "duplicate_import" || !row.matchedPhone) return;
+    if (row.normalizedPhones.some(unavailable)) return;
+    // Earlier choices may have changed which number overlaps, or released
+    // a second number altogether. Never remove two records with one action.
+    const shared = row.normalizedPhones.filter((phone) => owner.has(phone));
+    const previous = owner.get(shared[0]);
+    if (previous === undefined) {
+      options.set(index, { previous: null, phone: row.matchedPhone });
+      return;
+    }
+    if (
+      shared.some((phone) => owner.get(phone) !== previous) ||
+      rows[previous].normalizedPhones.some(unavailable)
+    )
+      return;
+    const selected = phones[previous] ?? rows[previous].selectedPhone;
+    const phone = selected && shared.includes(selected) ? selected : shared[0];
+    if (choices[previous] === "invite" && selected !== phone) return;
+    options.set(index, { previous, phone });
+  });
+  return options;
+}
+
+/** Switch the active identity, never its invitation decision or undo history. */
+export function switchContactForPhone(
+  rows: readonly ContactPreview[],
+  choices: Readonly<Record<number, ContactDecision>>,
+  history: readonly ContactDecisionHistoryEntry[],
+  phones: Readonly<Record<number, string>>,
+  index: number,
+  { previous, phone }: { previous: number | null; phone: string },
+) {
+  const next = [...rows];
+  if (previous !== null)
+    next[previous] = { ...rows[previous], status: "duplicate_import", matchedPhone: phone };
+  const chosen = rows[index];
+  next[index] = { ...chosen, status: "ready", matchedPhone: undefined };
+  if (chosen.givenName && (phones[index] ?? chosen.selectedPhone) !== phone)
+    next[index].givenName = "";
+  const decisions = { ...choices };
+  if (previous !== null) delete decisions[previous];
+  delete decisions[index];
+  const unaffected = (i: number) => i !== previous && i !== index;
+  const remaining: ContactDecisionHistoryEntry[] = [];
+  for (const entry of history) {
+    if ("invited" in entry) {
+      const invited = entry.invited.filter(unaffected);
+      if (invited.length) remaining.push({ invited });
+    } else if (unaffected(entry.index)) remaining.push(entry);
+  }
+  return {
+    rows: next,
+    choices: decisions,
+    history: remaining,
+    phones: { ...phones, [index]: phone },
+  };
+}
+
 /** Keep original indexes so filtering cannot change the destination of a saved or pending edit. */
 export function reviewContactSelection(
   rows: readonly ContactPreview[],

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  contactDuplicateOptions,
+  getPendingInvitedContactIndexes,
   inviteContactSelection,
   prepareContactPreview,
   reviewContactSelection,
   rewindContactDecision,
+  switchContactForPhone,
 } from "../src/lib/contact-import.ts";
 
 function sample() {
@@ -59,6 +62,127 @@ test("a filtered-out duplicate still requires a manual decision for the first ro
   assert.deepEqual(result.matches, [0, 1]);
   assert.deepEqual(result.eligible, [1]);
   assert.deepEqual(inviteContactSelection({}, [], result.eligible).choices, { 1: "invite" });
+});
+
+test("choosing a shared phone's other name needs a new decision and preserves separate undo", () => {
+  const rows = sample();
+  const before = structuredClone(rows);
+  const options = contactDuplicateOptions(
+    rows,
+    new Map(),
+    new Set(),
+    new Set(),
+    { 0: "invite" },
+    {},
+  );
+  assert.deepEqual([...options], [[2, { previous: 0, phone: "+972501234567" }]]);
+  const next = switchContactForPhone(
+    rows,
+    { 0: "invite", 7: "invite", 8: "invite" },
+    [{ index: 0, previous: "maybe" }, { invited: [0, 7] }, { index: 8 }],
+    {},
+    2,
+    options.get(2),
+  );
+  assert.deepEqual(rows, before);
+  assert.equal(next.rows[0].status, "duplicate_import");
+  assert.equal(next.rows[0].matchedPhone, "+972501234567");
+  assert.equal(next.rows[2].status, "ready");
+  assert.equal(next.rows[2].matchedPhone, undefined);
+  assert.deepEqual(next.choices, { 7: "invite", 8: "invite" });
+  assert.deepEqual(next.history, [{ invited: [7] }, { index: 8 }]);
+  assert.deepEqual(getPendingInvitedContactIndexes(next.rows, next.choices, new Set()), [7, 8]);
+  assert.deepEqual(reviewContactSelection(next.rows, next.choices, new Set(), "כהן", "undecided"), {
+    matches: [2],
+    eligible: [],
+  });
+  const back = contactDuplicateOptions(
+    next.rows,
+    new Map(),
+    new Set(),
+    new Set(),
+    next.choices,
+    next.phones,
+  ).get(0);
+  assert.equal(back.previous, 2);
+  const original = switchContactForPhone(
+    next.rows,
+    { ...next.choices, 2: "decline" },
+    next.history,
+    next.phones,
+    0,
+    back,
+  );
+  assert.deepEqual(original.choices, next.choices);
+  assert.equal(original.rows[0].status, "ready");
+  assert.equal(original.rows[2].status, "duplicate_import");
+});
+
+test("shared contacts cannot take over saved, pending, existing or multiple editable groups", () => {
+  const a = "+972501234567";
+  const b = "+972501234568";
+  const c = "+972501234569";
+  const contacts = [
+    { fullName: "א", phones: [a] },
+    { fullName: "ב", phones: [b] },
+    { fullName: "ג", phones: [a, b] },
+    { fullName: "ד", givenName: "דני", phones: [c, a] },
+  ];
+  const rows = prepareContactPreview(contacts, []);
+  const options = (existing = new Map(), saved = new Set(), pending = new Set()) =>
+    contactDuplicateOptions(rows, existing, saved, pending, {}, {});
+  assert.deepEqual([...options()], [[3, { previous: 0, phone: a }]]);
+  assert.equal(options(new Map([[c, null]])).size, 0);
+  assert.equal(options(new Map([[a, { id: "existing" }]])).size, 0);
+  assert.equal(options(undefined, new Set([0])).size, 0);
+  assert.equal(options(undefined, undefined, new Set([0])).size, 0);
+  const next = switchContactForPhone(rows, {}, [], {}, 3, options().get(3));
+  assert.equal(next.phones[3], a);
+  assert.equal(next.rows[3].givenName, "", "Never move a greeting to the other destination");
+  assert.equal(options().size, 1);
+  const locked = prepareContactPreview(
+    [contacts[0], { fullName: "ה", phones: [b, c] }, contacts[3]],
+    [{ id: "existing", phone: b }],
+  );
+  assert.equal(contactDuplicateOptions(locked, new Map(), new Set(), new Set(), {}, {}).size, 0);
+});
+
+test("recompute shared numbers after each choice without canceling a different destination", () => {
+  const x = "+972501230001";
+  const y = "+972501230002";
+  const rows = prepareContactPreview(
+    [[x, y], [x], [y], [y, x]].map((phones, i) => ({ phones, fullName: "איש קשר " + i })),
+    [],
+  );
+  const options = (contacts, choices, phones) =>
+    contactDuplicateOptions(contacts, new Map(), new Set(), new Set(), choices, phones);
+  const original = options(rows, { 0: "invite" }, { 0: y });
+  assert.equal(original.has(1), false);
+  assert.equal(original.get(3).phone, y);
+  const select = options(rows, { 0: "invite" }, { 0: x });
+  assert.equal(select.get(3).phone, x);
+  const first = switchContactForPhone(rows, { 0: "invite" }, [], { 0: x }, 1, select.get(1));
+  const after = options(first.rows, {}, first.phones);
+  assert.deepEqual(after.get(3), { previous: 1, phone: x });
+  assert.deepEqual(after.get(2), { previous: null, phone: y });
+  const second = switchContactForPhone(
+    first.rows,
+    { 1: "invite" },
+    [],
+    first.phones,
+    2,
+    after.get(2),
+  );
+  assert.deepEqual(second.choices, { 1: "invite" });
+  assert.deepEqual(
+    second.rows.map((row) => row.status),
+    ["duplicate_import", "ready", "ready", "duplicate_import"],
+  );
+  assert.equal(options(second.rows, second.choices, second.phones).size, 0);
+  assert.deepEqual(
+    reviewContactSelection(second.rows, second.choices, new Set(), "", "all").eligible,
+    [],
+  );
 });
 
 test("status filters separate unresolved choices from duplicates, existing guests and locked rows", () => {
