@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
+import { contactSearch } from "@/lib/contact-import";
 import type { GuestSide } from "@/lib/guest-domain";
 
 export type { GuestSide } from "@/lib/guest-domain";
@@ -117,20 +118,19 @@ export function useGuests(
 
   const filteredGuests = useMemo(() => {
     const term = searchTerm.trim();
+    const matchesContact = contactSearch(term);
     return guests
-      .filter((g) =>
-        term
-          ? [
-              g.full_name,
-              g.phone,
-              g.group_category,
-              g.relationship,
-              g.pickup_location,
-              extraSearchByGuestId[g.id],
-            ]
-              .filter(Boolean)
-              .some((value) => String(value).includes(term))
-          : true,
+      .filter(
+        (g) =>
+          !term ||
+          matchesContact(g.full_name, g.phone ? [g.phone] : []) ||
+          [
+            g.phone,
+            g.group_category,
+            g.relationship,
+            g.pickup_location,
+            extraSearchByGuestId[g.id],
+          ].some((value) => value?.includes(term)),
       )
       .filter((g) => {
         if (filter === "arrived") return g.arrived === true;

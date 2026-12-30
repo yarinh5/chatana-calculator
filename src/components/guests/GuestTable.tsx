@@ -468,6 +468,8 @@ function GuestCard({
   );
 }
 
+const GROUPS_PER_STEP = 50;
+
 export function GuestTable({
   guests,
   receptionConflicts,
@@ -482,6 +484,10 @@ export function GuestTable({
   canEditGifts = true,
   canViewAttendance = true,
 }: Props) {
+  // Expand in place so an open gift or attendance editor keeps its draft.
+  // Only the rendered cards and rows are bounded. Totals cover every match.
+  const [visibleCount, setVisibleCount] = useState(GROUPS_PER_STEP);
+  const visible = guests.slice(0, visibleCount);
   let giftTotal: number | null = null;
   if (canViewGifts) {
     try {
@@ -501,9 +507,14 @@ export function GuestTable({
 
   return (
     <>
+      {guests.length > GROUPS_PER_STEP && (
+        <p role="status" className="text-sm text-muted-foreground">
+          מוצגות {visible.length} מתוך {guests.length} קבוצות · החיפוש כולל את כל הרשימה
+        </p>
+      )}
       {/* Mobile cards */}
       <div className="space-y-3 md:hidden">
-        {guests.map((g) => (
+        {visible.map((g) => (
           <GuestCard
             key={g.id}
             g={g}
@@ -542,7 +553,7 @@ export function GuestTable({
             </tr>
           </thead>
           <tbody>
-            {guests.map((g) => (
+            {visible.map((g) => (
               <tr key={g.id} className="border-t border-border align-middle">
                 <td className="p-3 font-medium text-foreground">
                   {g.full_name}
@@ -597,6 +608,15 @@ export function GuestTable({
           </tbody>
         </table>
       </div>
+      {visible.length < guests.length && (
+        <button
+          type="button"
+          className="min-h-11 w-full rounded-xl border border-border bg-card px-4 py-2 text-sm font-medium text-primary-deep hover:bg-secondary"
+          onClick={() => setVisibleCount((count) => count + GROUPS_PER_STEP)}
+        >
+          הצגת קבוצות נוספות ({Math.min(GROUPS_PER_STEP, guests.length - visible.length)})
+        </button>
+      )}
       <div className="mt-3 text-xs text-muted-foreground md:hidden">
         {canViewGifts
           ? giftTotal === null

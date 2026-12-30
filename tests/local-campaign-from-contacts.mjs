@@ -1,5 +1,5 @@
 // Run tests/local-browser-qa.mjs with --campaign-review on the isolated 46321 stack.
-// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit]
+// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--large]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -10,7 +10,9 @@ import { createCampaignReviewHandler } from "../supabase/functions/_shared/rsvp-
 import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
 import { localCampaignStack } from "./campaign-local-stack.mjs";
 
-const [, , directory, packageRoot] = process.argv.filter((arg) => arg !== "--webkit");
+const [, , directory, packageRoot] = process.argv.filter(
+  (arg) => !["--webkit", "--large"].includes(arg),
+);
 const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, db } = localCampaignStack(directory);
 assert.equal(API_URL, "http://127.0.0.1:46321");
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
@@ -126,12 +128,14 @@ function bridge(scope, recipients, senderSource) {
   const deliveries = new Map();
   const calls = [];
   const consents = recipients.map((r) => ({ guestId: r.guestId, consentedPhone: r.phone }));
+  const granted = recipients.length;
+  assert.ok(granted > 0);
   assert.match(eventId, /^[0-9a-f-]{36}$/);
   execFileSync(
     "docker",
     ["exec", "-i", db, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres"],
     {
-      input: `insert into private.rsvp_campaign_capacity (id,event_id,granted,remaining) values ('${capacityId}','${eventId}',2,2);`,
+      input: `insert into private.rsvp_campaign_capacity (id,event_id,granted,remaining) values ('${capacityId}','${eventId}',${granted},${granted});`,
       stdio: ["pipe", "ignore", "ignore"],
     },
   );
@@ -235,7 +239,8 @@ async function prepare(dialog, recipients, sender) {
   stage = "personal preview";
   const picker = dialog.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
   await picker.waitFor();
-  assert.equal(await picker.locator("option").count(), 2);
+  const ids = await picker.locator("option").evaluateAll((options) => options.map((o) => o.value));
+  assert.deepEqual(ids.sort(), recipients.map((p) => p.guestId).sort());
   await dialog.getByRole("textbox", { name: "נוסח ההודעה", exact: true }).fill(message);
   await dialog
     .getByRole("radio", {
@@ -243,7 +248,10 @@ async function prepare(dialog, recipients, sender) {
         sender === "central" ? /מספר WhatsApp Business מרכזי/ : /מספר WhatsApp Business של הזוג/,
     })
     .check();
-  for (const person of recipients) {
+  // Verify the boundaries between import batches and the last page in the browser.
+  // The transport additionally checks every personalized greeting and link.
+  for (const [index, person] of recipients.entries()) {
+    if (index % 100 > 0 && index % 100 !== 99 && index !== recipients.length - 1) continue;
     await picker.selectOption(person.guestId);
     await dialog
       .locator("pre")
@@ -259,11 +267,11 @@ async function prepare(dialog, recipients, sender) {
   await dialog.getByText("כל שינויי התכנון נשמרו.", { exact: true }).waitFor();
 }
 
-async function approve(dialog, qa, readRows) {
+async function approve(dialog, qa, readRows, count = 2) {
   stage = "offer and consent";
   const region = dialog.getByRole("region", { name: "עלות ואישור הקמפיין" });
   await button(region, "בדיקת עלות לכל הנמענים").click();
-  await region.getByText("עלות כוללת ל־2 קבוצות", { exact: true }).waitFor();
+  await region.getByText(`עלות כוללת ל־${count} קבוצות`, { exact: true }).waitFor();
   await region.getByText(/1\.23/).waitFor();
   assert.equal(qa.deliveries.size, 0);
   assert.ok((await readRows()).every((row) => !row.link_active));
@@ -272,11 +280,11 @@ async function approve(dialog, qa, readRows) {
   await region.getByRole("checkbox", { name: /בדקתי את הנמענים/ }).check();
   stage = "batch handoff";
   await confirm.click();
-  await region.getByText(/^האישור נקלט/).waitFor();
+  await region.getByText(/^האישור נקלט/).waitFor({ timeout: count > 2 ? 120000 : 12000 });
   assert.deepEqual(qa.calls, ["quote", "confirm"]);
-  assert.equal(qa.deliveries.size, 2);
-  assert.equal(new Set([...qa.deliveries.values()].map((d) => d.path)).size, 2);
-  assert.equal((await qa.status()).counts.queued, 2);
+  assert.equal(qa.deliveries.size, count);
+  assert.equal(new Set([...qa.deliveries.values()].map((d) => d.path)).size, count);
+  assert.equal((await qa.status()).counts.queued, count);
 }
 
 async function verifyReplies(browser, recipients, qa, readRows, partial) {
@@ -390,7 +398,161 @@ async function reception(page, person, partial) {
   assert.equal(await method.inputValue(), "מזומן");
 }
 
-async function run(browser, sender) {
+// Cross the API row limit and interrupt the tenth batch *after* it commits.
+// The browser must retain 900 receipts, replay 100 IDs and add the last three once.
+async function largeImport(page, credentials, readRows) {
+  const people = Array.from({ length: 1003 }, (_, i) => ({
+    name: "משפחה " + i,
+    phone: "+97250" + (1500000 + i),
+    first:
+      "אור" +
+      String.fromCharCode(
+        1488 + (i % 22),
+        1488 + (Math.floor(i / 22) % 22),
+        1488 + Math.floor(i / 484),
+      ),
+  }));
+  const requests = [];
+  let dropped = false;
+  await page.route(API_URL + "/rest/v1/rpc/import_workspace_contacts*", async (route) => {
+    const req = route.request();
+    if (req.method() !== "POST") return route.continue();
+    requests.push(req.postDataJSON()._contacts);
+    if (requests.length !== 10) return route.continue();
+    const response = await route.fetch({ maxRedirects: 0 });
+    dropped = response.ok();
+    await response.dispose();
+    return route.abort("failed");
+  });
+  stage = "large import login";
+  await page.goto(app + "/guests");
+  await page.locator('input[type="email"]').fill(credentials.email);
+  await page.locator('input[type="password"]').fill(credentials.password);
+  await button(page, "התחבר").click();
+  const open = button(page, "ייבוא אנשי קשר מהטלפון");
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
+  const tab = (name) => dialog.getByRole("tab", { name, exact: true });
+  stage = "large local CSV and explicit selection";
+  await button(dialog, "שמור את הטיוטה במכשיר הזה").click();
+  await dialog.getByLabel("בחירת קובצי אנשי קשר").setInputFiles({
+    name: "selected.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(
+      "Name,Given Name,Phone\n" +
+        people.map((p) => [p.name, p.first, p.phone].join(",")).join("\n"),
+    ),
+  });
+  await dialog.getByRole("heading", { name: people[0].name, exact: true }).waitFor();
+  await tab("סקירה ושמירה").click();
+  await button(dialog, "סימון להזמנה (1003)").click();
+  assert.equal(requests.length, 0);
+  stage = "simulate lost acknowledgement of batch 10";
+  await button(dialog, "שמור 1003 מוזמנים שנבחרו").click();
+  await dialog.getByRole("alert").filter({ hasText: "900" }).waitFor({ timeout: 60000 });
+  assert.ok(dropped);
+  assert.equal(requests.length, 10);
+  const committed = await readRows();
+  assert.equal(committed.length, 1001);
+  const prepare = button(dialog, "הכנת הודעה לקבוצות שנשמרו");
+  assert.equal(await prepare.count(), 0);
+  stage = "restore receipts after a page reload";
+  const remaining = await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("wb-contact-import-drafts");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(Error("draft read"));
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const query = db.transaction("drafts", "readonly").objectStore("drafts").getAll();
+        query.onsuccess = () =>
+          resolve(
+            query.result.map((d) => [
+              d.rows.length,
+              d.receipts?.length,
+              d.rows.filter((r) => r.request).length,
+            ]),
+          );
+        query.onerror = () => reject(Error("draft count"));
+      });
+    } finally {
+      db.close();
+    }
+  });
+  console.log("Pending, verified, frozen", remaining);
+  assert.deepEqual(remaining, [[103, 900, 100]]);
+  stage = "reload after lost network reply";
+  const t = Date.now();
+  await page.reload();
+  stage = "open import after reload";
+  await open.waitFor();
+  console.log(
+    "Guest list ready in ms",
+    Date.now() - t,
+    "DOM size",
+    await page.locator("*").count(),
+  );
+  stage = "bounded guest list and search beyond the first page";
+  await page.getByText(/מוצגות 50 מתוך 1001 קבוצות/).waitFor();
+  const more = button(page, "הצגת קבוצות נוספות (50)");
+  await more.click();
+  await page.getByText(/מוצגות 100 מתוך 1001 קבוצות/).waitFor();
+  const search = page.getByPlaceholder("חיפוש לפי שם, טלפון או פרטי קבוצה...");
+  // The RPC pages by random UUID. The guest list displays names in a different order.
+  const shown = new Set(
+    await page
+      .getByText(/^משפחה \d+$/)
+      .filter({ visible: true })
+      .allTextContents(),
+  );
+  assert.ok(shown.size === 99 || shown.size === 100);
+  const outside = committed.find(
+    (row) => row.guest_name.startsWith("משפחה ") && !shown.has(row.guest_name),
+  );
+  assert.ok(outside);
+  const target = page.getByText(outside.guest_name, { exact: true }).filter({ visible: true });
+  assert.equal(await target.count(), 0);
+  await search.fill(outside.guest_phone.replace("+97250", "050-"));
+  await target.waitFor();
+  assert.equal(await more.count(), 0);
+  await search.fill("");
+  await more.waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await open.click();
+  stage = "resume local draft";
+  await button(dialog, "המשך טיוטה שמורה במכשיר").click();
+  stage = "previous batches visible";
+  await dialog.getByText(/900 קבוצות מהחלק הקודם/).waitFor();
+  assert.equal(requests.length, 10);
+  stage = "replay only pending requests and complete last batch";
+  await button(dialog, "שמור 103 מוזמנים שנבחרו").click();
+  await prepare.waitFor({ timeout: 30000 });
+  assert.deepEqual(
+    requests.map((r) => r.length),
+    [...Array(11).fill(100), 3],
+  );
+  assert.deepEqual(requests[9], requests[10]);
+  assert.equal(new Set(requests.flat().map((r) => r._request_id)).size, people.length);
+  const rows = await readRows();
+  assert.equal(rows.length, people.length + 1);
+  assert.ok(rows.every((r) => !r.link_active && !r.last_contact_at && !r.last_reminder_at));
+  const byPhone = new Map(rows.map((r) => [r.guest_phone, r]));
+  const recipients = people.map((person) => {
+    const row = byPhone.get(person.phone);
+    assert.equal(row?.guest_name, person.name);
+    return { ...person, guestId: row.guest_id };
+  });
+  stage = "campaign selection after reload";
+  await prepare.click();
+  await dialog.getByText(/נבחרו רק הקבוצות מהייבוא הנוכחי \(1003\)/).waitFor({ timeout: 30000 });
+  console.log(
+    "PASS 1003 selected, lost acknowledgement after 1000, 1003 unique guests and one prior group",
+  );
+  return { recipients, dialog };
+}
+
+async function run(browser, sender, large = false) {
   stage = "create local owner";
   const credentials = {
     email: "qa-vcf-" + randomUUID() + "@example.test",
@@ -412,11 +574,30 @@ async function run(browser, sender) {
         _phone: "+972501000453",
       }),
     );
-    const readRows = async () => checked(await owner.rpc("list_workspace_rsvps", args));
+    const readRows = async () => {
+      const result = [];
+      do {
+        const page = await owner
+          .rpc("list_workspace_rsvps", args, { count: "exact" })
+          .order("guest_id")
+          .range(result.length, result.length + 499);
+        const rows = checked(page);
+        assert.ok(rows.length && Number.isInteger(page.count));
+        result.push(...rows);
+        if (result.length === page.count) break;
+        assert.ok(result.length < page.count);
+      } while (true);
+      assert.equal(new Set(result.map((row) => row.guest_id)).size, result.length);
+      return result;
+    };
     const mobile = sender === "couple";
     context = await localContext(browser, mobile);
     const page = await context.newPage();
-    const { recipients, dialog } = await importContacts(page, credentials, readRows);
+    const { recipients, dialog } = await (large ? largeImport : importContacts)(
+      page,
+      credentials,
+      readRows,
+    );
     stage = "expanding the imported audience requires an explicit choice";
     const manual = dialog.getByRole("group", { name: /^קבוצות הזמנה שנבחרו/ });
     const expand = manual.getByRole("button", { name: /^הוספת כל התוצאות לבחירה/ });
@@ -424,11 +605,13 @@ async function run(browser, sender) {
       await prompt.dismiss();
       assert.equal(prompt.type(), "confirm");
       assert.match(prompt.message(), /מחוץ לייבוא הנוכחי · 1/);
-      assert.match(prompt.message(), /לאחר השינוי · 3/);
+      assert.ok(prompt.message().includes("לאחר השינוי · " + (recipients.length + 1)));
     });
     await Promise.all([warning, expand.click()]);
-    assert.equal(await manual.getByRole("checkbox", { checked: true }).count(), 2);
-    assert.ok(!(await manual.getByRole("checkbox", { name: /קבוצה קיימת/ }).isChecked()));
+    if (!large) {
+      assert.equal(await manual.getByRole("checkbox", { checked: true }).count(), 2);
+      assert.ok(!(await manual.getByRole("checkbox", { name: /קבוצה קיימת/ }).isChecked()));
+    }
     await prepare(dialog, recipients, sender);
     const [saved] = checked(await owner.rpc("get_workspace_rsvp_campaign_draft", args));
     assert.equal(saved.draft.selectionKind, "manual");
@@ -450,7 +633,20 @@ async function run(browser, sender) {
         await route.abort().catch(() => {});
       }
     });
-    await Promise.race([approve(dialog, qa, readRows), failed.promise]);
+    await Promise.race([approve(dialog, qa, readRows, recipients.length), failed.promise]);
+    if (large) {
+      stage = "large approval durable links";
+      const after = await readRows();
+      const ids = new Set(recipients.map((r) => r.guestId));
+      assert.equal(after.length, ids.size + 1);
+      assert.ok(after.every((row) => row.link_active === ids.has(row.guest_id)));
+      console.log(
+        "PASS",
+        sender,
+        "one local approval, 1003 unique personalized handoffs and links, excluded prior guest",
+      );
+      return;
+    }
     // Keep full confirmation on desktop. On mobile, more people arrive than confirmed.
     const partial = mobile;
     const { answers, status } = await verifyReplies(browser, recipients, qa, readRows, partial);
@@ -511,11 +707,18 @@ try {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
     console.log("Local VCF campaign QA", browser.browserType().name(), browser.version());
-    for (const sender of ["central", "couple"]) await run(browser, sender);
+    if (process.argv.includes("--large"))
+      await run(browser, process.argv.includes("--webkit") ? "couple" : "central", true);
+    else for (const sender of ["central", "couple"]) await run(browser, sender);
   } finally {
     await browser.close();
   }
-} catch {
-  console.error("FAIL local VCF campaign at", stage);
+} catch (e) {
+  console.error(
+    "FAIL local campaign at",
+    stage,
+    e?.name,
+    e?.stack?.match(/local-campaign-from-contacts\.mjs:\d+/)?.[0],
+  );
   process.exitCode = 1;
 }
