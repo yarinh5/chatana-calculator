@@ -1,5 +1,5 @@
 // Run tests/local-browser-qa.mjs with --campaign-review on the isolated 46321 stack.
-// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root]
+// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -10,11 +10,11 @@ import { createCampaignReviewHandler } from "../supabase/functions/_shared/rsvp-
 import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
 import { localCampaignStack } from "./campaign-local-stack.mjs";
 
-const [, , directory, packageRoot] = process.argv;
+const [, , directory, packageRoot] = process.argv.filter((arg) => arg !== "--webkit");
 const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, db } = localCampaignStack(directory);
 assert.equal(API_URL, "http://127.0.0.1:46321");
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const app = "http://127.0.0.1:8097";
 const linkOrigin = "https://wedding.example.test";
 const endpoint = API_URL + "/functions/v1/rsvp-campaign-review";
@@ -86,6 +86,7 @@ async function importContacts(page, credentials, readRows) {
     buffer: Buffer.from(vcf.join("\r\n")),
   });
   await dialog.getByRole("heading", { name: "משפחת לוי", exact: true }).waitFor();
+  await dialog.getByLabel("כמות מוזמנים בקבוצה").fill("4");
   await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
   await button(dialog, "סימון להזמנה (2)").click();
   stage = "personal greeting review";
@@ -106,6 +107,7 @@ async function importContacts(page, credentials, readRows) {
     assert.equal(row.guest_phone, phone);
     return { first, phone, guestId: row.guest_id, name: row.guest_name };
   });
+  assert.equal(rows.find((row) => row.guest_id === recipients[0].guestId).group_size, 4);
   return { recipients, dialog };
 }
 
@@ -273,7 +275,7 @@ async function approve(dialog, qa, readRows) {
   assert.equal((await qa.status()).counts.queued, 2);
 }
 
-async function verifyReplies(browser, recipients, qa, readRows) {
+async function verifyReplies(browser, recipients, qa, readRows, partial) {
   stage = "delivery callbacks";
   const before = await readRows();
   assert.equal(before.filter((r) => r.link_active).length, 2);
@@ -291,7 +293,8 @@ async function verifyReplies(browser, recipients, qa, readRows) {
       const save = button(page, "שמירת אישור הגעה");
       assert.ok(await save.isDisabled());
       if (!i) {
-        await button(page, "מגיעים").click();
+        await button(page, partial ? "חלקית" : "מגיעים").click();
+        if (partial) await page.getByLabel("כמה מגיעים?").fill("1");
         await save.click();
         await page.getByText(/^נשמר: אישרו/).waitFor();
       }
@@ -305,8 +308,8 @@ async function verifyReplies(browser, recipients, qa, readRows) {
   for (const row of before) {
     const current = after.find((entry) => entry.guest_id === row.guest_id);
     if (row.guest_id === recipients[0].guestId) {
-      assert.equal(current.status, "confirmed");
-      assert.equal(current.confirmed_count, row.group_size);
+      assert.equal(current.status, partial ? "partially_confirmed" : "confirmed");
+      assert.equal(current.confirmed_count, partial ? 1 : 4);
     } else {
       assert.equal(current.status, row.status);
       assert.equal(current.confirmed_count, row.confirmed_count);
@@ -314,6 +317,73 @@ async function verifyReplies(browser, recipients, qa, readRows) {
     }
   }
   assert.deepEqual(await qa.status(), status);
+  return { answers: after, status };
+}
+
+async function seatConfirmed(page, person, count, mobile) {
+  stage = "select confirmed guests in seating";
+  await page.goto(app + "/seating");
+  const summary = page.getByRole("region", { name: "התאמת הושבה לאישורי הגעה" });
+  const unseated = (n) => summary.getByText(n + " אישרו הגעה וטרם שובצו", { exact: true });
+  await unseated(count).waitFor();
+  await button(page, "שולחן עגול").click();
+  if (mobile) await button(page, "פתח פרטי השולחן ושיבוץ").click();
+  stage = "assign confirmed places";
+  await page.getByLabel("הצגת מועמדים לשיבוץ").selectOption("confirmed");
+  await page
+    .getByRole("combobox", { name: "קבוצת הזמנה", exact: true })
+    .selectOption(person.guestId);
+  const places = page.getByLabel("מספר אנשים מהקבוצה");
+  assert.equal(await places.getAttribute("max"), String(count));
+  await places.fill(String(count));
+  await button(page, "שבצו לשולחן").click();
+  if (mobile) await button(page.getByRole("dialog"), "סגור").click();
+  await unseated(0).waitFor();
+  stage = "save active seating layout";
+  await button(page, "שמור סקיצה").click();
+  await page.getByText("הסקיצה נשמרה בסביבת העבודה.", { exact: true }).waitFor();
+}
+
+async function reception(page, person, partial) {
+  const search = page.getByRole("textbox", { name: /חיפוש מהיר/ });
+  const card = page
+    .getByRole("article")
+    .filter({ has: page.getByRole("heading", { name: person.name, exact: true }) });
+  const arrivals = card.getByLabel("מספר אנשים שהגיעו");
+  const amount = card.getByLabel("סכום מתנה");
+  const method = card.getByLabel("אמצעי תשלום");
+  async function findTable(arrived) {
+    const enter = button(page, "מצב יום החתונה");
+    await enter.or(search).first().waitFor();
+    if (await enter.isVisible()) await enter.click();
+    await search.fill("שולחן 999");
+    await card.waitFor({ state: "hidden" });
+    await search.fill("שולחן 1");
+    await button(card, "הצגת שולחן 1 בסקיצה").waitFor();
+    assert.equal(await page.getByRole("article").count(), 1);
+    await card.getByText(partial ? "אישרו חלקית · 1 מתוך 4" : "אישרו · 4 מתוך 4").waitFor();
+    await card.getByText(partial ? "1 מתוך 4 שובצו" : "4 מקומות לקבוצה").waitFor();
+    await card.getByText(arrived + " מתוך 4 הגיעו").waitFor();
+    await button(card, "הגעה חלקית / מתנה").click();
+  }
+  stage = "reception search by assigned table";
+  await page.goto(app + "/guests");
+  await findTable(0);
+  stage = "partial arrival";
+  await arrivals.fill("3");
+  await button(card, "שמור הגעה חלקית").click();
+  await card.getByText("3 מתוך 4 הגיעו").waitFor();
+  stage = "cash gift";
+  await amount.fill("318");
+  await method.selectOption("מזומן");
+  await button(card, "שמור מתנה").click();
+  await page.getByText("318 ₪", { exact: true }).waitFor();
+  stage = "reception reload";
+  await page.reload();
+  await findTable(3);
+  assert.equal(await arrivals.inputValue(), "3");
+  assert.equal(await amount.inputValue(), "318");
+  assert.equal(await method.inputValue(), "מזומן");
 }
 
 async function run(browser, sender) {
@@ -339,7 +409,8 @@ async function run(browser, sender) {
       }),
     );
     const readRows = async () => checked(await owner.rpc("list_workspace_rsvps", args));
-    context = await localContext(browser, sender === "couple");
+    const mobile = sender === "couple";
+    context = await localContext(browser, mobile);
     const page = await context.newPage();
     const { recipients, dialog } = await importContacts(page, credentials, readRows);
     await prepare(dialog, recipients, sender);
@@ -364,7 +435,46 @@ async function run(browser, sender) {
       }
     });
     await Promise.race([approve(dialog, qa, readRows), failed.promise]);
-    await verifyReplies(browser, recipients, qa, readRows);
+    // Keep full confirmation on desktop. On mobile, more people arrive than confirmed.
+    const partial = mobile;
+    const { answers, status } = await verifyReplies(browser, recipients, qa, readRows, partial);
+    const confirmed = partial ? 1 : 4;
+    const [person] = recipients;
+    await seatConfirmed(page, person, confirmed, mobile);
+    const layouts = async () => checked(await owner.rpc("list_seating_layouts", args));
+    const savedLayouts = await layouts();
+    assert.equal(savedLayouts.length, 1);
+    const [{ is_active, plan }] = savedLayouts;
+    assert.equal(is_active, true);
+    assert.equal(plan.assignments.length, 1);
+    assert.equal(plan.assignments[0].guestId, person.guestId);
+    assert.equal(plan.assignments[0].count, confirmed);
+    assert.equal(plan.assignments[0].tableId, plan.tables[0].id);
+    stage = "enable reception on disposable event";
+    checked(
+      await service
+        .from("subscriptions")
+        .update({
+          plan: "premium",
+          premium_started_at: new Date().toISOString(),
+          premium_expires_at: new Date(Date.now() + 86400000).toISOString(),
+        })
+        .eq("event_id", eventId)
+        .select("event_id")
+        .single(),
+    );
+    await reception(page, person, partial);
+    stage = "verify persisted attendance, gift and unchanged seating, RSVP and campaign";
+    const guests = checked(await owner.rpc("list_workspace_guests", args));
+    const family = guests.find((guest) => guest.id === person.guestId);
+    assert.equal(family.group_size, 4);
+    assert.equal(family.arrived, true);
+    assert.equal(family.arrived_count, 3);
+    assert.equal(family.gift_amount, 318);
+    assert.equal(family.payment_method, "מזומן");
+    assert.deepEqual(await layouts(), savedLayouts);
+    assert.deepEqual(await readRows(), answers);
+    assert.deepEqual(await qa.status(), status);
     assert.deepEqual(qa.calls, ["quote", "confirm"]);
   } finally {
     try {
@@ -376,14 +486,15 @@ async function run(browser, sender) {
   console.log(
     "PASS",
     sender,
-    "VCF selection, one approval, two personal handoffs and isolated public RSVP",
+    "VCF, one approval, two personal handoffs, public RSVP, seating, arrival and gift after reload",
   );
 }
 
 // Suppress browser errors, assertion diffs and transport bodies, which may contain raw links.
 try {
-  const browser = await chromium.launch();
+  const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
+    console.log("Local VCF campaign QA", browser.browserType().name(), browser.version());
     for (const sender of ["central", "couple"]) await run(browser, sender);
   } finally {
     await browser.close();
