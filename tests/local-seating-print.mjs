@@ -1,13 +1,16 @@
 // Start tests/local-browser-qa.mjs first. Append --touch to check touch editing instead.
 // node tests/local-seating-print.mjs <local QA directory> [Playwright package root] [--realtime]
+// Append --download [--webkit] for actual file downloads instead of Chromium print emulation.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 
 const directory = process.argv[2];
-const { API_URL, ANON_KEY, app, service, chromium, checked } = localAuthFixture(false);
+const downloadTest = process.argv.includes("--download");
+const { API_URL, ANON_KEY, app, service, chromium, webkit, checked } = localAuthFixture(false);
 const owner = createClient(API_URL, ANON_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
@@ -147,7 +150,99 @@ async function seed(userId) {
   return eventId;
 }
 
+const downloadButton = (page) => page.getByRole("button", { name: "הורדת PDF", exact: true });
+
+async function checkInterruptedDownloads(page) {
+  const downloads = [];
+  const record = (file) => downloads.push(file);
+  page.on("download", record);
+  // Hold the real page encoder while the user removes names from the export.
+  await page.evaluate(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (...args) {
+      HTMLCanvasElement.prototype.toBlob = encode;
+      window.finishEncoding = () => encode.apply(this, args);
+    };
+  });
+  const content = page.getByLabel("תוכן לייצוא PDF");
+  await content.selectOption("list");
+  await downloadButton(page).click();
+  await page.waitForFunction(() => typeof window.finishEncoding === "function");
+  await content.selectOption("map");
+  await page.evaluate(() => window.finishEncoding());
+  await page.getByText(/אפשרויות הייצוא השתנו/).waitFor();
+
+  // A browser that cannot encode a page must not produce a partial file.
+  await content.selectOption("list");
+  await page.evaluate(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (callback) {
+      HTMLCanvasElement.prototype.toBlob = encode;
+      callback(null);
+    };
+  });
+  await downloadButton(page).click();
+  await page.getByText(/לא ניתן להכין את הקובץ/).waitFor();
+  await downloadButton(page).click({ trial: true });
+  page.off("download", record);
+  assert.equal(downloads.length, 0, "Stale or failed export triggered a download");
+}
+
+async function downloadPdf(page, paper, orientation, content, file = content, people = []) {
+  await page.getByLabel("גודל דף לייצוא PDF").selectOption(paper);
+  await page.getByLabel("כיוון דף לייצוא PDF").selectOption(orientation);
+  await page.getByLabel("תוכן לייצוא PDF").selectOption(content);
+  // The PDF contains raster pages. Inspect the actual drawing calls for private
+  // data and seat labels, and inspect the downloaded bytes for size and pagination.
+  await page.evaluate(() => {
+    const draw = CanvasRenderingContext2D.prototype.fillText;
+    const labels = [];
+    CanvasRenderingContext2D.prototype.fillText = function (...args) {
+      labels.push(args[0]);
+      return draw.apply(this, args);
+    };
+    window.exportLabels = () => {
+      CanvasRenderingContext2D.prototype.fillText = draw;
+      return labels.join(" ");
+    };
+  });
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    downloadButton(page).click(),
+  ]);
+  assert.equal(download.suggestedFilename(), "seating-plan.pdf");
+  const path = resolve(directory, "direct-" + file + ".pdf");
+  await download.saveAs(path);
+  const bytes = (await readFile(path)).toString("latin1");
+  assert.ok(bytes.startsWith("%PDF-") && bytes.trimEnd().endsWith("%%EOF"));
+  const pages = bytes.match(/\/Type\s*\/Page\b/g)?.length ?? 0;
+  assert.ok(pages >= (content === "both" || file === "multipage" ? 2 : 1), file + " page count");
+  const sizes = [...bytes.matchAll(/\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]/g)];
+  assert.ok(sizes.length);
+  const sides = paper === "A4" ? [595, 842] : [842, 1191];
+  if (orientation === "landscape") sides.reverse();
+  for (const [, width, height] of sizes)
+    assert.ok(Math.abs(width - sides[0]) < 1 && Math.abs(height - sides[1]) < 1, file + " size");
+  const normalize = (value) => value.replace(/[\s\u200e\u200f\u2066-\u2069]/gu, "");
+  const labels = normalize(await page.evaluate(() => window.exportLabels()));
+  for (const value of [privateNote, phone, privatePath])
+    assert.ok(!labels.includes(normalize(value)), "Private data drawn in export");
+  const expected = people.length ? people : [member, "משפחת שרון", "מושב 3"];
+  for (const value of expected)
+    assert.equal(labels.includes(normalize(value)), content !== "map", file + " · " + value);
+  for (const value of [
+    eventName,
+    "2030",
+    people.length ? "48 משובצים" : "69 משובצים",
+    file === "list" ? "שינויים שלא נשמרו" : "גרסה שמורה",
+    file === "list" ? renamed : people.length ? "אולם הרימונים" : layout,
+  ])
+    assert.ok(labels.includes(normalize(value)), file + " · " + value);
+  console.log("direct-" + file, paper, orientation, pages, "pages");
+}
+
 async function print(page, paper, orientation, content, dirty) {
+  if (downloadTest) return downloadPdf(page, paper, orientation, content);
   await page.getByLabel("גודל דף לייצוא PDF").selectOption(paper);
   await page.getByLabel("כיוון דף לייצוא PDF").selectOption(orientation);
   await page.getByLabel("תוכן לייצוא PDF").selectOption(content);
@@ -308,6 +403,30 @@ async function printLargeHall(page, eventId) {
     .locator(".seating-print-table")
     .filter({ hasText: members.at(-1).full_name })
     .waitFor({ state: "attached" });
+  if (downloadTest) {
+    const people = [...members.map((person) => person.full_name), "מושב 48"];
+    await downloadPdf(page, "A4", "landscape", "list", "multipage", people);
+    // Synthetic local background. No upload or image metadata belongs in the download.
+    const backdrop = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 400;
+      canvas.height = 300;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#f5dcb0";
+      ctx.fillRect(0, 0, 400, 300);
+      ctx.fillStyle = "#83accc";
+      ctx.fillRect(0, 0, 22, 300);
+      return canvas.toDataURL().split(",")[1];
+    });
+    await page.getByLabel("בחרו תמונת אולם").setInputFiles({
+      name: "synthetic-plan.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(backdrop, "base64"),
+    });
+    await page.getByLabel("תוכן לייצוא PDF").selectOption("both");
+    await sheet.locator(".seating-print-board image").waitFor({ state: "attached" });
+    return downloadPdf(page, "A3", "portrait", "both", "large", people);
+  }
   for (const [paper, orientation, content] of [
     ["A4", "landscape", "both"],
     ["A4", "portrait", "map"],
@@ -634,6 +753,13 @@ async function run(browser) {
       .waitFor({ state: "attached" });
     await print(page, "A4", "landscape", "both", false);
     await print(page, "A3", "landscape", "map", false);
+    if (downloadTest) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await checkInterruptedDownloads(page);
+      assert.ok(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      );
+    }
     await page.getByLabel("שם הסקיצה", { exact: true }).fill(renamed);
     await print(page, "A4", "portrait", "list", true);
 
@@ -675,11 +801,13 @@ async function run(browser) {
     await page.goto(app + "/seating");
     await page.getByText(/נתוני המוזמנים בשיבוצים חסרים/).waitFor();
     assert.ok(await page.getByRole("button", { name: /הדפסה.*PDF/ }).isDisabled());
+    if (downloadTest) assert.ok(await downloadButton(page).isDisabled());
     assert.equal(await sheet.count(), 0);
     await page.getByLabel("תוכן לייצוא PDF").selectOption("map");
     await sheet.waitFor({ state: "attached" });
     assert.equal(await sheet.locator(".seating-print-table").count(), 0);
     assert.ok(!(await sheet.textContent()).includes(member));
+    if (downloadTest) await downloadPdf(page, "A4", "portrait", "map", "denied-map");
     await page.unroute("**/rest/v1/rpc/list_workspace_guests*");
     await printLargeHall(page, eventId);
   } finally {
@@ -691,7 +819,9 @@ async function run(browser) {
   }
 }
 
-const browser = await chromium.launch();
+const browser = await (
+  downloadTest && process.argv.includes("--webkit") ? webkit : chromium
+).launch();
 try {
   await run(browser);
 } finally {

@@ -6,6 +6,7 @@ import {
   ArrowRight,
   ArrowUp,
   Copy,
+  Download,
   Lock,
   Plus,
   Printer,
@@ -536,6 +537,10 @@ function Studio({
   const [printPaper, setPrintPaper] = useState<PrintPaper>("A4");
   const [printOrientation, setPrintOrientation] = useState<PrintOrientation>("landscape");
   const [printContent, setPrintContent] = useState<PrintContent>("both");
+  const sheetRef = useRef<HTMLElement>(null);
+  const exporting = useRef(false);
+  const [preparingPdf, setPreparingPdf] = useState(false);
+  const [pdfMessage, setPdfMessage] = useState("");
   const [previewPosition, setPreviewPosition] = useState<{
     targetId: string;
     x: number;
@@ -962,6 +967,35 @@ function Studio({
       : hasUnsavedLayouts && layoutIsDirty(currentDraft)
         ? `שינויים שלא נשמרו · על בסיס גרסה ${currentDraft.version}`
         : `גרסה שמורה ${currentDraft.version}`;
+
+  async function downloadPdf() {
+    const sheet = sheetRef.current;
+    if (printBlock || !sheet || exporting.current) return;
+    exporting.current = true;
+    setPreparingPdf(true);
+    setPdfMessage("");
+    try {
+      // Use only the disclosure-limited print view. Recheck it before releasing the file.
+      const snapshot = sheet.cloneNode(true) as HTMLElement;
+      const { seatingPdf } = await import("@/lib/seating-pdf");
+      const file = await seatingPdf(snapshot, printPaper, printOrientation);
+      if (sheetRef.current !== sheet || !sheet.isEqualNode(snapshot)) {
+        setPdfMessage("נתוני הסקיצה או אפשרויות הייצוא השתנו. הורידו את הקובץ מחדש.");
+        return;
+      }
+      const url = URL.createObjectURL(file);
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "seating-plan.pdf";
+      link.click();
+    } catch {
+      setPdfMessage("לא ניתן להכין את הקובץ. נסו שוב או שמרו כ־PDF דרך חלון ההדפסה.");
+    } finally {
+      exporting.current = false;
+      setPreparingPdf(false);
+    }
+  }
 
   function commit(next: SeatingPlan) {
     if (!canEdit || next === history.present) return;
@@ -2455,6 +2489,17 @@ function Studio({
         </label>
         <button
           type="button"
+          onClick={downloadPdf}
+          disabled={!!printBlock || preparingPdf}
+          title={printBlock ?? undefined}
+          aria-busy={preparingPdf}
+          className="inline-flex min-h-11 items-center gap-1 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <Download size={16} aria-hidden="true" />
+          {preparingPdf ? "מכינים את הקובץ…" : "הורדת PDF"}
+        </button>
+        <button
+          type="button"
           onClick={() => window.print()}
           disabled={!!printBlock}
           title={printBlock ?? undefined}
@@ -2462,6 +2507,11 @@ function Studio({
         >
           <Printer size={15} /> הדפסה / שמירה כ־PDF בדפדפן
         </button>
+        {pdfMessage && (
+          <span role="status" className="text-sm text-destructive">
+            {pdfMessage}
+          </span>
+        )}
         {printContent !== "map" && printUnavailable && (
           <span role="status" className="text-sm text-destructive">
             נתוני המוזמנים בשיבוצים חסרים. טענו אותם מחדש לפני יצוא PDF.
@@ -4312,6 +4362,8 @@ function Studio({
         <p className="hidden print:block">{printBlock}</p>
       ) : (
         <SeatingPrintSheet
+          key={[currentDraft.id, printPaper, printOrientation, printContent].join(":")}
+          sheetRef={sheetRef}
           eventName={eventName}
           weddingDate={weddingDate}
           layoutName={currentDraft.name}
@@ -4334,6 +4386,7 @@ function Studio({
 
 /** The same print sheet is used by the live page and by the local PDF verification fixture. */
 export function SeatingPrintSheet({
+  sheetRef,
   eventName,
   weddingDate = null,
   layoutName,
@@ -4349,6 +4402,7 @@ export function SeatingPrintSheet({
   orientation = "landscape",
   content = "both",
 }: {
+  sheetRef?: React.Ref<HTMLElement>;
   eventName: string;
   weddingDate?: string | null;
   layoutName: string;
@@ -4466,7 +4520,12 @@ export function SeatingPrintSheet({
   }
 
   return (
-    <section className="seating-print-sheet" dir="rtl" aria-label="סקיצת אולם להדפסה">
+    <section
+      ref={sheetRef}
+      className="seating-print-sheet"
+      dir="rtl"
+      aria-label="סקיצת אולם להדפסה"
+    >
       <style>{`
         @media screen { .seating-print-sheet { display: none !important; } }
         @media print {
