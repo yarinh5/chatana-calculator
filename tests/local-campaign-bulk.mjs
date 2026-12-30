@@ -1,5 +1,5 @@
 // Start tests/local-browser-qa.mjs without --campaign-review. Local draft writes only.
-// node tests/local-campaign-bulk.mjs <local campaign QA directory> [Playwright root] [--webkit]
+// node tests/local-campaign-bulk.mjs <local campaign QA directory> [Playwright root] [--webkit] [--large]
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -7,7 +7,10 @@ import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { localCampaignStack } from "./campaign-local-stack.mjs";
 
-const [, , directory, packageRoot] = process.argv.filter((arg) => arg !== "--webkit");
+const large = process.argv.includes("--large");
+const [, , directory, packageRoot] = process.argv.filter(
+  (arg) => !["--webkit", "--large"].includes(arg),
+);
 const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localCampaignStack(directory);
 const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
 const engine = process.argv.includes("--webkit") ? "webkit" : "chromium";
@@ -33,6 +36,111 @@ async function confirm(page, action, agree) {
     assert.equal(dialog.type(), "confirm");
   });
   await Promise.all([answer, action.click()]);
+}
+
+async function largeList(page, owner, eventId, writes, mobile) {
+  stage = "extend the 32-group fixture beyond the API cap";
+  const added = Array.from({ length: 971 }, (_, i) => ({
+    id: randomUUID(),
+    event_id: eventId,
+    group_size: 2,
+    full_name: "משפחת תמר " + (i + 1),
+    phone: "+97250" + (1400000 + i),
+    email: "family" + (i + 1) + "@example.test",
+  }));
+  checked(await owner.from("guests").insert(added));
+  stage = "load full response summary";
+  const started = Date.now();
+  await page.goto(app + "/rsvp");
+  const summary = page.getByLabel("סיכום אישורי הגעה");
+  await summary.getByText("1/1003 קבוצות").waitFor({ timeout: 40000 });
+  await summary.getByText("2006", { exact: true }).waitFor();
+  const edit = button(page, "עריכה");
+  console.log(
+    "RSVP ready (ms)",
+    Date.now() - started,
+    "DOM",
+    await page.locator("*").count(),
+    "visible edit actions",
+    await edit.count(),
+  );
+  stage = "navigate to the final three groups without truncating stats";
+  assert.equal(await edit.count(), 50);
+  const pager = page.getByLabel("עמוד אישורי הגעה");
+  const status = page.getByLabel("סינון לפי סטטוס");
+  const target = added.at(-1);
+  const name = page.getByText(target.full_name, { exact: true }).filter({ visible: true });
+  assert.equal(await name.count(), 0);
+  await button(page, "העמוד הבא").click();
+  assert.equal(await pager.inputValue(), "1");
+  await pager.selectOption({ label: "עמוד 21 מתוך 21" });
+  await name.waitFor();
+  assert.equal(await edit.count(), 3);
+  assert.ok(await button(page, "העמוד הבא").isDisabled());
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await button(page, "העמוד הקודם").click();
+  assert.equal(await pager.inputValue(), "19");
+  await status.selectOption("unanswered");
+  assert.equal(await pager.inputValue(), "0");
+  await pager.selectOption("20");
+  assert.equal(await edit.count(), 2);
+  await status.selectOption("all");
+  assert.equal(await pager.inputValue(), "0");
+  stage = "find a stored international number using local digits";
+  const search = page.getByPlaceholder("חיפוש לפי שם, טלפון או אימייל");
+  await search.fill(target.phone.replace("+97250", "050-"));
+  await name.waitFor({ timeout: 4000 });
+  assert.equal(await edit.count(), 1);
+  await search.fill(target.email.toUpperCase());
+  await name.waitFor();
+  assert.equal(await edit.count(), 1);
+  await search.fill("תמר");
+  await pager.selectOption({ label: "עמוד 20 מתוך 20" });
+  assert.equal(await edit.count(), 21);
+  await search.fill("");
+  assert.equal(await pager.inputValue(), "0");
+  await pager.selectOption("20");
+  stage = "the campaign includes all groups, independent of the RSVP page";
+  await summary.getByText("1/1003 קבוצות").waitFor();
+  await button(page, "טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד").click();
+  const review = page.getByRole("group", { name: "בדיקת פרטים לפי קבוצת הזמנה" });
+  await review.getByText("נמצאו 1003 מתוך 1003 קבוצות", { exact: true }).waitFor();
+  const picker = page.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
+  assert.equal(await picker.locator("option").count(), 1003);
+  await picker.selectOption(target.id);
+  assert.equal(await picker.inputValue(), target.id);
+  assert.deepEqual(writes, []);
+
+  stage = "count partially confirmed guests before bulk seating";
+  await page.goto(app + "/seating");
+  const summaryPanel = page.getByRole("region", { name: "התאמת הושבה לאישורי הגעה" });
+  await summaryPanel
+    .getByText("1 אישרו הגעה וטרם שובצו", { exact: true })
+    .waitFor({ timeout: 30000 });
+  await button(page, "שולחן עגול").click();
+  if (mobile) await button(page, "פתח פרטי השולחן ושיבוץ").click();
+  const source = page.getByLabel("הצגת מועמדים לשיבוץ");
+  await source.selectOption("confirmed");
+  const bulk = page.getByRole("group", { name: "שיבוץ כמה קבוצות יחד" });
+  const choices = bulk.getByRole("checkbox");
+  await choices.first().waitFor();
+  assert.equal(await choices.count(), 1);
+  await bulk.getByText("משפחת גפן 1 · 1 מקומות זמינים", { exact: true }).waitFor();
+
+  stage = "assign two unanswered groups without saving or changing the RSVP";
+  await source.selectOption("awaiting");
+  const first = bulk.getByLabel("משפחת תמר 970 · 2 מקומות זמינים", { exact: true });
+  const second = bulk.getByLabel("משפחת תמר 971 · 2 מקומות זמינים", { exact: true });
+  await second.waitFor();
+  assert.equal(await choices.count(), 1002);
+  await first.check();
+  await second.check();
+  await bulk.getByText("2 קבוצות · 4 אנשים לשיבוץ").waitFor();
+  await button(bulk, "שבצו את הקבוצות שנבחרו").click();
+  await second.waitFor({ state: "detached" });
+  assert.equal(await first.count(), 0);
+  assert.equal(await choices.count(), 1000);
+  assert.deepEqual(writes, []);
 }
 
 async function exercise(browser, mobile) {
@@ -113,6 +221,7 @@ async function exercise(browser, mobile) {
     await page.locator('input[type="password"]').fill(credentials.password);
     await button(page, "התחבר").click();
     await page.waitForURL(app + "/dashboard");
+    if (large) return await largeList(page, owner, event_id, writes, mobile);
     await page.goto(app + "/rsvp");
     const open = () => button(page, "טיוטת הודעה לקבוצות הזמנה · תצוגה מקדימה בלבד").click();
     const audience = page.getByLabel("בחרו נמענים");
@@ -326,7 +435,9 @@ try {
     try {
       await exercise(browser, mobile);
       console.log(
-        "PASS bulk manual selection, exclusions, reply filter and reload",
+        large
+          ? "PASS full RSVP search, pagination, campaign and bulk seating"
+          : "PASS bulk manual selection, exclusions, reply filter and reload",
         engine,
         viewport,
       );

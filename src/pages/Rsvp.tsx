@@ -33,6 +33,7 @@ import {
 import { UpgradeDialog } from "@/components/subscription/UpgradeDialog";
 import { useRsvp } from "@/hooks/useRsvp";
 import { useAuth } from "@/hooks/use-auth";
+import { contactSearch } from "@/lib/contact-import";
 import { matchesCurrentRsvpLink, nextCampaignLinkExpiryDelay } from "@/lib/rsvp-campaign";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
@@ -52,6 +53,8 @@ import {
 import type { UpgradeReason } from "@/lib/subscription";
 
 type StatusFilter = RsvpStatus | "all" | "unanswered";
+const PAGE_SIZE = 50;
+const byName = new Intl.Collator("he-IL", { numeric: true });
 
 type EditDraft = {
   status: RsvpStatus;
@@ -73,6 +76,8 @@ function WorkspaceRsvp() {
   const canView = !!workspace.activeWorkspace && workspace.can("rsvp_view");
   const rsvp = useRsvp(canView ? eventId : null);
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const listStart = useRef<HTMLDivElement>(null);
   const location = useLocation();
   const fromNotice = isUnansweredNotice(location.state, eventId);
   const [filter, setFilter] = useState<StatusFilter>(fromNotice ? "unanswered" : "all");
@@ -101,25 +106,40 @@ function WorkspaceRsvp() {
 
   useEffect(() => {
     setSearch("");
+    setPage(0);
     setFilter(fromNotice ? "unanswered" : "all");
   }, [eventId, fromNotice, location.key]);
 
   const rows = useMemo(() => {
     const term = search.trim();
+    const matches = contactSearch(term);
     return rsvp.rows
       .filter(
         (row) =>
           filter === "all" ||
           (filter === "unanswered" ? isUnansweredRsvp(row.status) : row.status === filter),
       )
-      .filter((row) =>
-        term
-          ? [row.guest_name, row.guest_phone, row.guest_email]
-              .filter(Boolean)
-              .some((value) => String(value).includes(term))
-          : true,
-      );
+      .filter(
+        (row) =>
+          !term ||
+          matches(row.guest_name, row.guest_phone ? [row.guest_phone] : []) ||
+          row.guest_phone?.includes(term) ||
+          row.guest_email?.toLowerCase().includes(term.toLowerCase()),
+      )
+      .sort((a, b) => byName.compare(a.guest_name, b.guest_name));
   }, [filter, rsvp.rows, search]);
+
+  // Only paginate the list. Stats and the campaign editor use the full verified snapshot.
+  const pages = Math.ceil(rows.length / PAGE_SIZE);
+  const currentPage = Math.min(page, Math.max(0, pages - 1));
+  const offset = currentPage * PAGE_SIZE;
+  const visible = rows.slice(offset, offset + PAGE_SIZE);
+
+  function goToPage(next: number) {
+    setPage(next);
+    listStart.current?.focus({ preventScroll: true });
+    listStart.current?.scrollIntoView({ block: "start" });
+  }
 
   const blockEdit = () => {
     if (subscription.isExpired) {
@@ -250,7 +270,11 @@ function WorkspaceRsvp() {
                   <Search className="absolute right-3 top-3 size-4 text-muted-foreground" />
                   <input
                     value={search}
-                    onChange={(event) => setSearch(event.target.value)}
+                    onChange={(event) => {
+                      setSearch(event.target.value);
+                      setPage(0);
+                    }}
+                    aria-label="חיפוש לפי שם, טלפון או אימייל"
                     placeholder="חיפוש לפי שם, טלפון או אימייל"
                     className="min-h-11 w-full rounded-xl border border-input bg-background pr-9 text-sm"
                   />
@@ -259,7 +283,10 @@ function WorkspaceRsvp() {
                   ref={statusFilter}
                   aria-label="סינון לפי סטטוס"
                   value={filter}
-                  onChange={(event) => setFilter(event.target.value as StatusFilter)}
+                  onChange={(event) => {
+                    setFilter(event.target.value as StatusFilter);
+                    setPage(0);
+                  }}
                   className="min-h-11 rounded-xl border border-input bg-background px-3 text-sm"
                 >
                   <option value="all">כל הסטטוסים</option>
@@ -272,6 +299,33 @@ function WorkspaceRsvp() {
                 </select>
               </div>
 
+              {pages > 1 && (
+                <div
+                  ref={listStart}
+                  tabIndex={-1}
+                  className="mt-4 flex scroll-mt-24 flex-wrap items-center justify-between gap-2 rounded-lg text-sm"
+                >
+                  <span role="status" className="text-muted-foreground">
+                    קבוצות{" "}
+                    <bdi dir="ltr">
+                      {offset + 1}–{offset + visible.length}
+                    </bdi>{" "}
+                    מתוך {rows.length}
+                  </span>
+                  <select
+                    aria-label="עמוד אישורי הגעה"
+                    className="min-h-11 rounded-xl border border-input bg-background px-3"
+                    value={currentPage}
+                    onChange={(event) => setPage(Number(event.target.value))}
+                  >
+                    {Array.from({ length: pages }, (_, index) => (
+                      <option key={index} value={index}>
+                        עמוד {index + 1} מתוך {pages}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               {rows.length === 0 ? (
                 <div className="mt-4 rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
                   {filter === "unanswered" && !search.trim()
@@ -295,7 +349,7 @@ function WorkspaceRsvp() {
                         </tr>
                       </thead>
                       <tbody>
-                        {rows.map((row) => (
+                        {visible.map((row) => (
                           <RsvpTableRow
                             key={row.guest_id}
                             row={row}
@@ -313,7 +367,7 @@ function WorkspaceRsvp() {
                     </table>
                   </div>
                   <div className="mt-4 grid gap-3 lg:hidden">
-                    {rows.map((row) => (
+                    {visible.map((row) => (
                       <RsvpCard
                         key={row.guest_id}
                         row={row}
@@ -329,6 +383,26 @@ function WorkspaceRsvp() {
                     ))}
                   </div>
                 </>
+              )}
+              {pages > 1 && (
+                <nav aria-label="דפדוף באישורי הגעה" className="mt-4 flex justify-between gap-2">
+                  <Button
+                    variant="outline"
+                    className="min-h-11"
+                    disabled={currentPage === 0}
+                    onClick={() => goToPage(currentPage - 1)}
+                  >
+                    העמוד הקודם
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="min-h-11"
+                    disabled={currentPage + 1 >= pages}
+                    onClick={() => goToPage(currentPage + 1)}
+                  >
+                    העמוד הבא
+                  </Button>
+                </nav>
               )}
             </section>
           </div>
