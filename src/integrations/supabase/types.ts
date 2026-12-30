@@ -2072,6 +2072,12 @@ export type Database = {
           revision: number;
         }[];
       };
+      get_my_invitation_acceptance: {
+        Args: { _token: string };
+        Returns: {
+          event_id: string;
+        }[];
+      };
       get_public_rsvp: {
         Args: { _token: string };
         Returns: {
