@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 
 export function localAuthFixture(confirmationTest) {
-  const [, , directory, packageRoot] = process.argv;
+  const [, , directory, packageRoot] = process.argv.filter((arg) => arg !== "--webkit");
   const project = confirmationTest ? "wedding-os-qa-auth" : "wedding-os-qa";
   if (
     !directory ||
@@ -48,7 +48,7 @@ export function localAuthFixture(confirmationTest) {
   const require = createRequire(
     packageRoot ? resolve(packageRoot, "package.json") : import.meta.url,
   );
-  const { chromium } = require("playwright");
+  const { chromium, webkit } = require("playwright");
 
   const created = [];
   function checked({ error, data }, action) {
@@ -136,6 +136,7 @@ export function localAuthFixture(confirmationTest) {
     app,
     service,
     chromium,
+    webkit,
     created,
     checked,
     account,

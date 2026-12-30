@@ -19,6 +19,7 @@ import {
 import { AppTopBar } from "@/components/AppTopBar";
 import { SeatDiagram } from "@/components/seating/SeatDiagram";
 import { LargeTableSeatEditor } from "@/components/seating/LargeTableSeatEditor";
+import { GroupPlacesEditor } from "@/components/seating/GroupPlacesEditor";
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import { useGuests } from "@/hooks/useGuests";
@@ -33,6 +34,7 @@ import {
   assessSeating,
   alignSeatingItems,
   addSeatingAssignment,
+  splitSeatingAssignment,
   backgroundPlacement,
   changeHallSettings,
   changeTableCapacity,
@@ -74,7 +76,7 @@ import {
   remainingSeatingCandidateCount,
   type SeatingCandidateMode,
 } from "@/lib/seating-guest-filter";
-import { reconcileSeatingRsvp } from "@/lib/seating-rsvp";
+import { reconcileSeatingRsvp, seatingConflictTargets } from "@/lib/seating-rsvp";
 import { summarizeSeatingPlan } from "@/lib/seating-summary";
 import { newSecureUuid } from "@/lib/secure-uuid";
 import {
@@ -512,6 +514,7 @@ function Studio({
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const isMobile = useIsMobile();
   const mobilePanelRef = useRef<HTMLElement | null>(null);
+  const pendingAssignmentFocus = useRef<string | null>(null);
   const [newObjectKind, setNewObjectKind] = useState<HallObject["kind"]>("dance_floor");
   const [viewport, setViewport] = useState<Viewport>(INITIAL_VIEW);
   const [snapEnabled, setSnapEnabled] = useState(false);
@@ -668,7 +671,9 @@ function Studio({
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const focusFrame = window.requestAnimationFrame(() => {
-      mobilePanelRef.current?.querySelector<HTMLElement>("[data-seating-sheet-close]")?.focus();
+      const panel = mobilePanelRef.current;
+      if (panel && !panel.contains(document.activeElement))
+        panel.querySelector<HTMLElement>("[data-seating-sheet-close]")?.focus();
     });
     return () => {
       window.cancelAnimationFrame(focusFrame);
@@ -678,6 +683,16 @@ function Studio({
       else if (previousFocus?.isConnected) previousFocus.focus();
     };
   }, [showMobileSheet]);
+  useEffect(() => {
+    const id = pendingAssignmentFocus.current;
+    pendingAssignmentFocus.current = null;
+    if (!id) return;
+    const row = mobilePanelRef.current?.querySelector<HTMLElement>(
+      `[data-seating-assignment="${CSS.escape(id)}"]`,
+    );
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "center" });
+  }, [selectedKeys, plan.assignments]);
   const seated = useMemo(
     () =>
       new Map(
@@ -766,6 +781,7 @@ function Studio({
     plan.assignments,
     rsvpReady ? rsvpSource.rows : null,
   );
+  const conflictTargets = seatingConflictTargets(plan, rsvpReconciliation?.conflicts ?? []);
   const candidateValue =
     candidateMode === "category"
       ? candidateCategory
@@ -2695,7 +2711,7 @@ function Studio({
                   tabIndex={0}
                   role="button"
                   aria-label={`${object.label}, אובייקט באולם`}
-                  className="cursor-pointer outline-none"
+                  className="cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary-deep"
                 >
                   <rect
                     width={object.width}
@@ -2756,7 +2772,7 @@ function Studio({
                   tabIndex={0}
                   role="button"
                   aria-label={`${seatingTableLabel(table)}${table.zone ? `, אזור ${table.zone}` : ""}, ${occupiedPlaces} מתוך ${table.capacity} מקומות, ${occupancy.label}${outOfBounds ? ", חורג מגבולות האולם" : ""}`}
-                  className="cursor-pointer outline-none"
+                  className="cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary-deep"
                 >
                   <title>{`${seatingTableLabel(table)} · ${occupiedPlaces}/${table.capacity} · ${occupancy.label}`}</title>
                   {table.shape === "round" ? (
@@ -3766,7 +3782,12 @@ function Studio({
                             ? memberSource.members.find((item) => item.id === assignment.memberId)
                             : null;
                         return (
-                          <li key={assignment.id} className="rounded-lg bg-secondary/60 p-2">
+                          <li
+                            key={assignment.id}
+                            tabIndex={-1}
+                            data-seating-assignment={assignment.id}
+                            className="min-w-0 rounded-lg bg-secondary/60 p-2 focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-primary-deep"
+                          >
                             <p>
                               {assignment.memberId
                                 ? member?.full_name?.trim() || "משתתף אישי שאינו זמין ברשימה"
@@ -3850,6 +3871,35 @@ function Studio({
                                 </button>
                               </div>
                             )}
+                            {canEdit &&
+                              !selected.locked &&
+                              (!isMobile || showMobileSheet) &&
+                              assignment.memberId === null &&
+                              assignment.seatNumber === null &&
+                              assignment.count > 1 &&
+                              guest && (
+                                <GroupPlacesEditor
+                                  key={`${currentDraft.id}:${selected.id}:${assignment.id}:${assignment.count}`}
+                                  count={assignment.count}
+                                  sourceId={selected.id}
+                                  tables={plan.tables}
+                                  occupied={seated}
+                                  disabled={!guestDataReady}
+                                  onApply={(count, destination) => {
+                                    const next = splitSeatingAssignment(
+                                      plan,
+                                      guestSizes,
+                                      assignment.id,
+                                      count,
+                                      destination
+                                        ? { id: newSecureUuid(), tableId: destination }
+                                        : null,
+                                    );
+                                    pendingAssignmentFocus.current = assignment.id;
+                                    commit(next);
+                                  }}
+                                />
+                              )}
                           </li>
                         );
                       })}
@@ -4090,19 +4140,45 @@ function Studio({
                   role="alert"
                   className="mt-2 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive"
                 >
-                  <p>
-                    {rsvpReconciliation.conflicts.length} קבוצות דורשות בדיקת שיבוץ מול אישורי
-                    ההגעה:
+                  <p className="font-medium">
+                    {rsvpReconciliation.conflicts.length === 1
+                      ? "לקבוצה אחת שובצו יותר מקומות ממספר המאשרים"
+                      : `ל־${rsvpReconciliation.conflicts.length} קבוצות שובצו יותר מקומות ממספר המאשרים`}
                   </p>
-                  <ul className="mt-1 list-inside list-disc">
+                  <ul className="mt-2 space-y-2">
                     {rsvpReconciliation.conflicts.map((conflict) => (
-                      <li key={conflict.guestId}>
-                        {guestNames[conflict.guestId] ?? "קבוצה ללא שם"}: {conflict.seated} שובצו,{" "}
-                        {conflict.confirmed} אישרו ({conflict.excess} מעבר למספר המאשרים)
+                      <li key={conflict.guestId} className="break-words">
+                        <p>
+                          {guestNames[conflict.guestId] ?? "קבוצה ללא שם"}: {conflict.seated} שובצו,{" "}
+                          {conflict.confirmed} אישרו ({conflict.excess} מעבר למספר המאשרים)
+                        </p>
+                        <div className="mt-1 flex flex-wrap gap-2">
+                          {conflictTargets
+                            .get(conflict.guestId)
+                            ?.map(({ table, count, assignmentId }) => (
+                              <button
+                                key={table.id}
+                                type="button"
+                                aria-label={`הצגת השיבוץ של ${guestNames[conflict.guestId] ?? "הקבוצה"} בשולחן ${table.number}`}
+                                className="min-h-11 max-w-full rounded-xl border border-border bg-card px-3 text-start text-sm text-foreground hover:bg-secondary"
+                                onClick={() => {
+                                  pendingAssignmentFocus.current = assignmentId;
+                                  selectItem(`table:${table.id}`);
+                                  if (isMobile) setMobileSheetOpen(true);
+                                }}
+                              >
+                                {seatingTableLabel(table)} ·{" "}
+                                {count === 1 ? "מקום אחד" : `${count} מקומות`}
+                                {table.locked && " · נעול"}
+                              </button>
+                            ))}
+                        </div>
                       </li>
                     ))}
                   </ul>
-                  <p className="mt-1">השיבוצים נשמרו. בדקו אותם לפני האירוע.</p>
+                  <p className="mt-2">
+                    אישורי הגעה אינם משנים שיבוצים אוטומטית. בחרו שולחן לבדיקת המקומות.
+                  </p>
                 </div>
               )}
             </>
