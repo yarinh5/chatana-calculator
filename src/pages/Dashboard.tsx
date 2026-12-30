@@ -15,6 +15,7 @@ import { HealthScorePanel } from "@/components/dashboard/HealthScorePanel";
 import { GiftChart } from "@/components/dashboard/GiftChart";
 import { AppTopBar } from "@/components/AppTopBar";
 import { daysUntilWedding } from "@/lib/dashboard-overview";
+import { formatRsvpResponseRate } from "@/lib/rsvp";
 import { summarizeTasks } from "@/lib/task-domain";
 import { buildHealthScoreEvidence, type Evidence } from "@/lib/health-score-evidence";
 import { resolvePaymentNoticeTarget } from "@/lib/notifications";
@@ -324,13 +325,7 @@ export default function Dashboard() {
           <OverviewCard
             title="אישורי הגעה"
             to="/rsvp"
-            value={
-              overview.rsvp.data
-                ? overview.rsvp.data.groups
-                  ? `${overview.rsvp.data.responseRate}%`
-                  : "אין קבוצות"
-                : null
-            }
+            value={overview.rsvp.data ? formatRsvpResponseRate(overview.rsvp.data) : null}
             detail={
               overview.rsvp.data && overview.rsvp.data.groups
                 ? overview.rsvp.data.groups === 1
@@ -422,7 +417,7 @@ export default function Dashboard() {
                 color="bg-gold"
               />
               <p className="mt-2 text-muted-foreground">
-                {overview.rsvp.data.responseRate}% מקבוצות ההזמנה השיבו
+                {formatRsvpResponseRate(overview.rsvp.data)} מקבוצות ההזמנה השיבו
               </p>
               {overview.rsvp.error && (
                 <p className="mt-1 text-amber-700">הרענון נכשל; מוצגים הנתונים האחרונים שנטענו.</p>

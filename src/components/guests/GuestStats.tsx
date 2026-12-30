@@ -1,5 +1,6 @@
 import { Users, UserCheck, Gift, Mail, TrendingUp, TrendingDown } from "lucide-react";
 import { formatILS } from "@/lib/wedding-data";
+import { formatGuestRate } from "@/lib/guest-domain";
 import type { GiftSummary } from "@/lib/gifts";
 
 type Stats = {
@@ -83,7 +84,11 @@ export function GuestStats({
             icon={<UserCheck size={18} />}
             label="הגיעו בפועל"
             value={`${stats.arrivedCount} / ${stats.totalInvited}`}
-            sub={`${stats.arrivedRate}% מהמוזמנים`}
+            sub={
+              stats.totalInvited
+                ? `${formatGuestRate(stats.arrivedCount, stats.totalInvited, stats.arrivedRate)} מהמוזמנים`
+                : undefined
+            }
             tone={stats.arrivedCount > 0 ? "success" : "neutral"}
           />
         )}

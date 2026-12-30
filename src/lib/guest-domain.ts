@@ -1,6 +1,13 @@
 export const SIDES = ["חתן", "כלה", "משותף"] as const;
 export type GuestSide = (typeof SIDES)[number];
 
+// Only exact counts can justify reporting that nobody or everybody participated.
+export function formatGuestRate(count: number, total: number, roundedPercent: number) {
+  if (roundedPercent === 0 && count > 0) return "פחות מ־1%";
+  if (roundedPercent === 100 && count < total) return "מעל 99%";
+  return `${roundedPercent}%`;
+}
+
 export const GUEST_AGE_GROUPS = [
   { value: "adult", label: "מבוגר" },
   { value: "child", label: "ילד" },

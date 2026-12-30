@@ -7,7 +7,7 @@ import {
   summarizeInvitationGroups,
   summarizeVendorCounts,
 } from "./dashboard-overview.ts";
-import { calculateRsvpStats } from "./rsvp.ts";
+import { calculateRsvpStats, formatRsvpResponseRate } from "./rsvp.ts";
 import { loadCompleteGuestRows } from "./guest-pagination.ts";
 import { loadCompleteRsvpRows } from "./rsvp-pagination.ts";
 import { summarizeGifts } from "./gifts.ts";
@@ -89,6 +89,33 @@ test("RSVP overview needs only count and status fields, without guest contact da
   assert.equal(stats.confirmed, 1);
   assert.equal(stats.declined, 1);
   assert.equal(stats.awaiting, 3);
+});
+
+test("RSVP percentages reserve 0% and 100% for actual group response endpoints", async () => {
+  assert.equal(formatRsvpResponseRate(calculateRsvpStats([])), "אין קבוצות");
+  for (const [replies, label] of [
+    [0, "0%"],
+    [1, "פחות מ־1%"],
+    [502, "50%"],
+    [1002, "מעל 99%"],
+    [1003, "100%"],
+  ]) {
+    const source = Array.from({ length: 1003 }, (_, index) => ({
+      guest_id: String(index).padStart(4, "0"),
+      group_size: 3,
+      status: index < replies ? "partially_confirmed" : "awaiting_response",
+      confirmed_count: index < replies ? 1 : null,
+    }));
+    const rows = await loadCompleteRsvpRows(async (from, to) => ({
+      data: source.slice(from, to + 1),
+      count: source.length,
+      error: null,
+    }));
+    const stats = calculateRsvpStats(rows);
+    assert.equal(stats.respondedGroups, replies);
+    assert.equal(stats.awaiting, (source.length - replies) * 3);
+    assert.equal(formatRsvpResponseRate(stats), label);
+  }
 });
 
 test("dashboard aggregates complete ordered guest and RSVP pages", async () => {

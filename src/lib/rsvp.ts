@@ -1,5 +1,6 @@
 import type { Database } from "@/integrations/supabase/types";
 import { normalizePhone } from "./contact-import.ts";
+import { formatGuestRate } from "./guest-domain.ts";
 import { containsPersonalRsvpLink } from "./rsvp-campaign.ts";
 
 export type RsvpStatus = Database["public"]["Enums"]["rsvp_status"];
@@ -153,6 +154,10 @@ export function calculateRsvpStats(rows: readonly RsvpStatsInput[]) {
 }
 
 export type RsvpStats = ReturnType<typeof calculateRsvpStats>;
+
+export function formatRsvpResponseRate({ groups, respondedGroups, responseRate }: RsvpStats) {
+  return groups ? formatGuestRate(respondedGroups, groups, responseRate) : "אין קבוצות";
+}
 
 export function normalizePhoneForWhatsapp(phone: string | null | undefined) {
   return normalizePhone(phone ?? "")?.slice(1) ?? null;

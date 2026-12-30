@@ -43,6 +43,7 @@ import {
   RSVP_STATUSES,
   buildWhatsappMessage,
   formatRsvpDate,
+  formatRsvpResponseRate,
   isUnansweredRsvp,
   normalizePhoneForWhatsapp,
   validateConfirmedCount,
@@ -460,7 +461,11 @@ function Stats({ stats }: { stats: RsvpStats }) {
     ["לא מגיעים", stats.declined, "אנשים"],
     ["ממתינים", stats.awaiting, "אנשים"],
     ["אישרו חלקית", stats.partialGroups, "קבוצות"],
-    ["אחוז מענה", `${stats.responseRate}%`, `${stats.respondedGroups}/${stats.groups} קבוצות`],
+    [
+      "אחוז מענה",
+      formatRsvpResponseRate(stats),
+      stats.groups ? `${stats.respondedGroups}/${stats.groups} קבוצות` : "",
+    ],
   ];
   return (
     <section
