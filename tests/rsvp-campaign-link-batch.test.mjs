@@ -152,6 +152,7 @@ function fixture(t, { size = 8, concurrency = 4, timeoutMs = 8000, issueFirst = 
     {
       timeoutMs,
       concurrency,
+      canPrepareTemplate: (scope) => mock.checkTemplate(scope),
       async submit({ phone, body }) {
         messages.push({ phone, body });
         return { kind: "accepted", providerMessageId: randomUUID() };
@@ -161,6 +162,13 @@ function fixture(t, { size = 8, concurrency = 4, timeoutMs = 8000, issueFirst = 
   );
   mock.prices = 0;
   mock.offers = 0;
+  mock.checkTemplate = () => true;
+  mock.templateScope = {
+    senderSource: batch.senderSource,
+    senderId: batch.senderId,
+    quoteId: batch.quoteId,
+    template: batch.template,
+  };
   mock.eventId = scope.eventId;
   mock.price = (source, limits = {}) =>
     store.quoteDraft(
@@ -206,6 +214,56 @@ test("pricing without prior links does not depend on a resolver", async (t) => {
   const f = fixture(t, { size: 1, issueFirst: true });
   assert.equal((await f.price()).recipientCount, 1);
 });
+
+test("no offer is persisted if the quoted sender cannot use the saved template", async (t) => {
+  const f = fixture(t, { size: 1, issueFirst: true });
+  for (const decision of [false, "true", null]) {
+    const seen = [];
+    await assert.rejects(
+      f.price(
+        {},
+        {
+          canPrepareTemplate(request) {
+            seen.push(request);
+            return decision;
+          },
+        },
+      ),
+      /^Error: campaign_template_unavailable$/,
+    );
+    assert.deepEqual(seen, [f.templateScope]);
+  }
+  assert.equal(f.offers, 0);
+});
+
+for (const scheduled of [false, true]) {
+  test(
+    "template removed during link checks stops " +
+      (scheduled ? "resume" : "confirmation") +
+      " before any claim",
+    async (t) => {
+      const f = fixture(t, { size: 3, issueFirst: true });
+      const seen = [];
+      const lookup = f.lookup;
+      let approved = true;
+      f.checkTemplate = (request) => {
+        seen.push(request);
+        return approved;
+      };
+      f.lookup = async (request) => {
+        approved = false;
+        return lookup(request);
+      };
+      await assert.rejects(f.run(scheduled), /^Error: campaign_template_unavailable$/);
+      assert.deepEqual(seen, [f.templateScope]);
+      assert.deepEqual([f.commits.length, f.messages.length], [0, 0]);
+      approved = true;
+      f.lookup = lookup;
+      assert.equal((await f.run(scheduled)).accepted, 3);
+      assert.equal(f.commits.length, 1);
+    },
+  );
+}
 
 test("missing, unavailable, interrupted or failing link checks prevent a new offer", async (t) => {
   const f = fixture(t);

@@ -298,15 +298,32 @@ function outboundMessages(
   });
 }
 
-type PolicyLimits = { timeoutMs: number; concurrency?: number; signal?: AbortSignal };
+type TemplateScope = Readonly<
+  Pick<CampaignQuote, "senderId" | "senderSource" | "quoteId"> & { template: string }
+>;
+export type CampaignTemplateCheck = (scope: TemplateScope) => boolean;
+type PolicyLimits = {
+  timeoutMs: number;
+  concurrency?: number;
+  signal?: AbortSignal;
+  canPrepareTemplate?: CampaignTemplateCheck;
+};
 
 export class CampaignQuoteBlocked extends Error {
-  readonly reason: "campaign_links_unavailable" | "campaign_draft_reserved";
+  readonly reason:
+    "campaign_links_unavailable" | "campaign_draft_reserved" | "campaign_template_unavailable";
 
   constructor(reason: CampaignQuoteBlocked["reason"]) {
     super(reason);
     this.reason = reason;
   }
+}
+
+// Generic test transports may have no external registry. WhatsApp checks the
+// approved binding independently of the eligibility service's template flag.
+function requireTemplate(check: CampaignTemplateCheck | undefined, scope: TemplateScope) {
+  if (check && check(scope) !== true)
+    throw new CampaignQuoteBlocked("campaign_template_unavailable");
 }
 
 // Race only an independent lookup. A provider that ignores abort must never
@@ -635,13 +652,20 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
       currency,
       draftVersion,
     };
+    const originDigest = await fieldDigest(publicOrigin);
+    requireTemplate(preflight?.canPrepareTemplate, {
+      senderId: internalId(senderId),
+      senderSource,
+      quoteId: review.quoteId,
+      template,
+    });
     const saved = await write("save_campaign_offer", {
       ...draftArgs(args),
       _offer: {
         ...review,
         senderId: internalId(senderId),
         capacityId: internalId(capacityId),
-        originDigest: await fieldDigest(publicOrigin),
+        originDigest,
         audienceDigest,
       },
     });
@@ -718,7 +742,16 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     } catch {
       throw Error("Campaign eligibility verification failed");
     }
-    return plan(actorId, capacityId, quote, confirmation, checks, Date.now(), limits?.signal);
+    return plan(
+      actorId,
+      capacityId,
+      quote,
+      confirmation,
+      checks,
+      Date.now(),
+      limits?.signal,
+      limits?.canPrepareTemplate,
+    );
   }
 
   // A response lost after claiming work must never lead to a second claim.
@@ -752,6 +785,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     current: CampaignChecks,
     nowMs: number,
     signal?: AbortSignal,
+    canPrepareTemplate?: CampaignTemplateCheck,
   ) {
     // Keep the exact approval and recipient snapshot stable across the database calls.
     ({ quote, current, confirmation } = structuredClone({ quote, current, confirmation }));
@@ -818,6 +852,14 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
         ),
       },
     };
+    // The sender's template may have changed since pricing or scheduling.
+    // Check after asynchronous lookups, before reserving quota or issuing links.
+    requireTemplate(canPrepareTemplate, {
+      senderId: quote.senderId,
+      senderSource: quote.senderSource,
+      quoteId: quote.quoteId,
+      template: current.template,
+    });
     // Once the RPC starts the claim may already have won. Always finish the handoff.
     const beforeCommit = Date.now();
     if (
@@ -862,6 +904,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     current: CampaignChecks,
     nowMs: number,
     signal?: AbortSignal,
+    canPrepareTemplate?: CampaignTemplateCheck,
   ) {
     const { eventId, campaignId, actorId, capacityId, quoteId, scheduledAtMs, expiresAtMs } =
       pendingBatch;
@@ -891,7 +934,16 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
         issueOnClaim,
       })),
     };
-    return plan(actorId, capacityId, quote, pendingBatch.confirmation, current, nowMs, signal);
+    return plan(
+      actorId,
+      capacityId,
+      quote,
+      pendingBatch.confirmation,
+      current,
+      nowMs,
+      signal,
+      canPrepareTemplate,
+    );
   }
 
   // A restarted process only needs the schedule cursor. Never reuse the initial
@@ -941,7 +993,13 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     }
     // Recheck the exact audience, links, authorization and approval at commit
     // time under lock, including changes that happened while verifying consent.
-    return resume(batch, current, Math.max(nowMs, Date.now()), limits?.signal);
+    return resume(
+      batch,
+      current,
+      Math.max(nowMs, Date.now()),
+      limits?.signal,
+      limits?.canPrepareTemplate,
+    );
   }
 
   async function transition(

@@ -1280,6 +1280,8 @@ async function checkWhatsAppResponses() {
   const { senderId, senderSource, quoteId, campaignId } = batch.quote;
   const route = { accountId: "250", phoneNumberId: "251" };
   const calls = [];
+  let approved = false;
+  let credentialReads = 0;
   const id = "wamid." + randomUUID();
   const transport = createWhatsAppTemplateTransport({
     concurrency: 2,
@@ -1291,17 +1293,15 @@ async function checkWhatsAppResponses() {
       senderSource,
       quoteId,
       sourceTemplate: template,
-      status: "APPROVED",
+      status: approved ? "APPROVED" : "PAUSED",
       name: "invitation",
       language: "he",
       body: "שלום {{1}} {{2}}",
     }),
-    resolveCredential: () => ({
-      ...route,
-      senderId,
-      senderSource,
-      accessToken: "fake-couple-token",
-    }),
+    resolveCredential: () => {
+      credentialReads++;
+      return { ...route, senderId, senderSource, accessToken: "fake-couple-token" };
+    },
     async send(request) {
       assert.equal(request.url, "https://graph.facebook.com/v23.0/251/messages");
       assert.equal(request.redirect, "error");
@@ -1331,8 +1331,24 @@ async function checkWhatsAppResponses() {
   });
   const dispatcher = createCampaignDispatcher(store, transport);
   const run = () => dispatcher.resumePending(pending, policy, Date.now());
+  // The registry changed after scheduling, even though the consent service
+  // still grants eligibility. The original reservation must stay recoverable.
+  await assert.rejects(run(), /campaign_template_unavailable/);
+  assert.equal(credentialReads, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(linkCount(campaignId), 0);
+  assert.equal(remaining(pending.capacityId), 0);
+  const waiting = await store.load(owner.eid, campaignId);
+  assert.equal(waiting.jobs.length, people.length);
+  assert.ok(waiting.jobs.every((job) => !job.claimed && job.status === "queued"));
+  approved = true;
   assert.deepEqual(await run(), { accepted: 1, rejected: 1, unresolved: 3 });
   assert.deepEqual(await run(), { accepted: 0, rejected: 0, unresolved: 0 });
+  assert.equal(linkCount(campaignId), people.length);
+  assert.equal(credentialReads, people.length);
+  console.log(
+    "PASS paused template preserves the reservation without links until approval returns",
+  );
   assert.deepEqual(calls.sort(), [0, 1, 2, 3, 4]);
   const jobs = async () => {
     const queue = await store.load(owner.eid, campaignId);

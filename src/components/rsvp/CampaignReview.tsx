@@ -129,6 +129,7 @@ function ReviewActions({
   const [submitted, setSubmitted] = useState<{
     offer: CampaignOffer;
     plannedInstant: number | null;
+    templateUnavailable?: boolean;
   } | null>(null);
   const [status, setStatus] = useState<CampaignStatus | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -207,12 +208,24 @@ function ReviewActions({
       const { data, error } = await supabase.functions.invoke("rsvp-campaign-review", { body });
       if (!mounted.current) return;
       if (
-        action === "quote" &&
+        (action === "quote" || action === "confirm") &&
         error?.context instanceof Response &&
         error.context.status === 409
       ) {
         const reason = (await error.context.json().catch(() => null))?.error;
         if (!mounted.current || revision.current !== requesting) return;
+        if (action === "confirm") {
+          if (reason !== "campaign_template_unavailable") throw error;
+          setSubmitted((request) => request && { ...request, templateUnavailable: true });
+          setMessage("התבנית כבר אינה זמינה למספר שבחרתם. חזרו לבדיקת העלות כדי לקבל הצעה חדשה.");
+          return;
+        }
+        if (reason === "campaign_template_unavailable") {
+          setMessage(
+            "אין תבנית WhatsApp מאושרת שתואמת לנוסח ולמספר שבחרתם. אפשר לשנות את הנוסח או את מספר השליחה, לשמור את הטיוטה ולבדוק שוב.",
+          );
+          return;
+        }
         if (reason === "campaign_links_unavailable") {
           setMessage(
             "אין גישה לכל הקישורים האישיים המקוריים. נסו שוב מאוחר יותר או הסירו מהבחירה קבוצות עם קישור פעיל. הקישורים הקיימים לא שונו.",
@@ -319,18 +332,29 @@ function ReviewActions({
               <CampaignDeliverySummary status={status} />
             </div>
           )}
-          <Button
-            type="button"
-            variant="outline"
-            disabled={!!pending}
-            onClick={() => void run("status")}
-          >
-            {pending === "confirm"
-              ? "האישור בבדיקה…"
-              : pending === "status"
-                ? "בודקים מצב…"
-                : "בדיקת מצב האישור"}
-          </Button>
+          {submitted.templateUnavailable ? (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!!pending}
+              onClick={() => setSubmitted(null)}
+            >
+              חזרה לבדיקת עלות
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!!pending}
+              onClick={() => void run("status")}
+            >
+              {pending === "confirm"
+                ? "האישור בבדיקה…"
+                : pending === "status"
+                  ? "בודקים מצב…"
+                  : "בדיקת מצב האישור"}
+            </Button>
+          )}
         </>
       ) : missed ? (
         <p role="alert">המועד המתוכנן עבר. בחרו מועד חדש ושמרו את הטיוטה.</p>

@@ -14,6 +14,7 @@ import {
   matchesDeliverySummary,
 } from "../src/lib/campaign-review.ts";
 import { createCampaignReviewHandler } from "../supabase/functions/_shared/rsvp-campaign-review.ts";
+import { CampaignQuoteBlocked } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
 
 const origin = "https://example.test";
 const eventId = randomUUID(),
@@ -495,6 +496,38 @@ test("cancel requires an exact reference, successful write and verified unclaime
       store: { cancelApproval: async () => written, draftStatus: async () => snapshot },
     }).handler(request(body));
     assert.equal(response.status, expected);
+  }
+});
+
+test("template refusal allows repricing only after checking for a concurrent approval", async () => {
+  for (const [result, expected] of [
+    [null, 409],
+    [status, 200],
+    [undefined, 502],
+  ]) {
+    const { handler, calls } = fixture({
+      store: {
+        async confirmDraft() {
+          throw new CampaignQuoteBlocked("campaign_template_unavailable");
+        },
+        async draftStatus(scope, id) {
+          calls.push([scope, id]);
+          if (result === undefined) throw Error("private lookup details");
+          return result;
+        },
+      },
+    });
+    const response = await handler(request(confirm));
+    assert.equal(response.status, expected);
+    assert.deepEqual(calls, [[{ actorId, eventId, draftVersion }, offer.quoteId]]);
+    assert.deepEqual(
+      await response.json(),
+      result === null
+        ? { error: "campaign_template_unavailable" }
+        : result
+          ? { status }
+          : { error: "campaign_review_unavailable" },
+    );
   }
 });
 

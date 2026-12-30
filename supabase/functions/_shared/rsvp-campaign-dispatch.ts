@@ -1,5 +1,9 @@
 import { validProviderMessageId, type CampaignJob } from "./rsvp-campaign-queue.ts";
-import type { createCampaignStore, CampaignWorkerPolicy } from "./rsvp-campaign-store.ts";
+import type {
+  createCampaignStore,
+  CampaignWorkerPolicy,
+  CampaignTemplateCheck,
+} from "./rsvp-campaign-store.ts";
 
 type Store = Pick<
   ReturnType<typeof createCampaignStore>,
@@ -14,6 +18,7 @@ type Report = { accepted: number; rejected: number; unresolved: number };
 export type CampaignTransport = {
   concurrency: number;
   timeoutMs: number;
+  canPrepareTemplate?: CampaignTemplateCheck;
   submit(
     request: Readonly<{
       senderId: string;
@@ -179,6 +184,12 @@ export function createCampaignDispatcher(
     return report;
   }
 
+  const limits = {
+    timeoutMs,
+    concurrency,
+    signal,
+    canPrepareTemplate: transport.canPrepareTemplate,
+  };
   return {
     async confirmDraft(
       request: Parameters<Store["confirmDraft"]>[0],
@@ -186,11 +197,7 @@ export function createCampaignDispatcher(
       policy: CampaignWorkerPolicy,
     ) {
       if (typeof policy?.authorizedPhone !== "function") throw Error("Missing campaign policy");
-      const prepared = await store.confirmDraft(request, approval, policy, {
-        timeoutMs,
-        concurrency,
-        signal,
-      });
+      const prepared = await store.confirmDraft(request, approval, policy, limits);
       return deliver(prepared, request.actorId, policy);
     },
     async resumePending(
@@ -199,11 +206,7 @@ export function createCampaignDispatcher(
       nowMs: number,
     ) {
       if (typeof policy?.authorizedPhone !== "function") throw Error("Missing campaign policy");
-      const prepared = await store.resumePending(batch, policy, nowMs, {
-        timeoutMs,
-        concurrency,
-        signal,
-      });
+      const prepared = await store.resumePending(batch, policy, nowMs, limits);
       return deliver(prepared, batch.actorId, policy);
     },
   };

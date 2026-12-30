@@ -58,6 +58,47 @@ function submit(send, signal = new AbortController().signal) {
   return client(send).submit(job, signal);
 }
 
+test("template preflight checks the exact sender and body without credentials or network", () => {
+  const { senderId, senderSource, quoteId, template } = job;
+  const scope = { senderId, senderSource, quoteId, template };
+  let calls = 0;
+  const unused = () => {
+    calls++;
+    return null;
+  };
+  const accepts = (resolve) => client(unused, resolve, unused).canPrepareTemplate(scope);
+  assert.equal(
+    accepts(() => approved),
+    true,
+  );
+  for (const patch of [
+    { senderId: "wrong" },
+    { senderSource: "central" },
+    { quoteId: "old" },
+    { status: "PAUSED" },
+    { accountId: "" },
+    { phoneNumberId: "wrong" },
+    { body: "שלום {{2}} {{1}}" },
+    { body: "הזמנה {{1}} {{2}}" },
+    { language: "" },
+  ])
+    assert.equal(
+      accepts(() => ({ ...approved, ...patch })),
+      false,
+    );
+  assert.equal(
+    accepts(() => null),
+    false,
+  );
+  assert.equal(
+    accepts(() => {
+      throw Error("private registry details");
+    }),
+    false,
+  );
+  assert.equal(calls, 0);
+});
+
 test("only the configured sender route and verified positional template reach the client", async () => {
   for (const senderSource of ["central", "couple"]) {
     const route =

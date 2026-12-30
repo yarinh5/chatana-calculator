@@ -131,6 +131,7 @@ export function createCampaignReviewHandler(services: ReviewServices) {
         const offer = await store.quoteDraft(scope, pricing, body.previewDigest, {
           source: eligibility,
           timeoutMs: transport.timeoutMs,
+          canPrepareTemplate: transport.canPrepareTemplate,
           signal: request.signal,
         });
         if (!validCampaignOffer(offer) || offer.draftVersion !== scope.draftVersion)
@@ -138,12 +139,24 @@ export function createCampaignReviewHandler(services: ReviewServices) {
         return Response.json({ offer }, { headers });
       }
       let quoteId: string;
+      let templateUnavailable = false;
       if (action === "confirm") {
         if (!validApproval(body.approval)) return fail(400);
         if (!eligibility?.verify || !dispatcher) return fail(503);
         quoteId = body.approval.quoteId;
-        const report = await dispatcher.confirmDraft(scope, body.approval, eligibility);
-        if (report.unresolved) return fail(502);
+        try {
+          const report = await dispatcher.confirmDraft(scope, body.approval, eligibility);
+          if (report.unresolved) return fail(502);
+        } catch (error) {
+          // Only the template check before commit can signal this refusal.
+          // A concurrent confirmation may already have booked this offer.
+          if (
+            !(error instanceof CampaignQuoteBlocked) ||
+            error.reason !== "campaign_template_unavailable"
+          )
+            throw error;
+          templateUnavailable = true;
+        }
       } else {
         if (!validReviewId(body.quoteId)) return fail(400);
         quoteId = body.quoteId;
@@ -156,6 +169,8 @@ export function createCampaignReviewHandler(services: ReviewServices) {
       }
       const status = await store.draftStatus(scope, quoteId);
       if (status !== null && !validCampaignStatus(status)) return fail(502);
+      if (templateUnavailable && status === null)
+        return Response.json({ error: "campaign_template_unavailable" }, { status: 409, headers });
       if (action === "cancel" && (!status?.cancelled || status.claimed)) return fail(502);
       return Response.json({ status }, { headers });
     } catch (error) {

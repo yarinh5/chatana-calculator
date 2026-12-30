@@ -1,6 +1,6 @@
 import type { CampaignTransport } from "./rsvp-campaign-dispatch.ts";
 import { validProviderMessageId } from "./rsvp-campaign-queue.ts";
-import { buildWhatsAppTemplate } from "./rsvp-campaign-template.ts";
+import { buildWhatsAppTemplate, checkWhatsAppTemplate } from "./rsvp-campaign-template.ts";
 
 type Submission = Parameters<CampaignTransport["submit"]>[0];
 type Result = Awaited<ReturnType<CampaignTransport["submit"]>>;
@@ -100,23 +100,42 @@ export function createWhatsAppTemplateTransport({
     typeof send !== "function"
   )
     throw new Error("Missing WhatsApp template services");
+  function resolveBinding({
+    senderId,
+    senderSource,
+    quoteId,
+  }: Pick<Submission, "senderId" | "senderSource" | "quoteId">) {
+    if (senderSource !== "central" && senderSource !== "couple") return null;
+    const binding = resolve({ senderId, senderSource, quoteId });
+    if (
+      !binding ||
+      !validWhatsAppAccountId(binding.accountId) ||
+      !validWhatsAppAccountId(binding.phoneNumberId)
+    )
+      return null;
+    return binding;
+  }
   return {
     concurrency,
     timeoutMs,
+    canPrepareTemplate(scope) {
+      try {
+        const binding = resolveBinding(scope);
+        if (!binding) return false;
+        checkWhatsAppTemplate(scope, binding);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     async submit(job, signal) {
       if (signal.aborted) return uncertain;
       let request: Request;
       let to: string;
       try {
-        const { senderId, senderSource, quoteId } = job;
-        const binding = resolve({ senderId, senderSource, quoteId });
-        if (
-          !binding ||
-          (senderSource !== "central" && senderSource !== "couple") ||
-          !validWhatsAppAccountId(binding.accountId) ||
-          !validWhatsAppAccountId(binding.phoneNumberId)
-        )
-          return rejected;
+        const { senderId, senderSource } = job;
+        const binding = resolveBinding(job);
+        if (!binding) return rejected;
         const { accountId, phoneNumberId } = binding;
         const payload = buildWhatsAppTemplate(job, binding);
         if (signal.aborted) return uncertain;
