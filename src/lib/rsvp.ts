@@ -1,4 +1,5 @@
 import type { Database } from "@/integrations/supabase/types";
+import { normalizePhone } from "./contact-import.ts";
 
 export type RsvpStatus = Database["public"]["Enums"]["rsvp_status"];
 
@@ -140,11 +141,7 @@ export function calculateRsvpStats(rows: readonly RsvpStatsInput[]) {
 export type RsvpStats = ReturnType<typeof calculateRsvpStats>;
 
 export function normalizePhoneForWhatsapp(phone: string | null | undefined) {
-  const digits = (phone ?? "").replace(/\D/g, "");
-  if (!digits) return null;
-  if (digits.startsWith("972")) return digits;
-  if (digits.startsWith("0")) return `972${digits.slice(1)}`;
-  return digits.length >= 8 ? digits : null;
+  return normalizePhone(phone ?? "")?.slice(1) ?? null;
 }
 
 export function buildWhatsappMessage({

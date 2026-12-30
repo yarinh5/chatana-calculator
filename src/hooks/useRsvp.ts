@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { calculateRsvpStats, type RsvpRow, type RsvpStatus } from "@/lib/rsvp";
 import { loadCompleteRsvpRows } from "@/lib/rsvp-pagination";
@@ -17,18 +18,21 @@ type RsvpSettings = {
   rsvp_collect_dietary: boolean;
 };
 
-const rowsKey = (eventId: string | null | undefined) => ["rsvp", eventId, "rows"] as const;
-const settingsKey = (eventId: string | null | undefined) => ["rsvp", eventId, "settings"] as const;
+const rowsKey = (eventId: string | null | undefined, userId: string | undefined) =>
+  ["rsvp", eventId, "rows", userId] as const;
+const settingsKey = (eventId: string | null | undefined, userId: string | undefined) =>
+  ["rsvp", eventId, "settings", userId] as const;
 const EMPTY_RSVP_ROWS: RsvpRow[] = [];
 
 export function useRsvp(eventId: string | null | undefined) {
+  const userId = useAuth().user?.id;
   const queryClient = useQueryClient();
   const pendingContactRef = useRef(new Set<string>());
   const [pendingContactKeys, setPendingContactKeys] = useState<Set<string>>(new Set());
 
   const rowsQuery = useQuery<RsvpRow[], Error>({
-    queryKey: rowsKey(eventId),
-    enabled: !!eventId,
+    queryKey: rowsKey(eventId, userId),
+    enabled: !!eventId && !!userId,
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
     queryFn: async () => {
@@ -43,8 +47,8 @@ export function useRsvp(eventId: string | null | undefined) {
   });
 
   const settingsQuery = useQuery<RsvpSettings, Error>({
-    queryKey: settingsKey(eventId),
-    enabled: !!eventId,
+    queryKey: settingsKey(eventId, userId),
+    enabled: !!eventId && !!userId,
     refetchOnWindowFocus: true,
     queryFn: async () => {
       if (!eventId) return { rsvp_collect_dietary: false };
@@ -59,10 +63,10 @@ export function useRsvp(eventId: string | null | undefined) {
   const invalidate = useCallback(async () => {
     if (!eventId) return;
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: rowsKey(eventId) }),
-      queryClient.invalidateQueries({ queryKey: settingsKey(eventId) }),
+      queryClient.invalidateQueries({ queryKey: rowsKey(eventId, userId) }),
+      queryClient.invalidateQueries({ queryKey: settingsKey(eventId, userId) }),
     ]);
-  }, [eventId, queryClient]);
+  }, [eventId, userId, queryClient]);
 
   const refresh = useCallback(async () => {
     if (!eventId) return;
@@ -126,16 +130,17 @@ export function useRsvp(eventId: string | null | undefined) {
     async (guestId: string) => {
       const { data, error } = await supabase.rpc("issue_guest_rsvp_link", { _guest_id: guestId });
       const row = data?.[0];
-      if (error || !row?.token) {
-        toast.error("יצירת הקישור נכשלה");
+      if (
+        error ||
+        data?.length !== 1 ||
+        !row?.token ||
+        row.guest_id !== guestId ||
+        !row.expires_at
+      ) {
         await refresh();
-        return null;
+        throw new Error("Unable to verify issued RSVP link");
       }
-      try {
-        await invalidate();
-      } catch {
-        toast.warning("הקישור נוצר, אך הרשימה לא התרעננה. בדקו את מצב הקבוצה לפני שימוש.");
-      }
+      await invalidate();
       return row;
     },
     [invalidate, refresh],
@@ -147,12 +152,10 @@ export function useRsvp(eventId: string | null | undefined) {
         _guest_id: guestId,
       });
       if (error || data !== true) {
-        toast.error("ביטול הקישור נכשל");
         await refresh();
         return false;
       }
       await invalidate();
-      toast.success("הקישור בוטל");
       return true;
     },
     [invalidate, refresh],

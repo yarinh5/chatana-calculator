@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { validateConfirmedCount } from "../src/lib/rsvp.ts";
+import { normalizePhoneForWhatsapp, validateConfirmedCount } from "../src/lib/rsvp.ts";
+
+test("one-off WhatsApp links use the same international destination as an imported contact", () => {
+  assert.equal(normalizePhoneForWhatsapp("052-555-0123"), "972525550123");
+  assert.equal(normalizePhoneForWhatsapp("00 44 7700 900123"), "447700900123");
+  assert.equal(normalizePhoneForWhatsapp("+972 52 555 0123"), "972525550123");
+  for (const number of [
+    null,
+    "0",
+    "972",
+    "0525550123 / 0525550124",
+    "0525550123 ext 1",
+    "525550123",
+    "+9720525550123",
+  ]) {
+    assert.equal(normalizePhoneForWhatsapp(number), null);
+  }
+});
 
 test("a partial RSVP is a whole number strictly inside the invitation size", () => {
   const check = (count, groupSize = 4) =>

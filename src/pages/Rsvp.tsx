@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { isUnansweredNotice } from "@/lib/notifications";
 import {
@@ -21,9 +21,17 @@ import { CampaignHistory } from "@/components/rsvp/CampaignHistory";
 import { campaignReviewQA } from "@/lib/campaign-review-qa";
 import { RsvpCampaignDraft } from "@/components/rsvp/RsvpCampaignDraft";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { UpgradeDialog } from "@/components/subscription/UpgradeDialog";
 import { useRsvp } from "@/hooks/useRsvp";
+import { useAuth } from "@/hooks/use-auth";
+import { matchesCurrentRsvpLink, nextCampaignLinkExpiryDelay } from "@/lib/rsvp-campaign";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import {
@@ -51,10 +59,17 @@ type EditDraft = {
 };
 
 export default function Rsvp() {
+  const { user } = useAuth();
+  const { activeEventId } = useWorkspace();
+  return <WorkspaceRsvp key={`${user?.id}:${activeEventId}`} />;
+}
+
+function WorkspaceRsvp() {
   const workspace = useWorkspace();
   const eventId = workspace.activeEventId;
   const subscription = useSubscription(eventId, { includeExpenseCount: false });
-  const rsvp = useRsvp(eventId);
+  const canView = !!workspace.activeWorkspace && workspace.can("rsvp_view");
+  const rsvp = useRsvp(canView ? eventId : null);
   const [search, setSearch] = useState("");
   const location = useLocation();
   const fromNotice = isUnansweredNotice(location.state, eventId);
@@ -62,12 +77,13 @@ export default function Rsvp() {
   const statusFilter = useRef<HTMLSelectElement>(null);
   const handledNotice = useRef<string | null>(null);
   const [editing, setEditing] = useState<RsvpRow | null>(null);
-  const [linkGuest, setLinkGuest] = useState<RsvpRow | null>(null);
+  const [linkGuestId, setLinkGuestId] = useState<string | null>(null);
+  const linkGuest =
+    linkGuestId && canView ? rsvp.rows.find((row) => row.guest_id === linkGuestId) : null;
   const [showCampaignDraft, setShowCampaignDraft] = useState(false);
   const campaignLeaveGuard = useRef<(() => boolean) | null>(null);
   const [linkMutationVersion, setLinkMutationVersion] = useState(0);
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
-  const canView = !!workspace.activeWorkspace && workspace.can("rsvp_view");
   const canEdit = canView && workspace.can("rsvp_edit") && subscription.canEdit;
   const readOnly = !canEdit;
   // Keep the editor instance only while the role and last known plan still permit it.
@@ -80,12 +96,6 @@ export default function Rsvp() {
       : undefined;
   const expiredReason: UpgradeReason =
     subscription.status === "premium_expired" ? "premium_expired" : "trial_expired";
-
-  useEffect(() => {
-    setEditing(null);
-    setLinkGuest(null);
-    setShowCampaignDraft(false);
-  }, [eventId]);
 
   useEffect(() => {
     setSearch("");
@@ -284,7 +294,7 @@ export default function Rsvp() {
                             readOnly={readOnly}
                             onBlocked={blockEdit}
                             onEdit={() => setEditing(row)}
-                            onLink={() => setLinkGuest(row)}
+                            onLink={() => setLinkGuestId(row.guest_id)}
                             onContact={() => void rsvp.markContact(row.guest_id)}
                             onReminder={() => void rsvp.markReminder(row.guest_id)}
                             contactBusy={rsvp.isContactPending(row.guest_id, "contact")}
@@ -302,7 +312,7 @@ export default function Rsvp() {
                         readOnly={readOnly}
                         onBlocked={blockEdit}
                         onEdit={() => setEditing(row)}
-                        onLink={() => setLinkGuest(row)}
+                        onLink={() => setLinkGuestId(row.guest_id)}
                         onContact={() => void rsvp.markContact(row.guest_id)}
                         onReminder={() => void rsvp.markReminder(row.guest_id)}
                         contactBusy={rsvp.isContactPending(row.guest_id, "contact")}
@@ -334,23 +344,29 @@ export default function Rsvp() {
           if (ok) setEditing(null);
         }}
       />
-      <RsvpLinkDialog
-        row={linkGuest}
-        eventName={workspace.activeWorkspace?.event_name ?? null}
-        readOnly={readOnly}
-        onClose={() => setLinkGuest(null)}
-        onBlocked={blockEdit}
-        onIssue={async (guestId) => {
-          const issued = await rsvp.issueLink(guestId);
-          if (issued) setLinkMutationVersion((current) => current + 1);
-          return issued;
-        }}
-        onRevoke={async (guestId) => {
-          const revoked = await rsvp.revokeLink(guestId);
-          if (revoked) setLinkMutationVersion((current) => current + 1);
-          return revoked;
-        }}
-      />
+      {linkGuest && (
+        <RsvpLinkDialog
+          key={`${linkGuest.guest_id}:${readOnly}`}
+          row={linkGuest}
+          verified={rsvp.rowsVerified}
+          refreshError={!!rsvp.rowsRefreshError}
+          onRefresh={rsvp.refresh}
+          eventName={workspace.activeWorkspace?.event_name ?? null}
+          readOnly={readOnly}
+          onClose={() => setLinkGuestId(null)}
+          onBlocked={blockEdit}
+          onIssue={async (guestId) => {
+            const issued = await rsvp.issueLink(guestId);
+            if (issued) setLinkMutationVersion((current) => current + 1);
+            return issued;
+          }}
+          onRevoke={async (guestId) => {
+            const revoked = await rsvp.revokeLink(guestId);
+            if (revoked) setLinkMutationVersion((current) => current + 1);
+            return revoked;
+          }}
+        />
+      )}
       <UpgradeDialog
         open={!!upgradeReason}
         reason={upgradeReason ?? "generic"}
@@ -669,71 +685,164 @@ function RsvpLinkDialog({
   row,
   eventName,
   readOnly,
+  verified,
+  refreshError,
+  onRefresh,
   onClose,
   onBlocked,
   onIssue,
   onRevoke,
 }: {
-  row: RsvpRow | null;
+  row: RsvpRow;
   eventName: string | null;
   readOnly: boolean;
+  verified: boolean;
+  refreshError: boolean;
+  onRefresh: () => Promise<void>;
   onClose: () => void;
   onBlocked: () => void;
-  onIssue: (guestId: string) => Promise<{ token: string; expires_at: string } | null>;
+  onIssue: (guestId: string) => Promise<{ guest_id: string; token: string; expires_at: string }>;
   onRevoke: (guestId: string) => Promise<boolean>;
 }) {
-  const [link, setLink] = useState<string | null>(null);
+  const [issued, setIssued] = useState<{ guestId: string; url: string; expiresAt: string } | null>(
+    null,
+  );
   const [busy, setBusy] = useState(false);
-
+  const [error, setError] = useState("");
+  const pending = useRef(false);
+  const mounted = useRef(false);
+  const [clock, setClock] = useState(Date.now);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   useEffect(() => {
-    setLink(null);
-    setBusy(false);
-  }, [row?.guest_id]);
-
-  if (!row) return null;
-  const message = link ? buildWhatsappMessage({ guestName: row.guest_name, eventName, link }) : "";
-  const phone = normalizePhoneForWhatsapp(row.guest_phone);
-  const whatsappUrl = `https://wa.me/${phone ?? ""}?text=${encodeURIComponent(message)}`;
-
-  const issue = async () => {
-    if (readOnly) {
-      onBlocked();
+    if (!issued) return;
+    const delay = nextCampaignLinkExpiryDelay([issued]);
+    if (delay === null) {
+      setIssued(null);
       return;
     }
-    if (row.link_active && !confirm("יצירת קישור חדש תבטל את הקישור הפעיל הקיים. להמשיך?")) return;
+    const timer = window.setTimeout(() => setClock(Date.now()), delay);
+    return () => window.clearTimeout(timer);
+  }, [issued, clock]);
+
+  // The raw URL exists only in this guest's open dialog. Reuse the campaign
+  // check so replacement or revocation in another session invalidates it too.
+  const link =
+    !busy &&
+    verified &&
+    !readOnly &&
+    issued?.guestId === row.guest_id &&
+    matchesCurrentRsvpLink(issued, row)
+      ? issued.url
+      : null;
+  const message = link ? buildWhatsappMessage({ guestName: row.guest_name, eventName, link }) : "";
+  const phone = normalizePhoneForWhatsapp(row.guest_phone);
+  const whatsappUrl =
+    phone && link ? `https://wa.me/${phone}?text=${encodeURIComponent(message)}` : null;
+
+  async function changeLink(action: "issue" | "revoke") {
+    if (readOnly) return onBlocked();
+    if (pending.current || !verified) return;
+    if (action === "revoke") {
+      if (!row.link_active || !confirm("לבטל את הקישור הפעיל?")) return;
+    } else if (row.link_active && !confirm("יצירת קישור חדש תבטל את הקישור הפעיל הקיים. להמשיך?"))
+      return;
+
+    pending.current = true;
     setBusy(true);
+    setError("");
     try {
-      const result = await onIssue(row.guest_id);
-      if (!result) return;
-      setLink(`${window.location.origin}/rsvp/${result.token}`);
-      toast.success("קישור אישי נוצר");
+      if (action === "revoke") {
+        const revoked = await onRevoke(row.guest_id);
+        if (!mounted.current) return;
+        if (!revoked) {
+          setError("לא הצלחנו לאמת את ביטול הקישור. בדקו את מצב הקבוצה לפני ניסיון נוסף.");
+          return;
+        }
+        setIssued(null);
+        toast.success("הקישור בוטל");
+      } else {
+        const result = await onIssue(row.guest_id);
+        if (!mounted.current) return;
+        if (result.guest_id !== row.guest_id) throw new Error("Unexpected RSVP recipient");
+        setIssued({
+          guestId: result.guest_id,
+          url: `${window.location.origin}/rsvp/${encodeURIComponent(result.token)}`,
+          expiresAt: result.expires_at,
+        });
+      }
+    } catch {
+      if (mounted.current)
+        setError("לא הצלחנו לאמת את השינוי. בדקו את מצב הקבוצה לפני ניסיון נוסף.");
     } finally {
-      setBusy(false);
+      pending.current = false;
+      if (mounted.current) setBusy(false);
     }
-  };
+  }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent dir="rtl" className="sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>קישור אישי · {row.guest_name}</DialogTitle>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !pending.current) onClose();
+      }}
+    >
+      <DialogContent
+        dir="rtl"
+        className="max-h-[90dvh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-2xl text-right sm:rounded-2xl"
+      >
+        <DialogHeader className="min-w-0 pr-6 text-right sm:text-right">
+          <DialogTitle className="leading-snug [overflow-wrap:anywhere]">
+            קישור אישי · {row.guest_name}
+          </DialogTitle>
+          <DialogDescription>
+            כל מי שיקבל את הקישור יוכל להשיב בשם הקבוצה. שתפו אותו רק עם המוזמנים שלה.
+          </DialogDescription>
         </DialogHeader>
-        <div className="space-y-4">
-          <div className="rounded-xl bg-secondary/60 p-3 text-sm text-muted-foreground">
-            {row.link_active
-              ? `קיים קישור פעיל עד ${formatRsvpDate(row.link_expires_at)}. לא ניתן לשחזר קישור קיים.`
-              : "אין קישור פעיל כרגע."}
-          </div>
+        <div className="min-w-0 space-y-4">
+          {refreshError ? (
+            <div role="alert" className="space-y-2 text-sm">
+              <p>מצב הקישור אינו מעודכן. רעננו את הרשימה לפני השיתוף.</p>
+              <Button variant="outline" onClick={() => void onRefresh()}>
+                רענון הרשימה
+              </Button>
+            </div>
+          ) : (
+            <div
+              role="status"
+              className="rounded-xl bg-secondary/60 p-3 text-sm text-muted-foreground"
+            >
+              {busy || !verified
+                ? "בודקים את מצב הקישור…"
+                : row.link_active
+                  ? `הקישור פעיל עד ${formatRsvpDate(row.link_expires_at)}.${link ? "" : " כדי לקבל קישור להעתקה, צרו קישור חדש."}`
+                  : "אין קישור פעיל כרגע."}
+            </div>
+          )}
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
           {link && (
             <div className="rounded-xl border border-gold/40 bg-gold/10 p-3">
               <p className="text-xs font-semibold text-foreground">
-                הקישור מוצג כעת בלבד. לאחר סגירת החלון יהיה צורך ליצור קישור חדש.
+                הקישור מוצג כעת בלבד. לאחר סגירת החלון יהיה צורך ליצור קישור חדש כדי להעתיק אותו
+                שוב.
+              </p>
+              <p className="mt-3 whitespace-pre-line text-sm [overflow-wrap:anywhere]">
+                {message.slice(0, -link.length).trimEnd()}
               </p>
               <input
+                aria-label="קישור אישי לאישור הגעה"
                 readOnly
                 dir="ltr"
                 value={link}
-                className="mt-2 min-h-10 w-full rounded-lg border border-input bg-background px-3 text-xs"
+                className="mt-2 min-h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-xs"
               />
               <div className="mt-2 flex flex-wrap gap-2">
                 <Button
@@ -750,41 +859,42 @@ function RsvpLinkDialog({
                 >
                   <MessageCircle size={14} /> העתק הודעה
                 </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => window.open(whatsappUrl, "_blank", "noopener,noreferrer")}
-                >
-                  <ExternalLink size={14} /> פתיחת WhatsApp
-                </Button>
+                {whatsappUrl && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => window.open(whatsappUrl, "_blank", "noopener,noreferrer")}
+                  >
+                    <ExternalLink size={14} /> פתיחת WhatsApp
+                  </Button>
+                )}
               </div>
+              <p className="mt-2 text-xs text-muted-foreground">
+                {phone ? (
+                  <>
+                    מספר היעד ב־WhatsApp <bdi dir="ltr">+{phone}</bdi>
+                  </>
+                ) : (
+                  "חסר מספר טלפון תקין. אפשר להעתיק את ההודעה או לעדכן את המספר במוזמנים."
+                )}
+              </p>
             </div>
           )}
           <div className="flex flex-col gap-2 sm:flex-row">
-            <Button onClick={() => void issue()} disabled={busy}>
+            <Button onClick={() => void changeLink("issue")} disabled={busy || !verified}>
               {busy ? <Loader2 className="animate-spin" /> : <LinkIcon />}
               {row.link_active ? "קישור חדש" : "יצירת קישור אישי"}
             </Button>
             <Button
               variant="outline"
-              onClick={async () => {
-                if (readOnly) return onBlocked();
-                if (!confirm("לבטל את הקישור הפעיל?")) return;
-                setBusy(true);
-                try {
-                  const ok = await onRevoke(row.guest_id);
-                  if (ok) setLink(null);
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              disabled={busy || !row.link_active}
+              onClick={() => void changeLink("revoke")}
+              disabled={busy || !verified || !row.link_active}
             >
               <Trash2 size={14} /> ביטול קישור
             </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            Copy/Open WhatsApp אינם מסמנים שליחה. השתמשו בפעולה “סימון שנשלח” במסך הראשי.
+            העתקה או פתיחת WhatsApp לא יסמנו שההודעה נשלחה. אחרי השליחה תוכלו לסמן זאת ברשימה.
           </p>
         </div>
       </DialogContent>
