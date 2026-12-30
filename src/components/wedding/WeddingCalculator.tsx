@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/hooks/use-auth";
 import {
   Plus,
   Pencil,
@@ -95,6 +96,7 @@ type Expense = {
   vendorId: string | null;
 };
 
+const EMPTY_EXPENSES: Expense[] = [];
 const DEFAULT_GUESTS: GuestSettings = {
   total_invited: 250,
   attendance_rate: 80,
@@ -165,15 +167,19 @@ function rowToExpense(r: ExpenseRowDB): Expense {
 const EXPENSE_FIELDS =
   "id,event_id,updated_at,name,price,category,meal_price,requires_deposit,deposit_percent,deposit_date,balance_date,vendor_id";
 
-async function loadEventExpenses(eventId: string): Promise<LoadedExpenseRowDB[]> {
-  const rows = await loadCompleteFinanceRows<LoadedExpenseRowDB>((from, to) =>
-    supabase
+async function loadEventExpenses(
+  eventId: string,
+  signal?: AbortSignal,
+): Promise<LoadedExpenseRowDB[]> {
+  const rows = await loadCompleteFinanceRows<LoadedExpenseRowDB>((from, to) => {
+    const page = supabase
       .from("expenses")
       .select(`${EXPENSE_FIELDS},position,created_at`, { count: "exact" })
       .eq("event_id", eventId)
       .order("id", { ascending: true })
-      .range(from, to),
-  );
+      .range(from, to);
+    return signal ? page.abortSignal(signal) : page;
+  });
   return orderExpenseRows(rows);
 }
 
@@ -229,13 +235,10 @@ export function WeddingCalculator({
   advisor,
 }: Props) {
   const queryClient = useQueryClient();
-  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const { user } = useAuth();
   const [showMarket, setShowMarket] = useState(false);
   const [deletion, setDeletion] = useState<ExpenseDeletion | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [expensesLoading, setLoading] = useState(true);
-  const [expensesDataEventId, setExpensesDataEventId] = useState<string | null>(null);
-  const [expensesLoadError, setExpensesLoadError] = useState(false);
   const [expensesRetryKey, setExpensesRetryKey] = useState(0);
   const [guestSyncRetrying, setGuestSyncRetrying] = useState(false);
   const deleting = useRef<LifecycleContext | null>(null);
@@ -263,6 +266,37 @@ export function WeddingCalculator({
   const canEditVendors = permissions?.canEditVendors ?? true;
   const canViewGifts = permissions?.canViewGifts ?? true;
   const canViewGuests = permissions?.canViewGuests ?? true;
+  const expensesKey = [
+    "calculator-expenses",
+    user?.id,
+    eventId,
+    canViewExpenses,
+    expensesRetryKey,
+  ] as const;
+  const expenseQuery = useQuery({
+    queryKey: expensesKey,
+    enabled: canViewExpenses && !!user?.id,
+    queryFn: async ({ signal }) => (await loadEventExpenses(eventId, signal)).map(rowToExpense),
+    refetchInterval: 60_000,
+    retry: false,
+    gcTime: 0,
+  });
+  const expenses = expenseQuery.data ?? EMPTY_EXPENSES;
+  const expensesLoading = canViewExpenses && expenseQuery.isPending;
+  const expensesLoadError = canViewExpenses && expenseQuery.isLoadingError;
+  const expensesDataEventId = !canViewExpenses || expenseQuery.data ? eventId : null;
+
+  function setExpenses(update: (current: Expense[]) => Expense[]) {
+    const filter = { queryKey: expensesKey, exact: true };
+    // An in-flight read may predate this commit. If a newer snapshot already
+    // arrived, read back the current list instead of overwriting it.
+    const overlapping = queryClient.isFetching(filter) > 0;
+    if (overlapping) void queryClient.cancelQueries(filter);
+    const changed = queryClient.getQueryData(expensesKey) !== expenses;
+    if (!changed) queryClient.setQueryData(expensesKey, update(expenses));
+    if (overlapping || changed || expenseQuery.isRefetchError)
+      void queryClient.invalidateQueries(filter);
+  }
   const expiredReason: UpgradeReason =
     subscription?.status === "premium_expired" ? "premium_expired" : "trial_expired";
   const effectiveReadOnly =
@@ -330,32 +364,6 @@ export function WeddingCalculator({
       .invalidateQueries({ queryKey: ["budget-health-source", targetEventId] })
       .catch(() => undefined);
   };
-
-  // Load from Supabase
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setExpensesDataEventId(null);
-    setExpensesLoadError(false);
-    (async () => {
-      try {
-        const exp = canViewExpenses ? await loadEventExpenses(eventId) : [];
-        if (cancelled) return;
-        setExpensesDataEventId(eventId);
-        setExpenses(exp.map(rowToExpense));
-      } catch {
-        if (cancelled) return;
-        toast.error("שגיאה בטעינת הוצאות");
-        setExpensesLoadError(true);
-        setExpenses([]);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [canViewExpenses, eventId, expensesRetryKey]);
 
   // ===== סנכרון חי מרשימת המוזמנים =====
   const {
@@ -1095,6 +1103,21 @@ export function WeddingCalculator({
         <SubscriptionErrorBanner onRetry={() => void subscription.refresh()} />
       )}
       {subscription?.isExpired && <ReadOnlyBanner status={subscription.status} />}
+      {expenseQuery.isRefetchError && (
+        <div role="alert" dir="rtl" className="mx-auto max-w-6xl px-4 pt-4 text-sm md:px-6">
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-4">
+            <span>רענון ההוצאות נכשל. הסכומים מבוססים על ההוצאות האחרונות שנטענו.</span>
+            <button
+              type="button"
+              disabled={expenseQuery.isFetching}
+              onClick={() => void expenseQuery.refetch()}
+              className="font-semibold underline disabled:opacity-50"
+            >
+              {expenseQuery.isFetching ? "מרעננים..." : "נסו שוב"}
+            </button>
+          </div>
+        </div>
+      )}
       {!linkList && canViewGuests && guestListError && (
         <div role="status" dir="rtl" className="mx-auto max-w-6xl px-4 pt-4 text-sm md:px-6">
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-4">
@@ -2301,6 +2324,56 @@ function EditExpensePrice({
   );
 }
 
+function useExpenseEditor(
+  expense: Expense,
+  mealGuestCount: number,
+  canLink: boolean,
+  onUpdate: (patch: Partial<Expense>) => Promise<boolean>,
+) {
+  const [original, setOriginal] = useState<Expense | null>(null);
+  const [draft, setDraft] = useState(() => editDraft(expense));
+  const [saving, setSaving] = useState(false);
+  const mountedRef = useMountedRef();
+  const isPerGuest = (original ?? expense).mealPrice != null;
+  const numericValue = expenseInputPrice(draft.priceText, isPerGuest ? mealGuestCount : 1);
+
+  function start() {
+    setOriginal(expense);
+    setDraft(editDraft(expense));
+  }
+
+  async function save() {
+    if (!original || saving || numericValue === null) return;
+    // Diff against the values the editor saw, even if the live totals have
+    // already advanced. An untouched field belongs to the latest server row.
+    const patch = expenseChanges(original, draft, numericValue, canLink);
+    if ((Object.keys(patch) as (keyof Expense)[]).some((key) => original[key] !== expense[key])) {
+      toast.error(
+        "ההוצאה השתנתה בזמן העריכה. הטיוטה נשמרה בטופס. לבדיקת העדכון לחצו על ביטול ופתחו את העריכה מחדש.",
+      );
+      return;
+    }
+    setSaving(true);
+    try {
+      if (await onUpdate(patch)) setOriginal(null);
+    } finally {
+      if (mountedRef.current) setSaving(false);
+    }
+  }
+
+  return {
+    editing: !!original,
+    draft,
+    setDraft,
+    saving,
+    isPerGuest,
+    numericValue,
+    save,
+    start,
+    cancel: () => setOriginal(null),
+  };
+}
+
 function ExpenseCard({
   index,
   expense,
@@ -2332,28 +2405,10 @@ function ExpenseCard({
   onOpenPayments?: () => void;
   canUsePayments?: boolean;
 }) {
-  const [editing, setEditing] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [draft, setDraft] = useState(() => editDraft(expense));
-  const [saving, setSaving] = useState(false);
-  const mountedRef = useMountedRef();
-  useEffect(() => setDraft(editDraft(expense)), [expense]);
   const cat = displayExpenseCategory(expense.category);
-  const isPerGuest = expense.mealPrice != null;
-
-  const numericValue = expenseInputPrice(draft.priceText, isPerGuest ? mealGuestCount : 1);
-  async function save() {
-    if (saving || numericValue === null) return;
-    setSaving(true);
-    try {
-      const ok = await onUpdate(
-        expenseChanges(expense, draft, numericValue, showVendor && canEditVendorLink),
-      );
-      if (ok) setEditing(false);
-    } finally {
-      if (mountedRef.current) setSaving(false);
-    }
-  }
+  const { editing, draft, setDraft, saving, isPerGuest, numericValue, save, start, cancel } =
+    useExpenseEditor(expense, mealGuestCount, showVendor && canEditVendorLink, onUpdate);
 
   if (editing) {
     return (
@@ -2409,11 +2464,7 @@ function ExpenseCard({
           </button>
           <button
             disabled={saving}
-            onClick={() => {
-              if (saving) return;
-              setDraft(editDraft(expense));
-              setEditing(false);
-            }}
+            onClick={cancel}
             className="flex-1 rounded-md border border-border bg-card px-3 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-60"
           >
             ביטול
@@ -2499,7 +2550,7 @@ function ExpenseCard({
         {!readOnly && (
           <div className="flex gap-1">
             <button
-              onClick={() => setEditing(true)}
+              onClick={start}
               aria-label="ערוך"
               className="inline-flex min-h-9 items-center gap-1 rounded-md bg-card px-2.5 py-1.5 text-xs ring-1 ring-border"
             >
@@ -2550,29 +2601,9 @@ function ExpenseRow({
   onOpenPayments?: () => void;
   canUsePayments?: boolean;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(() => editDraft(expense));
-  const [saving, setSaving] = useState(false);
-  const mountedRef = useMountedRef();
-
-  useEffect(() => setDraft(editDraft(expense)), [expense]);
-
   const cat = displayExpenseCategory(expense.category);
-  const isPerGuest = expense.mealPrice != null;
-
-  const numericValue = expenseInputPrice(draft.priceText, isPerGuest ? mealGuestCount : 1);
-  async function save() {
-    if (saving || numericValue === null) return;
-    setSaving(true);
-    try {
-      const ok = await onUpdate(
-        expenseChanges(expense, draft, numericValue, showVendor && canEditVendorLink),
-      );
-      if (ok) setEditing(false);
-    } finally {
-      if (mountedRef.current) setSaving(false);
-    }
-  }
+  const { editing, draft, setDraft, saving, isPerGuest, numericValue, save, start, cancel } =
+    useExpenseEditor(expense, mealGuestCount, showVendor && canEditVendorLink, onUpdate);
 
   if (editing) {
     return (
@@ -2636,15 +2667,7 @@ function ExpenseRow({
             >
               {saving ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
             </IconBtn>
-            <IconBtn
-              onClick={() => {
-                if (saving) return;
-                setDraft(editDraft(expense));
-                setEditing(false);
-              }}
-              title="ביטול"
-              disabled={saving}
-            >
+            <IconBtn onClick={cancel} title="ביטול" disabled={saving}>
               <X size={15} />
             </IconBtn>
           </div>
@@ -2690,6 +2713,7 @@ function ExpenseRow({
             <button
               onClick={onOpenPayments}
               title="ניהול תשלומים"
+              aria-label={`ניהול תשלומים עבור ${expense.name}, ${canUsePayments && finance ? `${finance.percentPaid}% שולם` : "Premium"}`}
               className="inline-flex items-center gap-1 rounded-md bg-card px-2 py-1 text-[11px] font-semibold ring-1 ring-border hover:bg-secondary"
             >
               {!canUsePayments && <Lock size={11} />}
@@ -2698,7 +2722,7 @@ function ExpenseRow({
           )}
           {!readOnly && (
             <>
-              <IconBtn onClick={() => setEditing(true)} title="ערוך">
+              <IconBtn onClick={start} title="ערוך">
                 <Pencil size={14} />
               </IconBtn>
               <IconBtn onClick={onAskDelete} title="מחק" tone="danger">

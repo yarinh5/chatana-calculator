@@ -171,6 +171,20 @@ export function ExpensePaymentDialog({
 
   async function saveDeposit() {
     if (readOnly || busyRef.current || !editingDeposit) return;
+    // A refresh can replace the parent's write version while this draft is open.
+    // Check the same group of fields as updateExpense's version conflict retry.
+    const latest = depositDraftFromExpense(expense);
+    if (
+      latest.requiresDeposit !== depositBaseline.requiresDeposit ||
+      latest.depositPercent !== depositBaseline.depositPercent ||
+      latest.depositDate !== depositBaseline.depositDate ||
+      latest.balanceDate !== depositBaseline.balanceDate
+    ) {
+      setDepositError(
+        "פרטי המקדמה או היתרה השתנו בזמן העריכה. השינויים שלכם נשארו בטופס ולא נשמרו. כדי לראות את הפרטים העדכניים, לחצו על ״ביטול״ ופתחו את העריכה מחדש.",
+      );
+      return;
+    }
     const percent = depositDraft.requiresDeposit
       ? parseDepositPercent(depositDraft.depositPercent)
       : null;

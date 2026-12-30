@@ -53,6 +53,7 @@ export function useSubscription(
     queryKey: subscriptionQueryKey(eventId, includeExpenseCount),
     enabled: !!eventId,
     refetchOnWindowFocus: true,
+    refetchInterval: includeExpenseCount ? 60_000 : false,
     queryFn: async () => {
       if (!eventId) return { subscription: null, expenseCount: 0 };
 

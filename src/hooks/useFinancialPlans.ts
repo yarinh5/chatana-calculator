@@ -58,6 +58,7 @@ export function useFinancialPlans(eventId: string, canEdit: boolean, enabled = t
     queryKey: queryKey(userId, eventId),
     enabled: enabled && !!eventId && !!userId,
     refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
     queryFn: async () => {
       const [{ data: eventRow, error: eventError }, expenseRows] = await Promise.all([
         supabase

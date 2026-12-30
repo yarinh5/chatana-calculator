@@ -155,6 +155,11 @@ export function useExpensePayments(eventId: string | null | undefined) {
     const sync = () => {
       if (isActive(version, currentEventId)) void reload();
     };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") sync();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", sync);
     const channel = supabase
       .channel(`expense_payments_${currentEventId}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "expense_payments" }, sync)
@@ -164,6 +169,8 @@ export function useExpensePayments(eventId: string | null | undefined) {
       })
       .subscribe();
     return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", sync);
       void supabase.removeChannel(channel);
     };
   }, [currentEventId, isActive, reload]);
