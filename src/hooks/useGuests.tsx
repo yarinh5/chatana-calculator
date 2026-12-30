@@ -162,6 +162,13 @@ export function useGuests(
     return false;
   };
 
+  function discardPendingGuestRead() {
+    // A superseded read skips its finally block's state update. Finish its
+    // loading state here, without dismissing conflicts that still need review.
+    loadSeq.current += 1;
+    setRefreshing(false);
+  }
+
   const addGuest = async (guest: NewGuest): Promise<boolean> => {
     if (!eventId || guard()) return false;
     const version = contextVersion.current;
@@ -195,9 +202,7 @@ export function useGuests(
       return false;
     }
     if (sameContext) {
-      // Any older list response could omit this insert. Keep the confirmed row
-      // visible and discard those responses, including same-event refetches.
-      loadSeq.current += 1;
+      discardPendingGuestRead();
       setGuests((previous) => {
         const createdIds = new Set(created.map((row) => row.id));
         return [...previous.filter((row) => !createdIds.has(row.id)), ...created];
@@ -267,8 +272,7 @@ export function useGuests(
       if (error || !data || data.id !== id || data.event_id !== eventId)
         throw error ?? new Error("Guest mismatch");
       const updated = rowToGuest(data);
-      loadSeq.current += 1;
-      setRefreshing(false);
+      discardPendingGuestRead();
       setGuests((previous) =>
         version === contextVersion.current
           ? previous.map((row) => (row.id === id ? updated : row))
@@ -327,8 +331,7 @@ export function useGuests(
       if (error || !data || data.id !== id || data.event_id !== eventId || !data.updated_at)
         throw error ?? new Error("Guest mismatch");
       const updated = rowToGuest(data);
-      loadSeq.current += 1;
-      setRefreshing(false);
+      discardPendingGuestRead();
       setGuests((prev) =>
         version === contextVersion.current ? prev.map((g) => (g.id === id ? updated : g)) : prev,
       );
@@ -355,9 +358,7 @@ export function useGuests(
       }
       if (error || data !== true) throw new Error("Guest deletion not confirmed");
 
-      // Discard in-flight snapshots taken before the confirmed deletion.
-      loadSeq.current += 1;
-      setRefreshing(false);
+      discardPendingGuestRead();
       setGuests((prev) =>
         version === contextVersion.current ? prev.filter((guest) => guest.id !== id) : prev,
       );
@@ -381,7 +382,7 @@ export function useGuests(
     const created: Guest[] = [];
     const publishConfirmed = () => {
       if (version !== contextVersion.current || created.length === 0) return;
-      loadSeq.current += 1;
+      discardPendingGuestRead();
       setGuests((previous) => {
         if (version !== contextVersion.current) return previous;
         const confirmedIds = new Set(created.map((row) => row.id));

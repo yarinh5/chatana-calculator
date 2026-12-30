@@ -105,6 +105,15 @@ async function setup(user) {
   assert.equal(original[0].plan.assignments[0].count, 3);
   return {
     reply,
+    async updateAtOtherStation() {
+      const row = (await user.rpc("list_workspace_guests", args)).find((g) => g.id === guestId);
+      await user.rpc("set_workspace_guest_reception", {
+        ...args,
+        _guest_id: guestId,
+        _expected_updated_at: row.updated_at,
+        _arrived_count: 1,
+      });
+    },
     async verify(expected, arrivals = 2, gift = null) {
       const guest = (await user.rpc("list_workspace_guests", args)).find((g) => g.id === guestId);
       const response = (await user.rpc("list_workspace_rsvps", args)).find(
@@ -119,6 +128,85 @@ async function setup(user) {
       assert.deepEqual(await layouts(), original);
     },
   };
+}
+
+async function insertDuringReview(page, mobile, fixture) {
+  const newcomer = "משפחת ניצן";
+  stage = "another station changes the count before the operator saves";
+  await button(page, "חזרה לניהול").click();
+  const search = page.getByPlaceholder("חיפוש לפי שם, טלפון או פרטי קבוצה...");
+  await search.fill(family);
+  await fixture.updateAtOtherStation();
+  await button(page, "סמן לא הגיע").click();
+  const retry = button(page, "רענון רשימת המוזמנים");
+  await retry.waitFor();
+  const list = API_URL + "/rest/v1/rpc/list_workspace_guests**";
+  const release = Promise.withResolvers();
+  let inserts = 0;
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().includes("/rpc/create_workspace_guest")) inserts++;
+  });
+  const snapshot = Promise.withResolvers();
+  const holdRead = async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await route.fetch({ timeout: 8000 });
+    snapshot.resolve();
+    await release.promise;
+    await route.fulfill({ response });
+  };
+  const received = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().includes("/rpc/list_workspace_guests"),
+  );
+  await page.route(list, holdRead);
+  const timer = setTimeout(() => snapshot.reject(new Error("No guest list response")), 10000);
+  try {
+    await retry.click();
+    await snapshot.promise;
+    assert.ok(await retry.isDisabled());
+    stage = mobile ? "import during guest refresh" : "add during guest refresh";
+    if (mobile) {
+      // Only text recognition is stubbed. Group writes and reads go to local Supabase.
+      await page.route(API_URL + "/functions/v1/parse-guest-list*", (route) =>
+        route.fulfill({
+          json: { guests: [{ full_name: newcomer, group_size: 1 }] },
+          headers: {
+            "access-control-allow-origin": app,
+            "access-control-allow-methods": "POST,OPTIONS",
+            "access-control-allow-headers": "authorization,apikey,content-type,x-client-info",
+          },
+        }),
+      );
+      await button(page, "ייבוא רשימה").click();
+      await page.getByLabel("או הדבק רשימת שמות:").fill(newcomer);
+      await button(page, "סרוק וייבא →").click();
+      await button(page, "ייבא הכל ✓").click();
+    } else {
+      await button(page, "הוסף אורח").click();
+      await page.getByLabel("שם מלא *", { exact: true }).fill(newcomer);
+      await button(page, "הוסף לרשימה").click();
+    }
+    await search.fill(newcomer);
+    await page.getByText(newcomer, { exact: true }).filter({ visible: true }).first().waitFor();
+  } finally {
+    clearTimeout(timer);
+    release.resolve();
+  }
+  await (await received).finished();
+  await page.unroute(list, holdRead);
+  stage = "superseded guest read leaves the conflict visible";
+  await retry.waitFor();
+  stage = "refresh button disabled after confirmed " + (mobile ? "list import" : "manual insert");
+  assert.ok(await retry.isEnabled(), "An ignored list response must not leave refresh disabled");
+  stage = "explicit review loads the new guest and the correct count without a second insert";
+  assert.equal(inserts, 1);
+  await retry.click();
+  await retry.waitFor({ state: "hidden" });
+  await search.fill("");
+  await button(page, "מצב יום החתונה").click();
+  await page.getByRole("heading", { name: newcomer, exact: true }).waitFor();
+  await page.getByText("1 מתוך 4 הגיעו", { exact: true }).waitFor();
+  await fixture.verify(3, 1, 318);
+  assert.equal(inserts, 1);
 }
 
 async function exercise(browser, mobile) {
@@ -257,8 +345,10 @@ async function exercise(browser, mobile) {
     await search.fill(dial);
     assert.equal(await cards.count(), 0);
     await count(0);
+    await insertDuringReview(page, mobile, fixture);
+    await count(2);
     console.log(
-      "PASS reception confirmed gap, outage, unchanged seats, filtered check-in and gift",
+      "PASS reception gap, outage, seats, gift and manual refresh after interrupted review",
       mobile ? "mobile" : "desktop",
     );
   } finally {
