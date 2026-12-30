@@ -12,7 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
-import { WeddingDateControl } from "@/components/wedding/WeddingDateControl";
+import { WeddingDetailControl } from "@/components/wedding/WeddingDetailControl";
 import { useAuth } from "@/hooks/use-auth";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useTaskAssignees } from "@/hooks/useTaskAssignees";
@@ -450,7 +450,7 @@ function TaskPlanner({
                     ? "מחר החתונה!"
                     : `${daysToWedding} ימים לחתונה`}
           </p>
-          <WeddingDateControl editable={canEditDate} />
+          <WeddingDetailControl field="wedding_date" editable={canEditDate} />
         </div>
       </div>
       <div role="status" className="mb-5 rounded-2xl border border-gold/40 bg-gold/10 p-4 text-sm">

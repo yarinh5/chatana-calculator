@@ -10,7 +10,7 @@ import { useEventNotices } from "@/hooks/useEventNotices";
 import { NoticeOverviewCard } from "@/components/dashboard/NoticeOverviewCard";
 import { SeatingOverviewCard } from "@/components/dashboard/SeatingOverviewCard";
 import { WeddingCalculator } from "@/components/wedding/WeddingCalculator";
-import { WeddingDateControl } from "@/components/wedding/WeddingDateControl";
+import { WeddingDetailControl } from "@/components/wedding/WeddingDetailControl";
 import { HealthScorePanel } from "@/components/dashboard/HealthScorePanel";
 import { GiftChart } from "@/components/dashboard/GiftChart";
 import { AppTopBar } from "@/components/AppTopBar";
@@ -260,10 +260,19 @@ export default function Dashboard() {
     <section className="border-b border-border bg-background" dir="rtl" aria-label="סקירת האירוע">
       <div className="mx-auto max-w-6xl px-4 py-4 md:px-6">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <OverviewHeading className="font-display text-lg text-foreground">
-            האירוע במבט אחד
-          </OverviewHeading>
-          <WeddingDateControl editable={can("event_edit") && subscription.canEdit} />
+          <div className="min-w-0">
+            <OverviewHeading className="font-display text-lg text-foreground">
+              האירוע במבט אחד
+            </OverviewHeading>
+            <WeddingDetailControl
+              field="event_name"
+              editable={can("event_edit") && subscription.canEdit}
+            />
+          </div>
+          <WeddingDetailControl
+            field="wedding_date"
+            editable={can("event_edit") && subscription.canEdit}
+          />
         </div>
         <div className="grid grid-cols-2 gap-2 max-sm:[&>:first-child:nth-last-child(odd)]:col-span-2 sm:grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))] sm:gap-3">
           <OverviewCard

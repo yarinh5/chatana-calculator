@@ -37,7 +37,8 @@ type WorkspaceState = {
   can: (capability: WorkspaceCapability) => boolean;
   selectWorkspace: (eventId: string) => void;
   refresh: () => Promise<void>;
-  saveWeddingDate: (
+  saveEventDetail: (
+    field: "wedding_date" | "event_name",
     original: string | null,
     next: string | null,
     signal: AbortSignal,
@@ -137,8 +138,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     await queryClient.invalidateQueries({ queryKey: queryKey(userId) });
   }, [queryClient, userId]);
 
-  const saveWeddingDate = useCallback(
-    async (original: string | null, next: string | null, signal: AbortSignal) => {
+  const saveEventDetail = useCallback<WorkspaceState["saveEventDetail"]>(
+    async (field, original, next, signal) => {
       if (
         !userId ||
         !activeWorkspace?.effective_capabilities.includes("event_edit") ||
@@ -147,27 +148,27 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         return false;
       const eventId = activeWorkspace.event_id;
       const key = queryKey(userId);
+      const change =
+        field === "event_name" ? { event_name: next?.trim() ?? "" } : { wedding_date: next };
+      if (change.event_name === "") return false;
       try {
-        // Compare only the date the editor opened, allowing unrelated changes to the event.
-        const update = supabase.from("events").update({ wedding_date: next }).eq("id", eventId);
-        const scoped =
-          original === null ? update.is("wedding_date", null) : update.eq("wedding_date", original);
+        // Only guard the field being edited. Another editor may change the other one.
+        const update = supabase.from("events").update(change).eq("id", eventId);
+        const scoped = original === null ? update.is(field, null) : update.eq(field, original);
         const { data, error } = await scoped
-          .select("id,wedding_date")
+          .select("id,wedding_date,event_name")
           .abortSignal(signal)
           .maybeSingle();
         if (error) throw error;
-        if (signal.aborted || !data || data.id !== eventId || data.wedding_date !== next)
+        if (signal.aborted || !data || data.id !== eventId || data[field] !== change[field])
           return false;
 
-        // A list refresh started before the write must not restore the old countdown.
+        // A list refresh started before the write must not restore the old value.
         await queryClient.cancelQueries({ queryKey: key, exact: true });
         if (signal.aborted) return false;
         queryClient.setQueryData<WorkspaceAccess[]>(key, (rows) =>
           rows?.map((row) =>
-            row.event_id === eventId && row.wedding_date === original
-              ? { ...row, wedding_date: next }
-              : row,
+            row.event_id === eventId && row[field] === original ? { ...row, ...change } : row,
           ),
         );
         return true;
@@ -210,7 +211,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       can: (capability) => capabilities.has(capability),
       selectWorkspace,
       refresh,
-      saveWeddingDate,
+      saveEventDetail,
       refreshAndSelectWorkspace,
       clearSelection,
     };
@@ -221,7 +222,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     query.isFetching,
     query.isLoading,
     refresh,
-    saveWeddingDate,
+    saveEventDetail,
     refreshAndSelectWorkspace,
     selectWorkspace,
     clearSelection,

@@ -1,5 +1,6 @@
 import type { Database } from "@/integrations/supabase/types";
 import { normalizePhone } from "./contact-import.ts";
+import { containsPersonalRsvpLink } from "./rsvp-campaign.ts";
 
 export type RsvpStatus = Database["public"]["Enums"]["rsvp_status"];
 
@@ -144,6 +145,11 @@ export function normalizePhoneForWhatsapp(phone: string | null | undefined) {
   return normalizePhone(phone ?? "")?.slice(1) ?? null;
 }
 
+export function invitationTitle(value: string | null | undefined) {
+  const title = value?.trim();
+  return title && !containsPersonalRsvpLink(title) ? title : "החתונה שלנו";
+}
+
 export function buildWhatsappMessage({
   guestName,
   eventName,
@@ -153,9 +159,11 @@ export function buildWhatsappMessage({
   eventName?: string | null;
   link: string;
 }) {
-  const greeting = guestName ? `היי ${guestName} 💍` : "היי 💍";
-  const eventText = eventName ? `ל${eventName}` : "לחתונה שלנו";
+  const greeting =
+    guestName && !containsPersonalRsvpLink(guestName) ? `היי ${guestName} 💍` : "היי 💍";
+  const eventText = invitationTitle(eventName);
   return `${greeting}
-נשמח שתעדכנו אותנו אם תוכלו להגיע ${eventText}:
+${eventText}
+נשמח שתעדכנו אותנו אם תוכלו להגיע
 ${link}`;
 }

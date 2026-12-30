@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppTopBar } from "@/components/AppTopBar";
+import { WeddingDetailControl } from "@/components/wedding/WeddingDetailControl";
 import { CampaignHistory } from "@/components/rsvp/CampaignHistory";
 import { campaignReviewQA } from "@/lib/campaign-review-qa";
 import { RsvpCampaignDraft } from "@/components/rsvp/RsvpCampaignDraft";
@@ -157,17 +158,22 @@ function WorkspaceRsvp() {
       <main className="mx-auto max-w-6xl px-3 py-5 sm:px-4 md:px-6">
         {state ?? (
           <div className="space-y-5">
-            <header className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h1 className="font-display text-2xl text-foreground sm:text-3xl">אישורי הגעה</h1>
-                <p className="text-sm text-muted-foreground">
-                  {workspace.activeWorkspace?.event_name} · ניהול RSVP לפי קבוצות הזמנה
-                </p>
-              </div>
+            <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1">
+              <h1 className="font-display text-2xl text-foreground sm:text-3xl">אישורי הגעה</h1>
               <Button variant="outline" onClick={() => void rsvp.refresh()}>
                 <RefreshCw size={15} className={rsvp.refreshing ? "animate-spin" : ""} />
                 רענון
               </Button>
+              <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-2">
+                <WeddingDetailControl
+                  field="event_name"
+                  editable={workspace.can("event_edit") && subscription.canEdit}
+                />
+                <WeddingDetailControl
+                  field="wedding_date"
+                  editable={workspace.can("event_edit") && subscription.canEdit}
+                />
+              </div>
             </header>
 
             {subscription.isExpired && (
@@ -272,8 +278,8 @@ function WorkspaceRsvp() {
                 </div>
               ) : (
                 <>
-                  <div className="mt-4 hidden overflow-x-auto md:block">
-                    <table className="w-full min-w-[880px] text-right text-sm">
+                  <div className="mt-4 hidden overflow-x-auto lg:block">
+                    <table className="w-full text-right text-sm">
                       <thead className="border-b border-border text-xs text-muted-foreground">
                         <tr>
                           <th className="py-2">קבוצה</th>
@@ -304,7 +310,7 @@ function WorkspaceRsvp() {
                       </tbody>
                     </table>
                   </div>
-                  <div className="mt-4 grid gap-3 md:hidden">
+                  <div className="mt-4 grid gap-3 lg:hidden">
                     {rows.map((row) => (
                       <RsvpCard
                         key={row.guest_id}
@@ -386,9 +392,12 @@ function Stats({ stats }: { stats: RsvpStats }) {
     ["אחוז מענה", `${stats.responseRate}%`, `${stats.respondedGroups}/${stats.groups} קבוצות`],
   ];
   return (
-    <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+    <section
+      className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 lg:grid-cols-6"
+      aria-label="סיכום אישורי הגעה"
+    >
       {items.map(([label, value, unit]) => (
-        <div key={label} className="rounded-2xl bg-card p-4 ring-1 ring-border">
+        <div key={label} className="rounded-2xl bg-card p-3 ring-1 ring-border sm:p-4">
           <div className="text-xs text-muted-foreground">{label}</div>
           <div className="mt-1 font-display text-2xl text-foreground">{value}</div>
           <div className="text-[11px] text-muted-foreground">{unit}</div>

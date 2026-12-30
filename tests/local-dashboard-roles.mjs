@@ -243,6 +243,10 @@ async function checkOverview(page, withManagement) {
   const panel = overview(page);
   await panel.getByRole("heading", { name: "האירוע במבט אחד" }).waitFor();
   assert.equal(
+    await panel.getByRole("button", { name: "עריכת שם האירוע", exact: true }).count(),
+    0,
+  );
+  assert.equal(
     await panel.getByRole("button", { name: /^(הגדרת|עריכת) תאריך החתונה$/ }).count(),
     0,
   );

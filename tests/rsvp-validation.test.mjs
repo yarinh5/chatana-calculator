@@ -1,6 +1,37 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { normalizePhoneForWhatsapp, validateConfirmedCount } from "../src/lib/rsvp.ts";
+import {
+  buildWhatsappMessage,
+  invitationTitle,
+  normalizePhoneForWhatsapp,
+  validateConfirmedCount,
+} from "../src/lib/rsvp.ts";
+
+test("a personal link or token in a shared title never becomes another family's invitation", () => {
+  const link = "https://example.invalid/rsvp/intended";
+  for (const privateText of [
+    "הזמנה https://example.invalid/rsvp/wrong",
+    "x%2Frsvp%2Fwrong",
+    "a".repeat(43),
+  ]) {
+    assert.equal(invitationTitle(privateText), "החתונה שלנו");
+    const message = buildWhatsappMessage({ guestName: privateText, eventName: privateText, link });
+    assert.ok(!message.includes(privateText));
+    assert.equal(message.match(/\/rsvp\//gu)?.length, 1);
+    assert.ok(message.endsWith(link));
+  }
+});
+
+test("the invitation title is used verbatim and the personal link appears on its own line", () => {
+  const link = "https://example.invalid/rsvp/example";
+  const title = "יובל ושי מתחתנים";
+  const lines = buildWhatsappMessage({ guestName: "משפחת כהן", eventName: title, link }).split(
+    "\n",
+  );
+  assert.equal(lines[1], title);
+  assert.equal(lines.at(-1), link);
+  assert.equal(lines.filter((line) => line.includes(link)).length, 1);
+});
 
 test("one-off WhatsApp links use the same international destination as an imported contact", () => {
   assert.equal(normalizePhoneForWhatsapp("052-555-0123"), "972525550123");

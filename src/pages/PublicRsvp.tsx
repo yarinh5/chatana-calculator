@@ -7,6 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   RSVP_STATUS_LABELS,
   formatWeddingDate,
+  invitationTitle,
   getConfirmedCountForStatus,
   validateConfirmedCount,
   type PublicRsvp,
@@ -232,7 +233,9 @@ export default function PublicRsvp() {
         <section className="rounded-2xl bg-card p-5 shadow-sm ring-1 ring-border sm:p-7">
           <div className="text-center">
             <p className="text-sm text-muted-foreground">{formatWeddingDate(rsvp.wedding_date)}</p>
-            <h1 className="mt-1 font-display text-3xl text-foreground">{rsvp.event_name}</h1>
+            <h1 className="mt-1 font-display text-3xl text-foreground [overflow-wrap:anywhere]">
+              <bdi>{invitationTitle(rsvp.event_name)}</bdi>
+            </h1>
             <p className="mt-3 text-sm text-muted-foreground">
               הזמנה עבור <span className="font-semibold text-foreground">{rsvp.guest_name}</span> ·{" "}
               {rsvp.group_size} מוזמנים
