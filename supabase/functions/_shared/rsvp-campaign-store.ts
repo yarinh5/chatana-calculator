@@ -1,3 +1,4 @@
+import { invitationOriginIssue } from "../../../src/lib/invitation-origin.ts";
 import {
   reviewedSelection,
   previewDigest,
@@ -450,8 +451,7 @@ async function workerChecks(
 
 /** Server only. Origin, actor, quote, recipient checks and receipt verification are trusted inputs. */
 export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: string) {
-  const origin = new URL(publicOrigin);
-  if (origin.protocol !== "https:" || origin.origin !== publicOrigin)
+  if (invitationOriginIssue(publicOrigin))
     throw new Error("Canonical HTTPS campaign origin required");
 
   async function call(name: string, args: Record<string, unknown>) {
