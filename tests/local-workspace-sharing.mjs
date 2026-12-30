@@ -89,6 +89,7 @@ try {
   stage = "invitation created on server";
   const oldEmail = freshEmail();
   await field.fill(oldEmail);
+  await page.getByText(/לבדיקה בלבד/).waitFor();
   const response = page.waitForResponse(
     (r) => r.request().method() === "POST" && r.url() === rpc + "create_event_invitation",
   );

@@ -3,6 +3,7 @@ import { Copy, Loader2, RefreshCw, Link as LinkIcon, Trash2 } from "lucide-react
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AppTopBar } from "@/components/AppTopBar";
+import { InvitationLinkNotice } from "@/components/InvitationLinkNotice";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
@@ -234,6 +235,7 @@ function WorkspaceManagement({ userId, allowed }: { userId?: string; allowed: bo
               )
             )}
 
+            <InvitationLinkNotice />
             <form
               onSubmit={createInvite}
               className="grid gap-3 rounded-2xl bg-card p-4 ring-1 ring-border sm:grid-cols-[1fr_180px_auto]"

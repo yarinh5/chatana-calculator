@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DraftExitGuard, type DraftLeaveGuard } from "@/components/DraftExitGuard";
+import { InvitationLinkNotice } from "@/components/InvitationLinkNotice";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
@@ -1687,6 +1688,7 @@ export function RsvpCampaignDraft({
         <summary className="cursor-pointer font-semibold">
           בדיקת קישור אמיתי לקבוצה מסוימת · אופציונלי
         </summary>
+        <InvitationLinkNotice />
         <p className="mt-1 text-xs text-muted-foreground">
           כדי למנוע שיוך קישור לקבוצת הזמנה שגויה, אפשר להשתמש רק בקישור שמופק כאן עבור אותה קבוצה.
           אין צורך להפיק קישור לכל הנמענים כדי לבדוק את הטיוטה המרוכזת. הפקת קישור אישי היא שינוי חי
@@ -1728,6 +1730,7 @@ export function RsvpCampaignDraft({
 
       <details className="rounded-xl border border-border p-3">
         <summary className="cursor-pointer font-semibold">הודעות עם קישורים אמיתיים שהופקו</summary>
+        {issuedPreviews.length > 0 && <InvitationLinkNotice />}
         {selectionSourceReady ? (
           <>
             <div className="max-h-80 space-y-3 overflow-y-auto" aria-live="polite">

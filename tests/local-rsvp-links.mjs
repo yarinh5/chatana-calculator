@@ -77,6 +77,13 @@ async function exercise(mobile) {
     });
     await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
     const page = await context.newPage();
+    await page.addInitScript(() => {
+      // Never copy a test token into the system clipboard or leave the local page.
+      Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+      window.open = () => {
+        throw Error("Unexpected external sharing");
+      };
+    });
     page.setDefaultTimeout(12000);
     const dialog = page.getByRole("dialog");
     const input = dialog.locator("input[readonly]");
@@ -140,7 +147,11 @@ async function exercise(mobile) {
     await input.waitFor();
     const original = await input.inputValue();
     await checkPublicLink(original, second);
-    await button(dialog, "פתיחת WhatsApp").waitFor();
+    stage = "device-only URL is marked for testing and cannot open WhatsApp";
+    const openWhatsapp = button(dialog, "פתיחת WhatsApp");
+    await openWhatsapp.waitFor();
+    assert.ok(await openWhatsapp.isDisabled());
+    await dialog.getByText(/לבדיקה בלבד/).waitFor();
     await dialog.getByText("+447700900123", { exact: true }).waitFor();
     assert.ok((await dialog.innerText()).includes("היי " + second));
     assert.ok(!(await dialog.innerText()).includes(first));
@@ -154,6 +165,40 @@ async function exercise(mobile) {
       ),
     );
 
+    stage = "missing clipboard selects the current link for manual copy";
+    const help = dialog.getByText(/להעתקה ידנית/);
+    const manual = dialog.getByLabel("הודעה להעתקה ידנית");
+    const allSelected = (field) =>
+      field.evaluate(
+        (el) =>
+          document.activeElement === el &&
+          el.selectionStart === 0 &&
+          el.selectionEnd === el.value.length,
+      );
+    await button(dialog, "העתק קישור").click();
+    await help.waitFor();
+    assert.ok(await allSelected(input));
+    stage = "repeating manual copy selects the full link again";
+    await input.evaluate((el) => el.setSelectionRange(1, 2));
+    await button(dialog, "העתק קישור").click();
+    assert.ok(await allSelected(input));
+    stage = "clipboard denial leaves one full selectable message and no success";
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw new DOMException("denied", "NotAllowedError");
+          },
+        },
+      });
+    });
+    await button(dialog, "העתק הודעה").click();
+    await manual.waitFor();
+    assert.ok(await allSelected(manual));
+    assert.ok((await manual.inputValue()).startsWith("היי " + second));
+    assert.ok((await manual.inputValue()).endsWith("\n" + original));
+    assert.equal(await page.getByText(/הקישור הועתק|ההודעה הועתקה/).count(), 0);
     stage = "replacement requires confirmation";
     await confirm(replace, false);
     assert.equal(issues, 3);
@@ -162,12 +207,22 @@ async function exercise(mobile) {
     await enabled(revoke);
     assert.equal(issues, 4);
     const replacement = await input.inputValue();
+    assert.equal(await manual.count(), 0);
     await checkPublicLink(original, null);
     await checkPublicLink(replacement, second);
 
-    stage = "revoke clears the dialog and invalidates the link on the server";
+    stage = "late copy failure after revocation cannot reveal the old message";
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = () =>
+        new Promise((_, reject) => {
+          window.denyCopy = () => reject(new Error("denied"));
+        });
+    });
+    await button(dialog, "העתק הודעה").click();
     await confirm(revoke, true);
     await enabled(create);
+    await page.evaluate(() => window.denyCopy());
+    assert.equal(await manual.count(), 0);
     assert.equal(await input.count(), 0);
     assert.ok(await revoke.isDisabled());
     await checkPublicLink(replacement, null);
@@ -243,6 +298,7 @@ async function exercise(mobile) {
       .fill("בואו לחגוג איתנו $קישור");
     const choices = page.locator("details").filter({ hasText: "בדיקת קישור אמיתי לקבוצה" });
     await choices.locator("summary").click();
+    await choices.getByText(/לבדיקה בלבד/).waitFor();
     const previews = page
       .locator("details")
       .filter({ hasText: "הודעות עם קישורים אמיתיים שהופקו" });
@@ -261,6 +317,7 @@ async function exercise(mobile) {
     await confirm(button(groupActions, "הפקת קישור חדש"), true);
     const body = previews.locator("pre");
     await body.waitFor();
+    await previews.getByText(/לבדיקה בלבד/).waitFor();
     const link = (await body.innerText()).trim().split(/\s+/).at(-1);
     await checkPublicLink(link, second);
     await checkPublicLink(elsewhere, null);

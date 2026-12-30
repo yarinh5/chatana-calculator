@@ -3,8 +3,6 @@ import { useLocation } from "react-router-dom";
 import { isUnansweredNotice } from "@/lib/notifications";
 import {
   Check,
-  Copy,
-  ExternalLink,
   Link as LinkIcon,
   Loader2,
   MessageCircle,
@@ -17,6 +15,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppTopBar } from "@/components/AppTopBar";
+import { InvitationLinkNotice } from "@/components/InvitationLinkNotice";
+import { RsvpShare } from "@/components/rsvp/RsvpShare";
 import { WeddingDetailControl } from "@/components/wedding/WeddingDetailControl";
 import { CampaignHistory } from "@/components/rsvp/CampaignHistory";
 import { RsvpReplyConflict } from "@/components/rsvp/RsvpReplyConflict";
@@ -833,8 +833,6 @@ function RsvpLinkDialog({
       : null;
   const message = link ? buildWhatsappMessage({ guestName: row.guest_name, eventName, link }) : "";
   const phone = normalizePhoneForWhatsapp(row.guest_phone);
-  const whatsappUrl =
-    phone && link ? `https://wa.me/${phone}?text=${encodeURIComponent(message)}` : null;
 
   async function changeLink(action: "issue" | "revoke") {
     if (readOnly) return onBlocked();
@@ -891,6 +889,7 @@ function RsvpLinkDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="min-w-0 space-y-4">
+          <InvitationLinkNotice />
           {refreshError ? (
             <div role="alert" className="space-y-2 text-sm">
               <p>מצב הקישור אינו מעודכן. רעננו את הרשימה לפני השיתוף.</p>
@@ -915,58 +914,7 @@ function RsvpLinkDialog({
               {error}
             </p>
           )}
-          {link && (
-            <div className="rounded-xl border border-gold/40 bg-gold/10 p-3">
-              <p className="text-xs font-semibold text-foreground">
-                הקישור מוצג כעת בלבד. לאחר סגירת החלון יהיה צורך ליצור קישור חדש כדי להעתיק אותו
-                שוב.
-              </p>
-              <p className="mt-3 whitespace-pre-line text-sm [overflow-wrap:anywhere]">
-                {message.slice(0, -link.length).trimEnd()}
-              </p>
-              <input
-                aria-label="קישור אישי לאישור הגעה"
-                readOnly
-                dir="ltr"
-                value={link}
-                className="mt-2 min-h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-xs"
-              />
-              <div className="mt-2 flex flex-wrap gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void copyText(link, "הקישור הועתק")}
-                >
-                  <Copy size={14} /> העתק קישור
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void copyText(message, "ההודעה הועתקה")}
-                >
-                  <MessageCircle size={14} /> העתק הודעה
-                </Button>
-                {whatsappUrl && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => window.open(whatsappUrl, "_blank", "noopener,noreferrer")}
-                  >
-                    <ExternalLink size={14} /> פתיחת WhatsApp
-                  </Button>
-                )}
-              </div>
-              <p className="mt-2 text-xs text-muted-foreground">
-                {phone ? (
-                  <>
-                    מספר היעד ב־WhatsApp <bdi dir="ltr">+{phone}</bdi>
-                  </>
-                ) : (
-                  "חסר מספר טלפון תקין. אפשר להעתיק את ההודעה או לעדכן את המספר במוזמנים."
-                )}
-              </p>
-            </div>
-          )}
+          {link && <RsvpShare key={issued?.linkId} link={link} message={message} phone={phone} />}
           <div className="flex flex-col gap-2 sm:flex-row">
             <Button onClick={() => void changeLink("issue")} disabled={busy || !verified}>
               {busy ? <Loader2 className="animate-spin" /> : <LinkIcon />}
@@ -1061,13 +1009,4 @@ function State({
       )}
     </div>
   );
-}
-
-async function copyText(text: string, success: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast.success(success);
-  } catch {
-    toast.error("ההעתקה נכשלה");
-  }
 }
