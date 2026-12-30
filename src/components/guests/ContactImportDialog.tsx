@@ -1271,14 +1271,17 @@ export function ContactImportDialog({
         refreshNeeded = true;
 
         const confirmed: (ImportedContact & { index: number })[] = [];
-        const omitted = new Map<number, ContactPreviewStatus>();
+        const omitted = new Map<number, Pick<ContactPreview, "status" | "matchedPhone">>();
         outcomes.forEach(({ outcome, guestId }, i) => {
           const index = indexes[i];
           confirmedRef.current.add(index);
           requests.current.delete(index);
           if (guestId !== null) confirmed.push({ index, guestId, phone: batch[i]._phone ?? "" });
           else
-            omitted.set(index, outcome === "duplicate" ? "existing_guest" : "import_unavailable");
+            omitted.set(index, {
+              status: outcome === "duplicate" ? "existing_guest" : "import_unavailable",
+              matchedPhone: batch[i]._phone ?? undefined,
+            });
         });
         confirmedThisAttempt += confirmed.length;
         setAttempted([...requests.current.keys()]);
@@ -1288,8 +1291,10 @@ export function ContactImportDialog({
           setRows(
             (previous) =>
               previous?.map((row, index) => {
-                const status = omitted.get(index);
-                return status ? { ...row, status } : row;
+                // On draft restore a different number may have matched first.
+                // Skipped requests provide no guest ID. Resolve the submitted phone after refresh.
+                const skipped = omitted.get(index);
+                return skipped ? { ...row, ...skipped, existingGuestId: undefined } : row;
               }) ?? null,
           );
           setNotImported((previous) => previous + omitted.size);
@@ -2298,7 +2303,9 @@ export function ContactImportDialog({
                   phones[index] ||
                   row.selectedPhone;
                 const existing =
-                  blocked && row.existingGuestId && displayedPhone
+                  blocked &&
+                  (row.status === "existing_guest" || row.existingGuestId) &&
+                  displayedPhone
                     ? existingByPhone.get(displayedPhone)
                     : undefined;
                 const shared = !!displayedPhone && sharedPhones.has(displayedPhone);
@@ -2321,7 +2328,7 @@ export function ContactImportDialog({
                             {displayedPhone}
                           </bdi>
                         )}
-                        {existing && existing.id === row.existingGuestId && (
+                        {existing && (
                           <p className="break-words text-xs text-muted-foreground">
                             המספר משויך לקבוצה {existing.full_name} ·{" "}
                             {existing.group_category || "ללא קטגוריה"}
