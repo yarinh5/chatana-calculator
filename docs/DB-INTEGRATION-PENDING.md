@@ -314,3 +314,9 @@ from private.document_cleanup_jobs;
 - היעד Wedding אומת בחיבור ייעודי. ב־30.12.2026 נמצאו 70 מיגרציות עד `20261230053200` ב־Wedding ובסביבה המבודדת. לא בוצעו כתיבות מרחוק.
 - בשתי הסביבות הושוו `list_workspace_guests`, `list_workspace_guest_members`, `list_workspace_rsvps`, `list_guest_gifts`, `update_workspace_guest_attendance` ו־`update_workspace_guest_gift`. טביעת ההגדרות המשותפת הייתה `90ac577ea7ccafa253b2da88e954df1d` לפי שם וחתימת regprocedure, עם MD5 לכל pg_get_functiondef אחרי הסרת CR, שרשור לפי סדר C עם פסיק ו־MD5 לתוצאה. הרשאת ביצוע ל־authenticated קיימת בשש הפונקציות ול־anon באפס.
 - טביעת זוגות תפקיד והרשאה עבור `guests_view`, `rsvp_view`, `gifts_view`, `wedding_day_view` בטבלת `private.workspace_role_capabilities` תואמת בשתי הסביבות. נותרה בדיקה מחוברת של הסינון, הרשאות הדפסה ורישום מתנה אחרי הגעה. לא נמצאו משתמשי `qa-` ב־Wedding. לא נדרשת מיגרציה לתיקוני הממשק.
+
+### חבילה 212 · מודולים 9 ו־11 · שמירה ודוחות מתנות
+
+ב־30.12.2026 הושוו הגדרות שרת בקריאה בלבד ב־Wedding ובמסד מקומי אחרי 70 מיגרציות. נבדקו חמש פעולות public (`list_guest_gifts`, `save_guest_gift`, `delete_guest_gift`, `get_event_gift_balance`, `set_workspace_guest_reception`) ושתי פעולות פנימיות (`guest_gift_before_update`, `refresh_guest_gift_projection`). טביעת ההגדרות לפי שיטת חבילה 211 הייתה `8bdedd9e1e4ce3d6808c224dba5b896a` בשתי הסביבות. ל־anon אפס הרשאות הרצה ול־authenticated חמש. RLS פעיל על `guest_gifts` ובשני התפקידים אין הרשאות טבלה ישירות לקריאה או שינוי.
+
+לא נדרשו מיגרציה או שינוי הרשאה. בדיקות עריכת המתנות והרישום לאחר ניתוק רצו מול המסד המקומי בלבד. ב־Wedding נותר לאמת עם חשבונות מורשים עריכה בשתי עמדות, קריאת הסיכום לאחר ניתוק וייצוא עם ובלי הרשאת מתנות. לא נמצאו חשבונות `qa-` בזמן הבדיקה.
