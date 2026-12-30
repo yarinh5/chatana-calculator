@@ -512,7 +512,9 @@ async function reviewPhoneFiles(page, email, password) {
   await button(page, "ייבוא אנשי קשר מהטלפון").tap();
   assert.equal(await page.evaluate(() => window.isSecureContext), true);
   if (!(await page.evaluate(() => "contacts" in navigator))) {
-    await dialog.getByText(/בדפדפן הזה אפשר לבחור קבצים/).waitFor();
+    await dialog.getByText(/בחירת אנשי קשר מהמכשיר דורשת דפדפן תומך/).waitFor();
+    await dialog.getByText("הדבקת רשימת אנשי קשר", { exact: true }).waitFor();
+    assert.ok(await dialog.getByLabel("מספר טלפון להזנה ידנית").isEnabled());
     assert.equal(await button(dialog, "בחרו אנשי קשר מהמכשיר").count(), 0);
   }
   const [chooser] = await Promise.all([
