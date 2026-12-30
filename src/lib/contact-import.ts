@@ -284,12 +284,15 @@ export function reviewContactSelection(
   search: string,
   filter: ContactReviewFilter,
   shared: ReadonlySet<string> = sharedContactPhones(rows),
+  startIndex = 0,
 ) {
   const matches: number[] = [];
   const eligible: number[] = [];
   const phoneMismatches = new Set<number>();
   const include = contactSearch(search);
   rows.forEach((row, index) => {
+    // Scope the visible rows only. Shared numbers still span the whole draft.
+    if (index < startIndex) return;
     const ready = row.status === "ready";
     const undecided = ready && !choices[index] && !locked.has(index);
     const status = ready ? (choices[index] ?? (undecided ? "undecided" : null)) : "blocked";

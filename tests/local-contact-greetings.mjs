@@ -1324,6 +1324,126 @@ async function checkPickerPrivacy(browser, email, password) {
   }
 }
 
+async function checkLatestContacts(browser, email, password) {
+  const before = writes.length;
+  const page = await qaPage(browser, true, [
+    { name: ["רעות"], tel: ["0501128401"] },
+    { name: ["רותם"], tel: ["0501128402"] },
+    { name: ["מספר קודם"], tel: ["+972501128300"] },
+  ]);
+  try {
+    page.setDefaultTimeout(6000);
+    await signIn(page, email, password);
+    await navigateToGuests(page);
+    await button(page, "ייבוא אנשי קשר מהטלפון").tap();
+    const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
+    const tab = (name) => dialog.getByRole("tab", { name, exact: true });
+    const addFile = dialog.getByLabel("בחירת קובצי אנשי קשר", { exact: true });
+    const latest = dialog.getByRole("checkbox", { name: "רק הייבוא האחרון", exact: true });
+    const decision = (name) => dialog.getByLabel("החלטה עבור " + name, { exact: true });
+    await addFile.setInputFiles({
+      name: "first.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        [
+          "Name,Phone",
+          ...Array.from(
+            { length: 50 },
+            (_, i) => "טיוטה " + i + ",05011283" + String(i).padStart(2, "0"),
+          ),
+        ].join("\n"),
+      ),
+    });
+    await dialog.getByRole("heading", { name: "טיוטה 0", exact: true }).waitFor();
+    await button(dialog, "אולי").tap();
+    await dialog.getByRole("heading", { name: "טיוטה 1", exact: true }).waitFor();
+    await tab("ייבוא").tap();
+    await button(dialog, "בחרו אנשי קשר מהמכשיר").tap();
+    await dialog.getByText("53 אנשי קשר · 0 להזמנה").waitFor();
+    const preview = dialog.getByRole("region", { name: "תצוגה מקדימה של הייבוא האחרון" });
+    await preview.waitFor();
+    assert.match(await preview.innerText(), /רעות.*רותם/);
+    assert.match(await preview.innerText(), /3 אנשי קשר/);
+    assert.match(await preview.innerText(), /1 לבדיקה/);
+    await checkWidth(dialog);
+    await button(preview, "סקירת הייבוא האחרון").tap();
+    assert.ok(await latest.isChecked());
+    assert.equal(await decision("טיוטה 1").count(), 0);
+    await dialog.getByText("מספר כפול בייבוא", { exact: true }).waitFor();
+    const search = dialog.getByRole("searchbox", { name: "חיפוש אנשי קשר לפי שם או טלפון" });
+    await search.fill("רותם");
+    await button(dialog, "סימון להזמנה (1)").tap();
+    await search.clear();
+    assert.equal(await decision("רותם").inputValue(), "invite");
+    assert.equal(await decision("רעות").inputValue(), "");
+    await button(dialog, "ביטול סימון מרוכז").tap();
+    await button(dialog, "סימון להזמנה (2)").tap();
+    await dialog.getByText(/השמירה כוללת את כל מי שסימנתם/).waitFor();
+    await button(dialog, "ניקוי חיפוש וסינון").tap();
+    assert.equal(await latest.isChecked(), false);
+    assert.equal(await decision("טיוטה 0").inputValue(), "maybe");
+    assert.equal(await decision("טיוטה 1").inputValue(), "");
+    await checkWidth(dialog);
+    await tab("ייבוא").tap();
+    await addFile.setInputFiles({
+      name: "last.vcf",
+      mimeType: "text/vcard",
+      buffer: Buffer.from(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:כפילות חדשה\r\nTEL:0501128401\r\nEND:VCARD",
+      ),
+    });
+    await tab("סקירה ושמירה").waitFor();
+    await dialog.getByText("54 בייבוא", { exact: true }).waitFor();
+    await dialog.getByText("כפילות חדשה", { exact: true }).waitFor();
+    assert.ok(await latest.isChecked());
+    assert.ok(await dialog.getByText("סיכום כל הטיוטה", { exact: true }).isVisible());
+    assert.ok(
+      await dialog.getByText("הביטול ישפיע על בחירות מייבוא קודם.", { exact: true }).isVisible(),
+    );
+    assert.equal(await dialog.getByText(/2 סומנו יחד בטיוטה/).count(), 0);
+    assert.ok(await button(dialog, "סימון להזמנה (0)").isDisabled());
+    await checkWidth(dialog);
+    const warning = await button(dialog, "ביטול סימון מרוכז").evaluate(
+      (control) => document.getElementById(control.getAttribute("aria-describedby"))?.textContent,
+    );
+
+    await tab("ייבוא").tap();
+    await addFile.setInputFiles({
+      name: "more.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        [
+          "Name,Phone",
+          ...Array.from(
+            { length: 12 },
+            (_, i) => "המשך " + i + ",05011285" + String(i).padStart(2, "0"),
+          ),
+        ].join("\n"),
+      ),
+    });
+    await button(dialog, "סקירת הייבוא האחרון").tap();
+    const list = dialog.getByLabel("סקירת החלטות אנשי קשר");
+    const positions = [];
+    for (const first of ["טיוטה 0", "המשך 0"]) {
+      const previous = await list.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+        return el.scrollTop;
+      });
+      assert.ok(previous > 0);
+      await latest.tap();
+      await decision(first).waitFor();
+      positions.push(await list.evaluate((el) => el.scrollTop));
+    }
+    assert.deepEqual(positions, [0, 0]);
+    assert.equal(warning, "הביטול ישפיע על בחירות מייבוא קודם.");
+    assert.equal(writes.length, before);
+    assert.deepEqual(await deviceDrafts(page), []);
+    console.log("PASS phone preview, latest-only search/undo, 54th duplicate, no writes");
+  } finally {
+    await page.context().close();
+  }
+}
+
 async function checkMobileAudienceRecovery(browser, email, password, eventId) {
   const offset = writes.length;
   const people = ["מיה", "ניצן", "דניאלה", "ניר"].map((name, i) => ({
@@ -1485,6 +1605,7 @@ try {
   userId = checked(await admin.createUser({ email, password, email_confirm: true })).user.id;
   checked(await owner.auth.signInWithPassword({ email, password }));
   const event = checked(await owner.from("events").select("id").eq("owner_id", userId).single());
+  await checkLatestContacts(browser, email, password);
   await incompleteDraft(browser, email, password);
   await checkPickerPrivacy(browser, email, password);
   const fallback = await qaPage(browser, true, null);

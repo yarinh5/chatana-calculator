@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -483,6 +484,10 @@ export function ContactImportDialog({
   const [reviewPage, setReviewPage] = useState(0);
   const [reviewSearch, setReviewSearch] = useState("");
   const [reviewFilter, setReviewFilter] = useState<ContactReviewFilter>("all");
+  // Rows keep their indices. The boundary belongs only to this open dialog.
+  const [latestStart, setLatestStart] = useState(0);
+  const [latestOnly, setLatestOnly] = useState(false);
+  const reviewStart = latestOnly ? latestStart : 0;
   const [correctedIndex, setCorrectedIndex] = useState<number | null>(null);
   // Keep unapplied edits in this dialog only. They are never part of a device or server draft.
   const [corrections, setCorrections] = useState<Record<number, ContactCorrection>>({});
@@ -499,6 +504,7 @@ export function ContactImportDialog({
     });
   }
   function resetReview() {
+    setLatestOnly(false);
     setCorrectedIndex(null);
     setReviewSearch("");
     setReviewFilter("all");
@@ -785,6 +791,7 @@ export function ContactImportDialog({
     setCorrections({});
     setSelectedExisting(new Map());
     setRows(restoredRows);
+    setLatestStart(0);
     setStep(
       restoredRows.some((row, i) => row.status === "ready" && !nextChoices[i])
         ? "choose"
@@ -985,15 +992,35 @@ export function ContactImportDialog({
     });
     return indexes;
   }, [rows, saved, uncertain]);
+  const latest = useMemo(() => {
+    if (!rows || !latestStart) return null;
+    const added = rows.slice(latestStart);
+    return {
+      count: added.length,
+      blocked: added.filter((row) => row.status !== "ready").length,
+      names: added
+        .slice(0, 2)
+        .map((row) => row.fullName || "ללא שם")
+        .join(" · "),
+    };
+  }, [rows, latestStart]);
   const review = useMemo(
     () =>
       rows && step === "review"
-        ? reviewContactSelection(rows, choices, locked, reviewSearch, reviewFilter, sharedPhones)
+        ? reviewContactSelection(
+            rows,
+            choices,
+            locked,
+            reviewSearch,
+            reviewFilter,
+            sharedPhones,
+            reviewStart,
+          )
         : { matches: [], eligible: [], phoneMismatches: new Set<number>() },
-    [rows, step, choices, locked, reviewSearch, reviewFilter, sharedPhones],
+    [rows, step, choices, locked, reviewSearch, reviewFilter, sharedPhones, reviewStart],
   );
   const reviewWindow = getContactReviewWindow(review.matches.length, reviewPage, REVIEW_PAGE_SIZE);
-  const filtered = !!reviewSearch.trim() || reviewFilter !== "all";
+  const filtered = latestOnly || !!reviewSearch.trim() || reviewFilter !== "all";
   const existingOptions = useMemo(
     () => existingCampaignOptions(canPrepare ? (rows ?? []) : [], existingByPhone, receipts),
     [canPrepare, rows, existingByPhone, receipts],
@@ -1024,6 +1051,13 @@ export function ContactImportDialog({
     setSelectedExisting(next);
   }
   const lastChoice = history[lastUndoableContactDecision(history, locked)];
+  const undoWarningId = useId();
+  const undoIncludesEarlier =
+    latestOnly &&
+    lastChoice &&
+    ("invited" in lastChoice
+      ? lastChoice.invited.some((index) => index < reviewStart && !locked.has(index))
+      : lastChoice.index < reviewStart);
   const markedTogether =
     lastChoice && "invited" in lastChoice
       ? lastChoice.invited.filter((index) => !locked.has(index)).length
@@ -1103,7 +1137,7 @@ export function ContactImportDialog({
     if (reviewFilter === "blocked" || (separated && reviewSearch.trim())) {
       setReviewFilter("all");
       setReviewSearch("");
-      setReviewPage(Math.floor(index / REVIEW_PAGE_SIZE));
+      setReviewPage(Math.floor((index - reviewStart) / REVIEW_PAGE_SIZE));
     }
     requestAnimationFrame(() =>
       pane.current?.querySelector<HTMLSelectElement>(`[data-contact-decision="${index}"]`)?.focus(),
@@ -1244,7 +1278,10 @@ export function ContactImportDialog({
     const additions = prepareContactPreview([...previous, ...contacts], existingGuests).slice(
       previous.length,
     );
-    setStep(additions.some((row) => row.status === "ready") ? "choose" : "review");
+    const canChoose = additions.some((row) => row.status === "ready");
+    setLatestStart(previous.length);
+    setLatestOnly(previous.length > 0 && !canChoose);
+    setStep(canChoose ? "choose" : "review");
     setRows([...previous, ...additions]);
     setLastSource(source);
     setError("");
@@ -1353,6 +1390,7 @@ export function ContactImportDialog({
       setCorrections({});
       setSelectedExisting(new Map());
       setRows(nextRows);
+      setLatestStart(0);
       setStep(nextRows.some((row) => row.status === "ready") ? "choose" : "review");
       resetSwipe();
       setChoices({});
@@ -1604,6 +1642,7 @@ export function ContactImportDialog({
     <button
       type="button"
       onClick={undo}
+      aria-describedby={step === "review" && undoIncludesEarlier ? undoWarningId : undefined}
       disabled={saving || reading || readOnly || !lastChoice}
       className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-border px-3 text-sm disabled:opacity-50"
     >
@@ -2022,6 +2061,38 @@ export function ContactImportDialog({
 
         {rows && (
           <TabsContent value="choose" className="mt-4 space-y-3">
+            {latest && (
+              <section
+                aria-label="תצוגה מקדימה של הייבוא האחרון"
+                className="flex flex-wrap items-center justify-between gap-x-3 rounded-xl bg-secondary/50 px-3 py-2 text-xs"
+              >
+                <div className="min-w-0 flex-1 basis-44" role="status">
+                  <p className="font-medium">
+                    {latest.count === 1
+                      ? "נקלט כעת איש קשר אחד"
+                      : `נקלטו כעת ${latest.count} אנשי קשר`}
+                    {latest.blocked > 0 && ` · ${latest.blocked} לבדיקה`}
+                  </p>
+                  <p className="mt-1 truncate text-muted-foreground">
+                    <bdi>
+                      {latest.names}
+                      {latest.count > 2 && "…"}
+                    </bdi>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetReview();
+                    setLatestOnly(true);
+                    setStep("review");
+                  }}
+                  className="inline-flex min-h-11 items-center gap-1 font-semibold text-primary-deep underline underline-offset-4"
+                >
+                  סקירת הייבוא האחרון <ArrowLeft size={14} aria-hidden="true" />
+                </button>
+              </section>
+            )}
             <div className="space-y-1 text-xs text-muted-foreground">
               {summary.undecided > 1 && (
                 <button
@@ -2434,7 +2505,28 @@ export function ContactImportDialog({
         )}
         {rows && (
           <TabsContent value="review" className="mt-4 space-y-4">
+            {latest && (
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-xl bg-secondary/50 px-3 py-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="size-5 shrink-0 accent-rose"
+                  aria-label="רק הייבוא האחרון"
+                  checked={latestOnly}
+                  onChange={(event) => {
+                    setLatestOnly(event.target.checked);
+                    setReviewPage(0);
+                  }}
+                />
+                <span className="min-w-0">
+                  <span className="block font-medium">רק הייבוא האחרון ({latest.count})</span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    <bdi>{lastSource}</bdi> · {latest.blocked} לבדיקה
+                  </span>
+                </span>
+              </label>
+            )}
             <div className="flex flex-wrap gap-2 text-xs">
+              {latestOnly && <h3 className="w-full font-semibold">סיכום כל הטיוטה</h3>}
               <span className="rounded-full bg-secondary px-3 py-1">{rows.length} בייבוא</span>
               <span className="rounded-full bg-secondary px-3 py-1">
                 {summary.invited} קבוצות להזמנה
@@ -2484,12 +2576,15 @@ export function ContactImportDialog({
               </div>
               <div className="flex flex-wrap items-center justify-between gap-x-2 text-xs">
                 <p role="status" className="text-muted-foreground">
-                  {filtered && `נמצאו ${review.matches.length} מתוך ${rows.length}. `}
+                  {filtered &&
+                    `${latestOnly ? "בתצוגה זו" : "נמצאו"} ${review.matches.length} מתוך ${rows.length}. `}
                   {correctedIndex !== null &&
                     !choices[correctedIndex] &&
                     "הפרטים עודכנו בטיוטה. איש הקשר ממתין לבחירה. "}
-                  {markedTogether === 1 && "איש קשר אחד סומן בטיוטה."}
-                  {markedTogether > 1 && `${markedTogether} סומנו יחד בטיוטה.`}
+                  {!undoIncludesEarlier && markedTogether === 1 && "איש קשר אחד סומן בטיוטה."}
+                  {!undoIncludesEarlier &&
+                    markedTogether > 1 &&
+                    `${markedTogether} סומנו יחד בטיוטה.`}
                 </p>
                 {filtered && (
                   <button
@@ -2513,6 +2608,11 @@ export function ContactImportDialog({
                 </button>
                 {undoButton}
               </div>
+              {undoIncludesEarlier && (
+                <p id={undoWarningId} className="text-xs font-medium">
+                  הביטול ישפיע על בחירות מייבוא קודם.
+                </p>
+              )}
               <p className="text-xs leading-relaxed text-muted-foreground">
                 הסימון כולל את כל עמודי התוצאות. ייבחרו רק אנשי קשר שטרם נבדקו עם מספר יחיד שאינו
                 משותף. רק שמירה תוסיף אותם לאירוע. לא יישלחו הודעות.
@@ -2567,7 +2667,7 @@ export function ContactImportDialog({
               )}
             </div>
             <div
-              key={`${reviewWindow.page}:${reviewFilter}:${reviewSearch}`}
+              key={`${reviewStart}:${reviewWindow.page}:${reviewFilter}:${reviewSearch}`}
               className="max-h-80 space-y-2 overflow-y-auto rounded-xl border border-border p-2 text-sm"
               aria-label="סקירת החלטות אנשי קשר"
             >

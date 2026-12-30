@@ -21,6 +21,27 @@ import {
   summarizeInvitedByCategory,
 } from "./contact-import.ts";
 
+test("reviewing the latest import preserves draft indices and detects earlier numbers", () => {
+  const rows = prepareContactPreview(
+    [
+      { fullName: "גל", phones: ["0501128300"] },
+      { fullName: "רעות", phones: ["0501128301"] },
+      { fullName: "רותם", phones: ["0501128402"] },
+      { fullName: "מספר קודם", phones: ["+972501128300"] },
+      { fullName: "רחל", phones: ["0501128403"] },
+    ],
+    [],
+  );
+  const review = (search, filter) =>
+    reviewContactSelection(rows, { 4: "maybe" }, new Set(), search, filter, undefined, 2);
+  assert.deepEqual(review("", "all").matches, [2, 3, 4]);
+  assert.deepEqual(review("", "all").eligible, [2]);
+  assert.deepEqual(review("ר", "undecided").matches, [2]);
+  assert.deepEqual(review("", "maybe").matches, [4]);
+  assert.deepEqual(review("0501128300", "blocked").matches, [3]);
+  assert.deepEqual(reviewContactSelection(rows, {}, new Set(), "", "all").eligible, [1, 2, 4]);
+});
+
 test("contact review reaches every row while rendering one bounded page", () => {
   const windows = Array.from({ length: 40 }, (_, page) => getContactReviewWindow(2_000, page, 50));
   assert.equal(windows[0].start, 0);
