@@ -260,6 +260,15 @@ function ContactDialogFrame({
 
 type ContactCorrection = { fullName: string; phone: string };
 
+function phoneOption(phone: string) {
+  const valid = !!normalizePhone(phone);
+  return (
+    <option key={phone} value={phone} disabled={!valid}>
+      {valid ? phone : `${phone} (מספר לא תקין)`}
+    </option>
+  );
+}
+
 function ContactCorrectionForm({
   row,
   correction,
@@ -299,7 +308,7 @@ function ContactCorrectionForm({
           />
         </label>
       )}
-      {!row.normalizedPhones.length && (
+      {(!row.normalizedPhones.length || row.status === "invalid_phone") && (
         <label className="min-w-0 flex-1 basis-36 text-xs">
           השלמת מספר טלפון
           <input
@@ -749,6 +758,7 @@ export function ContactImportDialog({
         ...(row.givenName !== undefined ? { givenName: row.givenName } : {}),
       })),
       existingGuests,
+      "saved",
     );
     const nextChoices: Record<number, ContactDecision> = {};
     const nextPhones: Record<number, string> = {};
@@ -891,6 +901,13 @@ export function ContactImportDialog({
     () => getPendingInvitedContactIndexes(rows ?? [], choices, saved, uncertain),
     [uncertain, choices, rows, saved],
   );
+  // Restore the saved selection as-is. Require an explicit change before any
+  // batch is written, even when the affected contact is on a different page.
+  const invalidSelection = useMemo(() => {
+    if (!rows) return;
+    const index = reviewable.find((i) => !normalizePhone(phones[i] ?? rows[i].selectedPhone ?? ""));
+    return index === undefined ? undefined : rows[index];
+  }, [phones, reviewable, rows]);
 
   const applyGreetings = (names: ReadonlyMap<number, string>) => {
     if (saving || saveInFlight.current || reading || readOnlyRef.current) return;
@@ -1206,6 +1223,12 @@ export function ContactImportDialog({
       }
     }
     setRows(rows.map((row, i) => (i === index ? result.row : row)));
+    setPhones((previous) => {
+      if (!(index in previous)) return previous;
+      const next = { ...previous };
+      delete next[index];
+      return next;
+    });
     setCorrections((previous) => {
       const next = { ...previous };
       delete next[index];
@@ -1363,6 +1386,7 @@ export function ContactImportDialog({
     if (!rows || reading || readOnlyRef.current || saveInFlight.current || categorySaving) return;
     const currentPending = getPendingInvitedContactIndexes(rows, choices, confirmedRef.current);
     if (!currentPending.length) return;
+    if (invalidSelection) return;
     if (
       !categoriesAvailable &&
       currentPending.some((index) => !!categoryIds[index] && !requests.current.has(index))
@@ -2189,11 +2213,7 @@ export function ContactImportDialog({
                               className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
                               dir="ltr"
                             >
-                              {current.normalizedPhones.map((phone) => (
-                                <option key={phone} value={phone}>
-                                  {phone}
-                                </option>
-                              ))}
+                              {current.normalizedPhones.map(phoneOption)}
                             </select>
                           </label>
                         )}
@@ -2714,11 +2734,7 @@ export function ContactImportDialog({
                               <option value="" disabled>
                                 בחרו מספר
                               </option>
-                              {row.normalizedPhones.map((phone) => (
-                                <option key={phone} value={phone}>
-                                  {phone}
-                                </option>
-                              ))}
+                              {row.normalizedPhones.map(phoneOption)}
                             </select>
                           </label>
                         )}
@@ -2933,6 +2949,11 @@ export function ContactImportDialog({
                 </button>
               </p>
             )}
+            {invalidSelection && (
+              <p role="alert" className="text-sm text-destructive">
+                המספר שנבחר עבור {invalidSelection.fullName} לא תקין. בחרו מספר אחר לפני השמירה.
+              </p>
+            )}
             <footer className="flex flex-wrap items-center justify-end gap-2">
               <div className="flex flex-wrap gap-2">
                 <button
@@ -2948,6 +2969,7 @@ export function ContactImportDialog({
                     type="button"
                     onClick={() => void saveInvited()}
                     disabled={
+                      !!invalidSelection ||
                       saving ||
                       reading ||
                       readOnly ||

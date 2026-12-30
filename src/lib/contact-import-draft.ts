@@ -1,5 +1,5 @@
 import {
-  normalizePhone,
+  contactPhoneKey,
   normalizeRecipientFirstName,
   sharedContactPhones,
   type ContactDecision,
@@ -84,7 +84,14 @@ export function makeContactDraft(
   // Preserve the need for individual review without keeping the other contact's details.
   const shared = sharedContactPhones(input.rows);
   input.rows.forEach((row, index) => {
-    if ((row.status !== "ready" && !input.requests.has(index)) || input.saved.has(index)) return;
+    // Keep a previously opted-in phone that now needs correction. Fresh invalid
+    // input has no canonical slots and must stay out of device storage.
+    const needsCorrection = row.status === "invalid_phone" && row.normalizedPhones.length > 0;
+    if (
+      (row.status !== "ready" && !needsCorrection && !input.requests.has(index)) ||
+      input.saved.has(index)
+    )
+      return;
     // Only a missing first-name field allows a display-name guess after resume.
     const givenName =
       row.givenName === undefined ? undefined : (normalizeRecipientFirstName(row.givenName) ?? "");
@@ -202,7 +209,7 @@ export function readContactDraft(
         !uuidPattern.test(receipt.guestId) ||
         seen.has(receipt.guestId.toLowerCase()) ||
         typeof receipt.phone !== "string" ||
-        normalizePhone(receipt.phone) !== receipt.phone
+        contactPhoneKey(receipt.phone) !== receipt.phone
       )
         return null;
       seen.add(receipt.guestId.toLowerCase());

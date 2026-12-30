@@ -8,6 +8,7 @@ import {
   prepareContactPreview,
 } from "../src/lib/contact-import.ts";
 import { contactImportPayload } from "../src/lib/contact-import-request.ts";
+import { normalizePhoneForWhatsapp } from "../src/lib/rsvp.ts";
 import {
   campaignNameChanges,
   campaignEditorTemplate,
@@ -44,6 +45,23 @@ const candidate = (overrides = {}) => ({
 });
 
 const variables = { coupleNames: "דנה ואורי", weddingDate: "12/06/2027", venueName: "גן האירועים" };
+
+test("individual links and batch messages exclude malformed Israeli destinations from stored guests", () => {
+  const invalid = ["050-234567", "+972 50 234", "03-23456789", "00972 72 234567"];
+  const rows = [...invalid, "03-2345678"].map((phone, i) =>
+    candidate({ guestId: String(i), phone }),
+  );
+  const preview = prepareCampaignPreview(rows, { kind: "all" }, "היי $שם_פרטי $קישור", variables, {
+    linkMode: "placeholder",
+  });
+  for (const [i, phone] of invalid.entries()) {
+    assert.equal(normalizePhoneForWhatsapp(phone), null);
+    assert.deepEqual(preview[i].problems, ["invalid_phone"]);
+    assert.equal(preview[i].message, null);
+  }
+  assert.equal(normalizePhoneForWhatsapp("03-2345678"), "97232345678");
+  assert.equal(summarizeCampaignDraftRecipients(preview).eligibleCount, 1);
+});
 
 test("structured first names with geresh reach personal RSVP messages in their original spelling", () => {
   for (const name of ["ג׳ני", "ג׳ורג׳", "ג'ורג'", "ג’ורג’", "O’Neal", "ג׳ון־פול"]) {

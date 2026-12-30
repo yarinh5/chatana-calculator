@@ -52,6 +52,34 @@ test("normalizes Israeli and international phone numbers without inventing missi
   assert.equal(normalizePhone("0501234567 ext 4"), null);
 });
 
+test("Israeli subscriber numbers must match their area prefix in every dialing format", () => {
+  for (const prefix of ["2", "3", "4", "8", "9", "50", "55", "59", "72", "77"]) {
+    const subscriber = prefix + "2345678";
+    for (const dial of ["0", "+972", "00972", "972"]) {
+      assert.equal(normalizePhone(dial + subscriber), "+972" + subscriber);
+      assert.equal(normalizePhone(dial + subscriber.slice(0, -1)), null);
+      assert.equal(normalizePhone(dial + subscriber + "9"), null);
+    }
+  }
+  assert.equal(normalizePhone("+972 50 234"), null);
+  assert.equal(normalizePhone("\u2066+972 72-234-5678\u2069"), "+972722345678");
+  assert.equal(normalizePhone("00 44 7700 900123"), "+447700900123");
+});
+
+test("truncated mobile numbers do not become new guests or mask a usable contact number", () => {
+  const [wrong, mixed] = prepareContactPreview(
+    fromPickedContacts([
+      { name: ["דנה"], tel: ["050-234567"] },
+      { name: ["אורי"], tel: ["+972 50-234567", "052–2345678"] },
+    ]),
+    [],
+  );
+  assert.equal(wrong.status, "invalid_phone");
+  assert.equal(wrong.selectedPhone, null);
+  assert.equal(mixed.status, "ready");
+  assert.deepEqual(mixed.normalizedPhones, ["+972522345678"]);
+});
+
 test("picker, vCard and pasted RTL numbers match the same invitation despite phone formatting", () => {
   const saved = [{ id: "family", phone: "050\u05be001\u05be5123" }];
   const entries = [

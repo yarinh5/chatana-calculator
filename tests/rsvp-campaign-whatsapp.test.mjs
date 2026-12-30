@@ -90,6 +90,21 @@ test("only the configured sender route and verified positional template reach th
   }
 });
 
+test("a valid approval cannot send a truncated or oversized Israeli subscriber number", async () => {
+  let posts = 0;
+  const transport = client(async () => {
+    posts++;
+    return Response.json(response);
+  });
+  for (const phone of ["+97250234567", "+97272234567", "+972323456789"]) {
+    assert.deepEqual(
+      await transport.submit({ ...job, phone }, new AbortController().signal),
+      rejected,
+    );
+  }
+  assert.equal(posts, 0);
+});
+
 test("missing or mismatched approval, route and source never reach the provider", async () => {
   let attempts = 0;
   const post = async () => {

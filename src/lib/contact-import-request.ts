@@ -1,5 +1,6 @@
 import { newSecureUuid } from "./secure-uuid.ts";
 import {
+  contactPhoneKey,
   normalizePhone,
   normalizeRecipientFirstName,
   suggestContactFirstName,
@@ -140,7 +141,7 @@ export function reviewImportedRecipients(
   const counts = new Map<string, number>();
   if (imported.some((recipient) => recipient.existing)) {
     for (const raw of phones.values()) {
-      const phone = raw && normalizePhone(raw);
+      const phone = raw && contactPhoneKey(raw);
       if (phone) counts.set(phone, (counts.get(phone) ?? 0) + 1);
     }
   }
@@ -149,12 +150,14 @@ export function reviewImportedRecipients(
   let missing = 0;
   let changed = 0;
   for (const { guestId, phone, existing } of imported) {
-    const destination = normalizePhone(phone);
+    // A receipt identifies the original guest. Campaign preflight separately
+    // verifies whether that unchanged number can receive a new invitation.
+    const destination = contactPhoneKey(phone);
     if (!guestId || !destination || seen.has(guestId)) return null;
     seen.add(guestId);
     if (!phones.has(guestId)) missing++;
     else if (
-      normalizePhone(phones.get(guestId) ?? "") !== destination ||
+      contactPhoneKey(phones.get(guestId) ?? "") !== destination ||
       (existing && counts.get(destination) !== 1)
     )
       changed++;

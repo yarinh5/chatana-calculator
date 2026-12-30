@@ -515,7 +515,8 @@ export function buildInvitedContactDraft(
 ) {
   const fullName = contactName(row.fullName);
   if (row.status !== "ready" || !fullName) throw new Error("Contact is not eligible");
-  if (!phone || !row.normalizedPhones.includes(phone)) throw new Error("Phone was not selected");
+  if (!phone || !row.normalizedPhones.includes(phone) || normalizePhone(phone) !== phone)
+    throw new Error("Phone was not selected");
   if (!Number.isSafeInteger(groupSize) || groupSize < 1) throw new Error("Invalid group size");
   if (!SIDES.includes(side)) throw new Error("Invalid guest side");
   return {
@@ -559,8 +560,8 @@ export function compactPhoneInput(input: string): string | null {
   return /^\+?\d+$/.test(compact) ? compact : null;
 }
 
-/** Return an E.164 number, or null when the input is incomplete or ambiguous. */
-export function normalizePhone(input: string): string | null {
+/** Stable key for comparing stored import receipts, including older device drafts. */
+export function contactPhoneKey(input: string): string | null {
   const compact = compactPhoneInput(input);
   if (!compact) return null;
 
@@ -578,6 +579,17 @@ export function normalizePhone(input: string): string | null {
   // +9720... is a common accidental combination of country and trunk prefixes.
   if (international.startsWith("+9720")) return null;
   return international;
+}
+
+/** Validate a new destination after stripping the domestic trunk or country prefix. */
+export function normalizePhone(input: string): string | null {
+  const phone = contactPhoneKey(input);
+  if (!phone?.startsWith("+972")) return phone;
+  // Israeli numbering plan §2.1: seven local digits after an area (A) or network (5R/7P).
+  const subscriber = phone.slice(4);
+  if (/^[23489]/.test(subscriber) && subscriber.length !== 8) return null;
+  if (/^[57]/.test(subscriber) && subscriber.length !== 9) return null;
+  return phone;
 }
 
 function parseDelimited(text: string, delimiter: string, headerOnly = false): string[][] {
@@ -977,6 +989,7 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
 export function prepareContactPreview(
   contacts: RawContact[],
   existingGuests: readonly ExistingGuestPhone[],
+  source: "new" | "saved" = "new",
 ): ContactPreview[] {
   const existing = new Map<string, string>();
   for (const guest of existingGuests) {
@@ -985,12 +998,13 @@ export function prepareContactPreview(
   }
   const seen = new Set<string>();
 
+  // A saved selection, its shared-number flags and a pending request refer to
+  // the original slots. Never substitute a different phone during restoration.
+  const normalize = source === "saved" ? contactPhoneKey : normalizePhone;
   return contacts.map((contact) => {
     const fullName = contactName(contact.fullName);
     const normalizedPhones = [
-      ...new Set(
-        contact.phones.map(normalizePhone).filter((phone): phone is string => Boolean(phone)),
-      ),
+      ...new Set(contact.phones.map(normalize).filter((phone): phone is string => Boolean(phone))),
     ];
     const [primary, ...additionalMatches] = normalizedPhones.flatMap((phone) => {
       const guestId = existing.get(phone);
@@ -1001,7 +1015,11 @@ export function prepareContactPreview(
     let status: ContactPreviewStatus = "ready";
     if (!fullName) status = "missing_name";
     else if (!contact.phones.length) status = "missing_phone";
-    else if (!normalizedPhones.length) status = "invalid_phone";
+    else if (
+      !normalizedPhones.length ||
+      (source === "saved" && !normalizedPhones.some(normalizePhone))
+    )
+      status = "invalid_phone";
     else if (existingGuestId) status = "existing_guest";
     else if (matchedPhone) status = "duplicate_import";
     if (status !== "missing_name" && status !== "missing_phone" && status !== "invalid_phone") {
@@ -1048,7 +1066,7 @@ export function correctContactPreview(
   if (!original || !canCorrectContact(original)) return { ok: false, reason: "locked" };
   const fullName = contactName(original.fullName) || contactName(input.fullName);
   if (!fullName) return { ok: false, reason: "missing_name" };
-  const keepPhones = original.normalizedPhones.length > 0;
+  const keepPhones = original.status !== "invalid_phone" && original.normalizedPhones.length > 0;
   const [candidate] = prepareContactPreview(
     [
       {
