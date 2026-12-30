@@ -9,6 +9,7 @@ import { useSubscription } from "@/hooks/useSubscription";
 import { useVendors } from "@/hooks/useVendors";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { supabase } from "@/integrations/supabase/client";
+import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
 import {
   EMPTY_VENDOR_FORM,
   VENDOR_STATUSES,
@@ -615,29 +616,37 @@ function VendorDetailsDialog({
   const [error, setError] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
     setExpenses([]);
     setError(false);
     if (!vendor || !eventId || !canViewExpenses) return;
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
     (async () => {
-      const { data, error: loadError } = await supabase
-        .from("expenses")
-        .select("id,name,category")
-        .eq("event_id", eventId)
-        .eq("vendor_id", vendor.id)
-        .order("created_at", { ascending: true });
-      if (cancelled) return;
-      if (loadError) {
-        setError(true);
-      } else {
-        setExpenses((data ?? []) as LinkedExpense[]);
+      try {
+        const rows = await loadCompleteFinanceRows((from, to) =>
+          supabase
+            .from("expenses")
+            .select("id,name,category,created_at", { count: "exact" })
+            .eq("event_id", eventId)
+            .eq("vendor_id", vendor.id)
+            .order("id")
+            .range(from, to)
+            .abortSignal(signal),
+        );
+        if (signal.aborted) return;
+        // Preserve the original chronological view, using the stable ID order for ties.
+        rows.sort((a, b) =>
+          a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0,
+        );
+        setExpenses(rows);
+      } catch {
+        if (!signal.aborted) setError(true);
+      } finally {
+        if (!signal.aborted) setLoading(false);
       }
-      setLoading(false);
     })();
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [canViewExpenses, eventId, vendor]);
 
   if (!vendor) return null;
