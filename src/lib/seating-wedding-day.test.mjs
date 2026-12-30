@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { guestTableLabel, guestTableNumbers, receptionTables } from "./seating-wedding-day.ts";
+import {
+  guestTableLabel,
+  guestTableNumbers,
+  receptionMapPlaces,
+  receptionTables,
+} from "./seating-wedding-day.ts";
 
 const plan = {
   tables: [
@@ -77,6 +82,31 @@ const layout = {
     },
   ],
 };
+
+test("the selected group's table stays current through unrelated changes but not a member or seat move", () => {
+  const target = (assignments) =>
+    receptionMapPlaces({ ...layout, assignments }, "group", "table-b");
+  const initial = target(layout.assignments);
+  const [named, elsewhere, anonymous, sibling, unrelated] = layout.assignments;
+  assert.doesNotMatch(initial, /private|יעל|חברים/);
+  assert.equal(target([{ ...unrelated, count: 1 }, sibling, anonymous, named]), initial);
+  assert.equal(target([anonymous, sibling, { ...named, id: "new" }]), initial);
+  assert.notEqual(target([anonymous, sibling, { ...named, tableId: "table-a" }]), initial);
+  assert.notEqual(target([anonymous, sibling, { ...named, seatNumber: 2 }]), initial);
+  assert.notEqual(
+    target([
+      anonymous,
+      { ...sibling, memberId: named.memberId },
+      { ...named, memberId: sibling.memberId },
+    ]),
+    initial,
+  );
+  assert.notEqual(
+    target([anonymous, sibling, named, { ...elsewhere, tableId: "table-b" }]),
+    initial,
+  );
+  assert.notEqual(target([{ ...anonymous, count: 2 }, sibling, named]), initial);
+});
 
 test("split groups see their own seats, counts and names with whole-table occupancy", () => {
   const result = receptionTables(layout, groups, members);

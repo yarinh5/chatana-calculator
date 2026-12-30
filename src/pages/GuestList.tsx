@@ -722,6 +722,7 @@ export default function GuestList({
             giftsLedgerReady={guestGifts.loadedEventId === eventId && !guestGifts.error}
             detailedGiftGuestIds={detailedGiftGuestIds}
             seating={receptionSeating}
+            onRefreshLayout={seating.refreshLayout}
             onRetryAssignmentAccess={
               receptionPaused &&
               canViewSeating &&

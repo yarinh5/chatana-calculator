@@ -1,5 +1,17 @@
 import type { SeatingPlan, SeatingTable } from "./seating-domain.ts";
 
+// For an open reception map, a family still using the same table is not enough:
+// one person may have moved while a sibling remained. Ignore changes to other
+// groups and the order in which the server returns the assignments.
+export function receptionMapPlaces(plan: SeatingPlan, guestId: string, tableId: string) {
+  return JSON.stringify(
+    plan.assignments
+      .filter((row) => row.guestId === guestId && row.tableId === tableId)
+      .map(({ memberId, seatNumber, count }) => JSON.stringify([memberId, seatNumber, count]))
+      .sort(),
+  );
+}
+
 export type ReceptionTable = {
   id: string;
   number: number;

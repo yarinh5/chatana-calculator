@@ -44,15 +44,18 @@ export function useActiveSeatingLayout(
     refetchInterval: active ? 60_000 : false,
   });
 
-  const refresh = useCallback(async (): Promise<boolean> => {
-    if (!active) return false;
+  // An empty, verified room (null) differs from an unavailable read (undefined).
+  const refreshLayout = useCallback(async () => {
+    if (!active) return undefined;
     try {
       const result = await query.refetch();
-      return !result.isError && result.data !== undefined;
+      if (!result.isSuccess || result.fetchStatus !== "idle") return undefined;
+      return result.data.find((layout) => layout.isActive) ?? null;
     } catch {
-      return false;
+      return undefined;
     }
   }, [active, query]);
+  const refresh = useCallback(async () => (await refreshLayout()) !== undefined, [refreshLayout]);
 
   // Offline refetches can be paused with a successful but obsolete plan still in the cache.
   const available = active && query.fetchStatus === "idle" && query.isSuccess && !!query.data;
@@ -125,5 +128,6 @@ export function useActiveSeatingLayout(
     activeLayout,
     assignPlaces,
     refresh,
+    refreshLayout,
   };
 }

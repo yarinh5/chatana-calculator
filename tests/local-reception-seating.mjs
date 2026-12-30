@@ -1,59 +1,19 @@
 // Start tests/local-browser-qa.mjs first, then run:
-// node tests/local-reception-seating.mjs <wedding-os-qa directory> [Playwright package root]
+// node tests/local-reception-seating.mjs <local QA directory> [Playwright root] [--realtime] [--webkit]
 import assert from "node:assert/strict";
 import { interruptSubscriptionRefresh } from "./subscription-refresh-timeout.mjs";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { resolve } from "node:path";
-import { createClient } from "@supabase/supabase-js";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const [, , directory, packageRoot] = process.argv;
-if (
-  !directory ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
-    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )
-)
-  throw Error("Select the isolated wedding-os-qa workspace");
-
-function localKeys() {
-  try {
-    return JSON.parse(
-      execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    );
-  } catch {
-    throw Error("Unable to read local Supabase status");
-  }
-}
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
-if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
-  throw Error("Local keys required");
-
-const app = "http://127.0.0.1:8097";
-const options = {
-  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
-};
-const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
-const owner = createClient(API_URL, ANON_KEY, options);
-const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
+const { API_URL, app, checked, account, service, chromium, webkit, cleanupAccounts } =
+  localAuthFixture(false);
+let owner;
 const group = "משפחת גבעוני";
 const assigned = "תמר שקד";
 const unassigned = "ניר תבור";
 const privateNote = "הערה חסויה לקבלת פנים";
 const button = (root, name) => root.getByRole("button", { name, exact: true });
 
-function checked({ error, data }, action) {
-  if (error)
-    throw Error("Local fixture failed at " + action + " (" + (error.code ?? "unknown") + ")");
-  return data;
-}
 async function rpc(name, args) {
   return checked(await owner.rpc(name, args), name);
 }
@@ -212,7 +172,9 @@ async function login(browser, mobile, email, password) {
     const origin = new URL(route.request().url()).origin;
     return origin === app || origin === API_URL ? route.continue() : route.abort();
   });
-  await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+  await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321|45321)\/)/, (ws) =>
+    ws.close(),
+  );
   const page = await context.newPage();
   try {
     await page.goto(app + "/login");
@@ -296,11 +258,10 @@ async function checkQuickAssignment(page, eventId, guest) {
   }
   await count.fill("1");
   await dialog.getByText(/מקומות שיישארו לשיבוץ בקבוצה · 2/).waitFor();
+  // Both the page banner and the dialog report the failure. Wait for the
+  // dialog itself to pause, then verify the draft survives a successful retry.
   await interruptSubscriptionRefresh(page, API_URL, () =>
-    page
-      .getByText(/לא הצלחנו לטעון את מצב המנוי/)
-      .first()
-      .waitFor({ timeout: 16000 }),
+    dialog.getByText(/השיבוץ מושהה עד לאימות חוזר/).waitFor({ timeout: 16000 }),
   );
   assert.equal(
     await dialog.count(),
@@ -651,17 +612,11 @@ async function checkReception(page, { eventId, imports, alternate }, mobile) {
   }
 }
 
-const browser = await chromium.launch();
-let userId;
+const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 try {
-  const email = "qa-reception-" + randomUUID() + "@example.test";
-  const password = randomUUID() + randomUUID();
-  userId = checked(
-    await service.auth.admin.createUser({ email, password, email_confirm: true }),
-    "create user",
-  ).user.id;
-  checked(await owner.auth.signInWithPassword({ email, password }), "sign in");
-  const fixture = await seed(userId);
+  const { email, password, client, id } = await account();
+  owner = client;
+  const fixture = await seed(id);
   for (const mobile of [false, true]) {
     const page = await login(browser, mobile, email, password);
     await checkReception(page, fixture, mobile);
@@ -671,7 +626,7 @@ try {
   try {
     await browser.close();
   } finally {
-    if (userId) checked(await service.auth.admin.deleteUser(userId), "remove local user");
+    await cleanupAccounts();
   }
 }
 console.log(

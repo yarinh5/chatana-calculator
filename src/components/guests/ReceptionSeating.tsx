@@ -9,7 +9,7 @@ import {
   type SeatingPlan,
   type SeatingTable,
 } from "@/lib/seating-domain";
-import type { ReceptionTable } from "@/lib/seating-wedding-day";
+import { receptionMapPlaces, type ReceptionTable } from "@/lib/seating-wedding-day";
 
 export type ReceptionSeating =
   | { kind: "hidden" | "unavailable" | "no_layout" | "loading" }
@@ -129,24 +129,42 @@ export type ReceptionMapSelection = {
   layoutId: string;
   guestId: string;
   tableId: string;
+  tableNumber: number;
+  places: string;
+};
+
+export type ReceptionMapCheck = {
+  selection: ReceptionMapSelection;
+  version: number | "checking" | "failed" | "changed";
 };
 
 // Keep the dialog mounted during refetch, without retaining an old floor plan.
 export function ReceptionMapDialog({
   seating,
-  selection,
+  check,
+  onRetry,
   onClose,
   restoreFocus,
 }: {
   seating: ReceptionSeating;
-  selection: ReceptionMapSelection;
+  check: ReceptionMapCheck;
+  onRetry: () => void;
   onClose: () => void;
   restoreFocus: () => void;
 }) {
   if (seating.kind === "hidden") return null;
+  const { selection, version } = check;
+  const unavailable = seating.kind === "unavailable" || version === "failed";
+  const checking = version === "checking" || seating.kind === "loading";
   const table =
-    seating.kind === "ready" && seating.layoutId === selection.layoutId
-      ? seating.byGuestId[selection.guestId]?.find((item) => item.id === selection.tableId)
+    seating.kind === "ready" &&
+    seating.layoutId === selection.layoutId &&
+    typeof version === "number" &&
+    seating.version >= version &&
+    receptionMapPlaces(seating.plan, selection.guestId, selection.tableId) === selection.places
+      ? seating.byGuestId[selection.guestId]?.find(
+          (item) => item.id === selection.tableId && item.number === selection.tableNumber,
+        )
       : null;
   return (
     <Dialog
@@ -167,12 +185,23 @@ export function ReceptionMapDialog({
           {table ? seatingTableLabel(table) : "סקיצת האולם"}
         </DialogTitle>
         <DialogDescription aria-live="polite" className="break-words text-center">
-          {seating.kind === "loading"
-            ? "בודקים את השיבוץ המעודכן…"
-            : table && seating.kind === "ready"
-              ? `${seating.layoutName} · השולחן הנבחר מסומן בעיגול מקווקו`
-              : "השיבוץ שנבחר אינו זמין כעת. חזרו לרשימה ובדקו את השיבוץ העדכני."}
+          {unavailable
+            ? "לא הצלחנו לאמת את השיבוץ. בדקו את החיבור ונסו שוב לפני ההכוונה."
+            : checking
+              ? "בודקים את השיבוץ המעודכן…"
+              : table && seating.kind === "ready"
+                ? `${seating.layoutName} · השולחן הנבחר מסומן בעיגול מקווקו`
+                : "השיבוץ שנבחר אינו זמין כעת. חזרו לרשימה ובדקו את השיבוץ העדכני."}
         </DialogDescription>
+        {unavailable && !checking && (
+          <button
+            type="button"
+            className="min-h-11 justify-self-center rounded-xl border border-border px-4 text-sm font-medium"
+            onClick={onRetry}
+          >
+            בדקו שוב את השיבוץ
+          </button>
+        )}
         {table && seating.kind === "ready" && (
           <ReceptionMap plan={seating.plan} tableId={table.id} />
         )}
@@ -228,7 +257,13 @@ export function ReceptionPlacements({
                 aria-label={`הצגת שולחן ${table.number} בסקיצה`}
                 onClick={(event) =>
                   showMap(
-                    { layoutId: seating.layoutId, guestId, tableId: table.id },
+                    {
+                      layoutId: seating.layoutId,
+                      guestId,
+                      tableId: table.id,
+                      tableNumber: table.number,
+                      places: receptionMapPlaces(seating.plan, guestId, table.id),
+                    },
                     event.currentTarget,
                   )
                 }

@@ -25,6 +25,7 @@ import { parseGiftDraft, storedGiftDraftAmount } from "@/lib/gifts";
 import {
   ReceptionMapDialog,
   ReceptionPlacements,
+  type ReceptionMapCheck,
   type ReceptionMapSelection,
   type ReceptionSeating,
 } from "./ReceptionSeating";
@@ -49,6 +50,7 @@ export function WeddingDayMode({
   giftsLedgerReady,
   detailedGiftGuestIds,
   seating,
+  onRefreshLayout,
   onAssignPlaces,
   onRetryAssignmentAccess,
   memberNames,
@@ -75,6 +77,7 @@ export function WeddingDayMode({
   giftsLedgerReady: boolean;
   detailedGiftGuestIds: ReadonlySet<string>;
   seating: ReceptionSeating;
+  onRefreshLayout: () => Promise<{ id: string; version: number } | null | undefined>;
   onAssignPlaces?: AssignReceptionPlaces;
   onRetryAssignmentAccess?: () => Promise<void>;
   memberNames: Readonly<Record<string, readonly string[]>>;
@@ -85,7 +88,7 @@ export function WeddingDayMode({
   const [term, setTerm] = useState("");
   const [onlyExpected, setOnlyExpected] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(40);
-  const [mapSelection, setMapSelection] = useState<ReceptionMapSelection | null>(null);
+  const [mapCheck, setMapCheck] = useState<ReceptionMapCheck | null>(null);
   const mapTrigger = useRef<HTMLButtonElement | null>(null);
   const [target, setTarget] = useState<(ReceptionTarget & { remaining: number }) | null>(null);
   const seatTrigger = useRef<HTMLButtonElement | null>(null);
@@ -112,6 +115,31 @@ export function WeddingDayMode({
   }, []);
 
   const canKeepAssignment = (!!onAssignPlaces && !readOnly) || !!onRetryAssignmentAccess;
+  useEffect(() => {
+    if (seating.kind === "hidden") setMapCheck(null);
+  }, [seating.kind]);
+
+  async function verifyMap(selection: ReceptionMapSelection) {
+    const request: ReceptionMapCheck = { selection, version: "checking" };
+    setMapCheck(request);
+    const layout = await onRefreshLayout();
+    if (!mountedRef.current) return;
+    // Closing the map or choosing another table supersedes the previous read.
+    setMapCheck((current) =>
+      current !== request
+        ? current
+        : {
+            selection,
+            version:
+              layout === undefined
+                ? "failed"
+                : layout?.id === selection.layoutId
+                  ? layout.version
+                  : "changed",
+          },
+    );
+  }
+
   useEffect(() => {
     if (target && (!canKeepAssignment || !targetGuest)) setTarget(null);
   }, [target, canKeepAssignment, targetGuest]);
@@ -637,7 +665,7 @@ export function WeddingDayMode({
                   groupSize={guest.group_size}
                   showMap={(selection, trigger) => {
                     mapTrigger.current = trigger;
-                    setMapSelection(selection);
+                    void verifyMap(selection);
                   }}
                 />
               )}
@@ -839,11 +867,12 @@ export function WeddingDayMode({
           }}
         />
       )}
-      {mapSelection && (
+      {mapCheck && (
         <ReceptionMapDialog
           seating={seating}
-          selection={mapSelection}
-          onClose={() => setMapSelection(null)}
+          check={mapCheck}
+          onRetry={() => void verifyMap(mapCheck.selection)}
+          onClose={() => setMapCheck(null)}
           restoreFocus={() => {
             const trigger = mapTrigger.current;
             (trigger?.isConnected ? trigger : searchInput.current)?.focus();
