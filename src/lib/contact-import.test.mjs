@@ -379,6 +379,48 @@ test("parses quoted CSV, Hebrew headers, and multiple phone columns", () => {
   ]);
 });
 
+test("Hebrew abbreviations never join a name to the next contact's number", () => {
+  for (const separator of [",", ";", "\t"]) {
+    const csv = [
+      ['דוא"ל', "שם", "שם פרטי", "טלפון"],
+      ["private", 'דנה רו"ח', "דנה", "0501000451"],
+      ["private", 'נועם מנכ"ל', "נועם", "0501000452"],
+      ["private", 'רות צה"ל', "רות", "0501000453"],
+    ]
+      .map((row) => row.join(separator))
+      .join("\r\n");
+    const rows = prepareContactPreview(parseContactCsv(csv), [
+      { id: "existing", phone: "+972501000452" },
+    ]);
+    assert.deepEqual(
+      rows.map(({ fullName, givenName, selectedPhone, status }) => [
+        fullName,
+        givenName,
+        selectedPhone,
+        status,
+      ]),
+      [
+        ['דנה רו"ח', "דנה", "+972501000451", "ready"],
+        ['נועם מנכ"ל', "נועם", "+972501000452", "existing_guest"],
+        ['רות צה"ל', "רות", "+972501000453", "ready"],
+      ],
+    );
+  }
+});
+
+test("unquoted Hebrew initials coexist with escaped quotes and multiline fields", () => {
+  const csv = [
+    '"שם";"טלפון";"הערה, פנימית"',
+    '"לוי, דנה רו""ח";0501000451;"line one',
+    'private;0501000450"',
+    'נועם מנכ"ל;0501000452;private',
+  ].join("\n");
+  assert.deepEqual(parseContactCsv(csv), [
+    { fullName: 'לוי, דנה רו"ח', phones: ["0501000451"] },
+    { fullName: 'נועם מנכ"ל', phones: ["0501000452"] },
+  ]);
+});
+
 test("parses Google Contacts CSV and semicolon separated exports", () => {
   assert.deepEqual(
     parseContactCsv(

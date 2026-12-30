@@ -118,6 +118,20 @@ test("a bad file rejects the batch with its position, without identifying contac
   await assert.rejects(readContactFiles([new File([""], "old.xls")]), /XLS/);
 });
 
+test("broken quoted CSV fields cannot swallow another contact or release a partial batch", async () => {
+  for (const broken of [
+    '"דנה,0501234555\nנועם מנכ"ל,0501234566',
+    '"דנה,0501234555\nנועם,0501234566',
+  ]) {
+    const file = new File(["שם,טלפון\n", broken], "private.csv");
+    await assert.rejects(
+      readContactFiles([first, file]),
+      (error) =>
+        /קובץ 2 מתוך 2.*מרכאות/.test(error.message) && !/private|דנה|נועם|050/.test(error.message),
+    );
+  }
+});
+
 test("a broken card boundary never returns a partial phone export or leaks fields", async () => {
   const complete = vcard("דנה", "0501234567");
   const partial = "BEGIN:VCARD\r\nFN:private\r\nTEL:0501234568";

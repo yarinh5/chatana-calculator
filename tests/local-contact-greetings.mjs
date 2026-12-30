@@ -21,6 +21,11 @@ const contacts = [
 ];
 const invited = contacts.filter((contact) => contact.greeting);
 const corrected = [{ ...invited[0], greeting: "עדן" }, invited[1]];
+// Adjacent CSV records on opposite sides of the 100-contact retry boundary.
+const csvRecipients = [
+  { name: 'דנה רו"ח בדיקה 99', greeting: "דנה", phone: "0501130099" },
+  { name: 'נועם מנכ"ל בדיקה 100', greeting: "נועם", phone: "0501130100" },
+];
 const importRpc = "import_workspace_contacts";
 const draftRpc = "save_workspace_rsvp_campaign_draft";
 const prepareMessage = "הכנת הודעה לקבוצות שנשמרו";
@@ -392,7 +397,16 @@ async function checkImportedDraft(page, dialog, eventId, guests, hasSavedDraft =
   if (hasSavedDraft) {
     assert.equal(await message.inputValue(), customTemplate);
     assert.ok(await couple.isChecked());
-    await dialog.locator("pre").filter({ hasText: "שלום דניאל," }).waitFor();
+    for (const { name, phone, greeting } of csvRecipients) {
+      const guest = guests.find((g) => g.full_name === name);
+      assert.equal(guest?.phone, "+972" + phone.slice(1));
+      await picker.selectOption(guest.id);
+      await dialog
+        .locator("pre")
+        .filter({ hasText: "שלום " + greeting + "," })
+        .waitFor();
+    }
+    console.log("PASS separate Hebrew CSV names, phone numbers and personal previews across retry");
   } else {
     assert.ok((await message.inputValue()).includes("$שם_פרטי"));
     await checkPersonalGreetings(dialog, guests);
@@ -607,6 +621,23 @@ async function reviewPhoneFiles(page, email, password) {
   assert.equal(await dialog.getByLabel("החלטה עבור שקד פרץ").inputValue(), "");
   await dialog.getByText("+972500014313", { exact: true }).waitFor();
   await checkWidth(dialog);
+
+  await tab("ייבוא").tap();
+  await input.setInputFiles([
+    card("first.vcf", "FN:ניסיון נוסף", "TEL:0500014314"),
+    {
+      name: "broken.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from('שם,טלפון\n"דנה,0501130099\nנועם מנכ"ל,0501130100'),
+    },
+  ]);
+  const csvError = dialog.getByRole("alert").filter({ hasText: /קובץ 2 מתוך 2.*מרכאות/ });
+  await csvError.waitFor({ timeout: 5000 });
+  assert.doesNotMatch(await csvError.innerText(), /דנה|נועם|0501130/);
+  await tab("סקירה ושמירה").tap();
+  await dialog.getByText("3 בייבוא", { exact: true }).waitFor();
+  assert.equal(await firstChoice.inputValue(), "maybe");
+  assert.equal(writes.length, before);
 
   // An ambiguous legacy file must not silently change the existing draft.
   const legacy = {
@@ -947,12 +978,15 @@ async function checkLargeImport(page, eventId) {
   const people = Array.from({ length: 102 }, (_, i) => ({
     name: "אורח בדיקה " + i,
     phone: "050" + (1130000 + i),
+    greeting: "דניאל",
   }));
+  people.splice(99, csvRecipients.length, ...csvRecipients);
   await dialog.locator("input[type=file]").setInputFiles({
     name: "bulk.csv",
     mimeType: "text/csv",
     buffer: Buffer.from(
-      "Name,Given Name,Phone\n" + people.map((row) => row.name + ",דניאל," + row.phone).join("\n"),
+      "Name,Given Name,Phone\n" +
+        people.map((row) => [row.name, row.greeting, row.phone].join(",")).join("\n"),
     ),
   });
   await dialog.getByText(people[0].name, { exact: true }).waitFor();

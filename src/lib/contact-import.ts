@@ -519,53 +519,55 @@ export function normalizePhone(input: string): string | null {
   return international;
 }
 
-function parseDelimited(text: string, delimiter: string): string[][] {
+function parseDelimited(text: string, delimiter: string, headerOnly = false): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
-  let quoted = false;
+  let state: "start" | "plain" | "quoted" | "closed" = "start";
 
   for (let i = 0; i < text.length; i += 1) {
     const char = text[i];
-    if (char === '"') {
-      if (quoted && text[i + 1] === '"') {
+    if (state === "quoted") {
+      if (char !== '"') cell += char;
+      else if (text[i + 1] === '"') {
         cell += '"';
         i += 1;
-      } else {
-        quoted = !quoted;
-      }
-    } else if (!quoted && char === delimiter) {
+      } else state = "closed";
+    } else if (char === delimiter) {
       row.push(cell);
       cell = "";
-    } else if (!quoted && (char === "\n" || char === "\r")) {
+      state = "start";
+    } else if (char === "\n" || char === "\r") {
       if (char === "\r" && text[i + 1] === "\n") i += 1;
       row.push(cell);
       rows.push(row);
+      if (headerOnly) return rows;
       row = [];
       cell = "";
+      state = "start";
+    } else if (state === "closed") {
+      if (char === " " || char === "\t") continue;
+      // While probing the header this can simply mean the delimiter is wrong.
+      if (headerOnly) return [];
+      throw new Error("מבנה המרכאות בקובץ אנשי הקשר אינו תקין. בדקו את הקובץ ונסו שוב.");
+    } else if (state === "start" && char === '"') {
+      state = "quoted";
     } else {
+      // A quote inside a plain field (רו"ח, דוא"ל) belongs to that field.
+      // It must never consume a separator or the next contact's line.
+      if (char !== " " && char !== "\t") state = "plain";
       cell += char;
     }
   }
-  if (quoted) throw new Error("קובץ אנשי הקשר מכיל מרכאות שאינן סגורות");
+  if (state === "quoted") {
+    if (headerOnly) return [];
+    throw new Error("קובץ אנשי הקשר מכיל מרכאות שאינן סגורות");
+  }
   if (row.length || cell) {
     row.push(cell);
     rows.push(row);
   }
   return rows;
-}
-
-function firstRecord(text: string): string {
-  let quoted = false;
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] === '"') {
-      if (quoted && text[i + 1] === '"') i += 1;
-      else quoted = !quoted;
-    } else if (!quoted && (text[i] === "\r" || text[i] === "\n")) {
-      return text.slice(0, i);
-    }
-  }
-  return text;
 }
 
 const NAME_HEADERS = new Set(["שם", "שם מלא", "name", "full name", "contact name", "display name"]);
@@ -635,13 +637,15 @@ export function parseContactCsv(text: string): RawContact[] {
   const source = text.replace(/^\uFEFF/, "");
   if (source.includes("\uFFFD") || source.includes("\0"))
     throw new Error(CONTACT_CSV_ENCODING_ERROR);
-  const headerLine = firstRecord(source);
-  const delimiters = [",", ";", "\t"];
-  const delimiter = delimiters.reduce((best, candidate) =>
-    parseDelimited(headerLine, candidate)[0].length > parseDelimited(headerLine, best)[0].length
-      ? candidate
-      : best,
-  );
+  let delimiter = ",";
+  let width = 0;
+  for (const candidate of [",", ";", "\t"]) {
+    const columns = parseDelimited(source, candidate, true)[0]?.length ?? 0;
+    if (columns > width) {
+      delimiter = candidate;
+      width = columns;
+    }
+  }
   const rows = parseDelimited(source, delimiter);
   if (!rows.length) return [];
 
