@@ -1025,6 +1025,73 @@ async function checkDraftFiltersAndSchedule() {
     "PASS not_sent excludes prior campaigns and manual contacts, rechecks changed quotes, allows cancelled or failed groups and preserves all",
   );
 }
+async function checkFirstInvitationAfterPublicReply() {
+  const owner = await account();
+  const { c, eid, actor } = owner;
+  const people = await audience(owner, 3);
+  const [respondent, opened, manual] = people;
+  const previous = () => store.previousInvitations({ eventId: eid, actorId: actor });
+  // An open may be a link preview. A host recording a reply by hand also
+  // provides no evidence that the guest actually used their personal link.
+  await verifyPublicLink(opened.rsvpLink.url.split("/").at(-1), opened);
+  ok(await c.rpc("set_guest_rsvp_state", { _guest_id: manual.guestId, _status: "declined" }));
+  assert.deepEqual(await previous(), []);
+  const batch = await scenario(owner, people, "central", "not_sent");
+  const pending = await reserve(owner, batch);
+  assert.equal(await historyBlock(owner, pending), null);
+
+  // Respond without a contact mark or a prior provider handoff. The link
+  // itself has not changed, so only the new public response blocks dispatch.
+  const { data, error } = await anon.rpc("submit_public_rsvp", {
+    _token: respondent.rsvpLink.url.split("/").at(-1),
+    _confirmed_count: 0,
+  });
+  assert.ok(!error && data?.[0]?.status === "declined", "Synthetic public decline failed");
+  assert.deepEqual(await previous(), [respondent.guestId]);
+  await rejected(plan(owner, pending.capacityId, batch));
+  assert.equal(await historyBlock(owner, pending), "recipients");
+  assert.deepEqual(await groupsNeedingReview(owner, pending), [respondent.guestId]);
+  assert.equal(await store.cancel(eid, pending.campaignId), true);
+  assert.equal(remaining(pending.capacityId), people.length);
+
+  // The newly active link has never been used. History must survive rotation.
+  const replacement = await issue(c, respondent.guestId);
+  assert.ok(replacement.url !== respondent.rsvpLink.url);
+  assert.deepEqual(await previous(), [respondent.guestId]);
+  const viewer = await account();
+  const replies = () => viewer.c.rpc("list_workspace_rsvp_link_reply_ids", { _event_id: eid });
+  assert.equal((await replies()).error?.code, "42501");
+  const membership = ok(
+    await service
+      .from("event_members")
+      .insert({ event_id: eid, user_id: viewer.actor, role: "viewer" })
+      .select("id")
+      .single(),
+  );
+  try {
+    assert.deepEqual(ok(await replies()), [respondent.guestId]);
+  } finally {
+    ok(await service.from("event_members").delete().eq("id", membership.id).select("id").single());
+  }
+  assert.equal((await replies()).error?.code, "42501");
+  async function selected(kind, selection) {
+    const { quote } = await scenario(owner, selection, "central", kind);
+    const inputs = ok(
+      await service.rpc("read_campaign_draft_inputs", {
+        _event_id: eid,
+        _actor_id: actor,
+        _draft_version: quote.draftVersion,
+      }),
+    );
+    return inputs.recipients.map((person) => person.guestId).sort();
+  }
+  assert.deepEqual(await selected("not_sent", people), [opened.guestId, manual.guestId].sort());
+  assert.deepEqual(await selected("manual_not_sent", [respondent, opened]), [opened.guestId]);
+  assert.deepEqual(await selected("all", people), people.map((person) => person.guestId).sort());
+  console.log(
+    "PASS public reply blocks approved first invitations and survives rotation, opens and host edits stay distinct",
+  );
+}
 async function checkPartialReplyAfterApproval() {
   const owner = await account();
   const people = await audience(owner, 2, { deferLinks: true, groupSize: 2 });
@@ -1285,6 +1352,7 @@ try {
   await checkLateConsent();
   await checkLastMinuteChanges();
   await checkConcurrentApprovals();
+  await checkFirstInvitationAfterPublicReply();
   await checkPartialReplyAfterApproval();
   await checkMissingGroup();
   await checkManualReminderChanges();

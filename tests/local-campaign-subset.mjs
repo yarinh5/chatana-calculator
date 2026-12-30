@@ -19,6 +19,7 @@ const options = {
 };
 const admin = createClient(API_URL, SERVICE_ROLE_KEY, options).auth.admin;
 const saveRpc = "save_workspace_rsvp_campaign_draft";
+const replyIdsRpc = "list_workspace_rsvp_link_reply_ids";
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 let stage;
 function checked({ error, data }) {
@@ -184,6 +185,46 @@ async function exercise(mobile) {
     assert.ok(
       rows.every((row) => !row.link_active && !row.link_expires_at && !row.last_reminder_at),
     );
+
+    stage = "public answer outlives its link in first-invitation filters";
+    const visitor = createClient(API_URL, ANON_KEY, options);
+    const [{ token }] = await rpc("issue_guest_rsvp_link", { _guest_id: second });
+    checked(await visitor.rpc("get_public_rsvp", { _token: token }));
+    assert.deepEqual(await rpc(replyIdsRpc, event), []);
+    checked(await visitor.rpc("submit_public_rsvp", { _token: token, _confirmed_count: 0 }));
+    await rpc("issue_guest_rsvp_link", { _guest_id: second });
+    const reply = (await rpc("list_workspace_rsvps_with_link_id", event)).find(
+      (row) => row.guest_id === second,
+    );
+    assert.ok(
+      reply?.status === "declined" && reply.sent_at === null && reply.link_last_used_at === null,
+    );
+    assert.deepEqual(await rpc(replyIdsRpc, event), [second]);
+    assert.ok((await visitor.rpc(replyIdsRpc, event)).error);
+    assert.ok((await owner.rpc(replyIdsRpc, { _event_id: randomUUID() })).error);
+    await refresh();
+    await subset.selectOption("not_sent");
+    await preview([kept]);
+    await subset.selectOption("all");
+    await preview(reminders);
+    await audience.selectOption("not_sent");
+    await review.getByText("נמצאו 2 מתוך 2 קבוצות").waitFor();
+    assert.equal(await review.getByText(/משפחת גפן/).count(), 0);
+    stage = "first-invitation history failure blocks selection until retry";
+    const historyRoute = API_URL + "/rest/v1/rpc/" + replyIdsRpc;
+    await page.route(historyRoute, (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 403, json: { message: "local permission denied" } })
+        : route.continue(),
+    );
+    await refresh();
+    await page.getByText(/לא הצלחנו לבדוק הזמנות קודמות/).waitFor();
+    assert.ok(await save.isDisabled());
+    assert.equal(await picker.count(), 0);
+    await page.unroute(historyRoute);
+    await button(page, "בדקו שוב הזמנות קודמות").click();
+    await review.getByText("נמצאו 2 מתוך 2 קבוצות").waitFor();
+    assert.deepEqual(writes, [saveRpc, saveRpc]);
   } finally {
     try {
       await context?.close();
@@ -199,7 +240,7 @@ try {
     try {
       await exercise(mobile);
       console.log(
-        "PASS campaign subset, duplicate, reload, partial reply, prior contact",
+        "PASS campaign subset, duplicate, reload, partial, contact, retired public reply, history retry",
         engine,
         viewport,
       );

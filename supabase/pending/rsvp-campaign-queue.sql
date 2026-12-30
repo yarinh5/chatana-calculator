@@ -138,7 +138,9 @@ $$;
 create index campaign_attempts_guest_idx on private.rsvp_campaign_attempts(guest_id,campaign_id)
   where status in ('queued','sent','delivered','read');
 
-create function private.campaign_has_handoff(_event_id uuid, _guest_id uuid, _except_quote uuid default null)
+-- A response through any personal link means this is no longer a first invitation.
+-- Keep delivery states separate: a public reply is not a provider receipt.
+create function private.campaign_has_previous_invitation(_event_id uuid, _guest_id uuid, _except_quote uuid default null)
 returns boolean language sql stable security invoker set search_path = pg_catalog
 as $$
   select exists (
@@ -148,6 +150,9 @@ as $$
     where r.event_id = _event_id and a.guest_id = _guest_id
       and a.quote_id is distinct from _except_quote
       and b.claimed_at is not null and a.status in ('queued','sent','delivered','read')
+  ) or exists (
+    select 1 from public.guests g join public.guest_rsvp_links l on l.guest_id = g.id
+    where g.id = _guest_id and g.event_id = _event_id and l.last_used_at is not null
   )
 $$;
 
@@ -165,7 +170,7 @@ begin
   if private.has_event_capability(_event_id,'rsvp_view') is true then
     select coalesce(jsonb_agg(g.id order by g.id),'[]'::jsonb) into result
     from public.guests g
-    where g.event_id = _event_id and private.campaign_has_handoff(g.event_id,g.id);
+    where g.event_id = _event_id and private.campaign_has_previous_invitation(g.event_id,g.id);
   end if;
   perform set_config('request.jwt.claim.sub',coalesce(previous_subject,''),true);
   return result;
@@ -185,7 +190,7 @@ as $$
     when _draft->>'selectionKind' = 'category' then _guest.group_category = _draft->>'category'
     when _draft->>'selectionKind' = 'side' then _guest.side = _draft->>'side'
     when _draft->>'selectionKind' in ('not_sent','manual_not_sent') then
-      _response.sent_at is null and not private.campaign_has_handoff(_guest.event_id,_guest.id,_except_quote)
+      _response.sent_at is null and not private.campaign_has_previous_invitation(_guest.event_id,_guest.id,_except_quote)
     -- The left join also includes groups with no RSVP yet. Older drafts include partial replies.
     when _draft->>'selectionKind' in ('awaiting_only','manual_awaiting_only') then
       _response.status is null or _response.status in ('not_sent','sent','awaiting_response')
@@ -1057,7 +1062,7 @@ $$;
 revoke all on function
   private.campaign_last_deliveries(uuid), public.list_campaign_delivery_details(uuid,uuid,bigint,uuid),
   private.campaign_pending_targets(uuid,uuid,uuid,jsonb),
-  private.campaign_has_handoff(uuid,uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
+  private.campaign_has_previous_invitation(uuid,uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
   public.can_submit_campaign_attempt(uuid,uuid,uuid,uuid,uuid,integer,uuid),
   public.list_campaign_approvals(uuid,uuid),
   public.cancel_campaign_approval(uuid,uuid,bigint,uuid),
@@ -1076,7 +1081,7 @@ revoke all on function
 grant execute on function
   private.campaign_last_deliveries(uuid), public.list_campaign_delivery_details(uuid,uuid,bigint,uuid),
   private.campaign_pending_targets(uuid,uuid,uuid,jsonb),
-  private.campaign_has_handoff(uuid,uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
+  private.campaign_has_previous_invitation(uuid,uuid,uuid), public.list_campaign_previous_invitations(uuid,uuid),
   public.can_submit_campaign_attempt(uuid,uuid,uuid,uuid,uuid,integer,uuid),
   public.list_campaign_approvals(uuid,uuid),
   public.cancel_campaign_approval(uuid,uuid,bigint,uuid),

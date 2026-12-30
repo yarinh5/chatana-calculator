@@ -57,7 +57,7 @@ function matchesSavedName(saved: RecipientName | undefined, edit: PendingCampaig
 type SelectionKind = CampaignSelection["kind"];
 const audienceLabels = {
   all: "כל קבוצות ההזמנה",
-  not_sent: campaignReviewQA ? "הזמנה ראשונה בלבד" : "טרם סומן שנשלח",
+  not_sent: "הזמנה ראשונה בלבד",
   awaiting_only: "טרם השיבו בלבד",
   unanswered: "טרם השיבו או אישרו חלקית",
   manual: "בחירה ידנית",
@@ -264,7 +264,7 @@ export function RsvpCampaignDraft({
     () => reconcileManualCampaignGuestIds(manualIds, currentGuestIds, rowsSourceReady),
     [manualIds, currentGuestIds, rowsSourceReady],
   );
-  const checkPrevious = campaignReviewQA && retainedFilter === "not_sent";
+  const checkPrevious = retainedFilter === "not_sent";
   const previousQuery = useQuery({
     queryKey: ["rsvp-campaign-previous", user?.id, eventId],
     enabled: checkPrevious && !!user?.id,
@@ -273,6 +273,15 @@ export function RsvpCampaignDraft({
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
     queryFn: async () => {
+      // Include replies through retired links without inferring delivery from
+      // a host-entered RSVP. The review service also checks prior dispatches.
+      if (!campaignReviewQA) {
+        const { data, error } = await supabase.rpc("list_workspace_rsvp_link_reply_ids", {
+          _event_id: eventId,
+        });
+        if (error || !validPreviousInvitations(data)) throw Error("RSVP link history unavailable");
+        return new Set(data);
+      }
       const { data, error } = await supabase.functions.invoke("rsvp-campaign-review", {
         body: { action: "previousInvitations", eventId },
       });
@@ -809,11 +818,7 @@ export function RsvpCampaignDraft({
       retainedFilter === "not_sent"
         ? ({
             kind: retainedFilter,
-            previousInvitations: checkPrevious
-              ? previousAvailable
-                ? previousQuery.data
-                : currentGuestIds
-              : undefined,
+            previousInvitations: previousAvailable ? previousQuery.data : currentGuestIds,
           } as const)
         : { kind: retainedFilter };
     return selectionKind === "manual"
@@ -825,7 +830,6 @@ export function RsvpCampaignDraft({
     retainedFilter,
     selectionKind,
     side,
-    checkPrevious,
     previousAvailable,
     previousQuery.data,
     currentGuestIds,
@@ -1081,7 +1085,8 @@ export function RsvpCampaignDraft({
         קבוצות שהוצאו מהבחירה ·{" "}
         {(selectionKind === "manual" ? effectiveManualIds.size : candidates.length) -
           selectedCandidates.length}
-        . המסנן מדלג על הזמנות שסומנו ידנית כנשלחו, נשלחו בקמפיין או ששליחתן עדיין בבירור.
+        . המסנן מדלג על קבוצות שסומנו כנשלחו או שהשיבו דרך קישור אישי, גם אם הקישור הוחלף.
+        {campaignReviewQA && " גם הזמנות שנשלחו בקמפיין או ששליחתן עדיין בבירור אינן נכללות."}
       </p>
     ) : null);
 
