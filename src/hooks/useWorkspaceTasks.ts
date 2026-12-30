@@ -12,15 +12,16 @@ import type { WeddingTask } from "@/lib/task-domain";
 const PAGE_SIZE = 500;
 type WriteResult = { ok: boolean; ambiguous: boolean; message: string };
 
-async function fetchTasks(eventId: string): Promise<StoredWeddingTask[]> {
+async function fetchTasks(eventId: string, signal?: AbortSignal): Promise<StoredWeddingTask[]> {
   let rows: StoredWeddingTask[] = [];
   let count: number | null = null;
   for (;;) {
     const offset = rows.length;
-    const response = await supabase
+    const request = supabase
       .rpc("list_workspace_tasks", { _event_id: eventId }, { count: "exact" })
       .order("id", { ascending: true })
       .range(offset, offset + PAGE_SIZE - 1);
+    const response = await (signal ? request.abortSignal(signal) : request);
     if (response.error) throw response.error;
     if (response.count === null || (count !== null && response.count !== count)) {
       throw new Error("ספירת המשימות השתנתה בזמן הטעינה. רעננו ונסו שוב.");
@@ -79,36 +80,52 @@ export function useWorkspaceTasks(
   const mounted = useRef(true);
   const generation = useRef(0);
   const pendingGeneration = useRef<number | null>(null);
+  const activeRead = useRef<{ controller: AbortController; background: boolean } | null>(null);
 
   const publish = useCallback((rows: StoredWeddingTask[]) => {
     tasksRef.current = rows;
     setTasks(rows);
   }, []);
 
-  const refresh = useCallback(async (): Promise<StoredWeddingTask[] | null> => {
-    const version = generation.current;
-    setRefreshing(true);
-    try {
-      const rows = await fetchTasks(eventId);
-      if (!mounted.current || generation.current !== version) return null;
-      publish(rows);
-      setLoadError(null);
-      return rows;
-    } catch {
-      if (mounted.current && generation.current === version) {
-        setLoadError("לא הצלחנו לרענן את המשימות. הרשימה הישנה מוצגת לקריאה בלבד עד לרענון מוצלח.");
+  const refresh = useCallback(
+    async (background = false): Promise<StoredWeddingTask[] | null> => {
+      if (!mounted.current || loading || pendingGeneration.current !== null) return null;
+      const previous = activeRead.current;
+      // An explicit verification or a permissions change needs a fresh snapshot.
+      if (previous && (background || !previous.background)) return null;
+      previous?.controller.abort();
+      const controller = new AbortController();
+      activeRead.current = { controller, background };
+      if (!background) setRefreshing(true);
+      try {
+        const rows = await fetchTasks(eventId, controller.signal);
+        if (controller.signal.aborted) return null;
+        publish(rows);
+        setLoadError(null);
+        return rows;
+      } catch {
+        if (!controller.signal.aborted) {
+          setLoadError(
+            "לא הצלחנו לרענן את המשימות. הרשימה הישנה מוצגת לקריאה בלבד עד לרענון מוצלח.",
+          );
+        }
+        return null;
+      } finally {
+        if (activeRead.current?.controller === controller) {
+          activeRead.current = null;
+          if (!background) setRefreshing(false);
+        }
       }
-      return null;
-    } finally {
-      if (mounted.current && generation.current === version) setRefreshing(false);
-    }
-  }, [eventId, publish]);
+    },
+    [eventId, loading, publish],
+  );
 
   useEffect(() => {
     mounted.current = true;
     const version = ++generation.current;
     pendingGeneration.current = null;
     setSaving(false);
+    setRefreshing(false);
     setLoading(true);
     setLoadError(null);
     void fetchTasks(eventId).then(
@@ -125,6 +142,8 @@ export function useWorkspaceTasks(
     );
     return () => {
       mounted.current = false;
+      activeRead.current?.controller.abort();
+      activeRead.current = null;
       generation.current += 1;
     };
   }, [eventId, publish]);
@@ -137,6 +156,33 @@ export function useWorkspaceTasks(
     linkVisibility.current = { canViewVendor, canViewPayment };
     void refresh();
   }, [loading, saving, refreshing, canViewVendor, canViewPayment, refresh]);
+
+  useEffect(() => {
+    if (loading) return;
+    const sync = () => {
+      if (document.visibilityState === "visible" && navigator.onLine) void refresh(true);
+    };
+    const timer = window.setInterval(sync, 60_000);
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("online", sync);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("online", sync);
+    };
+  }, [loading, refresh]);
+
+  function beginWrite() {
+    if (!mounted.current || pendingGeneration.current !== null || loading || loadError) return null;
+    const read = activeRead.current;
+    if (read && !read.background) return null;
+    // A pre-write read must never replace the confirmation or its readback.
+    read?.controller.abort();
+    activeRead.current = null;
+    pendingGeneration.current = generation.current;
+    setSaving(true);
+    return generation.current;
+  }
 
   async function reloadAfterWrite(version: number, writeConfirmed = true): Promise<void> {
     try {
@@ -164,12 +210,10 @@ export function useWorkspaceTasks(
     expectedVersion: number | null,
     changes = { vendor: false, payment: false },
   ): Promise<WriteResult> {
-    if (pendingGeneration.current === generation.current || loading || loadError) {
+    const version = beginWrite();
+    if (version === null) {
       return { ok: false, ambiguous: false, message: "המשימות עדיין נטענות או נשמרות." };
     }
-    const version = generation.current;
-    pendingGeneration.current = version;
-    setSaving(true);
     try {
       // A masked ID is indistinguishable from an empty one. Only send IDs explicitly
       // selected in the editor. On creation there is no previous link to preserve.
@@ -273,12 +317,10 @@ export function useWorkspaceTasks(
     task: StoredWeddingTask,
     status: WeddingTask["status"],
   ): Promise<WriteResult> {
-    if (pendingGeneration.current === generation.current || loading || loadError) {
+    const version = beginWrite();
+    if (version === null) {
       return { ok: false, ambiguous: false, message: "המשימות עדיין נטענות או נשמרות." };
     }
-    const version = generation.current;
-    pendingGeneration.current = version;
-    setSaving(true);
     try {
       const { data, error } = await supabase.rpc("set_workspace_task_status", {
         _event_id: eventId,
@@ -331,12 +373,10 @@ export function useWorkspaceTasks(
   }
 
   async function remove(task: StoredWeddingTask): Promise<WriteResult> {
-    if (pendingGeneration.current === generation.current || loading || loadError) {
+    const version = beginWrite();
+    if (version === null) {
       return { ok: false, ambiguous: false, message: "המשימות עדיין נטענות או נשמרות." };
     }
-    const version = generation.current;
-    pendingGeneration.current = version;
-    setSaving(true);
     try {
       const { data, error } = await supabase.rpc("delete_workspace_task", {
         _event_id: eventId,
