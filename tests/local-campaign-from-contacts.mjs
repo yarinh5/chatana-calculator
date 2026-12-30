@@ -134,6 +134,8 @@ function bridge(scope, recipients, senderSource, source) {
     senderSource === "central"
       ? { accountId: "100", phoneNumberId: "101" }
       : { accountId: "200", phoneNumberId: "202" };
+  const sender = { senderId, senderSource, ...routeIds };
+  const accessToken = "qa-" + randomUUID();
   const callback = signedStatusCallback(store, senderId, routeIds);
   const deliveries = new Map();
   const calls = [];
@@ -209,6 +211,7 @@ function bridge(scope, recipients, senderSource, source) {
     transport: createWhatsAppTemplateTransport({
       concurrency: 2,
       timeoutMs: 8000,
+      graphVersion: "v23.0",
       resolve(scope) {
         assert.deepEqual(scope, { senderId, senderSource, quoteId });
         return {
@@ -225,9 +228,20 @@ function bridge(scope, recipients, senderSource, source) {
           quoteId,
         };
       },
-      async postTemplate(route, payload, signal) {
-        assert.deepEqual(route, routeIds);
-        assert.equal(signal.aborted, false);
+      resolveCredential(route) {
+        assert.deepEqual(route, sender);
+        return { ...sender, accessToken };
+      },
+      async send(request) {
+        assert.equal(
+          request.url,
+          "https://graph.facebook.com/v23.0/" + routeIds.phoneNumberId + "/messages",
+        );
+        assert.equal(request.method, "POST");
+        assert.equal(request.redirect, "error");
+        assert.equal(request.signal.aborted, false);
+        assert.ok(request.headers.get("authorization") === "Bearer " + accessToken);
+        const payload = await request.json();
         const person = recipients.find((p) => p.phone.slice(1) === payload.to);
         assert.ok(person && !deliveries.has(person.guestId));
         const [greeting, link] = payload.template.components[0].parameters;
@@ -275,7 +289,11 @@ function bridge(scope, recipients, senderSource, source) {
         error: source.reserved ? "campaign_draft_reserved" : "campaign_links_unavailable",
       });
     } else assert.ok(response.ok);
-    assert.ok(!body.includes("/rsvp/") && !body.includes("providerMessageId"));
+    assert.ok(
+      !body.includes("/rsvp/") &&
+        !body.includes("providerMessageId") &&
+        !body.includes(accessToken),
+    );
     await route.fulfill({
       status: response.status,
       headers: Object.fromEntries(response.headers),

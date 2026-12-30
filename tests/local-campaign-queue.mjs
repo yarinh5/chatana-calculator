@@ -1284,6 +1284,7 @@ async function checkWhatsAppResponses() {
   const transport = createWhatsAppTemplateTransport({
     concurrency: 2,
     timeoutMs: 4000,
+    graphVersion: "v23.0",
     resolve: () => ({
       ...route,
       senderId,
@@ -1295,7 +1296,17 @@ async function checkWhatsAppResponses() {
       language: "he",
       body: "שלום {{1}} {{2}}",
     }),
-    async postTemplate(_route, payload) {
+    resolveCredential: () => ({
+      ...route,
+      senderId,
+      senderSource,
+      accessToken: "fake-couple-token",
+    }),
+    async send(request) {
+      assert.equal(request.url, "https://graph.facebook.com/v23.0/251/messages");
+      assert.equal(request.redirect, "error");
+      assert.equal(request.headers.get("authorization"), "Bearer fake-couple-token");
+      const payload = await request.json();
       const index = people.findIndex((person) => person.phone.slice(1) === payload.to);
       calls.push(index);
       switch (index) {

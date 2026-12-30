@@ -5,16 +5,16 @@ import { buildWhatsAppTemplate } from "./rsvp-campaign-template.ts";
 type Submission = Parameters<CampaignTransport["submit"]>[0];
 type Result = Awaited<ReturnType<CampaignTransport["submit"]>>;
 type Route = Readonly<{ accountId: string; phoneNumberId: string }>;
+type SenderRoute = Route & Pick<Submission, "senderId" | "senderSource">;
 type Binding = Route & Parameters<typeof buildWhatsAppTemplate>[1];
 type Options = Pick<CampaignTransport, "concurrency" | "timeoutMs"> & {
+  graphVersion: string;
   // Preloaded server registry. Resolve the same account + number used by the
   // webhook, synchronously, after the dispatcher's final authorization check.
   resolve(scope: Pick<Submission, "senderId" | "senderSource" | "quoteId">): Binding | null;
-  postTemplate(
-    route: Route,
-    payload: ReturnType<typeof buildWhatsAppTemplate>,
-    signal: AbortSignal,
-  ): Promise<Response>;
+  // The credential comes from a separate, trusted registry, never the draft.
+  resolveCredential(route: SenderRoute): (SenderRoute & { accessToken: string }) | null;
+  send(request: Request): Promise<Response>;
 };
 
 export function validWhatsAppAccountId(value: unknown): value is string {
@@ -83,22 +83,30 @@ function submissionResult(status: number, data: unknown, to: string): Result {
   return { kind: "accepted", providerMessageId: message.id };
 }
 
-/** Server only. No built-in HTTP client, credentials, retries or automatic startup. */
+/** Server only. No default network client, credentials, retries or automatic startup. */
 export function createWhatsAppTemplateTransport({
   concurrency,
   timeoutMs,
+  graphVersion,
   resolve,
-  postTemplate,
+  resolveCredential,
+  send,
 }: Options): CampaignTransport {
-  if (typeof resolve !== "function" || typeof postTemplate !== "function")
+  if (typeof graphVersion !== "string" || !/^v[1-9]\d*\.\d+$/.test(graphVersion))
+    throw new Error("Invalid WhatsApp Graph API version");
+  if (
+    typeof resolve !== "function" ||
+    typeof resolveCredential !== "function" ||
+    typeof send !== "function"
+  )
     throw new Error("Missing WhatsApp template services");
   return {
     concurrency,
     timeoutMs,
     async submit(job, signal) {
       if (signal.aborted) return uncertain;
-      let route: Route;
-      let payload: ReturnType<typeof buildWhatsAppTemplate>;
+      let request: Request;
+      let to: string;
       try {
         const { senderId, senderSource, quoteId } = job;
         const binding = resolve({ senderId, senderSource, quoteId });
@@ -109,15 +117,45 @@ export function createWhatsAppTemplateTransport({
           !validWhatsAppAccountId(binding.phoneNumberId)
         )
           return rejected;
-        route = { accountId: binding.accountId, phoneNumberId: binding.phoneNumberId };
-        payload = buildWhatsAppTemplate(job, binding);
+        const { accountId, phoneNumberId } = binding;
+        const payload = buildWhatsAppTemplate(job, binding);
+        if (signal.aborted) return uncertain;
+        const credential = resolveCredential({ senderId, senderSource, accountId, phoneNumberId });
+        if (
+          !credential ||
+          credential.senderId !== senderId ||
+          credential.senderSource !== senderSource ||
+          credential.accountId !== accountId ||
+          credential.phoneNumberId !== phoneNumberId ||
+          typeof credential.accessToken !== "string" ||
+          !/^[A-Za-z0-9._~+/-]+=*$/.test(credential.accessToken)
+        )
+          return rejected;
+        to = payload.to;
+        // Keep the last consent check and HTTP handoff in the same turn.
+        // Redirects must fail before a second endpoint receives the invitation.
+        request = new Request(
+          `https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: "Bearer " + credential.accessToken,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(payload),
+            signal,
+            redirect: "error",
+            credentials: "omit",
+            referrerPolicy: "no-referrer",
+            cache: "no-store",
+          },
+        );
       } catch {
         return rejected;
       }
       if (signal.aborted) return uncertain;
       try {
-        const to = payload.to;
-        const response = await postTemplate(route, payload, signal);
+        const response = await send(request);
         if (signal.aborted || response.redirected) return uncertain;
         const data: unknown = await response.json();
         return signal.aborted ? uncertain : submissionResult(response.status, data, to);

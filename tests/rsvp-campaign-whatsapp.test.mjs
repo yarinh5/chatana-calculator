@@ -36,16 +36,26 @@ const accepted = { kind: "accepted", providerMessageId: id };
 const unresolved = { kind: "timeout" };
 const rejected = { kind: "rejected" };
 
-function client(postTemplate, resolve = () => approved) {
+const credential = {
+  senderId: job.senderId,
+  senderSource: job.senderSource,
+  accountId: approved.accountId,
+  phoneNumberId: approved.phoneNumberId,
+  accessToken: "fake.couple-credential",
+};
+
+function client(send, resolve = () => approved, resolveCredential = () => credential) {
   return createWhatsAppTemplateTransport({
     concurrency: 1,
     timeoutMs: 1000,
+    graphVersion: "v23.0",
     resolve,
-    postTemplate,
+    resolveCredential,
+    send,
   });
 }
-function submit(postTemplate, signal = new AbortController().signal) {
-  return client(postTemplate).submit(job, signal);
+function submit(send, signal = new AbortController().signal) {
+  return client(send).submit(job, signal);
 }
 
 test("only the configured sender route and verified positional template reach the client", async () => {
@@ -55,38 +65,154 @@ test("only the configured sender route and verified positional template reach th
         ? { accountId: "12", phoneNumberId: "21" }
         : { accountId: "103", phoneNumberId: "207" };
     const requested = [],
+      credentials = [],
       posts = [];
+    const sender = { ...route, senderId: job.senderId, senderSource };
+    const accessToken = "fake." + senderSource + "-credential";
     const signal = new AbortController().signal;
     const transport = client(
-      async (...args) => {
-        posts.push(args);
+      async (request) => {
+        posts.push(request);
         return Response.json(response);
       },
       (scope) => {
         requested.push(scope);
         return { ...approved, ...route, senderSource };
       },
+      (scope) => {
+        credentials.push(scope);
+        return { ...sender, accessToken };
+      },
     );
     assert.deepEqual(await transport.submit({ ...job, senderSource }, signal), accepted);
     assert.deepEqual(requested, [{ senderId: job.senderId, quoteId: job.quoteId, senderSource }]);
-    assert.deepEqual(posts, [
-      [
-        route,
-        {
-          messaging_product: "whatsapp",
-          type: "template",
-          to: phone,
-          template: {
-            name: approved.name,
-            language: { code: "he" },
-            components: [
-              { type: "body", parameters: job.parameters.map((text) => ({ type: "text", text })) },
-            ],
-          },
-        },
-        signal,
-      ],
-    ]);
+    assert.deepEqual(credentials, [sender]);
+    assert.equal(posts.length, 1);
+    const [request] = posts;
+    assert.ok(request instanceof Request);
+    assert.equal(
+      request.url,
+      "https://graph.facebook.com/v23.0/" + route.phoneNumberId + "/messages",
+    );
+    assert.equal(request.method, "POST");
+    assert.equal(request.redirect, "error");
+    assert.equal(request.credentials, "omit");
+    assert.equal(request.cache, "no-store");
+    assert.equal(request.referrerPolicy, "no-referrer");
+    assert.deepEqual(Object.fromEntries(request.headers), {
+      authorization: "Bearer " + accessToken,
+      "content-type": "application/json",
+    });
+    assert.deepEqual(await request.json(), {
+      messaging_product: "whatsapp",
+      type: "template",
+      to: phone,
+      template: {
+        name: approved.name,
+        language: { code: "he" },
+        components: [
+          { type: "body", parameters: job.parameters.map((text) => ({ type: "text", text })) },
+        ],
+      },
+    });
+  }
+});
+
+test("the transport requires an explicit sender registry, version and HTTP client", () => {
+  const options = {
+    concurrency: 1,
+    timeoutMs: 1000,
+    graphVersion: "v23.0",
+    resolve: () => approved,
+    resolveCredential: () => credential,
+    send: async () => Response.json(response),
+  };
+  for (const invalid of [
+    { send: undefined },
+    { resolveCredential: undefined },
+    ...[null, "", "23.0", "v23.0/", "v23.0?x=", "v23.0/../v2.0"].map((graphVersion) => ({
+      graphVersion,
+    })),
+  ]) {
+    assert.throws(
+      () => createWhatsAppTemplateTransport({ ...options, ...invalid }),
+      /Missing|Invalid/,
+    );
+  }
+});
+
+test("an absent, malformed or misrouted credential rejects locally before the HTTP handoff", async () => {
+  let calls = 0;
+  for (const lookup of [
+    () => null,
+    () => {
+      throw Error(credential.accessToken);
+    },
+    ...[
+      { accountId: "104" },
+      { phoneNumberId: "208" },
+      { senderSource: "central" },
+      { senderId: "someone-else" },
+      { accessToken: "" },
+      { accessToken: null },
+      { accessToken: "invalid\r\nheader" },
+      { accessToken: "two tokens" },
+    ].map((edit) => () => ({ ...credential, ...edit })),
+  ]) {
+    const transport = client(
+      async () => {
+        calls++;
+        return Response.json(response);
+      },
+      () => approved,
+      lookup,
+    );
+    assert.deepEqual(await transport.submit(job, new AbortController().signal), rejected);
+  }
+  assert.equal(calls, 0);
+});
+
+test("aborting during or after sender lookup cannot start a later request or replay a POST", async () => {
+  const controller = new AbortController();
+  const requests = [];
+  const send = async (request) => {
+    requests.push(request);
+    controller.abort();
+    return Response.json(response);
+  };
+  const skipped = new AbortController();
+  const before = client(
+    send,
+    () => approved,
+    () => {
+      skipped.abort();
+      return credential;
+    },
+  );
+  assert.deepEqual(await before.submit(job, skipped.signal), unresolved);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await submit(send, controller.signal), unresolved);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].signal.aborted, true);
+});
+
+test("a redirect, lost connection or authorization error is unresolved without a second request", async () => {
+  for (const reply of [
+    () => Response.redirect("https://example.invalid/", 307),
+    () => {
+      throw new Error(credential.accessToken);
+    },
+    () => Response.json({ error: { code: 190 } }, { status: 401 }),
+  ]) {
+    let posts = 0;
+    assert.deepEqual(
+      await submit(async () => {
+        posts++;
+        return reply();
+      }),
+      unresolved,
+    );
+    assert.equal(posts, 1);
   }
 });
 
