@@ -2,10 +2,65 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildWhatsappMessage,
+  expectedRsvpReply,
   invitationTitle,
   normalizePhoneForWhatsapp,
   validateConfirmedCount,
+  verifyRsvpReply,
 } from "../src/lib/rsvp.ts";
+
+const before = {
+  status: "partially_confirmed",
+  group_size: 4,
+  confirmed_count: 2,
+  note: "הערה",
+  dietary_notes: "טבעוני",
+  rsvp_collect_dietary: true,
+};
+const draft = {
+  status: "partially_confirmed",
+  confirmedCount: 2,
+  note: "   ",
+  dietaryNotes: "  ללא גלוטן  ",
+};
+const latest = { ...before, note: null, dietary_notes: "  ללא גלוטן  " };
+
+test("RSVP verification requires a visible change and the entire intended reply", () => {
+  assert.equal(verifyRsvpReply(before, draft, latest), "verified");
+  assert.equal(verifyRsvpReply(before, draft, before), "unchanged");
+  assert.equal(verifyRsvpReply(latest, draft, latest), "unchanged");
+  for (const mismatch of [
+    { note: "\n" },
+    { dietary_notes: "ללא גלוטן" },
+    { confirmed_count: 1 },
+    { group_size: 5 },
+    { status: "declined" },
+    { rsvp_collect_dietary: false },
+  ]) {
+    assert.equal(verifyRsvpReply(before, draft, { ...latest, ...mismatch }), "conflict");
+  }
+});
+
+test("RSVP verification respects the public masking contract and ignores contact updates", () => {
+  const first = { ...before, status: "not_sent", confirmed_count: null, note: null };
+  const afterContact = { ...first, status: "sent", dietary_notes: "changed but hidden" };
+  const old = expectedRsvpReply(first, false);
+  const current = expectedRsvpReply(afterContact, false);
+  assert.equal(verifyRsvpReply(old, draft, current), "unchanged");
+  const accepted = expectedRsvpReply({ ...latest, status: "confirmed", confirmed_count: 4 }, false);
+  assert.equal(verifyRsvpReply(old, { ...draft, status: "confirmed" }, accepted), "verified");
+  assert.equal(verifyRsvpReply(old, { ...draft, status: "declined" }, accepted), "conflict");
+});
+
+test("manual replies keep the host's exact status even before a guest has answered", () => {
+  const old = expectedRsvpReply({ ...before, guest_id: "group" }, true);
+  const stored = expectedRsvpReply(
+    { ...latest, guest_id: "group", status: "awaiting_response", confirmed_count: null },
+    true,
+  );
+  assert.equal(verifyRsvpReply(old, { ...draft, status: "awaiting_response" }, stored), "verified");
+  assert.equal(verifyRsvpReply(old, { ...draft, status: "sent" }, stored), "conflict");
+});
 
 test("a personal link or token in a shared title never becomes another family's invitation", () => {
   const link = "https://example.invalid/rsvp/intended";

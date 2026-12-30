@@ -3,35 +3,32 @@ import { useParams } from "react-router-dom";
 import { Check, Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { RsvpReplyConflict } from "@/components/rsvp/RsvpReplyConflict";
+import { RsvpReplyConflict, RsvpSaveUnverified } from "@/components/rsvp/RsvpReplyConflict";
 import { supabase } from "@/integrations/supabase/client";
 import {
   RSVP_STATUS_LABELS,
+  RSVP_UNCHANGED,
   expectedRsvpReply,
   formatWeddingDate,
   invitationTitle,
   getConfirmedCountForStatus,
+  rsvpReplyDraft,
   validateConfirmedCount,
+  verifyRsvpReply,
   type PublicRsvp,
-  type RsvpStatus,
+  type RsvpReplyDraft,
 } from "@/lib/rsvp";
-
-type PublicDraft = {
-  status: RsvpStatus;
-  confirmedCount: number | null;
-  note: string;
-  dietaryNotes: string;
-};
 
 export default function PublicRsvp() {
   const { token } = useParams();
   const [rsvp, setRsvp] = useState<PublicRsvp | null>(null);
-  const [draft, setDraft] = useState<PublicDraft | null>(null);
+  const [draft, setDraft] = useState<RsvpReplyDraft | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState<PublicDraft | null>(null);
+  const [saved, setSaved] = useState<RsvpReplyDraft | null>(null);
   const [conflict, setConflict] = useState(false);
+  const [verifyOnly, setVerifyOnly] = useState(false);
   const requestIdRef = useRef(0);
   const tokenVersionRef = useRef(0);
   const submitInFlightRef = useRef(false);
@@ -62,16 +59,7 @@ export default function PublicRsvp() {
         setRsvp(nextRsvp);
         if (hydrateDraft) {
           setConflict(false);
-          setDraft(
-            nextRsvp
-              ? {
-                  status: nextRsvp.status,
-                  confirmedCount: nextRsvp.confirmed_count,
-                  note: nextRsvp.note ?? "",
-                  dietaryNotes: nextRsvp.dietary_notes ?? "",
-                }
-              : null,
-          );
+          setDraft(nextRsvp ? rsvpReplyDraft(nextRsvp) : null);
         }
         return nextRsvp;
       } catch (caught) {
@@ -105,6 +93,7 @@ export default function PublicRsvp() {
     setDraft(null);
     setSaved(null);
     setConflict(false);
+    setVerifyOnly(false);
     setError(null);
     setSaving(false);
     void loadRsvp({ hydrateDraft: true });
@@ -112,22 +101,6 @@ export default function PublicRsvp() {
 
   const retry = useCallback(() => {
     void loadRsvp({ hydrateDraft: true });
-  }, [loadRsvp]);
-
-  const refreshAfterSubmit = useCallback(async () => {
-    const latest = await loadRsvp({ hydrateDraft: false });
-    if (!latest) return;
-    setDraft((prev) =>
-      prev
-        ? {
-            ...prev,
-            status: latest.status,
-            confirmedCount: latest.confirmed_count,
-            note: latest.note ?? "",
-            dietaryNotes: latest.dietary_notes ?? "",
-          }
-        : prev,
-    );
   }, [loadRsvp]);
 
   useEffect(() => {
@@ -169,38 +142,77 @@ export default function PublicRsvp() {
       return;
     }
     const submitTokenVersion = tokenVersionRef.current;
+    const active = () => mountedRef.current && submitTokenVersion === tokenVersionRef.current;
+    const before = expectedRsvpReply(rsvp, rsvp.rsvp_collect_dietary);
+    const verify = async () => {
+      const latest = await loadRsvp({ hydrateDraft: false });
+      if (!active()) return;
+      setVerifyOnly(!latest);
+      if (!latest) return;
+      const check = verifyRsvpReply(
+        before,
+        draft,
+        expectedRsvpReply(latest, latest.rsvp_collect_dietary),
+      );
+      if (check === "conflict") return setConflict(true);
+      if (check === "unchanged") {
+        toast.warning(RSVP_UNCHANGED);
+        return;
+      }
+      const verified = rsvpReplyDraft(latest);
+      setDraft(verified);
+      setSaved(verified);
+      toast.success("אישור ההגעה נשמר");
+    };
     submitInFlightRef.current = true;
+    setSaved(null);
     setSaving(true);
     try {
-      const { data, error } = await supabase.rpc("submit_public_rsvp_if_current", {
-        _expected: expectedRsvpReply(rsvp, rsvp.rsvp_collect_dietary),
+      if (verifyOnly) {
+        await verify();
+        return;
+      }
+      const { data, error, status } = await supabase.rpc("submit_public_rsvp_if_current", {
+        _expected: before,
         _confirmed_count: confirmedCount,
         _dietary_notes: rsvp.rsvp_collect_dietary ? draft.dietaryNotes : undefined,
         _note: draft.note,
         _token: currentToken,
       });
       const savedRow = data?.[0];
-      if (!mountedRef.current || submitTokenVersion !== tokenVersionRef.current) return;
+      if (!active()) return;
       if (error?.message === "RSVP_REPLY_CHANGED") {
         setConflict(true);
-        setSaved(null);
+        return;
+      }
+      if (status === 0 || status >= 500) {
+        await verify();
         return;
       }
       if (error || !savedRow || data.length !== 1 || savedRow.confirmed_count !== confirmedCount) {
         toast.error("לא הצלחנו לשמור את אישור ההגעה");
         return;
       }
-      const savedDraft = {
-        status: savedRow.status,
-        confirmedCount: savedRow.confirmed_count,
-        note: savedRow.note ?? "",
-        dietaryNotes: savedRow.dietary_notes ?? "",
-      };
-      setRsvp({ ...rsvp, ...savedRow });
+      const savedDraft = rsvpReplyDraft(savedRow);
+      const confirmed = { ...rsvp, ...savedRow };
+      setRsvp(confirmed);
       setDraft(savedDraft);
+      const latest = await loadRsvp({ hydrateDraft: false });
+      if (!active()) return;
+      if (
+        latest &&
+        verifyRsvpReply(
+          expectedRsvpReply(confirmed, confirmed.rsvp_collect_dietary),
+          savedDraft,
+          expectedRsvpReply(latest, latest.rsvp_collect_dietary),
+        ) === "conflict"
+      ) {
+        setConflict(true);
+        return;
+      }
+      // The write itself confirmed the answer even if the optional read failed.
       setSaved(savedDraft);
-      toast.success("אישור ההגעה נשמר");
-      await refreshAfterSubmit();
+      if (latest) toast.success("אישור ההגעה נשמר");
     } catch {
       if (mountedRef.current && submitTokenVersion === tokenVersionRef.current) {
         toast.error("לא הצלחנו לשמור את אישור ההגעה");
@@ -239,6 +251,7 @@ export default function PublicRsvp() {
   }
 
   const formDisabled = !rsvp.can_submit || saving || conflict;
+  const fieldsDisabled = formDisabled || verifyOnly;
   return (
     <div className="min-h-screen bg-background px-4 py-6" dir="rtl">
       <main className="mx-auto max-w-xl">
@@ -272,7 +285,7 @@ export default function PublicRsvp() {
               <Choice
                 label="מגיעים"
                 active={draft.status === "confirmed"}
-                disabled={formDisabled}
+                disabled={fieldsDisabled}
                 onClick={() =>
                   setDraft((prev) =>
                     prev ? { ...prev, status: "confirmed", confirmedCount: rsvp.group_size } : prev,
@@ -282,7 +295,7 @@ export default function PublicRsvp() {
               <Choice
                 label="לא מגיעים"
                 active={draft.status === "declined"}
-                disabled={formDisabled}
+                disabled={fieldsDisabled}
                 onClick={() =>
                   setDraft((prev) =>
                     prev ? { ...prev, status: "declined", confirmedCount: 0 } : prev,
@@ -292,7 +305,7 @@ export default function PublicRsvp() {
               <Choice
                 label="חלקית"
                 active={draft.status === "partially_confirmed"}
-                disabled={formDisabled || rsvp.group_size <= 1}
+                disabled={fieldsDisabled || rsvp.group_size <= 1}
                 onClick={() =>
                   setDraft((prev) =>
                     prev ? { ...prev, status: "partially_confirmed", confirmedCount: 1 } : prev,
@@ -311,7 +324,7 @@ export default function PublicRsvp() {
                   aria-describedby={validation ? "partial-count-error" : undefined}
                   max={Math.max(rsvp.group_size - 1, 1)}
                   value={draft.confirmedCount ?? ""}
-                  disabled={formDisabled}
+                  disabled={fieldsDisabled}
                   onChange={(event) =>
                     setDraft((prev) =>
                       prev ? { ...prev, confirmedCount: Number(event.target.value) || null } : prev,
@@ -331,7 +344,7 @@ export default function PublicRsvp() {
               הערה למארחים
               <textarea
                 value={draft.note}
-                disabled={formDisabled}
+                disabled={fieldsDisabled}
                 onChange={(event) =>
                   setDraft((prev) => (prev ? { ...prev, note: event.target.value } : prev))
                 }
@@ -345,7 +358,7 @@ export default function PublicRsvp() {
                 הערות תזונתיות
                 <textarea
                   value={draft.dietaryNotes}
-                  disabled={formDisabled}
+                  disabled={fieldsDisabled}
                   onChange={(event) =>
                     setDraft((prev) =>
                       prev ? { ...prev, dietaryNotes: event.target.value } : prev,
@@ -357,6 +370,7 @@ export default function PublicRsvp() {
               </label>
             )}
 
+            {verifyOnly && <RsvpSaveUnverified />}
             {conflict && (
               <RsvpReplyConflict
                 onReload={async () => !!(await loadRsvp({ hydrateDraft: true }))}
@@ -367,8 +381,14 @@ export default function PublicRsvp() {
               onClick={() => void submit()}
               disabled={formDisabled || !!validation || !isResponseStatus}
             >
-              {saving ? <Loader2 className="animate-spin" /> : <Check />}
-              שמירת אישור הגעה
+              {saving ? (
+                <Loader2 className="animate-spin" />
+              ) : verifyOnly ? (
+                <RefreshCw />
+              ) : (
+                <Check />
+              )}
+              {verifyOnly ? "בדיקת השמירה" : "שמירת אישור הגעה"}
             </Button>
           </div>
         </section>

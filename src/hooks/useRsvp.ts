@@ -15,8 +15,8 @@ import {
   calculateRsvpStats,
   expectedRsvpReply,
   RSVP_LINK_CONFLICT,
+  type RsvpReplyDraft,
   type RsvpRow,
-  type RsvpStatus,
 } from "@/lib/rsvp";
 import type { IssuedRsvpLink } from "@/lib/rsvp-campaign";
 import { loadCompleteRsvpRows } from "@/lib/rsvp-pagination";
@@ -101,30 +101,23 @@ export function useRsvp(eventId: string | null | undefined) {
   );
 
   const setState = useCallback(
-    async (args: {
-      row: RsvpRow;
-      collectDietary: boolean;
-      status: RsvpStatus;
-      confirmedCount: number | null;
-      note?: string | null;
-      dietaryNotes?: string | null;
-    }) => {
-      const { data, error } = await supabase.rpc("set_guest_rsvp_state_if_current", {
+    async (args: RsvpReplyDraft & { row: RsvpRow; collectDietary: boolean }) => {
+      const { data, error, status } = await supabase.rpc("set_guest_rsvp_state_if_current", {
         _expected: expectedRsvpReply(args.row, args.collectDietary),
         _confirmed_count: args.confirmedCount ?? undefined,
-        _dietary_notes: args.collectDietary ? (args.dietaryNotes ?? undefined) : undefined,
+        _dietary_notes: args.collectDietary ? args.dietaryNotes : undefined,
         _guest_id: args.row.guest_id,
-        _note: args.note ?? undefined,
+        _note: args.note,
         _status: args.status,
       });
       if (error?.message === "RSVP_REPLY_CHANGED") return "conflict" as const;
+      if (status === 0 || status >= 500) return "uncertain" as const;
       if (error || data?.length !== 1 || data[0].guest_id !== args.row.guest_id) {
         toast.error("עדכון אישור ההגעה נכשל");
         await refresh();
         return "failed" as const;
       }
       await invalidate();
-      toast.success("אישור ההגעה עודכן");
       return "saved" as const;
     },
     [invalidate, refresh],

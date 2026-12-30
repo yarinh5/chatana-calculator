@@ -19,7 +19,7 @@ import { InvitationLinkNotice } from "@/components/InvitationLinkNotice";
 import { RsvpShare } from "@/components/rsvp/RsvpShare";
 import { WeddingDetailControl } from "@/components/wedding/WeddingDetailControl";
 import { CampaignHistory } from "@/components/rsvp/CampaignHistory";
-import { RsvpReplyConflict } from "@/components/rsvp/RsvpReplyConflict";
+import { RsvpReplyConflict, RsvpSaveUnverified } from "@/components/rsvp/RsvpReplyConflict";
 import { campaignReviewQA } from "@/lib/campaign-review-qa";
 import { RsvpCampaignDraft } from "@/components/rsvp/RsvpCampaignDraft";
 import { Button } from "@/components/ui/button";
@@ -46,12 +46,17 @@ import {
   RSVP_LINK_CONFLICT,
   RSVP_STATUS_VARIANTS,
   RSVP_STATUSES,
+  RSVP_UNCHANGED,
   buildWhatsappMessage,
+  expectedRsvpReply,
   formatRsvpDate,
   formatRsvpResponseRate,
+  getConfirmedCountForStatus,
   isUnansweredRsvp,
   normalizePhoneForWhatsapp,
+  rsvpReplyDraft,
   validateConfirmedCount,
+  verifyRsvpReply,
   type RsvpRow,
   type RsvpStats,
   type RsvpStatus,
@@ -61,13 +66,6 @@ import type { UpgradeReason } from "@/lib/subscription";
 type StatusFilter = RsvpStatus | "all" | "unanswered";
 const PAGE_SIZE = 50;
 const byName = new Intl.Collator("he-IL", { numeric: true });
-
-type EditDraft = {
-  status: RsvpStatus;
-  confirmedCount: number | null;
-  note: string;
-  dietaryNotes: string;
-};
 
 export default function Rsvp() {
   const { user } = useAuth();
@@ -618,15 +616,6 @@ function RsvpCard(props: {
   );
 }
 
-function editDraft(row: RsvpRow): EditDraft {
-  return {
-    status: row.status,
-    confirmedCount: row.confirmed_count,
-    note: row.note ?? "",
-    dietaryNotes: row.dietary_notes ?? "",
-  };
-}
-
 function RsvpEditDialog({
   initialRow,
   initialCollectDietary,
@@ -649,23 +638,32 @@ function RsvpEditDialog({
     collectDietary: initialCollectDietary,
   });
   const { row, collectDietary } = baseline;
-  const [draft, setDraft] = useState(() => editDraft(initialRow));
+  const [draft, setDraft] = useState(() => rsvpReplyDraft(initialRow));
   const [conflict, setConflict] = useState(false);
+  const [verifyOnly, setVerifyOnly] = useState(false);
   const [saving, setSaving] = useState(false);
   const submitting = useRef(false);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
 
   async function reload() {
     const latest = await onReload(row.guest_id);
     if (!latest) return false;
     setBaseline(latest);
-    setDraft(editDraft(latest.row));
+    setDraft(rsvpReplyDraft(latest.row));
     setConflict(false);
     return true;
   }
 
   const validation = validateConfirmedCount(draft.status, row.group_size, draft.confirmedCount);
+  const fieldsDisabled = readOnly || saving || conflict || verifyOnly;
   const submit = async () => {
-    if (readOnly) {
+    if (readOnly && !verifyOnly) {
       onBlocked();
       return;
     }
@@ -673,24 +671,43 @@ function RsvpEditDialog({
     submitting.current = true;
     setSaving(true);
     try {
-      const result = await onSubmit({
-        row,
-        collectDietary,
-        ...draft,
-        confirmedCount:
-          draft.status === "confirmed"
-            ? row.group_size
-            : draft.status === "declined"
-              ? 0
-              : draft.status === "partially_confirmed"
-                ? draft.confirmedCount
-                : null,
-      });
-      if (result === "conflict") setConflict(true);
-      if (result === "saved") onClose();
+      const result = verifyOnly
+        ? "uncertain"
+        : await onSubmit({
+            row,
+            collectDietary,
+            ...draft,
+            confirmedCount: getConfirmedCountForStatus(
+              draft.status,
+              row.group_size,
+              draft.confirmedCount,
+            ),
+          });
+      if (!active.current) return;
+      if (result === "uncertain") {
+        const latest = await onReload(row.guest_id).catch(() => null);
+        if (!active.current) return;
+        setVerifyOnly(!latest);
+        if (!latest) return;
+        const check = verifyRsvpReply(
+          expectedRsvpReply(row, collectDietary),
+          draft,
+          expectedRsvpReply(latest.row, latest.collectDietary),
+        );
+        if (check === "conflict") return setConflict(true);
+        if (check === "unchanged") {
+          toast.warning(RSVP_UNCHANGED);
+          return;
+        }
+      } else if (result === "conflict") {
+        setConflict(true);
+        return;
+      } else if (result !== "saved") return;
+      toast.success("אישור ההגעה עודכן");
+      onClose();
     } finally {
       submitting.current = false;
-      setSaving(false);
+      if (active.current) setSaving(false);
     }
   };
 
@@ -705,7 +722,7 @@ function RsvpEditDialog({
             <select
               value={draft.status}
               onChange={(event) => setDraft({ ...draft, status: event.target.value as RsvpStatus })}
-              disabled={readOnly || saving || conflict}
+              disabled={fieldsDisabled}
               className="min-h-11 w-full rounded-xl border border-input bg-background px-3"
             >
               {RSVP_STATUSES.map((status) => (
@@ -731,7 +748,7 @@ function RsvpEditDialog({
                 onChange={(event) =>
                   setDraft({ ...draft, confirmedCount: Number(event.target.value) || null })
                 }
-                disabled={readOnly || saving || conflict}
+                disabled={fieldsDisabled}
                 className="min-h-11 w-full rounded-xl border border-input bg-background px-3"
               />
             </Field>
@@ -745,7 +762,7 @@ function RsvpEditDialog({
             <textarea
               value={draft.note}
               onChange={(event) => setDraft({ ...draft, note: event.target.value })}
-              disabled={readOnly || saving || conflict}
+              disabled={fieldsDisabled}
               maxLength={1000}
               className="min-h-24 w-full rounded-xl border border-input bg-background p-3"
             />
@@ -755,7 +772,7 @@ function RsvpEditDialog({
               <textarea
                 value={draft.dietaryNotes}
                 onChange={(event) => setDraft({ ...draft, dietaryNotes: event.target.value })}
-                disabled={readOnly || saving || conflict}
+                disabled={fieldsDisabled}
                 maxLength={1000}
                 className="min-h-24 w-full rounded-xl border border-input bg-background p-3"
               />
@@ -766,10 +783,17 @@ function RsvpEditDialog({
             {formatRsvpDate(row.last_contact_at)}
           </div>
           {conflict && <RsvpReplyConflict onReload={reload} />}
+          {verifyOnly && <RsvpSaveUnverified />}
           <div className="flex flex-col gap-2 sm:flex-row">
             <Button onClick={() => void submit()} disabled={saving || conflict || !!validation}>
-              {saving ? <Loader2 className="animate-spin" /> : <Check />}
-              שמירה
+              {saving ? (
+                <Loader2 className="animate-spin" />
+              ) : verifyOnly ? (
+                <RefreshCw />
+              ) : (
+                <Check />
+              )}
+              {verifyOnly ? "בדיקת השמירה" : "שמירה"}
             </Button>
             <Button variant="outline" onClick={onClose} disabled={saving}>
               סגירה

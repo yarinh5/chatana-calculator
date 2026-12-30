@@ -13,6 +13,24 @@ export const RSVP_LINK_CONFLICT =
 
 export type PublicRsvp = Database["public"]["Functions"]["get_public_rsvp"]["Returns"][number];
 
+export type RsvpReplyDraft = {
+  status: RsvpStatus;
+  confirmedCount: number | null;
+  note: string;
+  dietaryNotes: string;
+};
+
+export function rsvpReplyDraft(
+  row: Pick<PublicRsvp, "status" | "confirmed_count" | "note" | "dietary_notes">,
+): RsvpReplyDraft {
+  return {
+    status: row.status,
+    confirmedCount: row.confirmed_count ?? null,
+    note: row.note ?? "",
+    dietaryNotes: row.dietary_notes ?? "",
+  };
+}
+
 // Both forms compare only the answer they saw. Contact timestamps and tokens
 // are not reply data. The public form treats all unanswered states alike.
 export function expectedRsvpReply(row: RsvpRow | PublicRsvp, collectDietary: boolean) {
@@ -25,6 +43,42 @@ export function expectedRsvpReply(row: RsvpRow | PublicRsvp, collectDietary: boo
     dietary_notes: collectDietary ? (row.dietary_notes ?? null) : null,
   };
 }
+
+type VisibleReply = ReturnType<typeof expectedRsvpReply>;
+
+// Both writers turn a blank (Postgres btrim) string into null and otherwise
+// keep it verbatim. Tabs and line breaks are part of the reply.
+const storedNote = (text: string) => (/^ *$/u.test(text) ? null : text);
+
+// A missing acknowledgement is not a reason to repeat a write. Only a fresh
+// read with a visible change from the original snapshot can verify the edit.
+export function verifyRsvpReply(
+  before: VisibleReply,
+  draft: RsvpReplyDraft,
+  current: VisibleReply,
+) {
+  if (
+    before.group_size !== current.group_size ||
+    before.rsvp_collect_dietary !== current.rsvp_collect_dietary
+  )
+    return "conflict";
+  if (
+    before.status === current.status &&
+    before.confirmed_count === current.confirmed_count &&
+    before.note === current.note &&
+    before.dietary_notes === current.dietary_notes
+  )
+    return "unchanged";
+  return current.status === draft.status &&
+    current.confirmed_count ===
+      getConfirmedCountForStatus(draft.status, before.group_size, draft.confirmedCount) &&
+    current.note === storedNote(draft.note) &&
+    current.dietary_notes === (before.rsvp_collect_dietary ? storedNote(draft.dietaryNotes) : null)
+    ? "verified"
+    : "conflict";
+}
+
+export const RSVP_UNCHANGED = "לא זיהינו שינוי בתשובה השמורה. בדקו את הפרטים לפני שמירה נוספת.";
 
 export const RSVP_STATUSES: RsvpStatus[] = [
   "not_sent",
