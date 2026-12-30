@@ -49,7 +49,11 @@ async function localContext(browser, mobile, guest = false) {
     const { origin, pathname } = new URL(route.request().url());
     if (origin === app) return route.continue();
     if (origin !== API_URL || pathname.startsWith("/functions/")) return route.abort();
-    if (guest && !/^\/rest\/v1\/rpc\/(get|submit)_public_rsvp$/.test(pathname))
+    if (
+      guest &&
+      pathname !== "/rest/v1/rpc/get_public_rsvp" &&
+      pathname !== "/rest/v1/rpc/submit_public_rsvp_if_current"
+    )
       return route.abort();
     return route.continue();
   });
@@ -413,6 +417,18 @@ async function run(browser, sender) {
     context = await localContext(browser, mobile);
     const page = await context.newPage();
     const { recipients, dialog } = await importContacts(page, credentials, readRows);
+    stage = "expanding the imported audience requires an explicit choice";
+    const manual = dialog.getByRole("group", { name: /^קבוצות הזמנה שנבחרו/ });
+    const expand = manual.getByRole("button", { name: /^הוספת כל התוצאות לבחירה/ });
+    const warning = page.waitForEvent("dialog").then(async (prompt) => {
+      await prompt.dismiss();
+      assert.equal(prompt.type(), "confirm");
+      assert.match(prompt.message(), /מחוץ לייבוא הנוכחי · 1/);
+      assert.match(prompt.message(), /לאחר השינוי · 3/);
+    });
+    await Promise.all([warning, expand.click()]);
+    assert.equal(await manual.getByRole("checkbox", { checked: true }).count(), 2);
+    assert.ok(!(await manual.getByRole("checkbox", { name: /קבוצה קיימת/ }).isChecked()));
     await prepare(dialog, recipients, sender);
     const [saved] = checked(await owner.rpc("get_workspace_rsvp_campaign_draft", args));
     assert.equal(saved.draft.selectionKind, "manual");

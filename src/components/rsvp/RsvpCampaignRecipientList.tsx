@@ -1,8 +1,10 @@
 import { useMemo, useState } from "react";
+import { compactPhoneInput } from "@/lib/contact-import";
 import {
   CAMPAIGN_PROBLEM_LABELS,
   campaignRecipientReview,
   keepCampaignGroupForPhone,
+  manualCampaignChanges,
   type CampaignCandidate,
   type CampaignReviewFilter,
   type RecipientPreview,
@@ -13,17 +15,19 @@ const PAGE_SIZE = 25;
 type Props = {
   candidates: readonly CampaignCandidate[];
   disabled: boolean;
+  nameSearch: { ready: boolean; retry?: () => void };
+  retainedFilterLabel?: string;
 } & (
   | {
       mode: "manual";
       selected: ReadonlySet<string>;
-      onToggle: (guestId: string, checked: boolean) => void;
+      importedGuestIds?: readonly string[];
+      onToggle: (guestIds: readonly string[], checked: boolean) => void;
     }
   | {
       mode: "review";
       preflight: readonly RecipientPreview[];
       manualSelection?: ReadonlySet<string>;
-      retainedFilterLabel?: string;
       onSelectGroups: (ids: readonly string[]) => void;
     }
 );
@@ -33,14 +37,42 @@ export function RsvpCampaignRecipientList(props: Props) {
   const [filter, setFilter] = useState<CampaignReviewFilter>("all");
   const [page, setPage] = useState(0);
   const preflight = props.mode === "review" ? props.preflight : null;
+  // Search also matches a group's independently loaded greeting, even when
+  // the message itself has no first-name variable.
+  const waitForNames = !props.nameSearch.ready && !!query.trim() && !compactPhoneInput(query);
   const { rows, eligibleIds } = useMemo(
-    () => campaignRecipientReview(props.candidates, preflight, query, filter),
-    [props.candidates, preflight, query, filter],
+    () => campaignRecipientReview(waitForNames ? [] : props.candidates, preflight, query, filter),
+    [props.candidates, preflight, query, filter, waitForNames],
   );
   const pages = Math.ceil(rows.length / PAGE_SIZE);
   const currentPage = Math.min(page, Math.max(0, pages - 1));
   const offset = currentPage * PAGE_SIZE;
   const total = preflight?.length ?? props.candidates.length;
+  const changes = props.mode === "manual" ? manualCampaignChanges(rows, props.selected) : null;
+
+  function toggleMatches(checked: boolean) {
+    if (props.mode !== "manual" || props.disabled || !changes) return;
+    const ids = checked ? changes.add : changes.remove;
+    if (!ids.length) return;
+    const after = props.selected.size + (checked ? ids.length : -ids.length);
+    const imported = props.importedGuestIds && new Set(props.importedGuestIds);
+    const outside = checked && imported ? ids.filter((id) => !imported.has(id)).length : 0;
+    const count = ids.length === 1 ? "קבוצה אחת" : `${ids.length} קבוצות`;
+    const approved = window.confirm(
+      [
+        checked
+          ? `להוסיף לבחירה ${count} מכל עמודי התוצאות?`
+          : `להסיר מהבחירה ${count} מכל עמודי התוצאות?`,
+        ...(outside ? [`קבוצות שיתווספו מחוץ לייבוא הנוכחי · ${outside}`] : []),
+        `מספר הקבוצות לאחר השינוי · ${after}. הבחירה מחוץ לתוצאות תישמר.`,
+        ...(props.retainedFilterLabel
+          ? [`הסינון ״${props.retainedFilterLabel}״ ימשיך לחול על הבחירה.`]
+          : []),
+        "רשימת המוזמנים תישאר ללא שינוי. לא יישלחו הודעות.",
+      ].join("\n"),
+    );
+    if (approved) props.onToggle(ids, checked);
+  }
 
   function keepGroup(guestId: string) {
     if (props.mode !== "review" || props.disabled) return;
@@ -115,18 +147,61 @@ export function RsvpCampaignRecipientList(props: Props) {
         )}
       </div>
       <p role="status" className="text-xs text-muted-foreground">
-        {rows.length
-          ? `נמצאו ${rows.length} מתוך ${total} קבוצות`
-          : total
-            ? "אין קבוצות שתואמות לחיפוש ולסינון."
-            : "עדיין אין קבוצות הזמנה באירוע."}
+        {waitForNames ? (
+          props.nameSearch.retry ? (
+            <>
+              לא הצלחנו לעדכן שמות לפנייה. אפשר לחפש לפי טלפון או{" "}
+              <button type="button" className="min-h-11 underline" onClick={props.nameSearch.retry}>
+                לנסות שוב
+              </button>
+            </>
+          ) : (
+            "מעדכנים שמות לפנייה. בינתיים אפשר לחפש לפי טלפון."
+          )
+        ) : rows.length ? (
+          `נמצאו ${rows.length} מתוך ${total} קבוצות`
+        ) : total ? (
+          "אין קבוצות שתואמות לחיפוש ולסינון."
+        ) : (
+          "עדיין אין קבוצות הזמנה באירוע."
+        )}
       </p>
+      {changes && rows.length > 0 && (
+        <div className="space-y-2">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              className="min-h-11 rounded-xl bg-primary px-3 py-2 font-medium text-primary-foreground disabled:opacity-50"
+              disabled={props.disabled || !changes.add.length}
+              onClick={() => toggleMatches(true)}
+            >
+              הוספת כל התוצאות לבחירה ({changes.add.length})
+            </button>
+            <button
+              type="button"
+              className="min-h-11 rounded-xl border border-border px-3 py-2 font-medium hover:bg-secondary disabled:opacity-50"
+              disabled={props.disabled || !changes.remove.length}
+              onClick={() => toggleMatches(false)}
+            >
+              הסרת כל התוצאות מהבחירה ({changes.remove.length})
+            </button>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            הפעולה חלה על כל עמודי החיפוש. המספר בסוגריים מציין כמה קבוצות ישתנו.
+          </p>
+        </div>
+      )}
       {rows.length > 0 && (
         <ul key={currentPage} className="max-h-64 divide-y divide-border overflow-y-auto">
           {rows.slice(offset, offset + PAGE_SIZE).map((row) => {
             const identity = (
               <span className="min-w-0 break-words">
                 <bdi className="font-medium">{row.fullName || "ללא שם"}</bdi>
+                {row.matchedFirstName && (
+                  <span className="ms-2 text-xs text-muted-foreground">
+                    שם לפנייה · <bdi>{row.matchedFirstName}</bdi>
+                  </span>
+                )}
                 {row.phone && (
                   <bdi dir="ltr" className="ms-2 text-xs text-muted-foreground">
                     {row.phone}
@@ -142,7 +217,7 @@ export function RsvpCampaignRecipientList(props: Props) {
                       type="checkbox"
                       checked={props.selected.has(row.guestId)}
                       disabled={props.disabled}
-                      onChange={(event) => props.onToggle(row.guestId, event.target.checked)}
+                      onChange={(event) => props.onToggle([row.guestId], event.target.checked)}
                     />
                     {identity}
                   </label>

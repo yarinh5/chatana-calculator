@@ -120,6 +120,7 @@ export function RsvpCampaignDraft({
   rowsWarning,
   rows,
   rowsSourceReady,
+  rowsRefreshing = false,
   onRetryRows,
   canEdit,
   canViewGuests,
@@ -142,6 +143,7 @@ export function RsvpCampaignDraft({
   rowsWarning?: string;
   rows: RsvpRow[];
   rowsSourceReady: boolean;
+  rowsRefreshing?: boolean;
   onRetryRows: () => void;
   canEdit: boolean;
   canViewGuests: boolean;
@@ -513,6 +515,7 @@ export function RsvpCampaignDraft({
   };
   const saveDraft = async () => {
     if (!canEdit || draftSaveInFlight.current || draftLoading || draftLoadError) return;
+    if (rowsRefreshing) return;
     if (!rowsSourceReady) {
       toast.error("רעננו את קבוצות ההזמנה לפני שמירת בחירת הנמענים.");
       return;
@@ -604,7 +607,17 @@ export function RsvpCampaignDraft({
   const metadataSelection = selectionKind === "category" || selectionKind === "side";
   const needsFirstName = campaignTemplateTokens(template).includes("$שם_פרטי");
   const namesAvailable = !!recipientNamesQuery.data && !recipientNamesQuery.error;
-  const namesReady = namesAvailable && !recipientNamesQuery.isFetching;
+  const namesReady =
+    namesAvailable &&
+    recipientNamesQuery.isFetchedAfterMount &&
+    recipientNamesQuery.fetchStatus === "idle";
+  const nameSearch = {
+    ready: namesReady,
+    retry:
+      recipientNamesQuery.error && !recipientNamesQuery.isFetching
+        ? () => void recipientNamesQuery.refetch()
+        : undefined,
+  };
   const refreshSources = () => {
     onRetryRows();
     if (canViewGuests) void metadataQuery.refetch();
@@ -640,6 +653,7 @@ export function RsvpCampaignDraft({
     (!needsFirstName || namesAvailable);
   const selectionSourceReady =
     reviewAvailable &&
+    !rowsRefreshing &&
     previousReady &&
     (!metadataSelection || metadataReady) &&
     (!needsFirstName || namesReady);
@@ -1049,6 +1063,7 @@ export function RsvpCampaignDraft({
               !!planningError ||
               !previousReady ||
               !rowsSourceReady ||
+              rowsRefreshing ||
               (savedDraftJson !== null && savedDraftJson === currentDraftJson)
             }
             onClick={() => void saveDraft()}
@@ -1102,6 +1117,11 @@ export function RsvpCampaignDraft({
         שהופקו כאן נשארים בזיכרון המסך בלבד ונמחקים בסגירה, רענון או מעבר סביבת עבודה. שינוי קישור
         מחוץ לטיוטה ינקה גם הוא את הקישורים שהופקו כאן.
       </p>
+      {rowsRefreshing && (
+        <p role="status" className="text-sm text-muted-foreground">
+          מרעננים את רשימת הנמענים. אפשר להמשיך לערוך את ההודעה בזמן ההמתנה.
+        </p>
+      )}
       {!rowsSourceReady && (
         <div
           role="alert"
@@ -1322,16 +1342,23 @@ export function RsvpCampaignDraft({
       {selectionKind === "manual" && (
         <RsvpCampaignRecipientList
           mode="manual"
+          nameSearch={nameSearch}
           candidates={candidates}
           selected={effectiveManualIds}
-          disabled={!rowsSourceReady || savingDraft}
-          onToggle={(guestId, checked) => {
+          importedGuestIds={importedGuestIds}
+          retainedFilterLabel={manualFilter === "all" ? undefined : audienceLabels[manualFilter]}
+          disabled={
+            !rowsSourceReady || rowsRefreshing || savingDraft || savingNames || !!issuingGuestId
+          }
+          onToggle={(guestIds, checked) => {
             setManualIds((current) => {
               const next = new Set(
                 reconcileManualCampaignGuestIds(current, currentGuestIds, rowsSourceReady),
               );
-              if (checked) next.add(guestId);
-              else next.delete(guestId);
+              for (const guestId of guestIds) {
+                if (checked) next.add(guestId);
+                else next.delete(guestId);
+              }
               return next;
             });
           }}
@@ -1523,6 +1550,7 @@ export function RsvpCampaignDraft({
               {draftSummary.selectedCount > 0 && (
                 <RsvpCampaignRecipientList
                   mode="review"
+                  nameSearch={nameSearch}
                   candidates={candidates}
                   preflight={result.preflight}
                   manualSelection={selectionKind === "manual" ? effectiveManualIds : undefined}

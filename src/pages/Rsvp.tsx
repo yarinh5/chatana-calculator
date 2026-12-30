@@ -200,6 +200,7 @@ function WorkspaceRsvp() {
                   initialAudience={filter === "unanswered" ? "awaiting_only" : "all"}
                   rows={rsvp.rows}
                   rowsSourceReady={!rsvp.rowsRefreshError}
+                  rowsRefreshing={!rsvp.rowsVerified && !rsvp.rowsRefreshError}
                   onRetryRows={() => void rsvp.refresh()}
                   canEdit={canEdit}
                   canViewGuests={workspace.can("guests_view")}

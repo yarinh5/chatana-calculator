@@ -40,6 +40,21 @@ export function reconcileManualCampaignGuestIds(
   return available.size === selected.size ? selected : available;
 }
 
+// Partition the complete search result before pagination. Keep individual guest
+// IDs even when two groups share a phone so the normal review can flag them.
+export function manualCampaignChanges(
+  matches: readonly { guestId: string }[],
+  selected: ReadonlySet<string>,
+) {
+  const add: string[] = [];
+  const remove: string[] = [];
+  for (const { guestId } of matches) {
+    if (selected.has(guestId)) remove.push(guestId);
+    else add.push(guestId);
+  }
+  return { add, remove };
+}
+
 export function campaignEmptySelectionMessage(
   selection: CampaignSelection,
   availableGuestCount: number,
@@ -207,6 +222,7 @@ export function campaignRecipientReview(
   const rows: Array<
     Pick<CampaignCandidate, "guestId" | "fullName" | "phone"> & {
       problems: RecipientPreview["problems"] | undefined;
+      matchedFirstName?: string;
     }
   > = [];
   const eligibleIds: string[] = [];
@@ -217,8 +233,15 @@ export function campaignRecipientReview(
     if (filter === "eligible" && !eligible) continue;
     if (filter === "blocked" && !problems?.length) continue;
     if (filter === "duplicate" && !problems?.includes("duplicate_phone")) continue;
-    if (!include(fullName, phone ? [phone] : [], firstName)) continue;
-    rows.push({ guestId, fullName, phone, problems });
+    const directMatch = include(fullName, phone ? [phone] : []);
+    if (!directMatch && (!firstName || !include("", [], firstName))) continue;
+    rows.push({
+      guestId,
+      fullName,
+      phone,
+      problems,
+      ...(!directMatch && firstName ? { matchedFirstName: firstName } : {}),
+    });
     if (eligible) eligibleIds.push(guestId);
   }
   return { rows, eligibleIds };

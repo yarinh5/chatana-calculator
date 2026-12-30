@@ -15,6 +15,7 @@ import {
   campaignVariableOptions,
   campaignNameForPhone,
   campaignRecipientReview,
+  manualCampaignChanges,
   keepCampaignGroupForPhone,
   manualCampaignKinds,
   manualFilterForKind,
@@ -249,6 +250,8 @@ test("recipient review searches only the checked audience without changing dupli
     ["dup1"],
   );
   assert.deepEqual(review("לוי").rows[0].problems, ["duplicate_phone"]);
+  assert.equal(review("מור").rows[0].matchedFirstName, "מור");
+  assert.equal(review("לוי").rows[0].matchedFirstName, undefined);
   assert.deepEqual(
     review("", "duplicate").rows.map((row) => row.guestId),
     ["dup1", "dup2"],
@@ -303,6 +306,51 @@ test("bulk review includes every eligible match across pages without adding hidd
     eligibleIds,
     guests.filter((_, i) => i % 3 === 0 && i % 5 !== 0).map((g) => g.guestId),
   );
+});
+
+test("manual changes cover every matching page and preserve groups outside the search", () => {
+  const list = Array.from({ length: 2000 }, (_, i) =>
+    candidate({
+      guestId: String(i),
+      fullName: i % 2 ? "משפחת מלמד" : "משפחת זית",
+      phone: `050${1000000 + i}`,
+    }),
+  );
+  const current = new Set(["0", "1", "1999"]);
+  const matches = campaignRecipientReview(list, null, "מלמד", "all").rows;
+  const { add, remove } = manualCampaignChanges(matches, current);
+  assert.deepEqual(remove, ["1", "1999"]);
+  assert.deepEqual(
+    add,
+    Array.from({ length: 998 }, (_, i) => String(2 * i + 3)),
+  );
+  assert.deepEqual([...current], ["0", "1", "1999"]);
+  assert.deepEqual(manualCampaignChanges([], current), { add: [], remove: [] });
+});
+
+test("manual bulk selection preserves the reply filter and duplicate phone checks", () => {
+  const list = [
+    candidate({ guestId: "a", fullName: "משפחת כהן" }),
+    candidate({ guestId: "b", phone: "+972501234567", fullName: "משפחת לוי" }),
+    candidate({ guestId: "c", phone: "0501234568", rsvpStatus: "confirmed" }),
+  ];
+  const selected = new Set(["a"]);
+  const matches = campaignRecipientReview(list, null, "050-123", "all").rows;
+  const { add, remove } = manualCampaignChanges(matches, selected);
+  assert.deepEqual(remove, ["a"]);
+  assert.deepEqual(add, ["b", "c"]);
+  const preview = prepareCampaignPreview(
+    list,
+    { kind: "manual", guestIds: new Set([...selected, ...add]), filter: { kind: "awaiting_only" } },
+    "$שם_פרטי $קישור",
+    variables,
+    { linkMode: "placeholder" },
+  );
+  assert.deepEqual(
+    preview.map((row) => row.guestId),
+    ["a", "b"],
+  );
+  assert.ok(preview.every((row) => row.problems.includes("duplicate_phone")));
 });
 
 test("the manual picker includes unselected groups, but an empty review never falls back to all", () => {
