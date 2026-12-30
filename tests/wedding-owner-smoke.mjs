@@ -42,7 +42,16 @@ const screens = [
     "סקירה ותקציב",
     null,
     /^אין הוצאות עדיין/,
-    ["guest_settings", "expenses", "event_budget_plans", "expense_budget_targets"],
+    [
+      "guest_settings",
+      "expenses",
+      "expense count",
+      "event_budget_plans",
+      "expense_budget_targets",
+      "list_workspace_guests",
+      "list_workspace_rsvps",
+      "active seating",
+    ],
   ],
   [
     "guests",
@@ -146,7 +155,7 @@ const reads = new Set([
 
 // Restrict the browser even on a regression. Never print a URL, Playwright trace, response or user value.
 async function monitor(context, api, account) {
-  const seen = new Set();
+  let seen = new Set();
   let failure;
   let userId;
   let eventId;
@@ -157,6 +166,8 @@ async function monitor(context, api, account) {
   context.on("weberror", () => fail("Application threw"));
   await context.routeWebSocket("**/*", (socket) => socket.close());
   await context.route("**/*", async (route) => {
+    const started = stage;
+    const documentReads = seen;
     const request = route.request();
     const { origin, pathname, searchParams } = new URL(request.url());
     const method = request.method();
@@ -177,6 +188,16 @@ async function monitor(context, api, account) {
       return route.abort();
     }
     try {
+      const expenseCount = name === "expenses" && searchParams.get("select") === "id";
+      if (expenseCount) {
+        check(
+          method === "GET" &&
+            searchParams.get("limit") === "0" &&
+            searchParams.get("event_id") === "eq." + eventId &&
+            request.headers().prefer?.includes("count=exact"),
+          "Expected an exact, event-scoped expense count using GET with zero rows",
+        );
+      }
       if (login) {
         const body = request.postDataJSON();
         check(
@@ -186,6 +207,13 @@ async function monitor(context, api, account) {
       }
       const response = await route.fetch({ maxRedirects: 0 });
       check(response.ok(), name + " returned HTTP " + response.status());
+      if (expenseCount) {
+        const rows = await response.json();
+        check(
+          response.headers()["content-range"] === "*/0" && Array.isArray(rows) && rows.length === 0,
+          "Expected an empty account count with no expense rows",
+        );
+      }
       if (login) {
         const { user } = await response.json();
         check(
@@ -223,15 +251,29 @@ async function monitor(context, api, account) {
         check(["trial", "premium"].includes(sub.plan), "Unexpected subscription plan");
         status = expires <= Date.now() ? sub.plan + "_expired" : sub.plan;
       }
-      seen.add(name);
+      if (expenseCount) documentReads.add("expense count");
+      else if (name === "list_seating_layouts" && searchParams.has("is_active")) {
+        check(searchParams.get("is_active") === "eq.true", "Unexpected layout filter");
+        documentReads.add("active seating");
+      } else documentReads.add(name);
       await route.fulfill({ response });
     } catch (error) {
-      fail(error instanceof CheckFailed ? error.message : "Failed to verify " + name);
+      fail(
+        started +
+          " · " +
+          (error instanceof CheckFailed ? error.message : "Failed to verify " + name),
+      );
       await route.abort().catch(() => {});
     }
   });
   return {
-    seen,
+    get seen() {
+      return seen;
+    },
+    newDocument() {
+      // A response from the previous page cannot satisfy this page's checks.
+      seen = new Set();
+    },
     verify() {
       check(!failure, failure);
     },
@@ -301,6 +343,24 @@ async function exercise(browser, api, account, mobile, expectedPlan) {
   const login = page.getByRole("button", { name: "התחבר", exact: true });
   const readyText = async (text) =>
     page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
+  const seatingReady = () =>
+    page
+      .getByRole("region", { name: "סיכום הושבה", exact: true })
+      .getByText("עדיין אין סקיצת אולם פעילה שמורה.", { exact: true })
+      .waitFor();
+  const requireReads = async (sources) => {
+    // The visible empty state can precede independent reads such as budget targets.
+    // Observe the current document only. Never retry a failed HTTP request.
+    const deadline = Date.now() + 10000;
+    for (const source of sources) {
+      while (!network.seen.has(source)) {
+        network.verify();
+        check(Date.now() < deadline, "Missing successful read for " + source);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    }
+    network.verify();
+  };
   try {
     stage = "login";
     await page.goto(app + "/login");
@@ -317,6 +377,7 @@ async function exercise(browser, api, account, mobile, expectedPlan) {
       else await page.getByRole("region", { name: "סקירת האירוע", exact: true }).waitFor();
       stage = path + " content";
       await readyText(ready);
+      if (path === "dashboard") await seatingReady();
       if (path === "seating") {
         await readyText(/^עדיין אין סקיצה שמורה לאירוע/);
         check(
@@ -351,16 +412,14 @@ async function exercise(browser, api, account, mobile, expectedPlan) {
           "Invitation access mismatch",
         );
       stage = path + " reads";
-      network.verify();
-      for (const r of [
+      await requireReads([
         "token",
         "profiles",
         "user_roles",
         "list_my_workspace_access",
         "subscriptions",
         ...sources,
-      ])
-        check(network.seen.has(r), "Missing successful read for " + r);
+      ]);
       check(
         await page.evaluate(
           () =>
@@ -382,10 +441,13 @@ async function exercise(browser, api, account, mobile, expectedPlan) {
     } else check((await extension.count()) === 0, "Trial was offered an extension");
     for (const path of ["/admin", "/admin/market-prices"]) {
       stage = "non-admin redirect " + path;
+      network.newDocument();
       await page.goto(app + path);
       await page.waitForURL(app + "/dashboard");
       await page.getByRole("region", { name: "סקירת האירוע", exact: true }).waitFor();
       await readyText(screens[0][3]);
+      await seatingReady();
+      await requireReads(screens[0][4]);
     }
     stage = "logout";
     await menu("התנתק", true);

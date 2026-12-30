@@ -65,13 +65,16 @@ export function useSubscription(
         .eq("event_id", eventId)
         .maybeSingle();
 
+      // GET with limit 0 returns the exact count without returning expense rows.
+      // Local PostgREST 14.10 closes HEAD connections without notifying the gateway.
       const [subscriptionResult, expenseCountResult] = await Promise.all([
         subscriptionQuery,
         includeExpenseCount
           ? supabase
               .from("expenses")
-              .select("id", { count: "exact", head: true })
+              .select("id", { count: "exact" })
               .eq("event_id", eventId)
+              .limit(0)
           : Promise.resolve({ count: 0, error: null }),
       ]);
 
