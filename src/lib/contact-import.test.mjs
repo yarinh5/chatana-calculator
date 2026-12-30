@@ -12,6 +12,7 @@ import {
   normalizePhone,
   normalizeRecipientFirstName,
   parseContactCsv,
+  parsePastedContacts,
   parseVCardContacts,
   prepareContactPreview,
   rewindContactDecision,
@@ -299,6 +300,75 @@ test("category names reject empty, overlong and duplicate labels", () => {
   assert.equal(normalizeDraftCategoryName("א".repeat(61), []), null);
   assert.equal(normalizeDraftCategoryName("חברים", ["חברים"]), null);
   assert.equal(normalizeDraftCategoryName("חברים", ["חברים"], "חברים"), "חברים");
+});
+
+test("manual paste accepts spreadsheet columns and RTL phone lines in selection order", () => {
+  const parsed = parsePastedContacts(
+    "\ufeffשם מלא\tטלפון\r\n\r\n דנה לוי  050-123-4567 \nמשפחת כהן, \u2066+972 50 1234567\u2069\rג׳ני\t0044 7700 900123\nאור (03) 1234567",
+  );
+  assert.ok(parsed.ok);
+  const rows = prepareContactPreview(parsed.contacts, [{ id: "prior", phone: "031234567" }]);
+  assert.deepEqual(
+    rows.map(({ fullName, selectedPhone, status }) => [fullName, selectedPhone, status]),
+    [
+      ["דנה לוי", "+972501234567", "ready"],
+      ["משפחת כהן", "+972501234567", "duplicate_import"],
+      ["ג׳ני", "+447700900123", "ready"],
+      ["אור", "+97231234567", "existing_guest"],
+    ],
+  );
+  assert.ok(parsed.contacts.every((entry) => !("givenName" in entry)));
+});
+
+test("manual paste rejects an ambiguous line as a whole with only its physical line number", () => {
+  for (const text of [
+    "שם בלי טלפון",
+    "רועי,",
+    "0501234567",
+    "שם0501234567",
+    "שם\t0501234567\tהערה פרטית",
+    "שם,0501234567,0521234567",
+    "שם 0501234567 0521234567",
+    "דנה 0500000001, 0520000002",
+    "דנה +972 50-000-0001\t0520000002",
+    "(03) 1234567 דנה;0520000002",
+    "דנה +9720501234567",
+    "דנה 0501234567 שלוחה 3",
+    "0500000000,0521111111",
+    "שם\tטלפון",
+  ]) {
+    assert.deepEqual(parsePastedContacts("סיון 0501234567\r\n\n" + text + "\nתום 0520001122"), {
+      ok: false,
+      line: 3,
+    });
+  }
+  for (const empty of ["", "  \r\n", "Name,Phone\n"]) {
+    assert.deepEqual(parsePastedContacts(empty), { ok: false, line: null });
+  }
+});
+
+test("phone line separators cannot merge a prior guest's number into a different recipient", () => {
+  const parsed = parsePastedContacts("אור 0500000001\u2028דנה,0520000002\u2029צוות 2\t0540000003");
+  assert.ok(parsed.ok);
+  assert.deepEqual(
+    prepareContactPreview(parsed.contacts, [{ id: "prior", phone: "0500000001" }]).map(
+      ({ fullName, status }) => [fullName, status],
+    ),
+    [
+      ["אור", "existing_guest"],
+      ["דנה", "ready"],
+      ["צוות 2", "ready"],
+    ],
+  );
+});
+
+test("manual paste keeps thousands of selected rows without truncation", () => {
+  const parsed = parsePastedContacts(
+    Array.from({ length: 2100 }, (_, i) => "שם " + i + "\t050" + (1000000 + i)).join("\n"),
+  );
+  assert.ok(parsed.ok);
+  assert.equal(parsed.contacts.length, 2100);
+  assert.equal(parsed.contacts.at(-1).phones[0], "0501002099");
 });
 
 test("parses quoted CSV, Hebrew headers, and multiple phone columns", () => {

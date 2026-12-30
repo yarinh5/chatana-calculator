@@ -582,6 +582,51 @@ function isPhoneHeader(header: string): boolean {
   );
 }
 
+/** Only parse deliberately supplied name/phone pairs. Never guess from a chat or keep a partial list. */
+export function parsePastedContacts(
+  text: string,
+): { ok: true; contacts: RawContact[] } | { ok: false; line: number | null } {
+  const contacts: RawContact[] = [];
+  let first = true;
+  for (const [index, raw] of text.split(/\r\n?|[\n\u2028\u2029]/).entries()) {
+    const line = raw.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+    if (!line) continue;
+    const cells = line.split(/[,\t;]/).map((part) => part.trim());
+    const header =
+      first &&
+      cells.length === 2 &&
+      NAME_HEADERS.has(cells[0].toLowerCase()) &&
+      isPhoneHeader(cells[1].toLowerCase());
+    first = false;
+    if (header) continue;
+
+    let [fullName, phone] = cells;
+    if (cells.length === 1) {
+      // Start at the first number, not the last space in an international phone.
+      const start = line.search(/[+\d]/);
+      const split = line[start - 1] === "(" ? start - 1 : start;
+      if (split <= 0 || !/\s/.test(line[split - 1])) return { ok: false, line: index + 1 };
+      fullName = line
+        .slice(0, split)
+        .trim()
+        .replace(/\s[-–—]$/, "")
+        .trimEnd();
+      phone = line.slice(split);
+    }
+    // A number left in the name could silently route the invitation to another
+    // column. Seven digits can already be a full number under normalizePhone.
+    if (
+      cells.length > 2 ||
+      !/\p{L}/u.test(fullName) ||
+      fullName.replace(/\D/g, "").length >= 7 ||
+      !normalizePhone(phone)
+    )
+      return { ok: false, line: index + 1 };
+    contacts.push({ fullName, phones: [phone] });
+  }
+  return contacts.length ? { ok: true, contacts } : { ok: false, line: null };
+}
+
 export const CONTACT_CSV_ENCODING_ERROR =
   "לא הצלחנו לקרוא את קידוד קובץ ה־CSV. שמרו אותו כ־CSV בקידוד UTF-8 או כקובץ XLSX ונסו שוב.";
 

@@ -59,6 +59,7 @@ import {
   inviteContactSelection,
   normalizeDraftCategoryName,
   normalizePhone,
+  parsePastedContacts,
   prepareContactPreview,
   reviewContactSelection,
   rewindContactDecision,
@@ -403,6 +404,9 @@ export function ContactImportDialog({
   const [includePhotos, setIncludePhotos] = useState(false);
   const [manualName, setManualName] = useState("");
   const [manualPhone, setManualPhone] = useState("");
+  const [pastedList, setPastedList] = useState("");
+  const [pasteError, setPasteError] = useState("");
+  const pasteInput = useRef<HTMLTextAreaElement>(null);
   const fileVersion = useRef(0);
   const mounted = useRef(true);
   const saveInFlight = useRef(false);
@@ -555,6 +559,7 @@ export function ContactImportDialog({
           : null;
   const unappliedWarning = [
     manualWarning,
+    pastedList.trim() && "רשימת אנשי הקשר שהדבקתם עדיין לא נוספה לבדיקה ותאבד בסגירה.",
     Object.keys(corrections).length > 0 && "תיקונים לפרטי אנשי קשר שעדיין לא החלתם יאבדו.",
     editingNames && "שינויים בשמות לפנייה שעדיין לא החלתם יאבדו.",
   ]
@@ -1027,6 +1032,32 @@ export function ContactImportDialog({
     appendContacts([{ fullName: manualName.trim(), phones: [manualPhone.trim()] }]);
     setManualName("");
     setManualPhone("");
+  };
+
+  const addPastedContacts = () => {
+    if (saving || reading || readOnlyRef.current || saveInFlight.current) return;
+    const parsed = parsePastedContacts(pastedList);
+    if (!parsed.ok) {
+      setPasteError(
+        parsed.line
+          ? `בדקו את שורה ${parsed.line}. כתבו שם ואחריו מספר טלפון אחד תקין. הרשימה עדיין לא נוספה.`
+          : "הדביקו לפחות שם אחד ומספר טלפון.",
+      );
+      const input = pasteInput.current;
+      if (input && parsed.line) {
+        const lines = input.value.split(/[\n\u2028\u2029]/);
+        const start = lines
+          .slice(0, parsed.line - 1)
+          .reduce((sum, line) => sum + line.length + 1, 0);
+        input.focus();
+        input.setSelectionRange(start, start + lines[parsed.line - 1].length);
+      }
+      return;
+    }
+    appendContacts(parsed.contacts);
+    setFileName("רשימה שהודבקה");
+    setPasteError("");
+    setPastedList("");
   };
 
   const pickContacts = async () => {
@@ -1522,12 +1553,61 @@ export function ContactImportDialog({
           ) : (
             <p className="rounded-xl bg-secondary/50 px-3 py-2 text-sm">
               {picker.state === "insecure"
-                ? "הקישור הזה נפתח ב־HTTP. בחירה ישירה מהטלפון דורשת HTTPS ודפדפן תומך."
+                ? "הקישור הזה נפתח ב־HTTP. בחירה ישירה מהטלפון דורשת HTTPS ודפדפן תומך. אפשר להדביק רשימה או לבחור קובץ."
                 : picker.state === "embedded"
                   ? "לבחירה ישירה מהמכשיר, פתחו את האתר בלשונית נפרדת בדפדפן תומך."
-                  : "בחירת אנשי קשר מהמכשיר דורשת דפדפן תומך. בדפדפן הזה אפשר לבחור קבצים או להקליד שם וטלפון."}
+                  : "בחירת אנשי קשר מהמכשיר דורשת דפדפן תומך. כאן אפשר להדביק רשימה, לבחור קובץ או להקליד פרטים."}
             </p>
           )}
+          <details className="rounded-xl border border-border px-3 text-sm">
+            <summary className="min-h-11 cursor-pointer py-3 font-medium text-primary-deep">
+              הדבקת רשימת אנשי קשר
+              {pastedList.trim() && <span className="font-normal"> · ממתינה לבדיקה</span>}
+            </summary>
+            <div className="space-y-2 pb-3">
+              <label htmlFor="contact-paste" className="block font-medium">
+                רשימת שמות וטלפונים
+              </label>
+              <p id="contact-paste-hint" className="text-sm text-muted-foreground">
+                כתבו שם וטלפון בכל שורה. אפשר להפריד ביניהם ברווח, בפסיק או בטאב. הרשימה תישאר
+                במכשיר עד שתבחרו את מי לשמור.
+              </p>
+              <textarea
+                id="contact-paste"
+                ref={pasteInput}
+                dir="auto"
+                rows={4}
+                value={pastedList}
+                onChange={(event) => {
+                  setPastedList(event.target.value);
+                  setPasteError("");
+                }}
+                spellCheck={false}
+                autoCorrect="off"
+                autoComplete="off"
+                placeholder={"דנה לוי 050-000-0000\nיואב כהן 052-000-0000"}
+                aria-invalid={!!pasteError}
+                aria-describedby={
+                  pasteError ? "contact-paste-error contact-paste-hint" : "contact-paste-hint"
+                }
+                disabled={saving || reading || readOnly}
+                className="block w-full resize-y rounded-lg border border-border bg-background p-3 text-base leading-relaxed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-deep"
+              />
+              {pasteError && (
+                <p id="contact-paste-error" role="alert" className="text-sm text-destructive">
+                  {pasteError}
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={addPastedContacts}
+                disabled={saving || reading || readOnly || !pastedList.trim()}
+                className="min-h-11 w-full rounded-lg bg-rose px-4 py-2 font-medium text-primary-foreground hover:bg-rose/90 disabled:opacity-50"
+              >
+                הוספת הרשימה לבדיקה
+              </button>
+            </div>
+          </details>
           <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-border p-4 text-center hover:bg-secondary/40 focus-within:ring-2 focus-within:ring-rose">
             <Upload aria-hidden="true" className="mb-2 text-rose" size={20} />
             <span className="text-sm font-medium">
