@@ -8,6 +8,7 @@ import {
   type useGuestGifts,
 } from "@/hooks/useGuestGifts";
 import { formatGiftAmount, parseGiftDraft } from "@/lib/gifts";
+import { contactSearch } from "@/lib/contact-import";
 import { formatDate } from "@/lib/payments";
 import { GiftLedger } from "./GiftLedger";
 import { useIsraelToday } from "@/hooks/useIsraelToday";
@@ -94,6 +95,129 @@ function parseForm(form: FormState): GiftDraft {
   };
 }
 
+function giftGroupLabels(guests: readonly Guest[]) {
+  const counts = new Map<string, number>();
+  const key = (guest: Guest) => guest.full_name.trim().normalize().toLowerCase();
+  for (const guest of guests) counts.set(key(guest), (counts.get(key(guest)) ?? 0) + 1);
+  return new Map(
+    guests.map((guest) => {
+      if (counts.get(key(guest)) === 1) return [guest.id, guest.full_name] as const;
+      const digits = guest.phone?.replace(/\D/g, "");
+      const label = [
+        guest.full_name,
+        guest.side,
+        digits && digits.length > 4 ? "טלפון מסתיים ב־" + digits.slice(-4) : null,
+        guest.group_category,
+        guest.group_size === 1 ? "מוזמן אחד" : guest.group_size + " מוזמנים",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return [guest.id, label] as const;
+    }),
+  );
+}
+
+const GROUP_PAGE_SIZE = 50;
+
+function GiftGroupPicker({
+  guests,
+  labels,
+  membersByGuest,
+  value,
+  locked,
+  saving,
+  onChange,
+}: {
+  guests: readonly Guest[];
+  labels: ReadonlyMap<string, string>;
+  membersByGuest: Record<string, GuestMember[]>;
+  value: string;
+  locked: boolean;
+  saving: boolean;
+  onChange: (id: string) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [limit, setLimit] = useState(GROUP_PAGE_SIZE);
+  const matches = useMemo(() => {
+    if (locked) return [];
+    if (!search.trim()) return guests;
+    const match = contactSearch(search);
+    return guests.filter(
+      (guest) =>
+        match(guest.full_name, guest.phone ? [guest.phone] : []) ||
+        membersByGuest[guest.id]?.some((person) => match(person.full_name ?? "", [])),
+    );
+  }, [locked, search, guests, membersByGuest]);
+  const visible = matches.slice(0, limit);
+  const selected = labels.get(value);
+  const keepSelected = selected && !visible.some((guest) => guest.id === value);
+  return (
+    <div className="min-w-0 space-y-2 sm:col-span-2">
+      {!locked && (guests.length > 1 || search) && (
+        <label className="block text-xs">
+          חיפוש קבוצה למתנה
+          <input
+            type="search"
+            value={search}
+            disabled={saving}
+            autoComplete="off"
+            placeholder="שם הקבוצה, שם משתתף או טלפון"
+            className="mt-1 min-h-11 w-full rounded-lg border border-border bg-card px-3 text-sm"
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setLimit(GROUP_PAGE_SIZE);
+              onChange("");
+            }}
+          />
+        </label>
+      )}
+      <label className="block min-w-0 text-xs">
+        קבוצת הזמנה
+        <select
+          value={selected ? value : ""}
+          disabled={locked || saving}
+          required
+          onChange={(event) => onChange(event.target.value)}
+          className="mt-1 min-h-11 w-full min-w-0 rounded-lg border border-border bg-card px-2 text-sm"
+        >
+          <option value="">בחרו קבוצה</option>
+          {keepSelected && <option value={value}>{selected}</option>}
+          {visible.map((guest) => (
+            <option key={guest.id} value={guest.id}>
+              {labels.get(guest.id)}
+            </option>
+          ))}
+        </select>
+      </label>
+      {value && !selected ? (
+        <p role="alert" className="text-xs text-destructive">
+          הקבוצה שנבחרה כבר אינה ברשימה. בדקו את השיוך לפני השמירה.
+        </p>
+      ) : selected ? (
+        <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          המתנה תשויך לקבוצה <bdi>{selected}</bdi>
+        </p>
+      ) : (
+        <p role="status" className="text-xs text-muted-foreground">
+          {matches.length
+            ? `מוצגות ${visible.length} מתוך ${matches.length} קבוצות`
+            : "לא נמצאו קבוצות. נסו שם או מספר טלפון אחר."}
+        </p>
+      )}
+      {matches.length > limit && (
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => setLimit((count) => count + GROUP_PAGE_SIZE)}
+          className="min-h-11 text-sm underline"
+        >
+          הצג עוד קבוצות
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function GuestGiftDetails({
   eventId,
   guests,
@@ -129,10 +253,10 @@ export function GuestGiftDetails({
       mountedRef.current = false;
     };
   }, []);
-  const guestNames = useMemo(
-    () => new Map(guests.map((guest) => [guest.id, guest.full_name])),
-    [guests],
-  );
+  const guestNames = useMemo(() => giftGroupLabels(guests), [guests]);
+  const selectedGroup = form && guestNames.has(form.guestId);
+  const missingMember =
+    form?.memberId && !membersByGuest[form.guestId]?.some((member) => member.id === form.memberId);
   const memberNames = useMemo(
     () =>
       new Map(
@@ -192,6 +316,7 @@ export function GuestGiftDetails({
     let draft: GiftDraft;
     try {
       draft = parseForm(form);
+      if (!guestNames.has(draft.guestId)) throw new Error("הקבוצה שנבחרה כבר אינה ברשימה.");
       if (
         draft.memberId &&
         !membersByGuest[draft.guestId]?.some((member) => member.id === draft.memberId)
@@ -298,7 +423,7 @@ export function GuestGiftDetails({
           <button
             type="button"
             onClick={() => {
-              setForm(newForm(guests[0]?.id ?? ""));
+              setForm(newForm(guests.length === 1 ? guests[0].id : ""));
               setMessage(null);
             }}
             disabled={guests.length === 0 || saving || !!form}
@@ -389,31 +514,34 @@ export function GuestGiftDetails({
           className="mt-5 grid gap-3 rounded-xl border border-border bg-background p-4 sm:grid-cols-2"
           aria-label="עריכת מתנה"
         >
-          <label className="text-xs">
-            קבוצת הזמנה
-            <select
-              value={form.guestId}
-              disabled={form.version !== null || saving}
-              onChange={(event) => update({ guestId: event.target.value, memberId: "" })}
-              className="mt-1 min-h-10 w-full rounded-lg border border-border bg-card px-2 text-sm"
-            >
-              <option value="">בחרו קבוצה</option>
-              {guests.map((guest) => (
-                <option key={guest.id} value={guest.id}>
-                  {guest.full_name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <GiftGroupPicker
+            key={form.id}
+            guests={guests}
+            membersByGuest={membersByGuest}
+            labels={guestNames}
+            value={form.guestId}
+            locked={form.version !== null}
+            saving={saving}
+            onChange={(guestId) => update({ guestId, memberId: "" })}
+          />
           <label className="text-xs">
             משתתף (אופציונלי)
             <select
               value={form.memberId}
-              disabled={saving || !!gifts.entries.find((gift) => gift.id === form.id)?.legacy_slot}
+              disabled={
+                saving ||
+                !selectedGroup ||
+                !!gifts.entries.find((gift) => gift.id === form.id)?.legacy_slot
+              }
               onChange={(event) => update({ memberId: event.target.value })}
               className="mt-1 min-h-10 w-full rounded-lg border border-border bg-card px-2 text-sm"
             >
               <option value="">ללא שיוך אישי</option>
+              {missingMember && (
+                <option value={form.memberId} disabled>
+                  המשתתף אינו זמין. בדקו את השיוך.
+                </option>
+              )}
               {(membersByGuest[form.guestId] ?? []).map((member) => (
                 <option key={member.id} value={member.id}>
                   {memberNames.get(member.id)}
@@ -521,9 +649,9 @@ export function GuestGiftDetails({
           <div className="flex gap-2 sm:col-span-2">
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || !selectedGroup || !!missingMember}
               onClick={() => void save()}
-              className="min-h-10 rounded-lg bg-rose px-4 text-sm font-medium text-white disabled:opacity-50"
+              className="min-h-11 rounded-lg bg-rose px-4 text-sm font-medium text-white disabled:opacity-50"
             >
               {saving ? "שומר…" : "שמור מתנה"}
             </button>
