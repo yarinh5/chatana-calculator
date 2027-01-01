@@ -1,5 +1,7 @@
 # Wedding Budget IL — Master Roadmap
 
+למצב הנוכחי ראו את [דוח המסירה](PRODUCT-STATUS.md) ואת [בדיקות הקבלה לכל מודול](ACCEPTANCE-CRITERIA.md). סדר העבודה וסטטוסי הפתיחה בהמשך משקפים את נקודת המוצא של התוכנית.
+
 מקור הדרישות: GOAL מ־2026-11-27. העבודה מתבצעת בענף `codex/wedding-os-offline`. ב־2026-12-03 אומת חיבור ניהולי לפרויקט Wedding המדויק `ehafotldengktjwzjkch`. migrations נבדקות ב־bootstrap מקומי לפני החלה; פיצ'רים שתלויים בספקים חיצוניים נשארים ללא הפעלה עד לחיבור מאושר.
 
 ## סדר ותלויות
