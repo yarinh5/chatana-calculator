@@ -112,10 +112,40 @@ export default function PublicRsvp() {
     void loadRsvp({ hydrateDraft: true });
   }, [loadRsvp]);
 
+  // An interrupted submission keeps its original comparison until a read
+  // resolves it, whether the guest requests a check or returns to the tab.
+  const verify = useCallback(
+    async (invitation: AbortSignal) => {
+      if (!rsvp || !draft) return;
+      const before = expectedRsvpReply(rsvp, rsvp.rsvp_collect_dietary);
+      const latest = await loadRsvp({ hydrateDraft: false });
+      if (invitation.aborted) return;
+      setVerifyOnly(!latest);
+      if (!latest) return;
+      const check = verifyRsvpReply(
+        before,
+        draft,
+        expectedRsvpReply(latest, latest.rsvp_collect_dietary),
+      );
+      if (check === "conflict") return setConflict(true);
+      if (check === "unchanged") {
+        if (!latest.can_submit) setInterrupted(true);
+        toast.warning(RSVP_UNCHANGED);
+        return;
+      }
+      const verified = rsvpReplyDraft(latest);
+      setDraft(verified);
+      setSaved(verified);
+      toast.success("אישור ההגעה נשמר");
+    },
+    [rsvp, draft, loadRsvp],
+  );
+
   const checkAccess = useCallback(async () => {
-    if (!rsvp || !draft || conflict || verifyOnly || loading || submitInFlightRef.current) return;
+    if (!rsvp || !draft || loading || submitInFlightRef.current) return;
     const initial = rsvpReplyDraft(rsvp);
     const keepDraft =
+      conflict ||
       interrupted ||
       initial.status !== draft.status ||
       initial.confirmedCount !== draft.confirmedCount ||
@@ -125,6 +155,10 @@ export default function PublicRsvp() {
     if (!invitation || invitation.aborted) return;
     submitInFlightRef.current = true;
     try {
+      if (verifyOnly) {
+        await verify(invitation);
+        return;
+      }
       const latest = await loadRsvp({ hydrateDraft: !keepDraft });
       if (invitation.aborted || !latest) return;
       // An access check never wrote the draft. Even an identical answer from
@@ -139,7 +173,7 @@ export default function PublicRsvp() {
     } finally {
       if (!invitation.aborted) submitInFlightRef.current = false;
     }
-  }, [rsvp, draft, conflict, verifyOnly, loading, interrupted, loadRsvp]);
+  }, [rsvp, draft, conflict, verifyOnly, loading, interrupted, loadRsvp, verify]);
 
   const expiresAt = rsvp?.expires_at;
   useEffect(() => {
@@ -207,33 +241,12 @@ export default function PublicRsvp() {
       return;
     }
     const before = expectedRsvpReply(rsvp, rsvp.rsvp_collect_dietary);
-    const verify = async () => {
-      const latest = await loadRsvp({ hydrateDraft: false });
-      if (invitation.aborted) return;
-      setVerifyOnly(!latest);
-      if (!latest) return;
-      const check = verifyRsvpReply(
-        before,
-        draft,
-        expectedRsvpReply(latest, latest.rsvp_collect_dietary),
-      );
-      if (check === "conflict") return setConflict(true);
-      if (check === "unchanged") {
-        if (!latest.can_submit) setInterrupted(true);
-        toast.warning(RSVP_UNCHANGED);
-        return;
-      }
-      const verified = rsvpReplyDraft(latest);
-      setDraft(verified);
-      setSaved(verified);
-      toast.success("אישור ההגעה נשמר");
-    };
     submitInFlightRef.current = true;
     setSaved(null);
     setSaving(true);
     try {
       if (verifyOnly) {
-        await verify();
+        await verify(invitation);
         return;
       }
       // Navigation cancels obsolete reads. An explicit save can still finish for
@@ -251,7 +264,7 @@ export default function PublicRsvp() {
       ).catch(() => null);
       if (invitation.aborted) return;
       if (!response || response.status === 0 || response.status >= 500) {
-        await verify();
+        await verify(invitation);
         return;
       }
       const { data, error } = response;
@@ -266,7 +279,10 @@ export default function PublicRsvp() {
         return;
       }
       if (error?.message === "RSVP_REPLY_CHANGED") {
-        setConflict(true);
+        // A change may disable dietary input. Refresh visibility without
+        // replacing the guest's draft or authorizing a second submission.
+        await loadRsvp({ hydrateDraft: false });
+        if (!invitation.aborted) setConflict(true);
         return;
       }
       if (error || !savedRow || data.length !== 1 || savedRow.confirmed_count !== confirmedCount) {

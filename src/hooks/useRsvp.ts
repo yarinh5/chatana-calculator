@@ -41,13 +41,17 @@ const EMPTY_RSVP_ROWS: RsvpRow[] = [];
 export function useRsvp(eventId: string | null | undefined) {
   const userId = useAuth().user?.id;
   const queryClient = useQueryClient();
+  const settingsRequest = useRef<symbol | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
   const pendingContactRef = useRef(new Map<string, ContactMark>());
   const [pendingContacts, setPendingContacts] = useState<ReadonlyMap<string, ContactMark>>(
     new Map(),
   );
   useLayoutEffect(() => {
+    setSavingSettings(false);
     setPendingContacts((current) => (current.size ? new Map() : current));
     return () => {
+      settingsRequest.current = null;
       pendingContactRef.current = new Map();
     };
   }, [eventId, userId]);
@@ -87,7 +91,8 @@ export function useRsvp(eventId: string | null | undefined) {
         parent,
       );
       if (error) throw error;
-      return { rsvp_collect_dietary: data?.rsvp_collect_dietary ?? false };
+      if (typeof data?.rsvp_collect_dietary !== "boolean") throw Error("RSVP_SETTINGS_UNAVAILABLE");
+      return data;
     },
   });
 
@@ -320,21 +325,60 @@ export function useRsvp(eventId: string | null | undefined) {
 
   const updateSettings = useCallback(
     async (collectDietary: boolean) => {
-      if (!eventId) return false;
-      const { data, error } = await supabase.rpc("set_workspace_rsvp_settings", {
-        _event_id: eventId,
-        _rsvp_collect_dietary: collectDietary,
-      });
-      if (error || !data?.[0]) {
-        toast.error("שמירת הגדרות RSVP נכשלה");
-        await refresh();
+      if (
+        !eventId ||
+        !userId ||
+        settingsRequest.current ||
+        !settingsQuery.isSuccess ||
+        settingsQuery.isFetching
+      )
         return false;
+      const request = Symbol();
+      settingsRequest.current = request;
+      setSavingSettings(true);
+      try {
+        const response = await withRequestDeadline((signal) =>
+          supabase
+            .rpc("set_workspace_rsvp_settings", {
+              _event_id: eventId,
+              _rsvp_collect_dietary: collectDietary,
+            })
+            .abortSignal(signal),
+        ).catch(() => null);
+        if (settingsRequest.current !== request) return false;
+        const current = await refetchSettings().catch(() => null);
+        if (settingsRequest.current !== request) return false;
+        if (response?.error && response.status >= 400 && response.status < 500) {
+          toast.error("שמירת הגדרות RSVP נכשלה");
+          return false;
+        }
+        if (!current?.isSuccess || current.fetchStatus !== "idle") return false;
+        const confirmed =
+          !response?.error &&
+          response?.data?.length === 1 &&
+          response.data[0]?.rsvp_collect_dietary === collectDietary;
+        if (current.data.rsvp_collect_dietary !== collectDietary) {
+          toast.warning(
+            confirmed
+              ? "ההגדרה השתנתה בינתיים. מוצגת הבחירה העדכנית."
+              : "לא ניתן לאמת את השמירה. בדקו את הבחירה העדכנית.",
+          );
+          return false;
+        }
+        if (confirmed) toast.success("ההגדרות נשמרו");
+        else
+          toast.info(
+            collectDietary ? "איסוף הערות תזונה פעיל כעת." : "איסוף הערות תזונה כבוי כעת.",
+          );
+        return true;
+      } finally {
+        if (settingsRequest.current === request) {
+          settingsRequest.current = null;
+          setSavingSettings(false);
+        }
       }
-      await invalidate();
-      toast.success("ההגדרות נשמרו");
-      return true;
     },
-    [eventId, invalidate, refresh],
+    [eventId, userId, settingsQuery.isSuccess, settingsQuery.isFetching, refetchSettings],
   );
 
   const rows = rowsQuery.data ?? EMPTY_RSVP_ROWS;
@@ -350,6 +394,9 @@ export function useRsvp(eventId: string | null | undefined) {
     () => ({
       rows,
       settings: settingsQuery.data ?? { rsvp_collect_dietary: false },
+      settingsUnavailable: settingsQuery.isError,
+      settingsBusy: savingSettings || settingsQuery.isFetching,
+      retrySettings: refetchSettings,
       stats: calculateRsvpStats(rows),
       loading:
         (rowsQuery.isLoading && !hasRowsData) || (settingsQuery.isLoading && !hasSettingsData),
@@ -389,6 +436,9 @@ export function useRsvp(eventId: string | null | undefined) {
       rowsQuery.fetchStatus,
       rowsQuery.error,
       setState,
+      savingSettings,
+      refetchSettings,
+      settingsQuery.isError,
       settingsQuery.data,
       settingsQuery.isFetching,
       settingsQuery.isLoading,

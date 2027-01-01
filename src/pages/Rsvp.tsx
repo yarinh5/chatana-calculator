@@ -286,23 +286,40 @@ function WorkspaceRsvp() {
                   <Settings size={18} />
                   הגדרות RSVP
                 </div>
-                <label className="flex cursor-pointer items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={rsvp.settings.rsvp_collect_dietary}
-                    onClick={(event) => {
-                      if (readOnly) {
-                        event.preventDefault();
-                        blockEdit();
+                {rsvp.settingsUnavailable ? (
+                  <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+                    <span>לא הצלחנו לבדוק אם איסוף הערות התזונה פעיל.</span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={rsvp.settingsBusy}
+                      onClick={() => void rsvp.retrySettings()}
+                    >
+                      <RefreshCw size={14} />
+                      בדיקת ההגדרה
+                    </Button>
+                  </div>
+                ) : (
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      disabled={rsvp.settingsBusy}
+                      aria-busy={rsvp.settingsBusy}
+                      checked={rsvp.settings.rsvp_collect_dietary}
+                      onClick={(event) => {
+                        if (readOnly) {
+                          event.preventDefault();
+                          blockEdit();
+                        }
+                      }}
+                      onChange={(event) =>
+                        readOnly ? blockEdit() : void rsvp.updateSettings(event.target.checked)
                       }
-                    }}
-                    onChange={(event) =>
-                      readOnly ? blockEdit() : void rsvp.updateSettings(event.target.checked)
-                    }
-                    className="size-4"
-                  />
-                  אפשר לאורחים לציין הערות תזונתיות
-                </label>
+                      className="size-4"
+                    />
+                    אפשר לאורחים לציין הערות תזונתיות
+                  </label>
+                )}
               </div>
             </section>
 
@@ -480,7 +497,7 @@ function WorkspaceRsvp() {
         <RsvpEditDialog
           key={editing.guest_id}
           initialRow={editing}
-          initialCollectDietary={rsvp.settings.rsvp_collect_dietary}
+          initialCollectDietary={!rsvp.settingsUnavailable && rsvp.settings.rsvp_collect_dietary}
           readOnly={readOnly}
           onClose={() => setEditing(null)}
           onBlocked={blockEdit}
