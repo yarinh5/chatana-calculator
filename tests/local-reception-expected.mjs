@@ -352,10 +352,44 @@ async function exercise(browser, mobile) {
     await target.getByText("2 מתוך 4 הגיעו").waitFor();
     await fixture.verify(2);
 
+    stage = "one extra place after a public reply, without releasing the seat";
+    await target.getByText("3 מתוך 4 שובצו").waitFor();
+    const extra = target.getByText("מקום אחד יותר ממספר המאשרים", { exact: true });
+    await extra.waitFor();
+    await button(target, "שיבוץ לשולחן · " + family).click();
+    const dialog = page.getByRole("dialog", { name: "שיבוץ לשולחן · " + family });
+    await dialog.getByRole("combobox").selectOption({ index: 1 });
+    await dialog.getByText("2 מקומות יותר ממספר המאשרים", { exact: true }).waitFor();
+    assert.equal(await button(dialog, "שמירת שיבוץ").isEnabled(), true);
+    await button(dialog, "סגירה").click();
+    await fixture.verify(2);
+
+    stage = "no seating discrepancy inferred from unavailable responses";
+    await page.route(endpoint, (route) =>
+      route.fulfill({ status: 403, json: { message: "TEST_DENIED" } }),
+    );
+    await refresh.click();
+    await region.getByText(/לא ניתן לחשב/).waitFor();
+    await target.getByText("3 מתוך 4 שובצו").waitFor();
+    assert.equal(await extra.count(), 0);
+    await page.unroute(endpoint);
+
+    stage = "a decline and a subsequent increase leave places and attendance intact";
+    await fixture.reply(0);
+    await refresh.click();
+    await target.getByText("הקבוצה הודיעה שלא תגיע. בדקו את השיבוץ.").waitFor();
+    await fixture.verify(0);
+    await fixture.reply(4);
+    await refresh.click();
+    await target.getByText("חסר מקום אחד למאשרים").waitFor();
+    await fixture.verify(4);
+
     stage = "international phone and spaced name in the expected-only list";
     await fixture.reply(3);
     await refresh.click();
     await count(1);
+    await target.getByText("3 מתוך 4 שובצו").waitFor();
+    assert.doesNotMatch(await target.innerText(), /ממספר המאשרים|בדקו את השיבוץ|חסר מקום/);
     await filter.click();
     await search.fill(unanswered);
     await target.waitFor({ state: "hidden" });

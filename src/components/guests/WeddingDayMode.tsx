@@ -19,6 +19,7 @@ import {
   arrivalCount,
   arrivalPatch,
   receptionSearchResult,
+  receptionSeatWarning,
   receptionSummary,
   type receptionResponses,
 } from "@/lib/wedding-day";
@@ -601,6 +602,9 @@ export function WeddingDayMode({
               ? (seating.byGuestId[guest.id]?.reduce((total, place) => total + place.count, 0) ?? 0)
               : 0;
           const remaining = guest.group_size - assigned;
+          const seatWarning =
+            seating.kind === "ready" &&
+            receptionSeatWarning(assigned, expected?.confirmedByGuest.get(guest.id));
           const open = openId === guest.id;
           const gift =
             open && canViewGifts
@@ -692,6 +696,11 @@ export function WeddingDayMode({
                   </button>
                 </div>
               </div>
+              {seatWarning && (
+                <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-950">
+                  {seatWarning}
+                </p>
+              )}
               {seating.kind === "ready" && (
                 <ReceptionPlacements
                   seating={seating}
@@ -904,6 +913,7 @@ export function WeddingDayMode({
         <ReceptionAssignmentDialog
           target={target}
           guest={targetGuest}
+          confirmed={expected?.confirmedByGuest.get(target.guestId)}
           seating={seating}
           onAssign={onAssignPlaces}
           onRetryAccess={onRetryAssignmentAccess}

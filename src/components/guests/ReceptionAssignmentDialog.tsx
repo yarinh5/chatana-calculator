@@ -7,11 +7,13 @@ import type { Guest } from "@/hooks/useGuests";
 import type { AssignReceptionPlaces } from "@/hooks/useActiveSeatingLayout";
 import { receptionTableChoices, type ReceptionTarget } from "@/lib/reception-assignment";
 import { seatingTableLabel } from "@/lib/seating-domain";
+import { receptionSeatWarning } from "@/lib/wedding-day";
 import type { ReceptionSeating } from "./ReceptionSeating";
 
 export function ReceptionAssignmentDialog({
   target,
   guest,
+  confirmed,
   seating,
   onAssign,
   onRetryAccess,
@@ -20,6 +22,7 @@ export function ReceptionAssignmentDialog({
 }: {
   target: ReceptionTarget & { remaining: number };
   guest: Guest;
+  confirmed: number | undefined;
   seating: ReceptionSeating;
   onAssign?: AssignReceptionPlaces;
   onRetryAccess?: () => Promise<void>;
@@ -54,6 +57,8 @@ export function ReceptionAssignmentDialog({
   const maximum = Math.min(target.remaining, table?.free ?? target.remaining);
   const count = Number(amount);
   const valid = Number.isSafeInteger(count) && count > 0 && count <= maximum;
+  const seatWarning =
+    valid && receptionSeatWarning(target.groupSize - target.remaining + count, confirmed);
   const split = current?.byGuestId[guest.id]?.some((row) => row.id !== tableId);
   const conflict =
     failure === "conflict" ||
@@ -208,6 +213,11 @@ export function ReceptionAssignmentDialog({
               >
                 תפוסה אחרי השיבוץ · {table.capacity - table.free + count} מתוך {table.capacity}{" "}
                 מקומות
+                {seatWarning && (
+                  <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 font-medium text-amber-950">
+                    {seatWarning}
+                  </p>
+                )}
                 {split && (
                   <p className="mt-1 font-medium">
                     הקבוצה תשב בכמה שולחנות. השיבוצים הקיימים יישמרו.

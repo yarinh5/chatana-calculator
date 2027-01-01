@@ -6,6 +6,7 @@ import {
   receptionSearchResult,
   receptionRsvpLabel,
   receptionResponses,
+  receptionSeatWarning,
   receptionSummary,
 } from "../src/lib/wedding-day.ts";
 
@@ -82,7 +83,15 @@ test("outstanding confirmations are counted within each group independently of e
   ];
   const entries = [guests[0], { ...guests[1], arrived: true, arrived_count: 2 }];
   const report = receptionResponses(entries, responses.toReversed());
-  assert.deepEqual(report.summary, { confirmed: 2, remaining: 1, pending: new Map([["a", 1]]) });
+  assert.deepEqual(report.summary, {
+    confirmed: 2,
+    confirmedByGuest: new Map([
+      ["a", 2],
+      ["b", 0],
+    ]),
+    remaining: 1,
+    pending: new Map([["a", 1]]),
+  });
   assert.equal(report.labels.get("b"), "לא מגיעים");
   const complete = [{ ...guests[0], arrived_count: null }, guests[1]];
   const unanswered = [
@@ -91,9 +100,21 @@ test("outstanding confirmations are counted within each group independently of e
   ];
   assert.deepEqual(receptionResponses(complete, unanswered).summary, {
     confirmed: 2,
+    confirmedByGuest: new Map([["a", 2]]),
     remaining: 0,
     pending: new Map(),
   });
+});
+
+test("day-of placement compares the entire group's seats to explicit replies, independent of check-in", () => {
+  assert.equal(receptionSeatWarning(3, undefined), null);
+  assert.equal(receptionSeatWarning(0, 0), null);
+  assert.equal(receptionSeatWarning(3, 3), null);
+  assert.match(receptionSeatWarning(3, 0), /לא תגיע/);
+  assert.equal(receptionSeatWarning(0, 2), "חסרים 2 מקומות למאשרים");
+  assert.equal(receptionSeatWarning(2, 3), "חסר מקום אחד למאשרים");
+  assert.equal(receptionSeatWarning(3, 2), "מקום אחד יותר ממספר המאשרים");
+  assert.equal(receptionSeatWarning(4, 2), "2 מקומות יותר ממספר המאשרים");
 });
 
 test("a partial, mismatched or ambiguous snapshot cannot claim nobody is expected", () => {

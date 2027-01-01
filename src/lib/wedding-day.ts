@@ -55,6 +55,7 @@ export function receptionResponses(
   const byGuest = new Map(rows.map((row) => [row.guest_id, row]));
   const labels = new Map<string, string>();
   const pending = new Map<string, number>();
+  const confirmedByGuest = new Map<string, number>();
   let confirmed = 0;
   let remaining = 0;
   let complete = guests.length === rows.length && byGuest.size === rows.length;
@@ -77,7 +78,10 @@ export function receptionResponses(
       complete = false;
       continue;
     }
-    const expected = answer.confirmed_count ?? 0;
+    // Only a decline is a known zero. Unanswered groups have no seating target.
+    const expected = answer.confirmed_count;
+    if (expected === null) continue;
+    confirmedByGuest.set(guest.id, expected);
     confirmed += expected;
     const gap = expected - arrivalCount(guest);
     if (gap > 0) {
@@ -85,7 +89,15 @@ export function receptionResponses(
       pending.set(guest.id, gap);
     }
   }
-  return { labels, summary: complete ? { confirmed, remaining, pending } : null };
+  return { labels, summary: complete ? { confirmed, confirmedByGuest, remaining, pending } : null };
+}
+
+export function receptionSeatWarning(assigned: number, confirmed: number | undefined) {
+  if (confirmed === undefined || assigned === confirmed) return null;
+  if (confirmed === 0) return "הקבוצה הודיעה שלא תגיע. בדקו את השיבוץ.";
+  const excess = assigned - confirmed;
+  if (excess < 0) return excess === -1 ? "חסר מקום אחד למאשרים" : `חסרים ${-excess} מקומות למאשרים`;
+  return excess === 1 ? "מקום אחד יותר ממספר המאשרים" : `${excess} מקומות יותר ממספר המאשרים`;
 }
 
 function israeliSearchPrefix(digits: string): string | null {
