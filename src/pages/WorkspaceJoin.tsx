@@ -17,7 +17,7 @@ function inviteErrorMessage(message?: string) {
   return "לא ניתן לקבל את ההזמנה.";
 }
 
-type Step = { kind: "accept" | "verify" } | { kind: "refresh"; eventId: string };
+type Step = { kind: "accept" } | { kind: "verify" } | { kind: "refresh"; eventId: string };
 type Result = {
   status: "loading" | "error" | "success";
   message: string;
@@ -47,8 +47,29 @@ function JoinRequest({ token }: { token: string }) {
     const controller = new AbortController();
     const { signal } = controller;
     let redirect: number | undefined;
+
+    function recover() {
+      if (step.kind === "accept") {
+        // A lost response can follow a committed write. Check the exact receipt before retrying.
+        setStep({ kind: "verify" });
+        return;
+      }
+      setResult({
+        status: "error",
+        message:
+          step.kind === "refresh"
+            ? "ההזמנה התקבלה, אבל עדיין לא הצלחנו לטעון את סביבת העבודה החדשה."
+            : "לא הצלחנו לבדוק אם ההזמנה התקבלה. בדקו את החיבור ונסו שוב.",
+        retry: { ...step },
+      });
+    }
+
+    const deadline = window.setTimeout(() => {
+      controller.abort();
+      recover();
+    }, 15_000);
+
     async function run() {
-      let eventId = step.kind === "refresh" ? step.eventId : undefined;
       try {
         if (step.kind === "accept") {
           const { data, error, status } = await supabase
@@ -59,18 +80,18 @@ function JoinRequest({ token }: { token: string }) {
             setResult({ status: "error", message: inviteErrorMessage(error.message) });
             return;
           }
-          eventId = data?.[0]?.event_id;
+          const eventId = data?.[0]?.event_id;
+          setStep(eventId ? { kind: "refresh", eventId } : { kind: "verify" });
+          return;
         }
-        if (!eventId) {
-          // A transport error may follow a committed write. Verify the exact invitation,
-          // never infer its identity from a change in the user's list of workspaces.
+        if (step.kind === "verify") {
           setResult({ status: "loading", message: "בודקים אם ההזמנה התקבלה..." });
           const { data, error } = await supabase
             .rpc("get_my_invitation_acceptance", { _token: token })
             .abortSignal(signal);
           if (signal.aborted) return;
           if (error || !data) throw Error("Receipt unavailable");
-          eventId = data[0]?.event_id;
+          const eventId = data[0]?.event_id;
           if (!eventId) {
             setResult({
               status: "error",
@@ -79,28 +100,19 @@ function JoinRequest({ token }: { token: string }) {
             });
             return;
           }
+          setStep({ kind: "refresh", eventId });
+          return;
         }
         setResult({ status: "loading", message: "מרעננים את סביבת העבודה..." });
-        const selected = await refreshAndSelectWorkspace(eventId, signal);
+        const selected = await refreshAndSelectWorkspace(step.eventId, signal);
         if (signal.aborted) return;
         if (!selected) throw Error("Workspace unavailable");
         setResult({ status: "success", message: "ההזמנה התקבלה בהצלחה." });
         redirect = window.setTimeout(() => navigate("/dashboard", { replace: true }), 900);
       } catch {
-        if (signal.aborted) return;
-        setResult(
-          eventId
-            ? {
-                status: "error",
-                message: "ההזמנה התקבלה, אבל עדיין לא הצלחנו לטעון את סביבת העבודה החדשה.",
-                retry: { kind: "refresh", eventId },
-              }
-            : {
-                status: "error",
-                message: "לא הצלחנו לבדוק אם ההזמנה התקבלה. בדקו את החיבור ונסו שוב.",
-                retry: { kind: "verify" },
-              },
-        );
+        if (!signal.aborted) recover();
+      } finally {
+        window.clearTimeout(deadline);
       }
     }
 
@@ -108,6 +120,7 @@ function JoinRequest({ token }: { token: string }) {
     const start = window.setTimeout(() => void run(), 0);
     return () => {
       window.clearTimeout(start);
+      window.clearTimeout(deadline);
       window.clearTimeout(redirect);
       controller.abort();
     };

@@ -1,4 +1,5 @@
 // Prepare the disposable stack for tests/local-browser-qa.mjs and --realtime.
+// Pass --confirmation for the isolated account, invitation and recovery tests.
 // Print only its directory. Never link, start, reset or stop any Supabase project here.
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +7,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const source = fileURLToPath(new URL("../supabase/", import.meta.url));
-const workspace = mkdtempSync(join(tmpdir(), "wedding-os-qa-sync-"));
+const confirmation = process.argv.includes("--confirmation");
+const project = confirmation ? "wedding-os-qa-auth" : "wedding-os-qa-sync";
+const workspace = mkdtempSync(join(tmpdir(), project + "-"));
 const destination = join(workspace, "supabase");
 mkdirSync(join(destination, "migrations"), { recursive: true });
 
@@ -22,7 +25,7 @@ for (const entry of readdirSync(join(source, "migrations"), { withFileTypes: tru
 }
 writeFileSync(
   join(destination, "config.toml"),
-  `project_id = "wedding-os-qa-sync"
+  `project_id = "${project}"
 [api]
 port = 45321
 [db]
@@ -38,6 +41,16 @@ enabled = false
 enabled = false
 [db.seed]
 enabled = false
-`,
+` +
+    (confirmation
+      ? `[auth]
+site_url = "http://127.0.0.1:8097"
+additional_redirect_urls = ["http://127.0.0.1:8097/reset-password", "http://127.0.0.1:8097/workspace/join/*"]
+[auth.email]
+enable_confirmations = true
+[auth.rate_limit]
+email_sent = 100
+`
+      : ""),
 );
 console.log(workspace);

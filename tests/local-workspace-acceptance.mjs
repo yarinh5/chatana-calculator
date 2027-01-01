@@ -22,6 +22,8 @@ async function exercise(owner, eventId, phase) {
     serviceWorkers: "block",
   });
   context.setDefaultTimeout(9000);
+  const stalled = phase.startsWith("stall-");
+  if (stalled) await context.clock.install();
   const release = Promise.withResolvers();
   let accepts = 0;
   let checks = 0;
@@ -38,6 +40,11 @@ async function exercise(owner, eventId, phase) {
         if (href === rpc + "get_my_invitation_acceptance") {
           checks++;
           if (phase === "offline" && checks === 1) return route.abort("failed");
+          if (phase === "stall-verify" && checks === 1) {
+            blocked = true;
+            await release.promise;
+            return route.abort("failed");
+          }
         }
         if (href === rpc + "accept_event_invitation") {
           accepts++;
@@ -45,8 +52,8 @@ async function exercise(owner, eventId, phase) {
           const response = await route.fetch({ maxRedirects: 0 });
           if (response.ok() && (await response.json())[0]?.event_id === eventId) {
             committed = true;
-            if (phase === "lost" || phase === "offline") return route.abort("failed");
-            if (phase === "accept") {
+            if (["lost", "offline", "stall-verify"].includes(phase)) return route.abort("failed");
+            if (phase === "accept" || phase === "stall-accept") {
               blocked = true;
               await release.promise;
             }
@@ -54,7 +61,7 @@ async function exercise(owner, eventId, phase) {
           return route.fulfill({ response });
         }
         if (
-          phase === "refresh" &&
+          (phase === "refresh" || phase === "stall-refresh") &&
           committed &&
           !blocked &&
           href === rpc + "list_my_workspace_access"
@@ -85,20 +92,30 @@ async function exercise(owner, eventId, phase) {
       dispatchEvent(new PopStateEvent("popstate"));
     }, "/workspace/join/" + invite.token);
     const success = page.getByText("ההזמנה התקבלה בהצלחה.", { exact: true });
-    if (["lost", "offline", "before"].includes(phase)) {
+    if (stalled || phase === "accept" || phase === "refresh") {
+      stage = "wait for " + phase;
+      const until = Date.now() + 7000;
+      while (!blocked && Date.now() < until) await page.waitForTimeout(30);
+      assert.ok(blocked && committed);
+      assert.ok((await page.evaluate((k) => localStorage.getItem(k), key)) === personal.event_id);
+      if (stalled) await page.clock.fastForward(20_000);
+    }
+    if (stalled || ["lost", "offline", "before"].includes(phase)) {
       stage = "recover the accepted workspace";
       const retry = page.getByRole("button", { name: "נסו שוב", exact: true });
-      if (phase !== "lost") {
+      if (stalled) await retry.or(success).waitFor({ timeout: 3000 });
+      if (phase !== "lost" && phase !== "stall-accept") {
         await retry.waitFor();
         assert.equal(await success.count(), 0);
         assert.equal(accepts, 1);
-        assert.equal(checks, 1);
-        assert.equal(committed, phase === "offline");
+        assert.equal(checks, phase === "stall-refresh" ? 0 : 1);
+        assert.equal(committed, phase !== "before");
         assert.ok((await page.evaluate((k) => localStorage.getItem(k), key)) === personal.event_id);
         await retry.click();
       }
       await success.waitFor();
-      assert.equal(checks, phase === "offline" ? 2 : 1);
+      const expectedChecks = ["offline", "stall-verify"].includes(phase) ? 2 : 1;
+      assert.equal(checks, phase === "stall-refresh" ? 0 : expectedChecks);
       await page.waitForURL(app + "/dashboard");
       assert.ok(
         (await page.getByRole("combobox", { name: "בחירת Workspace" }).inputValue()) === eventId,
@@ -106,11 +123,6 @@ async function exercise(owner, eventId, phase) {
     } else {
       stage = "wait for " + phase;
       if (phase === "success") await success.waitFor();
-      else {
-        const until = Date.now() + 7000;
-        while (!blocked && Date.now() < until) await page.waitForTimeout(30);
-        assert.ok(blocked);
-      }
       assert.ok(committed);
       stage = "return during " + phase;
       await page.goBack();
@@ -145,7 +157,18 @@ async function exercise(owner, eventId, phase) {
 try {
   const owner = await account();
   const [workspace] = await owner.rpc("list_my_workspace_access");
-  for (const phase of ["accept", "refresh", "success", "lost", "offline", "before"]) {
+  const phases = [
+    "stall-accept",
+    "stall-verify",
+    "stall-refresh",
+    "accept",
+    "refresh",
+    "success",
+    "lost",
+    "offline",
+    "before",
+  ];
+  for (const phase of phases) {
     try {
       await exercise(owner, workspace.event_id, phase);
     } catch (error) {

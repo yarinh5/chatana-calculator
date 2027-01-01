@@ -59,8 +59,12 @@ function canAccessWorkspace(row: WorkspaceAccess, isAdmin: boolean) {
 
 const queryKey = (userId: string | null | undefined) => ["workspace-access", userId] as const;
 
-async function fetchWorkspaceAccess(): Promise<WorkspaceAccess[]> {
-  const { data, error } = await supabase.rpc("list_my_workspace_access");
+async function fetchWorkspaceAccess({
+  signal,
+}: {
+  signal: AbortSignal;
+}): Promise<WorkspaceAccess[]> {
+  const { data, error } = await supabase.rpc("list_my_workspace_access").abortSignal(signal);
   if (error) throw error;
   return (data ?? []).map((workspace) => ({
     ...workspace,
@@ -191,10 +195,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const key = queryKey(userId);
       await queryClient.cancelQueries({ queryKey: key, exact: true });
       if (signal.aborted) return false;
-      const latest = await queryClient.fetchQuery({
-        queryKey: key,
-        queryFn: fetchWorkspaceAccess,
-      });
+      const cancel = () => void queryClient.cancelQueries({ queryKey: key, exact: true });
+      signal.addEventListener("abort", cancel, { once: true });
+      const latest = await queryClient
+        .fetchQuery({ queryKey: key, queryFn: fetchWorkspaceAccess })
+        .finally(() => signal.removeEventListener("abort", cancel));
       const exists = latest.some(
         (workspace) =>
           workspace.event_id === eventId && canAccessWorkspace(workspace, currentAdmin.current),
