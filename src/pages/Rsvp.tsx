@@ -13,11 +13,11 @@ import {
   Check,
   Link as LinkIcon,
   Loader2,
-  MessageCircle,
+  Bell,
   Pencil,
   RefreshCw,
   Search,
-  Send,
+  PhoneCall,
   Settings,
   Trash2,
 } from "lucide-react";
@@ -307,6 +307,27 @@ function WorkspaceRsvp() {
             </section>
 
             <section className="rounded-2xl bg-card p-4 ring-1 ring-border">
+              {rsvp.rowsRefreshError ? (
+                <div
+                  role="alert"
+                  className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-secondary p-3 text-sm"
+                >
+                  <span>רשימת אישורי ההגעה אינה מעודכנת. רעננו אותה לפני סימון פנייה נוספת.</span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={rsvp.refreshing}
+                    onClick={() => void rsvp.refresh()}
+                  >
+                    <RefreshCw size={14} />
+                    רענון אישורי ההגעה
+                  </Button>
+                </div>
+              ) : canEdit && rsvp.rows.length > 0 ? (
+                <p className="mb-3 text-sm text-muted-foreground">
+                  סמנו פניות ותזכורות שכבר שלחתם. הסימון מעדכן את הרשימה בלבד.
+                </p>
+              ) : null}
               <div className="flex flex-col gap-3 md:flex-row md:items-center">
                 <div className="relative flex-1">
                   <Search className="absolute right-3 top-3 size-4 text-muted-foreground" />
@@ -399,10 +420,12 @@ function WorkspaceRsvp() {
                             onBlocked={blockEdit}
                             onEdit={() => setEditing(row)}
                             onLink={() => setLinkGuestId(row.guest_id)}
-                            onContact={() => void rsvp.markContact(row.guest_id)}
-                            onReminder={() => void rsvp.markReminder(row.guest_id)}
-                            contactBusy={rsvp.isContactPending(row.guest_id, "contact")}
-                            reminderBusy={rsvp.isContactPending(row.guest_id, "reminder")}
+                            onContact={() => void rsvp.markContact(row, "contact")}
+                            onReminder={() => void rsvp.markContact(row, "reminder")}
+                            pendingMark={rsvp.pendingContacts.get(row.guest_id)}
+                            markingDisabled={
+                              !!rsvp.rowsRefreshError || rsvp.pendingContacts.has(row.guest_id)
+                            }
                           />
                         ))}
                       </tbody>
@@ -417,10 +440,12 @@ function WorkspaceRsvp() {
                         onBlocked={blockEdit}
                         onEdit={() => setEditing(row)}
                         onLink={() => setLinkGuestId(row.guest_id)}
-                        onContact={() => void rsvp.markContact(row.guest_id)}
-                        onReminder={() => void rsvp.markReminder(row.guest_id)}
-                        contactBusy={rsvp.isContactPending(row.guest_id, "contact")}
-                        reminderBusy={rsvp.isContactPending(row.guest_id, "reminder")}
+                        onContact={() => void rsvp.markContact(row, "contact")}
+                        onReminder={() => void rsvp.markContact(row, "reminder")}
+                        pendingMark={rsvp.pendingContacts.get(row.guest_id)}
+                        markingDisabled={
+                          !!rsvp.rowsRefreshError || rsvp.pendingContacts.has(row.guest_id)
+                        }
                       />
                     ))}
                   </div>
@@ -516,7 +541,7 @@ function Stats({ stats }: { stats: RsvpStats }) {
   );
 }
 
-function RsvpTableRow(props: {
+type RsvpGroupProps = {
   row: RsvpRow;
   readOnly: boolean;
   onEdit: () => void;
@@ -524,9 +549,11 @@ function RsvpTableRow(props: {
   onContact: () => void;
   onReminder: () => void;
   onBlocked: () => void;
-  contactBusy: boolean;
-  reminderBusy: boolean;
-}) {
+  pendingMark?: "contact" | "reminder";
+  markingDisabled: boolean;
+};
+
+function RsvpTableRow(props: RsvpGroupProps) {
   const { row } = props;
   return (
     <tr className="border-b border-border last:border-0">
@@ -554,26 +581,26 @@ function RsvpTableRow(props: {
           <IconButton label="עריכה" onClick={props.onEdit} icon={<Pencil size={14} />} />
           <IconButton label="קישור" onClick={props.onLink} icon={<LinkIcon size={14} />} />
           <IconButton
-            label="סימון שנשלח"
+            label="סימון יצירת קשר"
             onClick={props.readOnly ? props.onBlocked : props.onContact}
-            disabled={props.contactBusy}
+            disabled={props.markingDisabled}
             icon={
-              props.contactBusy ? (
+              props.pendingMark === "contact" ? (
                 <Loader2 className="animate-spin" size={14} />
               ) : (
-                <Send size={14} />
+                <PhoneCall size={14} />
               )
             }
           />
           <IconButton
-            label="תזכורת"
+            label="סימון תזכורת"
             onClick={props.readOnly ? props.onBlocked : props.onReminder}
-            disabled={props.reminderBusy}
+            disabled={props.markingDisabled}
             icon={
-              props.reminderBusy ? (
+              props.pendingMark === "reminder" ? (
                 <Loader2 className="animate-spin" size={14} />
               ) : (
-                <MessageCircle size={14} />
+                <Bell size={14} />
               )
             }
           />
@@ -583,17 +610,7 @@ function RsvpTableRow(props: {
   );
 }
 
-function RsvpCard(props: {
-  row: RsvpRow;
-  readOnly: boolean;
-  onEdit: () => void;
-  onLink: () => void;
-  onContact: () => void;
-  onReminder: () => void;
-  onBlocked: () => void;
-  contactBusy: boolean;
-  reminderBusy: boolean;
-}) {
+function RsvpCard(props: RsvpGroupProps) {
   const { row } = props;
   const phone = normalizePhoneForWhatsapp(row.guest_phone);
   return (
@@ -628,23 +645,27 @@ function RsvpCard(props: {
           variant="outline"
           size="sm"
           onClick={props.readOnly ? props.onBlocked : props.onContact}
-          disabled={props.contactBusy}
+          disabled={props.markingDisabled}
         >
-          {props.contactBusy ? <Loader2 className="animate-spin" size={14} /> : <Send size={14} />}
-          סומן שנשלח
+          {props.pendingMark === "contact" ? (
+            <Loader2 className="animate-spin" size={14} />
+          ) : (
+            <PhoneCall size={14} />
+          )}
+          סימון יצירת קשר
         </Button>
         <Button
           variant="outline"
           size="sm"
           onClick={props.readOnly ? props.onBlocked : props.onReminder}
-          disabled={props.reminderBusy}
+          disabled={props.markingDisabled}
         >
-          {props.reminderBusy ? (
+          {props.pendingMark === "reminder" ? (
             <Loader2 className="animate-spin" size={14} />
           ) : (
-            <MessageCircle size={14} />
+            <Bell size={14} />
           )}
-          תזכורת
+          סימון תזכורת
         </Button>
       </div>
     </div>

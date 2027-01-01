@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type Dispatch,
-  type MutableRefObject,
-  type SetStateAction,
-} from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
@@ -23,6 +15,8 @@ import {
 import type { IssuedRsvpLink } from "@/lib/rsvp-campaign";
 import { loadCompleteRsvpRows } from "@/lib/rsvp-pagination";
 import { withRequestDeadline } from "@/lib/request-deadline";
+
+type ContactMark = "contact" | "reminder";
 
 type RsvpSettings = {
   rsvp_collect_dietary: boolean;
@@ -47,8 +41,16 @@ const EMPTY_RSVP_ROWS: RsvpRow[] = [];
 export function useRsvp(eventId: string | null | undefined) {
   const userId = useAuth().user?.id;
   const queryClient = useQueryClient();
-  const pendingContactRef = useRef(new Set<string>());
-  const [pendingContactKeys, setPendingContactKeys] = useState<Set<string>>(new Set());
+  const pendingContactRef = useRef(new Map<string, ContactMark>());
+  const [pendingContacts, setPendingContacts] = useState<ReadonlyMap<string, ContactMark>>(
+    new Map(),
+  );
+  useLayoutEffect(() => {
+    setPendingContacts((current) => (current.size ? new Map() : current));
+    return () => {
+      pendingContactRef.current = new Map();
+    };
+  }, [eventId, userId]);
   const [replacingLink, setReplacingLink] = useState<{ guestId: string; linkId: string } | null>(
     null,
   );
@@ -176,29 +178,75 @@ export function useRsvp(eventId: string | null | undefined) {
   );
 
   const markContact = useCallback(
-    async (guestId: string) =>
-      guardedMarkContactMutation(
-        guestId,
-        "contact",
-        pendingContactRef,
-        setPendingContactKeys,
-        invalidate,
-        refresh,
-      ),
-    [invalidate, refresh],
-  );
+    async (row: RsvpRow, type: ContactMark) => {
+      const guestId = row.guest_id;
+      const pending = pendingContactRef.current;
+      // A reminder also records contact, so the two actions share a lock per group.
+      if (!eventId || !userId || rowsQuery.error || pending.has(guestId)) return false;
+      pending.set(guestId, type);
+      setPendingContacts(new Map(pending));
+      try {
+        const response = await withRequestDeadline((signal) =>
+          supabase
+            .rpc("mark_guest_rsvp_contact", {
+              _contact_type: type,
+              _guest_id: guestId,
+            })
+            .abortSignal(signal),
+        ).catch(() => null);
+        if (pending !== pendingContactRef.current) return false;
 
-  const markReminder = useCallback(
-    async (guestId: string) =>
-      guardedMarkContactMutation(
-        guestId,
-        "reminder",
-        pendingContactRef,
-        setPendingContactKeys,
-        invalidate,
-        refresh,
-      ),
-    [invalidate, refresh],
+        const result = response?.data?.[0];
+        const field = type === "reminder" ? "last_reminder_at" : "last_contact_at";
+        const acknowledged =
+          !response?.error &&
+          response?.data?.length === 1 &&
+          result?.guest_id === guestId &&
+          !!result[field];
+        const list = await refetchRows().catch(() => null);
+        if (pending !== pendingContactRef.current) return false;
+
+        if (response?.error && response.status >= 400 && response.status < 500) {
+          toast.error("לא ניתן לשמור את הסימון לקבוצה זו.");
+          return false;
+        }
+        if (!list?.isSuccess || list.fetchStatus !== "idle") {
+          toast.warning(
+            acknowledged
+              ? "הסימון נשמר. רעננו את הרשימה כדי לראות את העדכון."
+              : "לא ניתן לאמת את הסימון. רעננו את הרשימה לפני סימון נוסף.",
+          );
+          return acknowledged;
+        }
+        const current = list.data.find((item) => item.guest_id === guestId);
+        if (!acknowledged) {
+          // Another organizer may have recorded the same action. Report only
+          // the visible state, without attributing it or replaying the write.
+          if (current?.[field] && current[field] !== row[field]) {
+            toast.info(
+              type === "reminder"
+                ? "ברשימה מופיע מועד תזכורת מעודכן."
+                : "ברשימה מופיע מועד יצירת קשר מעודכן.",
+            );
+          } else {
+            toast.warning("לא ניתן לאמת את הסימון. בדקו את מועד הפנייה ברשימה.");
+          }
+          return false;
+        }
+        if (current?.[field] !== result[field]) {
+          toast.warning("הסימון השתנה בינתיים. בדקו את המועד העדכני ברשימה.");
+          return false;
+        }
+        toast.success(type === "reminder" ? "מועד התזכורת נשמר" : "מועד יצירת הקשר נשמר");
+        return true;
+      } finally {
+        if (pending === pendingContactRef.current) {
+          pending.delete(guestId);
+          setPendingContacts(new Map(pending));
+        }
+      }
+    },
+    [eventId, userId, rowsQuery.error, refetchRows],
   );
 
   const changeLink = useCallback(
@@ -297,11 +345,6 @@ export function useRsvp(eventId: string | null | undefined) {
     (rowsQuery.error && !hasRowsData) || (settingsQuery.error && !hasSettingsData)
       ? (rowsQuery.error ?? settingsQuery.error)
       : null;
-  const isContactPending = useCallback(
-    (guestId: string, type: "contact" | "reminder") =>
-      pendingContactKeys.has(contactActionKey(guestId, type)),
-    [pendingContactKeys],
-  );
 
   return useMemo(
     () => ({
@@ -322,8 +365,7 @@ export function useRsvp(eventId: string | null | undefined) {
       reloadReply,
       setState,
       markContact,
-      markReminder,
-      isContactPending,
+      pendingContacts,
       replacingLink,
       issueLink,
       revokeLink,
@@ -334,9 +376,8 @@ export function useRsvp(eventId: string | null | undefined) {
       hasRowsData,
       hasSettingsData,
       issueLink,
-      isContactPending,
       markContact,
-      markReminder,
+      pendingContacts,
       refresh,
       reloadReply,
       replacingLink,
@@ -354,43 +395,4 @@ export function useRsvp(eventId: string | null | undefined) {
       updateSettings,
     ],
   );
-}
-
-function contactActionKey(guestId: string, type: "contact" | "reminder") {
-  return `${type}:${guestId}`;
-}
-
-async function guardedMarkContactMutation(
-  guestId: string,
-  type: "contact" | "reminder",
-  pendingRef: MutableRefObject<Set<string>>,
-  setPendingKeys: Dispatch<SetStateAction<Set<string>>>,
-  invalidate: () => Promise<void>,
-  refresh: () => Promise<boolean>,
-) {
-  const key = contactActionKey(guestId, type);
-  if (pendingRef.current.has(key)) return false;
-  pendingRef.current.add(key);
-  setPendingKeys(new Set(pendingRef.current));
-  try {
-    const { data, error } = await supabase.rpc("mark_guest_rsvp_contact", {
-      _contact_type: type,
-      _guest_id: guestId,
-    });
-    if (error || !data?.[0]) {
-      toast.error("סימון יצירת הקשר נכשל");
-      await refresh();
-      return false;
-    }
-    await invalidate();
-    toast.success(type === "reminder" ? "סומן תזכורת" : "סומן שנוצר קשר");
-    return true;
-  } catch {
-    toast.error("סימון יצירת הקשר נכשל");
-    await refresh();
-    return false;
-  } finally {
-    pendingRef.current.delete(key);
-    setPendingKeys(new Set(pendingRef.current));
-  }
 }
