@@ -30,6 +30,7 @@ export type NewGuest = Omit<GuestInsert, "event_id" | "id" | "created_at" | "upd
 };
 
 export type GuestFilter = "all" | "arrived" | "not_arrived" | "pending" | GuestSide;
+export type ReceptionConflicts = ReadonlyMap<string, { reason: "changed" | "unconfirmed" }>;
 export type GuestImportResult = {
   status: "complete" | "incomplete" | "stale" | "busy" | "denied";
   savedCount: number;
@@ -92,7 +93,7 @@ export function useGuests(
   const importPendingVersion = useRef<number | null>(null);
   const receptionPending = useRef(new Map<string, number>());
   const deletePending = useRef(new Map<string, number>());
-  const [receptionConflicts, setReceptionConflicts] = useState<ReadonlySet<string>>(new Set());
+  const [receptionConflicts, setReceptionConflicts] = useState<ReceptionConflicts>(new Map());
 
   useLayoutEffect(() => {
     contextVersion.current += 1;
@@ -128,7 +129,7 @@ export function useGuests(
         if (!current()) return false;
         setGuests(rows.map(rowToGuest));
         // Background reloads from categories, import and the ledger must not unlock older drafts.
-        if (reviewConflicts) setReceptionConflicts(new Set());
+        if (reviewConflicts) setReceptionConflicts(new Map());
         setError(null);
         return true;
       } catch {
@@ -148,7 +149,7 @@ export function useGuests(
 
   useEffect(() => {
     setGuests([]);
-    setReceptionConflicts(new Set());
+    setReceptionConflicts(new Map());
     setError(null);
     setSearchTerm("");
     setFilter("all");
@@ -251,6 +252,39 @@ export function useGuests(
     return "saved";
   };
 
+  // An interrupted write may already have committed. Only an unchanged revision
+  // permits another manual attempt without review. Never advance a draft here.
+  async function checkReceptionRevision(guest: Guest, version: number) {
+    const check = { reason: "unconfirmed" } as const;
+    setReceptionConflicts((previous) => new Map(previous).set(guest.id, check));
+    try {
+      const { data, error } = await withRequestDeadline((signal) =>
+        supabase
+          .rpc("list_workspace_guests", { _event_id: guest.event_id })
+          .select("id,event_id,updated_at")
+          .eq("id", guest.id)
+          .abortSignal(signal)
+          .single(),
+      );
+      if (
+        version !== contextVersion.current ||
+        error ||
+        data?.id !== guest.id ||
+        data.event_id !== guest.event_id ||
+        data.updated_at !== guest.updated_at
+      )
+        return;
+      setReceptionConflicts((previous) => {
+        if (previous.get(guest.id) !== check) return previous;
+        const next = new Map(previous);
+        next.delete(guest.id);
+        return next;
+      });
+    } catch {
+      // The operator can review the group through an explicit list refresh.
+    }
+  }
+
   const updateReception = async (
     guest: Guest,
     updates: Partial<Guest>,
@@ -284,38 +318,40 @@ export function useGuests(
 
     receptionPending.current.set(id, version);
     try {
-      const { data, error } = await supabase
-        .rpc("set_workspace_guest_reception", {
-          _event_id: eventId,
-          _guest_id: id,
-          // The raw DB value preserves the fractional seconds used by the row lock.
-          _expected_updated_at: guest.updated_at,
-          ...(arrival
-            ? { _arrived_count: count ?? undefined }
-            : {
-                _gift_amount: updates.gift_amount ?? undefined,
-                _payment_method: updates.payment_method ?? undefined,
-              }),
-        })
-        .single();
+      const { data, error } = await withRequestDeadline((signal) =>
+        supabase
+          .rpc("set_workspace_guest_reception", {
+            _event_id: eventId,
+            _guest_id: id,
+            // The raw DB value preserves the fractional seconds used by the row lock.
+            _expected_updated_at: guest.updated_at,
+            ...(arrival
+              ? { _arrived_count: count ?? undefined }
+              : {
+                  _gift_amount: updates.gift_amount ?? undefined,
+                  _payment_method: updates.payment_method ?? undefined,
+                }),
+          })
+          .abortSignal(signal)
+          .single(),
+      );
       if (version !== contextVersion.current) return false;
       if (error?.code === "PT409") {
-        setReceptionConflicts((previous) => new Set(previous).add(id));
+        setReceptionConflicts((previous) => new Map(previous).set(id, { reason: "changed" }));
         if (error.message === "GIFT_DETAILS_EXIST") {
           toast.error("למתנה יש פרטים נוספים. ערכו אותה באזור מתנות מפורטות.");
         }
         return false;
       }
-      if (error || !data || data.id !== id || data.event_id !== eventId)
+      if (error || !data || data.id !== id || data.event_id !== eventId || !data.updated_at)
         throw error ?? new Error("Guest mismatch");
       const updated = rowToGuest(data);
       applyGuestSave(guest, updated, version);
       onCommitted?.(updated.updated_at);
       return true;
     } catch {
-      // Never rebase an unsaved draft onto an unreviewed newer server version.
-      if (version === contextVersion.current)
-        toast.error("השמירה לא אושרה. רעננו את הרשימה ובדקו את הנתון.");
+      // Leave other groups usable even if the verification also stalls.
+      if (version === contextVersion.current) void checkReceptionRevision(guest, version);
       return false;
     } finally {
       if (receptionPending.current.get(id) === version) receptionPending.current.delete(id);

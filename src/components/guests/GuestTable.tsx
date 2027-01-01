@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Trash2, Check, X, Info } from "lucide-react";
-import { PAYMENT_METHODS, type Guest, type PaymentMethod } from "@/hooks/useGuests";
+import {
+  PAYMENT_METHODS,
+  type Guest,
+  type PaymentMethod,
+  type ReceptionConflicts,
+} from "@/hooks/useGuests";
 import { arrivalPatch } from "@/lib/wedding-day";
 import {
   parseGiftDraft,
@@ -20,7 +25,7 @@ type Props = {
   guests: Guest[];
   giftMethods: ReadonlyMap<string, string> | null;
   detailedGiftGuestIds: ReadonlySet<string>;
-  receptionConflicts: ReadonlySet<string>;
+  receptionConflicts: ReceptionConflicts;
   membersByGuest?: Record<string, GuestMember[]>;
   readOnly?: boolean;
   attendanceLocked?: boolean;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { onlineManager, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
@@ -24,20 +24,24 @@ export function useReceptionMembers(eventId: string | null, userId: string | nul
   const query = useQuery({
     queryKey: ["reception-members", userId, eventId],
     enabled: active,
+    // A paused refetch would keep reception and map verification waiting for reconnect.
+    networkMode: "always",
+    refetchOnReconnect: true,
     refetchInterval: active ? 60_000 : false,
     refetchOnWindowFocus: true,
     retry: false,
     gcTime: 0,
-    queryFn: ({ signal }) => {
+    queryFn: ({ signal: parent }) => {
       if (!eventId || !userId) throw new Error("אין אירוע פעיל");
-      return loadCompleteGuestRows<ReceptionMember>((from, to) =>
-        supabase
+      if (!onlineManager.isOnline()) throw new Error("אין חיבור לרשת");
+      return loadCompleteGuestRows<ReceptionMember>((from, to) => {
+        const page = supabase
           .rpc("list_workspace_guest_members", { _event_id: eventId }, { count: "exact" })
           .select("id,guest_id,full_name,updated_at")
           .order("id")
-          .range(from, to)
-          .abortSignal(signal),
-      );
+          .range(from, to);
+        return withRequestDeadline((signal) => page.abortSignal(signal), parent);
+      });
     },
   });
   const members = active && query.isSuccess && query.fetchStatus === "idle" ? query.data : null;

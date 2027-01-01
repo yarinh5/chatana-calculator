@@ -1,10 +1,11 @@
 import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { onlineManager, useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useActiveSeatingLayout } from "@/hooks/useActiveSeatingLayout";
 import { summarizeInvitationGroups } from "@/lib/dashboard-overview";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
 import { loadCompleteRsvpRows } from "@/lib/rsvp-pagination";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import { calculateRsvpStats } from "@/lib/rsvp";
 import { summarizeActiveSeating } from "@/lib/seating-overview";
 import { recordedArrivals } from "@/lib/wedding-day";
@@ -14,18 +15,22 @@ export function usePlanningRsvp(eventId: string | null, userId: string | null, e
   return useQuery({
     queryKey: ["planning-audience", userId, eventId, "rsvp"],
     enabled: !!eventId && !!userId && enabled,
+    networkMode: "always",
+    retry: false,
+    refetchOnReconnect: true,
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal: parent }) => {
       if (!eventId) throw new Error("Missing event");
-      const rows = await loadCompleteRsvpRows((from, to) =>
-        supabase
+      if (!onlineManager.isOnline()) throw new Error("אין חיבור לרשת");
+      const rows = await loadCompleteRsvpRows((from, to) => {
+        const page = supabase
           .rpc("list_workspace_rsvps", { _event_id: eventId }, { count: "exact" })
           .select("guest_id,group_size,status,confirmed_count")
           .order("guest_id")
-          .range(from, to)
-          .abortSignal(signal),
-      );
+          .range(from, to);
+        return withRequestDeadline((signal) => page.abortSignal(signal), parent);
+      });
       return { rows, summary: calculateRsvpStats(rows) };
     },
   });

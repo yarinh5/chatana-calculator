@@ -728,7 +728,11 @@ export default function GuestList({
                   refreshReceptionGuests(),
                   canViewSeating ? seating.refresh() : true,
                   identities.refresh(),
-                  canViewResponses ? responses.refetch().then((result) => result.isSuccess) : true,
+                  canViewResponses
+                    ? responses
+                        .refetch()
+                        .then((result) => result.isSuccess && result.fetchStatus === "idle")
+                    : true,
                   canViewGifts ? guestGifts.refresh() : true,
                 ]);
               return {
@@ -1042,8 +1046,12 @@ export default function GuestList({
                 className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-card p-3 text-sm"
               >
                 <span>
-                  פרטי הקבוצה עודכנו בעמדה אחרת. השינוי שלכם לא נשמר. רעננו ובדקו את הנתונים לפני
-                  תיקון.
+                  {Array.from(receptionConflicts.values()).some(
+                    ({ reason }) => reason === "unconfirmed",
+                  )
+                    ? "לא התקבל אישור לשינוי באחת הקבוצות. ייתכן שהשינוי כבר נשמר."
+                    : "פרטי הקבוצה עודכנו בעמדה אחרת."}{" "}
+                  רעננו ובדקו את הנתונים לפני תיקון.
                 </span>
                 <button
                   type="button"

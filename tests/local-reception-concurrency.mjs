@@ -1,68 +1,12 @@
-// Start tests/local-browser-qa.mjs first, then run:
-// node tests/local-reception-concurrency.mjs <wedding-os-qa directory> [Playwright package root]
+// node tests/local-reception-concurrency.mjs <local QA directory> [Playwright root] [--realtime]
 import assert from "node:assert/strict";
 import { interruptSubscriptionRefresh } from "./subscription-refresh-timeout.mjs";
-import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { resolve } from "node:path";
-import { createClient } from "@supabase/supabase-js";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const [, , directory, packageRoot] = process.argv;
-if (
-  !directory ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
-    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )
-)
-  throw Error("Select the isolated wedding-os-qa workspace");
-
-function localKeys() {
-  try {
-    return JSON.parse(
-      execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    );
-  } catch {
-    throw Error("Unable to read local Supabase status");
-  }
-}
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
-if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
-  throw Error("Local keys required");
-
-const app = "http://127.0.0.1:8097";
-const options = {
-  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
-};
-const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
-const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
+const { API_URL, app, chromium, checked, account, service, cleanupAccounts } =
+  localAuthFixture(false);
 const group = "משפחת עינב";
-const created = [];
 const button = (root, name) => root.getByRole("button", { name, exact: true });
-
-function checked({ error, data }, action) {
-  if (error)
-    throw Error("Local fixture failed at " + action + " (" + (error.code ?? "unknown") + ")");
-  return data;
-}
-async function account() {
-  const email = "qa-reception-" + randomUUID() + "@example.test";
-  const password = randomUUID() + randomUUID();
-  const { user } = checked(
-    await service.auth.admin.createUser({ email, password, email_confirm: true }),
-    "create user",
-  );
-  created.push(user.id);
-  const client = createClient(API_URL, ANON_KEY, options);
-  checked(await client.auth.signInWithPassword({ email, password }), "sign in");
-  return { client, id: user.id, email, password };
-}
 async function seed(owner, editor) {
   const { id: eventId } = checked(
     await owner.client.from("events").select("id").eq("owner_id", owner.id).single(),
@@ -267,7 +211,10 @@ async function quickArrival(page, card, verify, mobile) {
     { times: 1 },
   );
   await act(gift);
-  await card.getByRole("alert").filter({ hasText: "הפעולה לא נשמרה" }).waitFor({ timeout: 5000 });
+  // An aborted request looks identical to a lost acknowledgment. This fixture
+  // never reached the DB, so the original revision still permits manual retry.
+  await card.getByRole("alert").filter({ hasText: "לא התקבל אישור" }).waitFor({ timeout: 5000 });
+  await card.getByRole("button", { name: "שמור מתנה", exact: true, disabled: false }).waitFor();
   assert.equal(await amount.inputValue(), "75");
   assert.equal(await method.inputValue(), "מזומן");
   await verify(4);
@@ -368,7 +315,8 @@ async function station(browser, account, sharedEventId, verify) {
     const origin = new URL(route.request().url()).origin;
     return origin === app || origin === API_URL ? route.continue() : route.abort();
   });
-  await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+  // Keep both operators at the reviewed revision. local-reception-sync covers live updates.
+  await context.routeWebSocket("**/*", (ws) => ws.close());
   const page = await context.newPage();
   try {
     await page.goto(app + "/login");
@@ -707,16 +655,7 @@ try {
   try {
     await browser.close();
   } finally {
-    // Remove the collaborator before the workspace owner to respect the ownership guard.
-    let failed = false;
-    for (const id of created.reverse()) {
-      try {
-        checked(await service.auth.admin.deleteUser(id), "remove local user");
-      } catch {
-        failed = true;
-      }
-    }
-    if (failed) throw Error("Local operator cleanup failed");
+    await cleanupAccounts();
   }
 }
 console.log(

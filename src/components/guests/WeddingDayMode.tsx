@@ -23,7 +23,12 @@ import {
   receptionSummary,
   type receptionResponses,
 } from "@/lib/wedding-day";
-import { PAYMENT_METHODS, type Guest, type PaymentMethod } from "@/hooks/useGuests";
+import {
+  PAYMENT_METHODS,
+  type Guest,
+  type PaymentMethod,
+  type ReceptionConflicts,
+} from "@/hooks/useGuests";
 import { parseGiftDraft, storedGiftDraftAmount } from "@/lib/gifts";
 import {
   ReceptionMapDialog,
@@ -71,7 +76,7 @@ export function WeddingDayMode({
     onCommitted: (revision: string) => void,
   ) => Promise<boolean>;
   onRefresh: () => Promise<{ guestsUpdated: boolean; detailsUpdated: boolean }>;
-  receptionConflicts: ReadonlySet<string>;
+  receptionConflicts: ReceptionConflicts;
   leaveGuard: Ref<() => boolean>;
   readOnly?: boolean;
   attendanceLocked?: boolean;
@@ -307,7 +312,7 @@ export function WeddingDayMode({
       if (!ok) {
         setErrors((current) => ({
           ...current,
-          [guest.id]: "הפעולה לא נשמרה. הפרטים נשארו לעריכה; נסו שוב.",
+          [guest.id]: "לא התקבל אישור לשמירה. בדקו את הפרטים לפני ניסיון נוסף.",
         }));
         return;
       }
@@ -322,7 +327,7 @@ export function WeddingDayMode({
       if (mountedRef.current)
         setErrors((current) => ({
           ...current,
-          [guest.id]: "שגיאת תקשורת. הפעולה לא אושרה; נסו שוב.",
+          [guest.id]: "שגיאת תקשורת. רעננו את הרשימה ובדקו אם השינוי נשמר.",
         }));
     } finally {
       pendingRef.current = false;
@@ -739,8 +744,10 @@ export function WeddingDayMode({
                   className="mt-3 rounded-xl border border-destructive/30 p-3 text-sm"
                 >
                   <p>
-                    פרטי הקבוצה עודכנו בעמדה אחרת. השינוי שלכם לא נשמר. רעננו את הרשימה ובדקו את
-                    הנתונים לפני תיקון.
+                    {receptionConflicts.get(guest.id)?.reason === "unconfirmed"
+                      ? "לא התקבל אישור לשמירה. ייתכן שהשינוי כבר נשמר."
+                      : "פרטי הקבוצה עודכנו בעמדה אחרת."}{" "}
+                    רעננו את הרשימה ובדקו את הנתונים לפני תיקון.
                   </p>
                   <button
                     type="button"
