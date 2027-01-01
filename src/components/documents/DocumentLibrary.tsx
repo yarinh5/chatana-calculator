@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Download, ExternalLink, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,6 +31,15 @@ const MIME = {
 
 function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
+}
+
+function uploadError(cause: unknown, canEdit: boolean) {
+  if (cause instanceof Error && cause.message === "DOCUMENT_FILE_MISMATCH")
+    return (
+      "גודל הקובץ או סוגו אינם תואמים לפרטי המסמך. " +
+      (canEdit ? "מחקו את ההעלאה שלא הושלמה ובחרו את הקובץ מחדש." : "המסמך נשאר בהמתנה.")
+    );
+  return "לא קיבלנו אישור שהמסמך נשמר. אפשר לרענן את הרשימה ולבדוק אם ההעלאה הושלמה.";
 }
 
 export function DocumentLibrary({
@@ -92,8 +101,15 @@ export function DocumentLibrary({
     paymentId,
     note.trim(),
   ]);
+  // A refresh may finish while the user is editing a different draft.
+  const currentDraft = useRef({ file, draft });
+  useLayoutEffect(() => {
+    currentDraft.current = { file, draft };
+  }, [file, draft]);
   const sameDraft = (pending: typeof pendingUpload.current) =>
-    !!pending && pending.file === file && pending.draft === draft;
+    !!pending &&
+    pending.file === currentDraft.current.file &&
+    pending.draft === currentDraft.current.draft;
 
   const clearDraft = () => {
     pendingUpload.current = null;
@@ -136,6 +152,13 @@ export function DocumentLibrary({
         const pending = pendingUpload.current;
         if (pending?.deleteRequested && !rows.some((row) => row.id === pending.id))
           pendingUpload.current = null;
+        else if (
+          pending &&
+          !pending.deleteRequested &&
+          sameDraft(pending) &&
+          rows.some((row) => row.id === pending.id && row.state === "ready")
+        )
+          clearDraft();
         // A previously authorized Storage response can still arrive after another editor deletes the file.
         const reading = new Set(downloads.current.keys());
         if (previewRequest.current) reading.add(previewRequest.current.id);
@@ -214,8 +237,8 @@ export function DocumentLibrary({
       }
       const rows = await refresh();
       if (!mounted.current) return;
-      if (rows?.some((row) => row.id === pending.id && row.state === "ready")) clearDraft();
-      else setError("לא קיבלנו אישור שהמסמך נשמר. אפשר לנסות שוב עם אותו קובץ ואותם פרטים.");
+      if (!rows?.some((row) => row.id === pending.id && row.state === "ready"))
+        setError(uploadError(cause, canEdit));
     } finally {
       operationPending.current = false;
       if (mounted.current) setBusyId(null);
@@ -253,16 +276,19 @@ export function DocumentLibrary({
     setError(null);
     try {
       const done = await finalizeEventDocument(eventId, document.id);
-      if (!done)
-        throw new Error(
-          "לא נמצא קובץ להשלמת ההעלאה. אפשר לנסות לשמור שוב את הטופס או למחוק את הרשומה.",
-        );
       if (!mounted.current) return;
+      if (!done) {
+        setError("לא נמצא קובץ להשלמת ההעלאה. אפשר לנסות לשמור שוב את הטופס או למחוק את הרשומה.");
+        return;
+      }
       if (pendingUpload.current?.id === document.id && sameDraft(pendingUpload.current))
         clearDraft();
       await refresh();
     } catch (cause) {
-      if (mounted.current) setError(errorMessage(cause, "לא הצלחנו להשלים את ההעלאה."));
+      if (!mounted.current) return;
+      const rows = await refresh();
+      if (mounted.current && !rows?.some((row) => row.id === document.id && row.state === "ready"))
+        setError(uploadError(cause, canEdit));
     } finally {
       operationPending.current = false;
       if (mounted.current) setBusyId(null);
