@@ -179,6 +179,45 @@ async function verify(browser, mobile) {
       if ((await page.title()).includes("הזמנה לתכנון משותף"))
         failures.push("Invitation title persisted after login redirect");
     }
+
+    // Only follow links. Never submit registration, recovery or a password on Wedding.
+    const link = (name) => page.getByRole("link", { name, exact: true });
+    const hasInvitation = () => new URL(page.url()).searchParams.get("redirect") === join;
+    const backFromRecovery = async (invited) => {
+      const back = link("חזרה להתחברות");
+      await back.waitFor();
+      assert.equal(page.url(), site + "/forgot-password");
+      await fit("forgot password");
+      await back.click();
+      await loginReady();
+      if (hasInvitation() !== invited)
+        failures.push(
+          invited ? "Invitation lost during recovery" : "Unexpected invitation after reset",
+        );
+    };
+    await link("עדיין אין לך חשבון? הירשם").click();
+    await page.getByRole("button", { name: "צור חשבון", exact: true }).waitFor();
+    assert.equal(new URL(page.url()).pathname, "/register");
+    if (!hasInvitation()) failures.push("Invitation lost on registration page");
+    await fit("register");
+    await link("התחבר").click();
+    await loginReady();
+    if (!hasInvitation()) failures.push("Invitation lost returning from registration");
+    await link("שכחת סיסמא?").click();
+    await backFromRecovery(true);
+
+    await visit("/reset-password");
+    const requestNew = link("בקשת קישור חדש");
+    const passwordField = page.locator('input[type="password"]');
+    await requestNew.or(passwordField.first()).first().waitFor();
+    await fit("reset password");
+    if ((await passwordField.count()) || !(await requestNew.isVisible())) {
+      failures.push("Bare reset URL must offer a new link without password fields");
+    } else {
+      await requestNew.click();
+      await backFromRecovery(false);
+    }
+
     const response = page.waitForResponse(
       (r) => r.url() === api && r.request().method() === "POST",
     );
