@@ -525,7 +525,8 @@ export function ContactImportDialog({
   }
   const [lastSource, setLastSource] = useState("");
   const [error, setError] = useState("");
-  const [reading, setReading] = useState(false);
+  const [readSource, setReadSource] = useState<"picker" | "files" | "draft" | null>(null);
+  const reading = readSource !== null;
   const [saving, setSaving] = useState(false);
   const [availableDraft, setAvailableDraft] = useState<ContactDraftRecord | null>(null);
   const [draftEnabled, setDraftEnabled] = useState(false);
@@ -539,7 +540,7 @@ export function ContactImportDialog({
   const [pastedList, setPastedList] = useState("");
   const [pasteError, setPasteError] = useState("");
   const pasteInput = useRef<HTMLTextAreaElement>(null);
-  const fileVersion = useRef(0);
+  const readVersion = useRef(0);
   const mounted = useRef(true);
   const saveInFlight = useRef(false);
   const draftSession = useRef<{ createdAt: number; base: ContactDraftRecord | null } | null>(null);
@@ -683,7 +684,7 @@ export function ContactImportDialog({
     mounted.current = true;
     return () => {
       mounted.current = false;
-      fileVersion.current += 1;
+      readVersion.current += 1;
     };
   }, []);
 
@@ -725,13 +726,29 @@ export function ContactImportDialog({
   useEffect(() => {
     if (picker.state !== "checking") return;
     let active = true;
-    void checkContactProperties(picker.manager).then((result) => {
-      if (active) setPicker(result);
-    });
+    // Bound the capability probe only. Choosing people can take as long as needed.
+    void withRequestDeadline(() => checkContactProperties(picker.manager)).then(
+      (result) => {
+        if (active) setPicker(result);
+      },
+      () => {
+        if (active) setPicker({ state: "failed" });
+      },
+    );
     return () => {
       active = false;
     };
   }, [picker]);
+
+  const stopWaiting = () => {
+    // Native pickers and device storage may still reply. Ignore the abandoned
+    // read, including its finally block if the user started a new one.
+    readVersion.current++;
+    setReadSource(null);
+    requestAnimationFrame(() =>
+      pane.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus(),
+    );
+  };
 
   const restoreSavedDraft = async () => {
     // Restoring replaces the request map, including the IDs needed for a safe retry.
@@ -755,19 +772,21 @@ export function ContactImportDialog({
     }
     // The resume button can outlive a deletion in another tab. Recheck before
     // copying names, pending import requests or destinations into the dialog.
-    setReading(true);
+    const version = ++readVersion.current;
+    setReadSource("draft");
     try {
       const current = await loadContactDraft({ userId, eventId: scopeId });
-      if (!mounted.current) return;
+      if (!mounted.current || version !== readVersion.current) return;
       if (!sameContactDraft(current, availableDraft)) {
         stopConflictingDraft(current);
         return;
       }
     } catch {
-      if (mounted.current) setError("לא הצלחנו לקרוא את הטיוטה מהמכשיר. נסו שוב.");
+      if (mounted.current && version === readVersion.current)
+        setError("לא הצלחנו לקרוא את הטיוטה מהמכשיר. נסו שוב.");
       return;
     } finally {
-      if (mounted.current) setReading(false);
+      if (mounted.current && version === readVersion.current) setReadSource(null);
     }
     const restoredRows = prepareContactPreview(
       availableDraft.rows.map((row) => ({
@@ -1373,16 +1392,16 @@ export function ContactImportDialog({
 
   const pickContacts = async () => {
     if (picker.state !== "ready" || saving || reading || readOnly) return;
-    const version = ++fileVersion.current;
-    setReading(true);
+    const version = ++readVersion.current;
+    setReadSource("picker");
     setError("");
     setIncludePhotos(false);
     try {
       const selected = await picker.pick(includePhotos);
-      if (!mounted.current || version !== fileVersion.current || readOnlyRef.current) return;
+      if (!mounted.current || version !== readVersion.current || readOnlyRef.current) return;
       if (selected.length) appendContacts(selected, "אנשי קשר מהמכשיר");
     } catch (cause) {
-      if (!mounted.current || version !== fileVersion.current || readOnlyRef.current) return;
+      if (!mounted.current || version !== readVersion.current || readOnlyRef.current) return;
       if (cause instanceof DOMException && cause.name === "AbortError") return;
       setError(
         cause instanceof DOMException && cause.name === "NotAllowedError"
@@ -1390,7 +1409,7 @@ export function ContactImportDialog({
           : "בחירת אנשי הקשר לא זמינה כרגע. אפשר לנסות שוב, לבחור קובץ או להקליד שם וטלפון.",
       );
     } finally {
-      if (mounted.current && version === fileVersion.current) setReading(false);
+      if (mounted.current && version === readVersion.current) setReadSource(null);
     }
   };
 
@@ -1400,11 +1419,11 @@ export function ContactImportDialog({
       setError("יש מוזמן שניסיון שמירתו טרם אומת. נסו שוב את אותה שורה לפני טעינת קובץ אחר.");
       return;
     }
-    const version = ++fileVersion.current;
+    const version = ++readVersion.current;
     setError("");
-    setReading(true);
+    setReadSource("files");
     const isCurrent = () =>
-      mounted.current && version === fileVersion.current && !readOnlyRef.current;
+      mounted.current && version === readVersion.current && !readOnlyRef.current;
     try {
       const contacts = await readContactFiles(
         files,
@@ -1456,11 +1475,11 @@ export function ContactImportDialog({
       resetReview();
       setLastSource(source);
     } catch (cause) {
-      if (mounted.current && version === fileVersion.current) {
+      if (mounted.current && version === readVersion.current) {
         setError(cause instanceof Error ? cause.message : "לא הצלחנו לקרוא את הקובץ.");
       }
     } finally {
-      if (mounted.current && version === fileVersion.current) setReading(false);
+      if (mounted.current && version === readVersion.current) setReadSource(null);
     }
   };
 
@@ -1877,6 +1896,25 @@ export function ContactImportDialog({
           </p>
         )}
         <TabsContent value="import" className="mt-4 space-y-3">
+          {readSource && (
+            <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-x-3 rounded-xl border border-border bg-card px-3 py-1 text-sm shadow-sm">
+              <p role="status" className="flex items-center gap-2 py-2">
+                <Loader2 size={16} className="motion-safe:animate-spin" aria-hidden="true" />
+                {readSource === "picker"
+                  ? "ממתינים לבחירת אנשי קשר…"
+                  : readSource === "files"
+                    ? "קוראים את הקבצים…"
+                    : "בודקים את הטיוטה במכשיר…"}
+              </p>
+              <button
+                type="button"
+                className="min-h-11 font-medium text-primary-deep underline underline-offset-4"
+                onClick={stopWaiting}
+              >
+                הפסקת המתנה
+              </button>
+            </div>
+          )}
           {picker.state === "checking" ? (
             <p
               role="status"
@@ -2057,11 +2095,6 @@ export function ContactImportDialog({
           {lastSource && (
             <p role="status" className="mt-2 break-words text-xs text-muted-foreground">
               מקור אחרון · <bdi>{lastSource}</bdi>
-            </p>
-          )}
-          {reading && (
-            <p className="mt-3 flex items-center gap-2 text-sm">
-              <Loader2 size={16} className="animate-spin" /> קוראים אנשי קשר…
             </p>
           )}
           <section className="mb-4 rounded-xl border border-border bg-secondary/30 p-3 text-sm">
