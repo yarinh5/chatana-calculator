@@ -86,6 +86,17 @@ async function exercise(owner, eventId, phase) {
     );
     await page.goto(app + "/pricing");
     await page.getByText("המסלול הנוכחי נפתח בהרשמה", { exact: true }).waitFor();
+    let pageErrors = 0;
+    page.on("pageerror", () => pageErrors++);
+    if (phase === "storage-write") {
+      await page.evaluate((key) => {
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (name, value) {
+          if (name === key) throw new DOMException("Full", "QuotaExceededError");
+          return write.call(this, name, value);
+        };
+      }, key);
+    }
     stage = "open invitation";
     await page.evaluate((path) => {
       history.pushState({}, "", path);
@@ -100,7 +111,35 @@ async function exercise(owner, eventId, phase) {
       assert.ok((await page.evaluate((k) => localStorage.getItem(k), key)) === personal.event_id);
       if (stalled) await page.clock.fastForward(20_000);
     }
-    if (stalled || ["lost", "offline", "before"].includes(phase)) {
+    if (phase === "storage-read" || phase === "storage-write") {
+      stage = "select accepted workspace with " + phase;
+      await success.waitFor({ timeout: 4000 });
+      await page.waitForURL(app + "/dashboard");
+      const picker = page.getByRole("combobox", { name: "בחירת Workspace" });
+      assert.ok((await picker.inputValue()) === eventId);
+      if (phase === "storage-read") {
+        stage = "restore session with unreadable preference";
+        await page.addInitScript((key) => {
+          const read = Storage.prototype.getItem;
+          Storage.prototype.getItem = function (name) {
+            if (name === key) throw new DOMException("Denied", "SecurityError");
+            return read.call(this, name);
+          };
+        }, key);
+        await page.reload();
+        assert.ok((await picker.inputValue()) === personal.event_id);
+        // A failed read must not overwrite the last choice with the fallback.
+        assert.ok((await page.evaluate((k) => localStorage[k], key)) === eventId);
+      } else {
+        stage = "manual switch without persistence";
+        await picker.selectOption(personal.event_id);
+        assert.ok((await picker.inputValue()) === personal.event_id);
+        await picker.selectOption(eventId);
+        assert.ok((await picker.inputValue()) === eventId);
+        assert.ok((await page.evaluate((k) => localStorage.getItem(k), key)) === personal.event_id);
+      }
+      assert.equal(pageErrors, 0);
+    } else if (stalled || ["lost", "offline", "before"].includes(phase)) {
       stage = "recover the accepted workspace";
       const retry = page.getByRole("button", { name: "נסו שוב", exact: true });
       if (stalled) await retry.or(success).waitFor({ timeout: 3000 });
@@ -158,6 +197,8 @@ try {
   const owner = await account();
   const [workspace] = await owner.rpc("list_my_workspace_access");
   const phases = [
+    "storage-write",
+    "storage-read",
     "stall-accept",
     "stall-verify",
     "stall-refresh",

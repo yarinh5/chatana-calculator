@@ -13,7 +13,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { useAuth } from "@/hooks/use-auth";
-import { workspaceSelectionKey as storageKey } from "@/lib/workspace-selection";
+import { readWorkspaceSelection, rememberWorkspaceSelection } from "@/lib/workspace-selection";
 
 export type WorkspaceCapability = Database["public"]["Enums"]["workspace_capability"];
 export type WorkspaceRole = Database["public"]["Enums"]["workspace_role"];
@@ -100,12 +100,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const hasWorkspaceData = !!query.data;
 
   useEffect(() => {
-    if (!userId) {
-      setSelectedEventId(null);
-      return;
-    }
-    const saved = localStorage.getItem(storageKey(userId));
-    setSelectedEventId(saved);
+    setSelectedEventId(userId ? (readWorkspaceSelection(userId) ?? null) : null);
   }, [userId]);
 
   const activeWorkspace = useMemo(() => {
@@ -128,16 +123,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (!userId || !activeWorkspace) return;
     // Another tab may have selected a workspace while this tab was still
     // loading. Only persist the fallback if the stored selection is unchanged.
-    const key = storageKey(userId);
-    const stored = localStorage.getItem(key);
-    if (!stored || stored === selectedEventId) localStorage.setItem(key, activeWorkspace.event_id);
+    const stored = readWorkspaceSelection(userId);
+    if (stored === null || stored === selectedEventId) {
+      rememberWorkspaceSelection(userId, activeWorkspace.event_id);
+    }
   }, [activeWorkspace, selectedEventId, userId]);
 
   const selectWorkspace = useCallback(
     (eventId: string) => {
       if (!workspaces.some((workspace) => workspace.event_id === eventId)) return;
       setSelectedEventId(eventId);
-      if (userId) localStorage.setItem(storageKey(userId), eventId);
+      if (userId) rememberWorkspaceSelection(userId, eventId);
     },
     [userId, workspaces],
   );
@@ -206,7 +202,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       );
       if (!exists || signal.aborted) return false;
       setSelectedEventId(eventId);
-      localStorage.setItem(storageKey(userId), eventId);
+      rememberWorkspaceSelection(userId, eventId);
       return true;
     },
     [queryClient, userId],
