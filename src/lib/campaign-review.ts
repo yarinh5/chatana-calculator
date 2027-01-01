@@ -174,6 +174,26 @@ export type CampaignHistoryEntry = Pick<
   blockedBy: "draft" | "expired" | "access" | "recipients" | null;
 };
 
+export const campaignBlockingReasons = {
+  draft: "הטיוטה השתנתה. התזמון הקודם לא יבוצע.",
+  expired: "חלון הביצוע הסתיים.",
+  access: "נדרשים מנוי פעיל והרשאות מתאימות לביצוע.",
+  recipients: "פרטי נמען, קישור או תשובה להזמנה השתנו. הקמפיין לא יישלח כל עוד יש אי־התאמה.",
+} as const;
+
+export function validCampaignBlock(
+  status: CampaignStatus,
+  reason: unknown,
+): reason is CampaignHistoryEntry["blockedBy"] {
+  return (
+    reason === null ||
+    (!status.claimed &&
+      !status.cancelled &&
+      typeof reason === "string" &&
+      Object.hasOwn(campaignBlockingReasons, reason))
+  );
+}
+
 // Use the same disjoint categories for the counters and individual rows.
 export type DeliveryState =
   Exclude<CampaignDeliveryStatus, "queued"> | keyof CampaignStatus["queuedBreakdown"];
@@ -269,13 +289,7 @@ export function validCampaignHistory(value: unknown): value is CampaignHistoryEn
       !positiveCount(row.draftVersion) ||
       (row.senderSource !== "central" && row.senderSource !== "couple") ||
       !validCampaignStatus(row.status) ||
-      (row.blockedBy !== null &&
-        (row.status.claimed ||
-          row.status.cancelled ||
-          (row.blockedBy !== "draft" &&
-            row.blockedBy !== "expired" &&
-            row.blockedBy !== "access" &&
-            row.blockedBy !== "recipients")))
+      !validCampaignBlock(row.status, row.blockedBy)
     )
       return false;
     seen.add(row.quoteId);

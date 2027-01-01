@@ -256,6 +256,47 @@ test("browser receives status only and looking it up cannot repeat a confirmatio
   );
   assert.deepEqual(calls[0][2], approval);
 });
+test("an unclaimed approval reports only its own current scheduling decision", async () => {
+  const pending = {
+    ...status,
+    claimed: false,
+    queuedBreakdown: { scheduled: 2, unconfirmed: 0, accepted: 0 },
+  };
+  const entry = {
+    quoteId: offer.quoteId,
+    draftVersion,
+    senderSource: "central",
+    status: pending,
+    blockedBy: "draft",
+  };
+  const other = { ...entry, quoteId: randomUUID(), blockedBy: null };
+  const review = (rows) =>
+    fixture({
+      store: {
+        draftStatus: async () => pending,
+        history: async (scope) => {
+          assert.deepEqual(scope, { actorId, eventId });
+          return rows;
+        },
+      },
+    }).handler(request(lookup));
+  for (const blockedBy of [null, "draft", "recipients", "access", "expired"]) {
+    const result = await review([other, { ...entry, blockedBy }]);
+    assert.deepEqual(await result.json(), { status: pending, blockedBy });
+  }
+  for (const rows of [
+    [other],
+    [entry, entry],
+    [{ ...entry, draftVersion: draftVersion + 1 }],
+    [{ ...entry, blockedBy: "other" }],
+    [{ ...entry, status: { ...pending, scheduledAtMs: pending.scheduledAtMs + 1 } }],
+  ]) {
+    assert.equal((await review(rows)).status, 502);
+  }
+  // The worker can claim a pending run between the two reads.
+  const progressed = await review([{ ...entry, status, blockedBy: null }]);
+  assert.deepEqual(await progressed.json(), { status, blockedBy: null });
+});
 test("delivery details require a verified actor, the precise original approval and return no contact data", async () => {
   const body = { ...lookup, action: "deliveryDetails" };
   const rows = [

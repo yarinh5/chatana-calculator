@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import {
   deliveryCounts,
   deliveryLabels,
@@ -51,14 +52,17 @@ export function CampaignDeliveryDetails({ eventId, entry, replies }: Props) {
     setDetails("loading");
     void replies.refresh();
     try {
-      const { data, error } = await supabase.functions.invoke("rsvp-campaign-review", {
-        body: {
-          action: "deliveryDetails",
-          eventId,
-          draftVersion: entry.draftVersion,
-          quoteId: entry.quoteId,
-        },
-      });
+      const { data, error } = await withRequestDeadline((signal) =>
+        supabase.functions.invoke("rsvp-campaign-review", {
+          signal,
+          body: {
+            action: "deliveryDetails",
+            eventId,
+            draftVersion: entry.draftVersion,
+            quoteId: entry.quoteId,
+          },
+        }),
+      );
       if (current !== request.current) return;
       const result: unknown = data?.details;
       if (error || !validDeliveryDetails(result)) throw Error("Details unavailable");

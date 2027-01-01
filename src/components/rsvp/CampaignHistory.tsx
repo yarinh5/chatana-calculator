@@ -5,7 +5,9 @@ import { CampaignDeliverySummary } from "./CampaignDeliverySummary";
 import { CampaignDeliveryDetails, type CampaignReplySource } from "./CampaignDeliveryDetails";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import {
+  campaignBlockingReasons,
   campaignTime,
   campaignHistoryLabel,
   validCampaignHistory,
@@ -18,13 +20,6 @@ type Props = {
   canEdit: boolean;
   replies: CampaignReplySource;
 };
-
-const blockingReasons = {
-  draft: "הטיוטה השתנתה. התזמון הקודם לא יבוצע.",
-  expired: "חלון הביצוע הסתיים.",
-  access: "נדרשים מנוי פעיל והרשאות מתאימות לביצוע.",
-  recipients: "פרטי נמען, קישור או תשובה להזמנה השתנו. הקמפיין לא יישלח כל עוד יש אי־התאמה.",
-} as const;
 
 export function CampaignHistory(props: Props) {
   const { user } = useAuth();
@@ -64,7 +59,9 @@ function CampaignList({ eventId, canEdit, replies }: Props) {
       const body = entry
         ? { action: "cancel", eventId, draftVersion: entry.draftVersion, quoteId: entry.quoteId }
         : { action: "history", eventId };
-      const response = await supabase.functions.invoke("rsvp-campaign-review", { body });
+      const response = await withRequestDeadline((signal) =>
+        supabase.functions.invoke("rsvp-campaign-review", { body, signal }),
+      );
       if (!mounted.current) return;
       if (response.error) throw response.error;
       if (entry) {
@@ -171,7 +168,7 @@ function CampaignList({ eventId, canEdit, replies }: Props) {
             </p>
             {entry.blockedBy && (
               <p className="rounded-lg bg-secondary p-3">
-                {blockingReasons[entry.blockedBy]}
+                {campaignBlockingReasons[entry.blockedBy]}
                 {canEdit && " אפשר לבטל את התזמון כדי לשחרר את המכסה."}
               </p>
             )}

@@ -3,19 +3,22 @@ import { CalendarDays, CheckCircle2, Clock3, MessageCircle, Users } from "lucide
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import {
+  campaignBlockingReasons,
   campaignPrice,
   campaignTime,
   consentForOffer,
   previewDigest,
   reviewedSelection,
+  validCampaignBlock,
   validCampaignOffer,
   validCampaignStatus,
   type CampaignOffer,
-  type CampaignStatus,
+  type CampaignHistoryEntry,
 } from "@/lib/campaign-review";
 import type { RecipientPreview } from "@/lib/rsvp-campaign";
 import type { RsvpRow } from "@/lib/rsvp";
 import { campaignReviewQA } from "@/lib/campaign-review-qa";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import { CampaignDeliverySummary } from "./CampaignDeliverySummary";
 
 type Props = {
@@ -134,7 +137,10 @@ function ReviewActions({
     plannedInstant: number | null;
     canRequote?: boolean;
   } | null>(null);
-  const [status, setStatus] = useState<CampaignStatus | null>(null);
+  const [result, setResult] = useState<Pick<CampaignHistoryEntry, "status" | "blockedBy"> | null>(
+    null,
+  );
+  const status = result?.status;
   const [now, setNow] = useState(Date.now);
   const busy = useRef(false);
   const mounted = useRef(false);
@@ -208,15 +214,22 @@ function ReviewActions({
             ? { ...scope, approval: consentForOffer(offer) }
             : { ...scope, quoteId: submitted?.offer.quoteId };
       if (!mounted.current || (action === "quote" && revision.current !== requesting)) return;
-      const { data, error } = await supabase.functions.invoke("rsvp-campaign-review", { body });
+      const { data, error, reason } = await withRequestDeadline(async (signal) => {
+        const result = await supabase.functions.invoke("rsvp-campaign-review", { body, signal });
+        const response = result.error?.context;
+        const reason: unknown =
+          response instanceof Response && response.status === 409
+            ? (await response.json().catch(() => null))?.error
+            : undefined;
+        return { ...result, reason };
+      });
       if (!mounted.current) return;
       if (
         (action === "quote" || action === "confirm") &&
         error?.context instanceof Response &&
         error.context.status === 409
       ) {
-        const reason = (await error.context.json().catch(() => null))?.error;
-        if (!mounted.current || revision.current !== requesting) return;
+        if (revision.current !== requesting) return;
         if (reason === "campaign_sender_unavailable") {
           if (action === "confirm")
             setSubmitted((request) => request && { ...request, canRequote: true });
@@ -279,12 +292,18 @@ function ReviewActions({
           current.scheduledAtMs !== terms.scheduledAtMs
         )
           throw Error("No verified approval");
-        setStatus(current);
+        // Pending reservations require an explicit current scheduling decision.
+        const blockedBy: unknown =
+          data.blockedBy === undefined && (current.claimed || current.cancelled)
+            ? null
+            : data.blockedBy;
+        if (!validCampaignBlock(current, blockedBy)) throw Error("Unverified schedule");
+        setResult({ status: current, blockedBy });
       }
     } catch {
       if (mounted.current && (action !== "quote" || revision.current === requesting)) {
         if (action === "quote" && eventWeddingDate !== undefined) void onRefreshRows();
-        if (action === "status") setStatus(null);
+        if (action === "status") setResult(null);
         setMessage(
           action === "quote"
             ? "לא התקבלה הצעת מחיר תקפה. רעננו את הנמענים ובדקו את הטיוטה השמורה."
@@ -334,16 +353,23 @@ function ReviewActions({
           </div>
           {status && (
             <div role="status" className="space-y-2 rounded-lg bg-secondary p-3">
-              <p className="flex items-center gap-2 font-semibold">
-                <CheckCircle2 aria-hidden size={16} />
-                {status.cancelled
-                  ? status.claimed
-                    ? "המשך הביצוע נעצר"
-                    : "הקמפיין בוטל"
-                  : status.claimed
-                    ? "האישור נקלט וההודעות הוקצו לטיפול"
-                    : "האישור נקלט והקמפיין מתוזמן"}
-              </p>
+              {result.blockedBy ? (
+                <>
+                  <p className="font-semibold">הביצוע חסום</p>
+                  <p>{campaignBlockingReasons[result.blockedBy]}</p>
+                </>
+              ) : (
+                <p className="flex items-center gap-2 font-semibold">
+                  <CheckCircle2 aria-hidden size={16} />
+                  {status.cancelled
+                    ? status.claimed
+                      ? "המשך הביצוע נעצר"
+                      : "הקמפיין בוטל"
+                    : status.claimed
+                      ? "האישור נקלט וההודעות הוקצו לטיפול"
+                      : "האישור נקלט והקמפיין מתוזמן"}
+                </p>
+              )}
               <p>קבוצות שאושרו {status.recipients}</p>
               <CampaignDeliverySummary status={status} />
             </div>

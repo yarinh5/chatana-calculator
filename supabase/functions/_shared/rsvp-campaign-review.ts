@@ -175,6 +175,21 @@ export function createCampaignReviewHandler(services: ReviewServices) {
       if (blocked && status === null)
         return Response.json({ error: blocked }, { status: 409, headers });
       if (action === "cancel" && (!status?.cancelled || status.claimed)) return fail(502);
+      if (status && !status.claimed && !status.cancelled) {
+        // A reservation can still be blocked. Use the same current decision as
+        // history, including a claim or cancellation between the two reads.
+        const history = await store.history({ actorId, eventId: scope.eventId });
+        if (!validCampaignHistory(history)) return fail(502);
+        const current = history.find((entry) => entry.quoteId === quoteId);
+        if (
+          !current ||
+          current.draftVersion !== scope.draftVersion ||
+          current.status.recipients !== status.recipients ||
+          current.status.scheduledAtMs !== status.scheduledAtMs
+        )
+          return fail(502);
+        return Response.json({ status: current.status, blockedBy: current.blockedBy }, { headers });
+      }
       return Response.json({ status }, { headers });
     } catch (error) {
       if (action === "quote" && error instanceof CampaignQuoteBlocked)

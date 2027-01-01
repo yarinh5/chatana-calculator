@@ -16,6 +16,9 @@ import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign
 const [, , directory, packageRoot] = process.argv;
 const withoutProvider = process.argv.includes("--without-provider");
 const timingOnly = process.argv.includes("--timing-only");
+const recoveryOnly = process.argv.includes("--recovery-only");
+if (recoveryOnly && (timingOnly || withoutProvider))
+  throw Error("Recovery requires local review mode");
 if (timingOnly && withoutProvider) throw Error("Timing checks require local review mode");
 const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, db } = localCampaignStack(directory);
 const app = "http://127.0.0.1:8097";
@@ -164,6 +167,7 @@ function reviewFixture(
   const offers = new Map();
   let approvedQuoteId;
   let approvedCampaignId;
+  let delayedAction;
   let cancelled = false;
   let receipts = false;
   const allowed = (request) =>
@@ -400,6 +404,15 @@ function reviewFixture(
       }),
     );
     const data = await response.json();
+    // Simulate a response that stays open after the real handler has committed.
+    // Returning without fulfilling leaves this request pending until the app aborts it.
+    if (action === delayedAction) {
+      assert.equal(response.status, 200);
+      delayedAction = undefined;
+      if (action === "cancel") cancelled = true;
+      await request.frame().page().clock.fastForward(16_000);
+      return;
+    }
     if (action === "deliveryDetails") {
       assert.ok(scheduled ? !cancelled : receipts);
       assert.equal(response.status, 200);
@@ -648,6 +661,10 @@ function reviewFixture(
       );
     },
     routeReview,
+    delay(action) {
+      assert.equal(delayedAction, undefined);
+      delayedAction = action;
+    },
     verifyQueue,
     scheduled,
     editDraft,
@@ -855,7 +872,81 @@ async function checkHistory(page, fixture, mobile) {
   assert.equal(await cancel.count(), 0);
 }
 
-async function exercise(page, credentials, mobile, fixture, timingSeed) {
+async function checkRecovery(page, region, fixture, mobile) {
+  const lookup = button(region, "בדיקת מצב האישור");
+  const confirm = button(region, "אישור הקמפיין");
+  const price = button(region, "בדיקת עלות לכל הנמענים");
+  const history = page.getByRole("region", { name: "מעקב קמפיינים" });
+  const refresh = button(history, "רענון מצב");
+  const expectText = (root, text) => root.getByText(text).waitFor({ timeout: 5000 });
+  if (!mobile) {
+    fixture.delay("quote");
+    await price.click();
+    await expectText(region, /לא התקבלה הצעת מחיר תקפה/);
+    assert.equal(await confirm.count(), 0);
+    fixture.verifyQueue(false);
+  }
+  await price.click();
+  await region.getByRole("checkbox", { name: /בדקתי את הנמענים/ }).check();
+  if (mobile) fixture.delay("confirm");
+  await confirm.click();
+  if (mobile) {
+    await expectText(region, /עדיין לא ניתן לאמת/);
+    assert.equal(await confirm.count(), 0);
+    assert.equal(await price.count(), 0);
+    fixture.verifyQueue(true);
+    await lookup.click();
+  }
+  await expectText(region, /הקמפיין מתוזמן/);
+  if (mobile) {
+    fixture.delay("status");
+    await lookup.click();
+    await expectText(region, /לא ניתן לרענן את מצב ההודעות/);
+    assert.equal(await region.getByText(/הקמפיין מתוזמן/).count(), 0);
+    await fixture.changePhone();
+  } else await fixture.editDraft();
+  const reason = mobile ? /פרטי נמען, קישור או תשובה להזמנה השתנו/ : /הטיוטה השתנתה. התזמון הקודם/;
+  await lookup.click();
+  await expectText(region, reason);
+  assert.equal(await region.getByText(/הקמפיין מתוזמן/).count(), 0);
+  assert.equal(await confirm.count(), 0);
+  fixture.verifyQueue(true);
+
+  await page.reload();
+  if (!mobile) fixture.delay("history");
+  await button(page, "מעקב קמפיינים").click();
+  if (!mobile) {
+    await expectText(history, /לא הצלחנו לטעון את הקמפיינים/);
+    await refresh.click();
+  }
+  await expectText(history, reason);
+  if (mobile) {
+    fixture.delay("deliveryDetails");
+    await button(history, "פירוט לפי קבוצה").click();
+    await expectText(history, /לא הצלחנו לטעון את הפירוט/);
+    await refresh.click();
+    await button(history, "פירוט לפי קבוצה").click();
+    await expectText(history, /נדרשת בדיקה/);
+  }
+  await button(history, "ביטול תזמון").click();
+  fixture.delay("cancel");
+  await button(history, "אישור ביטול").click();
+  await expectText(history, /לא ניתן לאמת את הביטול/);
+  assert.equal(await button(history, "ביטול תזמון").count(), 0);
+  await refresh.click();
+  await history.getByText("בוטל", { exact: true }).waitFor();
+  assert.deepEqual(
+    fixture.calls.filter((a) => a === "confirm" || a === "cancel"),
+    ["confirm", "cancel"],
+  );
+  fixture.verifyQueue(true);
+  console.log(
+    "PASS scheduled approval, blocked reason and read-only recovery",
+    mobile ? "mobile" : "desktop",
+  );
+}
+
+async function exercise(page, credentials, mobile, fixture, timingSeed, recovery) {
   try {
     await page.goto(app + "/login");
     await page.locator('input[type="email"]').fill(credentials.email);
@@ -872,6 +963,7 @@ async function exercise(page, credentials, mobile, fixture, timingSeed) {
   await openDraft.click();
   await page.getByText("כל שינויי התכנון נשמרו.").waitFor();
   const region = page.getByRole("region", { name: "עלות ואישור הקמפיין" });
+  if (recovery) return checkRecovery(page, region, fixture, mobile);
   const price = button(region, "בדיקת עלות לכל הנמענים");
   const confirm = button(region, "אישור הקמפיין");
   const checkbox = region.getByRole("checkbox", { name: /בדקתי את הנמענים/ });
@@ -1411,7 +1503,13 @@ async function reviewWeddingDate(page, credentials, seedData, fixture) {
 async function run(
   browser,
   mobile,
-  { scheduled = false, missingAck = false, dateReview = false, timing = false } = {},
+  {
+    scheduled = false,
+    missingAck = false,
+    dateReview = false,
+    timing = false,
+    recovery = false,
+  } = {},
 ) {
   const credentials = {
     email: "qa-review-" + randomUUID() + "@example.test",
@@ -1440,6 +1538,7 @@ async function run(
       ws.close(),
     );
     const page = await context.newPage();
+    if (recovery) await page.clock.install();
     const failedRoute = Promise.withResolvers();
     await page.route(endpoint, async (route) => {
       try {
@@ -1456,7 +1555,7 @@ async function run(
     });
     const check = dateReview
       ? reviewWeddingDate(page, credentials, seedData, fixture)
-      : exercise(page, credentials, mobile, fixture, timing ? seedData : null);
+      : exercise(page, credentials, mobile, fixture, timing ? seedData : null, recovery);
     await Promise.race([check, failedRoute.promise]);
   } finally {
     try {
@@ -1468,11 +1567,15 @@ async function run(
 }
 const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 try {
-  if (!withoutProvider) {
+  if (!withoutProvider && !timingOnly) {
+    await run(browser, true, { scheduled: true, recovery: true });
+    await run(browser, false, { scheduled: true, recovery: true });
+  }
+  if (!withoutProvider && !recoveryOnly) {
     await run(browser, false, { scheduled: true, timing: true });
     await run(browser, true, { timing: true });
   }
-  if (!timingOnly) {
+  if (!timingOnly && !recoveryOnly) {
     if (!withoutProvider) await run(browser, true, { dateReview: true });
     await run(browser, true);
     await run(browser, false);
@@ -1485,7 +1588,7 @@ try {
 } finally {
   await browser.close();
 }
-if (!timingOnly)
+if (!timingOnly && !recoveryOnly)
   console.log(
     withoutProvider
       ? "PASS mobile and desktop unavailable pricing without review requests"
