@@ -60,6 +60,16 @@ test("RSVP verification requires a visible change and the entire intended reply"
   }
 });
 
+test("acknowledged edits distinguish a repeated save from a guest restoring the original answer", () => {
+  assert.equal(verifyRsvpReply(latest, draft, latest, "saved"), "verified");
+  assert.equal(verifyRsvpReply(before, draft, before, "saved"), "conflict");
+  assert.equal(verifyRsvpReply(before, draft, latest, "saved"), "verified");
+  assert.equal(
+    verifyRsvpReply(before, draft, { ...latest, confirmed_count: 3 }, "saved"),
+    "conflict",
+  );
+});
+
 test("RSVP verification respects the public masking contract and ignores contact updates", () => {
   const first = { ...before, status: "not_sent", confirmed_count: null, note: null };
   const afterContact = { ...first, status: "sent", dietary_notes: "changed but hidden" };

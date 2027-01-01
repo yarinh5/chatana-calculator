@@ -16,6 +16,7 @@ import {
   expectedRsvpReply,
   RSVP_DATE_CONFLICT,
   RSVP_LINK_CONFLICT,
+  verifyRsvpReply,
   type RsvpReplyDraft,
   type RsvpRow,
 } from "@/lib/rsvp";
@@ -106,33 +107,49 @@ export function useRsvp(eventId: string | null | undefined) {
     return list.isSuccess && list.fetchStatus === "idle";
   }, [eventId, userId, refetchRows, refetchSettings, queryClient]);
 
-  const reloadReply = useCallback(
+  const readReply = useCallback(
     async (guestId: string) => {
       if (!eventId || !userId) return null;
-      const [list, settings] = await Promise.all([rowsQuery.refetch(), settingsQuery.refetch()]);
-      if (
-        !list.isSuccess ||
-        !settings.isSuccess ||
-        list.fetchStatus !== "idle" ||
-        settings.fetchStatus !== "idle"
-      )
-        return null;
-      const row = list.data.find((item) => item.guest_id === guestId);
-      return row ? { row, collectDietary: settings.data.rsvp_collect_dietary } : null;
+      const [list, settings] = await Promise.all([refetchRows(), refetchSettings()]);
+      if (!list.isSuccess || list.fetchStatus !== "idle") return null;
+      return {
+        row: list.data.find((item) => item.guest_id === guestId),
+        collectDietary:
+          settings.isSuccess && settings.fetchStatus === "idle"
+            ? settings.data.rsvp_collect_dietary
+            : null,
+      };
     },
-    [eventId, userId, rowsQuery, settingsQuery],
+    [eventId, userId, refetchRows, refetchSettings],
+  );
+
+  const reloadReply = useCallback(
+    async (guestId: string) => {
+      // Hydrating the editor and verifying uncertain writes require both reads.
+      const latest = await readReply(guestId);
+      if (!latest?.row || latest.collectDietary === null) return null;
+      return { row: latest.row, collectDietary: latest.collectDietary };
+    },
+    [readReply],
   );
 
   const setState = useCallback(
     async (args: RsvpReplyDraft & { row: RsvpRow; collectDietary: boolean }) => {
-      const { data, error, status } = await supabase.rpc("set_guest_rsvp_state_if_current", {
-        _expected: expectedRsvpReply(args.row, args.collectDietary),
-        _confirmed_count: args.confirmedCount ?? undefined,
-        _dietary_notes: args.collectDietary ? args.dietaryNotes : undefined,
-        _guest_id: args.row.guest_id,
-        _note: args.note,
-        _status: args.status,
-      });
+      const before = expectedRsvpReply(args.row, args.collectDietary);
+      const response = await withRequestDeadline((signal) =>
+        supabase
+          .rpc("set_guest_rsvp_state_if_current", {
+            _expected: before,
+            _confirmed_count: args.confirmedCount ?? undefined,
+            _dietary_notes: args.collectDietary ? args.dietaryNotes : undefined,
+            _guest_id: args.row.guest_id,
+            _note: args.note,
+            _status: args.status,
+          })
+          .abortSignal(signal),
+      ).catch(() => null);
+      if (!response) return "uncertain" as const;
+      const { data, error, status } = response;
       if (error?.message === "RSVP_REPLY_CHANGED") return "conflict" as const;
       if (status === 0 || status >= 500) return "uncertain" as const;
       if (error || data?.length !== 1 || data[0].guest_id !== args.row.guest_id) {
@@ -140,10 +157,19 @@ export function useRsvp(eventId: string | null | undefined) {
         await refresh();
         return "failed" as const;
       }
-      await invalidate();
+      // The RPC only acknowledges the group ID. Check the same refresh used
+      // for the list in case the guest replied before the acknowledgement arrived.
+      const latest = await readReply(args.row.guest_id).catch(() => null);
+      if (!latest) return "saved" as const;
+      if (!latest.row) return "conflict" as const;
+      // A settings outage must not hide a changed count. Use the previous
+      // visibility for comparison only, never to populate the form.
+      const current = expectedRsvpReply(latest.row, latest.collectDietary ?? args.collectDietary);
+      if (verifyRsvpReply(before, args, current, "saved") === "conflict")
+        return "conflict" as const;
       return "saved" as const;
     },
-    [invalidate, refresh],
+    [readReply, refresh],
   );
 
   const markContact = useCallback(

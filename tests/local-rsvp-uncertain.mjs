@@ -42,6 +42,7 @@ async function exercise(mobile, host) {
     serviceWorkers: "block",
   });
   try {
+    if (host && mobile) await context.clock.install();
     await context.route("**/*", (route) =>
       [app, API_URL].includes(new URL(route.request().url()).origin)
         ? route.continue()
@@ -61,10 +62,15 @@ async function exercise(mobile, host) {
     }
 
     const cases = ["recovery", "changed"];
-    if (!host && !mobile) cases.push("acknowledged");
+    if (!mobile) cases.push("acknowledged");
+    if (host && !mobile) cases.push("settingsUnavailable");
+    if (host && mobile) cases.push("timeout");
     for (const scenario of cases) {
-      const changed = scenario !== "recovery";
-      stage = changed ? "open saved reply" : "open unanswered invitation";
+      const acknowledged = scenario === "acknowledged" || scenario === "settingsUnavailable";
+      const changed = scenario === "changed" || acknowledged;
+      const stalled = scenario === "timeout";
+      const guestChangesCount = host && acknowledged;
+      stage = scenario === "recovery" ? "open unanswered invitation" : "open saved reply";
       // Start a clean view so a prior success banner cannot satisfy this check.
       await page.goto(host ? app + "/rsvp" : app + "/rsvp/" + token);
       const form = host ? page.getByRole("dialog", { name: "עריכת RSVP · " + name }) : page;
@@ -80,8 +86,7 @@ async function exercise(mobile, host) {
       const save = button(form, host ? "שמירה" : "שמירת אישור הגעה");
       const saved = page.getByText(/^נשמר:/);
       const conflict = form.getByRole("alert").filter({ hasText: "התשובה השתנתה" });
-      const draftNote =
-        scenario === "acknowledged" ? "עדכון נוסף" : changed ? "נגיע באיחור" : "נגיע יחד";
+      const draftNote = acknowledged ? "עדכון נוסף" : changed ? "נגיע באיחור" : "נגיע יחד";
       const draft = ["partially_confirmed", 2, draftNote, "צמחוני"];
       await count.fill("2");
       await note.fill(draftNote);
@@ -119,7 +124,9 @@ async function exercise(mobile, host) {
             committed.resolve(0);
           }
           await disconnect.promise;
-          if (scenario === "acknowledged") return route.fulfill({ response });
+          // The browser can have already cancelled the held response at its deadline.
+          if (stalled) return route.fulfill({ response }).catch(() => {});
+          if (acknowledged) return route.fulfill({ response });
           if (mobile && changed)
             return route.fulfill({ status: 502, json: { message: "QA_GATEWAY_ERROR" } });
         }
@@ -138,8 +145,8 @@ async function exercise(mobile, host) {
         if (changed) {
           stage = "other author changes only one field";
           const reply = {
-            _confirmed_count: 2,
-            _note: host ? "נגיע מוקדם" : draftNote,
+            _confirmed_count: guestChangesCount ? 3 : 2,
+            _note: host && !guestChangesCount ? "נגיע מוקדם" : draftNote,
             _dietary_notes: host ? "צמחוני" : "טבעוני",
           };
           if (host) {
@@ -156,7 +163,16 @@ async function exercise(mobile, host) {
           }
         }
         const path = (url) => url.origin + url.pathname === lookup;
-        if (mobile && !changed) {
+        const settings = rpc + "get_workspace_rsvp_settings";
+        let failedSettings = 0;
+        if (scenario === "settingsUnavailable") {
+          await page.route(settings, (route) => {
+            if (route.request().method() !== "POST") return route.continue();
+            failedSettings++;
+            return route.fulfill({ status: 503, json: { message: "QA_SETTINGS_UNAVAILABLE" } });
+          });
+        }
+        if (mobile && scenario === "recovery") {
           stage = "readback failed, offer a read-only check";
           const unavailable = (route) =>
             route.request().method() === "POST"
@@ -171,11 +187,14 @@ async function exercise(mobile, host) {
           assert.equal(writes, 1);
           await page.unroute(path, unavailable);
         }
-        stage = "fresh read after disconnect";
+        stage = stalled
+          ? "read back a committed reply before the stalled request returns"
+          : "fresh read after disconnect";
         const fresh = page.waitForResponse(
           (r) => r.url().split("?")[0] === lookup && r.request().method() === "POST" && r.ok(),
         );
-        if (mobile && !changed) await button(form, "בדיקת השמירה").click();
+        if (stalled) await page.clock.fastForward(20_000);
+        else if (mobile && !changed) await button(form, "בדיקת השמירה").click();
         else disconnect.resolve();
         await fresh;
         if (!changed) {
@@ -186,6 +205,10 @@ async function exercise(mobile, host) {
           assert.deepEqual(await read(), draft);
         } else {
           stage = scenario + " reply must retain the draft and show conflict";
+          if (host) {
+            await Promise.race([conflict.waitFor(), form.waitFor({ state: "hidden" })]);
+            assert.ok(await form.isVisible(), "An intervening reply must not close the editor");
+          }
           await conflict.waitFor();
           assert.ok(await save.isDisabled());
           assert.equal(await saved.count(), 0);
@@ -201,10 +224,21 @@ async function exercise(mobile, host) {
           assert.equal(await dietary.inputValue(), "צמחוני");
           assert.deepEqual(await read(), [
             "partially_confirmed",
-            2,
-            host ? "נגיע מוקדם" : draftNote,
+            guestChangesCount ? 3 : 2,
+            host && !guestChangesCount ? "נגיע מוקדם" : draftNote,
             host ? "צמחוני" : "טבעוני",
           ]);
+          if (guestChangesCount) {
+            if (scenario === "settingsUnavailable") {
+              assert.equal(failedSettings, 1);
+              await page.unroute(settings);
+            }
+            stage = "organizer explicitly loads the new guest count";
+            await button(form, "טעינת התשובה העדכנית").click();
+            await conflict.waitFor({ state: "hidden" });
+            assert.equal(await count.inputValue(), "3");
+            assert.ok(await save.isEnabled());
+          }
         }
         assert.equal(writes, 1);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

@@ -53,12 +53,13 @@ type VisibleReply = ReturnType<typeof expectedRsvpReply>;
 // keep it verbatim. Tabs and line breaks are part of the reply.
 const storedNote = (text: string) => (/^ *$/u.test(text) ? null : text);
 
-// A missing acknowledgement is not a reason to repeat a write. Only a fresh
-// read with a visible change from the original snapshot can verify the edit.
+// Without an acknowledgement, unchanged data cannot prove a write. After
+// acknowledgement the other writer may already have restored the old answer.
 export function verifyRsvpReply(
   before: VisibleReply,
   draft: RsvpReplyDraft,
   current: VisibleReply,
+  acknowledgement: "unknown" | "saved" = "unknown",
 ) {
   if (
     before.group_size !== current.group_size ||
@@ -66,6 +67,7 @@ export function verifyRsvpReply(
   )
     return "conflict";
   if (
+    acknowledgement === "unknown" &&
     before.status === current.status &&
     before.confirmed_count === current.confirmed_count &&
     before.note === current.note &&
