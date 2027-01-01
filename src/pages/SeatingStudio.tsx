@@ -36,6 +36,7 @@ import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { useAuth } from "@/hooks/use-auth";
 import { useSeatingBackground, type BackgroundPreview } from "@/hooks/useSeatingBackground";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import {
   assessSeating,
   alignSeatingItems,
@@ -155,7 +156,9 @@ const INITIAL_VIEW = fitViewport(DEFAULT_HALL);
 const EMPTY_PLAN: SeatingPlan = { tables: [], objects: [], assignments: [], hall: DEFAULT_HALL };
 
 async function fetchSavedLayouts(eventId: string): Promise<SavedSeatingLayout[]> {
-  const { data, error } = await supabase.rpc("list_seating_layouts", { _event_id: eventId });
+  const { data, error } = await withRequestDeadline((signal) =>
+    supabase.rpc("list_seating_layouts", { _event_id: eventId }).abortSignal(signal),
+  );
   if (error) throw error;
   return parseSeatingLayouts(data, eventId);
 }
@@ -517,7 +520,9 @@ function Studio({
           ? mergeSeatingLayouts(current, rows, EMPTY_PLAN)
           : loadedSeatingLayouts(rows, EMPTY_PLAN),
       );
-      if (recovering && hasUnsavedLayouts)
+      if (recovering && layoutState.pendingSave)
+        setLayoutNotice("החלופות נבדקו מול השרת. שינויים שלא נשמרו נשארו בטיוטות.");
+      else if (recovering && hasUnsavedLayouts)
         setLayoutNotice("החלופות נטענו מחדש. הטיוטות המקומיות נשארו בעריכה.");
       setLayoutLoading(false);
       clearSelection();
@@ -1570,7 +1575,9 @@ function Studio({
         await backdrop.prepareUpload(active);
       } catch {
         if (active())
-          setLayoutNotice("העלאת תמונת הרקע נכשלה. הסקיצה לא נשמרה. הטיוטה כאן ואפשר לנסות שוב.");
+          setLayoutNotice(
+            "לא הצלחנו לאמת את העלאת תמונת הרקע. הסקיצה לא נשמרה. הטיוטה כאן ואפשר לנסות שוב.",
+          );
         return;
       }
       if (!active()) return;
@@ -1580,24 +1587,28 @@ function Studio({
       let acknowledged = false;
       let failure: unknown;
       try {
-        const { data, error: saveError } = await supabase.rpc("save_seating_layout", {
-          _event_id: eventId,
-          _layout_id: draft.id,
-          // SQL accepts NULL for a new client-generated layout; generated RPC types omit that nullability.
-          _expected_version: draft.version as number,
-          _name: name,
-          _plan: JSON.parse(
-            JSON.stringify({
-              ...draft.history.present,
-              tables: draft.history.present.tables.map((table) => ({
-                ...table,
-                seatsBySide: table.seatsBySide ?? null,
-              })),
-              background: draft.history.present.background ?? null,
-            }),
-          ) as Json,
-          _activate: activate,
-        });
+        const { data, error: saveError } = await withRequestDeadline((signal) =>
+          supabase
+            .rpc("save_seating_layout", {
+              _event_id: eventId,
+              _layout_id: draft.id,
+              // SQL accepts NULL for a new client-generated layout; generated RPC types omit that nullability.
+              _expected_version: draft.version as number,
+              _name: name,
+              _plan: JSON.parse(
+                JSON.stringify({
+                  ...draft.history.present,
+                  tables: draft.history.present.tables.map((table) => ({
+                    ...table,
+                    seatsBySide: table.seatsBySide ?? null,
+                  })),
+                  background: draft.history.present.background ?? null,
+                }),
+              ) as Json,
+              _activate: activate,
+            })
+            .abortSignal(signal),
+        );
         if (saveError) throw saveError;
         const saved = parseSeatingSave(data);
         acknowledged = saved.id === draft.id && saved.version === nextVersion;
@@ -1622,7 +1633,13 @@ function Studio({
       }
       if (!active()) return;
       if (!rows && !acknowledged) {
-        setLayoutNotice(rejected);
+        setLayoutState((current) => ({
+          ...current,
+          pendingSave: { eventId, layoutId: draft.id, activate },
+        }));
+        setLayoutError(
+          "שמירת הסקיצה לא אומתה. רעננו את החלופות כדי לבדוק מה נשמר. הטיוטות יישארו כאן.",
+        );
         return;
       }
 
@@ -1696,10 +1713,14 @@ function Studio({
     setLayoutSaving(true);
     setLayoutNotice(null);
     try {
-      const { data, error: activationError } = await supabase.rpc("activate_seating_layout", {
-        _layout_id: draft.id,
-        _expected_version: expectedVersion,
-      });
+      const { data, error: activationError } = await withRequestDeadline((signal) =>
+        supabase
+          .rpc("activate_seating_layout", {
+            _layout_id: draft.id,
+            _expected_version: expectedVersion,
+          })
+          .abortSignal(signal),
+      );
       if (activationError) throw activationError;
       if (data !== true) throw new Error("Activation not confirmed");
       const rows = await fetchSavedLayouts(eventId);
@@ -1731,7 +1752,8 @@ function Studio({
     const draft = currentDraft;
     if (!window.confirm(`למחוק את החלופה ״${draft.name}״? המחיקה קבועה ולא ניתן לשחזר אותה.`))
       return;
-    if (draft.version === null) {
+    const expectedVersion = draft.version;
+    if (expectedVersion === null) {
       setLayoutState((current) => {
         const drafts = current.drafts.filter((row) => row.id !== draft.id);
         const selectedId = drafts[0].id;
@@ -1746,10 +1768,14 @@ function Studio({
     setLayoutSaving(true);
     setLayoutNotice(null);
     try {
-      const { data, error: deleteError } = await supabase.rpc("delete_seating_layout", {
-        _layout_id: draft.id,
-        _expected_version: draft.version,
-      });
+      const { data, error: deleteError } = await withRequestDeadline((signal) =>
+        supabase
+          .rpc("delete_seating_layout", {
+            _layout_id: draft.id,
+            _expected_version: expectedVersion,
+          })
+          .abortSignal(signal),
+      );
       if (deleteError) throw deleteError;
       if (data !== true) throw new Error("Deletion not confirmed");
       const rows = await fetchSavedLayouts(eventId);

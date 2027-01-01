@@ -11,7 +11,13 @@ export type LayoutDraft = {
   conflict?: boolean;
   history: SeatingHistory;
 };
-export type LayoutState = { drafts: LayoutDraft[]; selectedId: string; activeId: string | null };
+export type LayoutState = {
+  drafts: LayoutDraft[];
+  selectedId: string;
+  activeId: string | null;
+  // Editing stays locked until a successful refresh resolves the interrupted save.
+  pendingSave?: { eventId: string; layoutId: string; activate: boolean };
+};
 
 export function firstSeatingLayout(emptyPlan: SeatingPlan): LayoutState {
   const id = newSecureUuid();
@@ -81,8 +87,17 @@ export function mergeSeatingLayouts(
   emptyPlan: SeatingPlan,
 ): LayoutState {
   const remote = new Map(rows.map((row) => [row.id, row]));
+  const pending = current.pendingSave;
   const drafts = current.drafts.flatMap((draft) => {
     const row = remote.get(draft.id);
+    if (
+      row &&
+      pending?.layoutId === draft.id &&
+      matchesLayoutWrite(row, pending.eventId, draft, pending.activate)
+    ) {
+      remote.delete(row.id);
+      return [{ ...savedDraft(row), history: draft.history }];
+    }
     if (draft.version === null) {
       if (row) {
         // An unconfirmed insert and the remote layout must not share two UI entries.

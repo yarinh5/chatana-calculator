@@ -1,45 +1,11 @@
-// Start tests/local-browser-qa.mjs first, then run:
-// node tests/local-seating-background.mjs <wedding-os-qa directory> [Playwright package root]
+// Start tests/local-browser-qa.mjs first. --realtime selects the disposable sync stack.
+// node tests/local-seating-background.mjs <local QA directory> [Playwright root] [--realtime] [--webkit]
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { resolve } from "node:path";
-import { createClient } from "@supabase/supabase-js";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const [, , directory, packageRoot] = process.argv;
-if (
-  !directory ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
-    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )
-)
-  throw Error("Select the isolated wedding-os-qa workspace");
-
-function localKeys() {
-  try {
-    return JSON.parse(
-      execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    );
-  } catch {
-    throw Error("Unable to read local Supabase status");
-  }
-}
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
-if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
-  throw Error("Local keys required");
-const app = "http://127.0.0.1:8097";
-const options = {
-  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
-};
-const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
-const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
+const { API_URL, app, service, account, created, cleanupAccounts, chromium, webkit } =
+  localAuthFixture(false);
+const engine = process.argv.includes("--webkit") ? webkit : chromium;
 const button = (root, name) => root.getByRole("button", { name, exact: true });
 
 const bucketName = "wedding-documents";
@@ -56,7 +22,7 @@ async function objects(eventId) {
 
 // Auth deletion cascades the layouts. Only finish cleanup jobs for this test's
 // disposable event, never drain or acknowledge the rest of the local outbox.
-async function cleanup(userId, eventId, attempts) {
+async function cleanup(eventId, attempts) {
   const prefix = eventId + "/seating/";
   const paths = new Set(attempts);
   try {
@@ -70,7 +36,8 @@ async function cleanup(userId, eventId, attempts) {
       checked(await bucket.remove([path]), "remove test image");
     }
   } finally {
-    checked(await service.auth.admin.deleteUser(userId), "delete test owner");
+    await cleanupAccounts();
+    created.length = 0;
   }
   const jobs = async () =>
     checked(
@@ -126,7 +93,65 @@ async function checkLayout(region) {
   );
 }
 
+// Block the reads in both StrictMode mounts. Writes must use the browser's
+// original request: route.fetch can forward an empty File from WebKit.
+async function stall(page, url, action, { commit = false, file = false } = {}) {
+  const seen = Promise.withResolvers();
+  const hold = () => seen.resolve(true);
+  if (commit) {
+    await page.evaluate((url) => {
+      const original = window.fetch;
+      window.fetch = async (...args) => {
+        if (String(args[0]) !== url) return original(...args);
+        window.fetch = original;
+        const response = await original(...args);
+        return new Promise((resolve) => {
+          window.releaseReply = () => resolve(response);
+        });
+      };
+    }, url);
+  } else await page.route(url, hold);
+  try {
+    const replied = commit ? page.waitForResponse(url) : null;
+    await action();
+    if (replied) {
+      assert.ok((await replied).ok());
+      await page.waitForFunction(() => !!window.releaseReply);
+    } else assert.equal(await Promise.race([seen.promise, page.waitForTimeout(6000)]), true);
+    await page.clock.fastForward(file ? 121000 : 16000);
+  } finally {
+    if (!commit) await page.unroute(url, hold);
+    else
+      await page.evaluate(() => {
+        window.releaseReply?.();
+        delete window.releaseReply;
+      });
+  }
+}
+
 async function exercise(page, owner, eventId, attempts, mobile) {
+  const rpc = (name) => API_URL + "/rest/v1/rpc/" + name;
+  const list = rpc("list_seating_layouts");
+  const writes = [];
+  const uploads = [];
+  page.on("request", (req) => {
+    if (req.method() === "POST" && req.url().startsWith(API_URL + "/storage/v1/object/"))
+      uploads.push(new URL(req.url()).pathname);
+    if (
+      req.method() === "POST" &&
+      req.url().startsWith(rpc("")) &&
+      /\/(save|activate|delete)_seating_layout$/.test(req.url())
+    ) {
+      writes.push(req.url().split("/").at(-1));
+    }
+  });
+  const recover = async (message) => {
+    const alert = page.getByRole("alert").filter({ hasText: message });
+    await alert.waitFor({ timeout: 4500 });
+    assert.ok(await button(controls, "סקיצה חדשה").isDisabled());
+    await button(alert, "רענון חלופות").click();
+    await controls.locator("input:enabled").waitFor();
+  };
   const layouts = async () =>
     checked(
       await owner.rpc("list_seating_layouts", { _event_id: eventId }),
@@ -146,7 +171,7 @@ async function exercise(page, owner, eventId, attempts, mobile) {
     assert.equal(await fit.inputValue(), "cover");
     assert.equal(Number(await scale.inputValue()), 1.25);
     assert.equal(Number(await opacity.inputValue()), 0.65);
-    // Verify the referenced image actually decodes. Keep object URLs inside Chromium.
+    // Verify the referenced image actually decodes. Keep object URLs inside the browser.
     const geometry = await image.evaluate(async (el) => {
       const probe = new Image();
       probe.src = el.href.baseVal;
@@ -168,7 +193,12 @@ async function exercise(page, owner, eventId, attempts, mobile) {
     await page.getByText("הסקיצה נשמרה בסביבת העבודה.", { exact: true }).waitFor();
   };
 
-  await page.goto(app + "/seating");
+  if (mobile) {
+    await stall(page, list, () => page.goto(app + "/seating"));
+    await recover("לא הצלחנו לטעון את הסקיצות");
+    assert.deepEqual(writes, []);
+    console.log("PASS interrupted initial seating read and explicit recovery");
+  } else await page.goto(app + "/seating");
   const input = region.locator('input[type="file"]:enabled');
   await input.waitFor();
   const sourceId = await choice.inputValue();
@@ -190,7 +220,8 @@ async function exercise(page, owner, eventId, attempts, mobile) {
     assert.equal(await button(region, "צרפו לשמירת הסקיצה").count(), 0);
     await button(region, "בטלו תצוגה מקדימה").click();
   }
-  await input.setInputFiles(await png(page));
+  const floorImage = await png(page);
+  await input.setInputFiles(floorImage);
   await fit.selectOption("cover");
   await scale.fill("1.25");
   await opacity.fill("0.65");
@@ -202,18 +233,51 @@ async function exercise(page, owner, eventId, attempts, mobile) {
   assert.equal(attempts.length, 0, "Attaching an image may only change the draft");
 
   if (mobile) {
+    await stall(page, rpc("begin_seating_background_upload"), () => save.click(), { commit: true });
+    await page
+      .getByText(/העלאת תמונת הרקע/)
+      .first()
+      .waitFor();
+    await controls.locator("input:enabled").waitFor();
+    assert.deepEqual(uploads, []);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(await checkImage(), geometry);
+    // Explicit rejection by Storage on the first upload.
     await save.click();
     await page
-      .getByText(/העלאת תמונת הרקע נכשלה/)
+      .getByText(/לא הצלחנו לאמת את העלאת תמונת הרקע/)
       .first()
       .waitFor();
     assert.equal(attempts.length, 1);
     assert.equal((await layouts()).length, 0);
     assert.equal((await objects(eventId)).length, 0);
     assert.deepEqual(await checkImage(), geometry);
-  }
-  await saveDraft();
-  assert.equal(attempts.length, mobile ? 2 : 1);
+    // The second upload reaches Storage, but the page never gets its reply.
+    const storage = API_URL + "/storage/v1/object/" + bucketName + "/" + attempts[0];
+    await stall(page, storage, () => save.click(), { commit: true, file: true });
+    await controls.locator("input:enabled").waitFor();
+    await page
+      .getByText(/העלאת תמונת הרקע/)
+      .first()
+      .waitFor();
+    assert.deepEqual(uploads, [new URL(storage).pathname, new URL(storage).pathname]);
+    const stored = await objects(eventId);
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].metadata.size, floorImage.buffer.length);
+    assert.deepEqual(writes, []);
+    assert.equal((await layouts()).length, 0);
+    assert.deepEqual(await checkImage(), geometry);
+    // On retry the reservation RPC must find the uploaded object. The write
+    // itself is verified by reading back its revision, without a second POST.
+    await stall(page, rpc("save_seating_layout"), () => save.click(), { commit: true });
+    await page
+      .getByText(/השמירה אומתה מול הסקיצה בשרת/)
+      .first()
+      .waitFor();
+    console.log("PASS interrupted reservation, stored image, save acknowledgement and no replay");
+  } else await saveDraft();
+  assert.deepEqual(writes, ["save_seating_layout"]);
+  assert.equal(uploads.length, mobile ? 2 : 1);
   const first = await layouts();
   assert.equal(first.length, 1);
   assert.ok(first[0].id === sourceId && first[0].is_active);
@@ -230,15 +294,17 @@ async function exercise(page, owner, eventId, attempts, mobile) {
   const files = await objects(eventId);
   assert.ok(files.length === 1 && files[0].name === background.id);
   // A failed private download must not erase geometry or silently drop the stored reference.
-  if (!mobile) {
-    const pattern = "**/storage/v1/object/**/seating/" + background.id + "*";
+  const pattern = API_URL + "/storage/v1/object/**/seating/" + background.id + "*";
+  if (mobile) {
+    await stall(page, pattern, () => page.reload(), { file: true });
+  } else {
     await page.route(pattern, (route) => route.abort(), { times: 1 });
     await page.reload();
-    await region.getByText(/לא הצלחנו להציג את התמונה/).waitFor();
-    assert.equal(await image.count(), 0);
-    assert.deepEqual((await layouts())[0].plan.background, background);
-    await button(region, "נסו שוב").click();
-  } else await page.reload();
+  }
+  await region.getByText(/לא הצלחנו להציג את התמונה/).waitFor();
+  assert.equal(await image.count(), 0);
+  assert.deepEqual((await layouts())[0].plan.background, background);
+  await button(region, "נסו שוב").click();
   assert.deepEqual(await checkImage(), geometry);
 
   await button(controls, "סקיצה חדשה").click();
@@ -246,7 +312,12 @@ async function exercise(page, owner, eventId, attempts, mobile) {
   assert.ok(emptyId !== sourceId);
   await image.waitFor({ state: "detached" });
   assert.equal(await remove.count(), 0);
-  await saveDraft();
+  if (mobile) {
+    await stall(page, list, () => save.click());
+    await recover("הסקיצה נשמרה, אך מצב החלופות לא אומת מחדש");
+    assert.equal(await choice.inputValue(), emptyId);
+    assert.equal(await save.isDisabled(), true);
+  } else await saveDraft();
   const empty = (await layouts()).find((row) => row.id === emptyId);
   assert.ok(empty && !empty.plan.background);
   await choice.selectOption(sourceId);
@@ -268,7 +339,7 @@ async function exercise(page, owner, eventId, attempts, mobile) {
   assert.ok(detached && !detached.plan.background);
   const original = final.find((row) => row.id === sourceId);
   assert.ok(original?.is_active && original.plan.background?.id === background.id);
-  assert.equal(attempts.length, mobile ? 2 : 1, "Switching and copying should reuse the image");
+  assert.equal(uploads.length, mobile ? 2 : 1, "Switching and copying should reuse the image");
   await page.reload();
   assert.deepEqual(await checkImage(), geometry);
   assert.ok((await choice.inputValue()) === sourceId);
@@ -276,24 +347,70 @@ async function exercise(page, owner, eventId, attempts, mobile) {
   await image.waitFor({ state: "detached" });
   await checkLayout(region);
   await checkLayout(controls);
+  if (mobile) {
+    const activate = button(controls, "סמן כפעילה");
+    await stall(page, rpc("activate_seating_layout"), () => activate.click(), { commit: true });
+    await recover("לא הצלחנו לאמת איזו חלופה פעילה");
+    assert.ok(await activate.isDisabled());
+    assert.equal((await layouts()).find((row) => row.is_active)?.id, copyId);
+    await choice.selectOption(emptyId);
+    page.once("dialog", (d) => d.accept());
+    await stall(page, rpc("delete_seating_layout"), () => button(controls, "מחק חלופה").click(), {
+      commit: true,
+    });
+    await recover("מצב החלופות אינו מאומת");
+    assert.equal(await choice.inputValue(), copyId);
+    assert.equal(await choice.locator("option").count(), 2);
+    assert.deepEqual((await layouts()).map((r) => r.id).sort(), [copyId, sourceId].sort());
+    assert.deepEqual(writes, [
+      ...Array(4).fill("save_seating_layout"),
+      "activate_seating_layout",
+      "delete_seating_layout",
+    ]);
+    console.log(
+      "PASS download, save verification, activation and deletion recovery without replay",
+    );
+    // A longer disconnect costs both the write acknowledgement and the follow-up
+    // read. Confirming the outcome must leave an unrelated local draft intact.
+    const name = controls.getByRole("textbox", { name: "שם הסקיצה" });
+    await choice.selectOption(sourceId);
+    await name.fill("טיוטה נפרדת");
+    await choice.selectOption(copyId);
+    const previous = (await layouts()).find((row) => row.id === copyId);
+    await name.fill("מפת קבלה");
+    for (const commit of [false, true]) {
+      const before = writes.length;
+      await stall(page, list, () =>
+        stall(page, rpc("save_seating_layout"), () => save.click(), { commit }),
+      );
+      await recover("שמירת הסקיצה לא אומתה");
+      assert.equal(await choice.inputValue(), copyId);
+      assert.equal(await name.inputValue(), "מפת קבלה");
+      assert.equal(await save.isDisabled(), commit);
+      assert.ok(
+        await button(controls, "מחק חלופה").isEnabled(),
+        "No false conflict after recovery",
+      );
+      const row = (await layouts()).find((layout) => layout.id === copyId);
+      assert.equal(row.version, previous.version + Number(commit));
+      assert.equal(row.name, commit ? "מפת קבלה" : previous.name);
+      assert.equal(writes.length, before + 1);
+    }
+    await choice.selectOption(sourceId);
+    assert.equal(await name.inputValue(), "טיוטה נפרדת");
+    assert.ok(await save.isEnabled());
+    console.log("PASS missed write and verification, exact recovery and independent edits");
+  }
 }
 
 async function run(browser, mobile) {
-  const credentials = {
-    email: "qa-background-" + randomUUID() + "@example.test",
-    password: randomUUID() + randomUUID(),
-  };
-  const { user } = checked(
-    await service.auth.admin.createUser({ ...credentials, email_confirm: true }),
-    "create test owner",
-  );
+  const credentials = await account();
   const attempts = [];
   let context, eventId;
   try {
-    const owner = createClient(API_URL, ANON_KEY, options);
-    checked(await owner.auth.signInWithPassword(credentials), "test sign in");
+    const owner = credentials.client;
     eventId = checked(
-      await owner.from("events").select("id").eq("owner_id", user.id).single(),
+      await owner.from("events").select("id").eq("owner_id", credentials.id).single(),
       "owner event",
     ).id;
     assert.ok(uuid.test(eventId));
@@ -327,8 +444,10 @@ async function run(browser, mobile) {
       }
       return route.continue();
     });
-    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+    await context.routeWebSocket("**/*", (ws) => ws.close());
     const page = await context.newPage();
+    await page.clock.install();
+    page.setDefaultTimeout(9000);
     try {
       await page.goto(app + "/login");
       await page.locator('input[type="email"]').fill(credentials.email);
@@ -343,11 +462,11 @@ async function run(browser, mobile) {
     try {
       await context?.close();
     } finally {
-      await cleanup(user.id, eventId, attempts);
+      await cleanup(eventId, attempts);
     }
   }
 }
-const browser = await chromium.launch();
+const browser = await engine.launch();
 try {
   await run(browser, true);
   await run(browser, false);
@@ -355,5 +474,6 @@ try {
   await browser.close();
 }
 console.log(
+  engine.name(),
   "PASS local seating background preview, saved geometry, failed upload recovery, independent alternatives, mobile and desktop",
 );

@@ -88,6 +88,31 @@ test("a missing reply requires the same event, layout, content, expected revisio
   assert.ok(!matchesLayoutWrite(row, one.eventId, created, false));
 });
 
+test("after two missing replies only the matching pending revision can clear a draft", () => {
+  const current = firstSeatingLayout(empty);
+  const local = current.drafts[0];
+  local.name = "חלופת קבלה";
+  local.history.past = [empty];
+  current.pendingSave = { eventId: one.eventId, layoutId: local.id, activate: true };
+  const row = { ...one, id: local.id, name: local.name };
+  const saved = mergeSeatingLayouts(current, [row], empty);
+  assert.equal(saved.drafts.length, 1);
+  assert.equal(saved.drafts[0].version, 1);
+  assert.equal(saved.drafts[0].history, local.history);
+  assert.ok(!layoutIsDirty(saved.drafts[0]));
+  assert.equal(saved.pendingSave, undefined);
+  for (const patch of [{ isActive: false }, { name: "עריכת שותף" }, { version: 2 }]) {
+    const [draft] = mergeSeatingLayouts(current, [{ ...row, ...patch }], empty).drafts;
+    assert.ok(draft.conflict);
+    assert.equal(draft.name, local.name);
+    assert.equal(draft.version, null);
+  }
+  const absent = mergeSeatingLayouts(current, [], empty);
+  assert.ok(layoutIsDirty(absent.drafts[0]));
+  assert.equal(absent.pendingSave, undefined);
+  assert.ok(mergeSeatingLayouts(absent, [row], empty).drafts[0].conflict);
+});
+
 test("server row order is immaterial, but background and assignment edits remain conflicts", () => {
   const tbl = (id, number) => ({
     id,

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { DOCUMENT_BUCKET } from "@/lib/event-documents";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import type { SeatingBackground } from "@/lib/seating-domain";
 import type { LayoutDraft } from "@/lib/seating-layout-state";
 import { newSecureUuid } from "@/lib/secure-uuid";
@@ -12,13 +13,22 @@ type LocalPreview = { layoutId: string; file: File; placement: SeatingBackground
 
 const formats = new Set(["image/png", "image/jpeg", "image/webp"]);
 const maxUploadBytes = 10 * 1024 * 1024;
+// A floor plan can be 10 MB. Allow longer for its bytes than for the metadata RPC.
+const imageTransferMs = 120_000;
 
 function path(eventId: string, id: string) {
   return eventId + "/seating/" + id;
 }
 
-async function download(eventId: string, id: string) {
-  const { data, error } = await supabase.storage.from(DOCUMENT_BUCKET).download(path(eventId, id));
+async function download(eventId: string, id: string, parent: AbortSignal) {
+  const { data, error } = await withRequestDeadline(
+    (signal) =>
+      supabase.storage
+        .from(DOCUMENT_BUCKET)
+        .download(path(eventId, id), {}, { signal, cache: "no-store" }),
+    parent,
+    imageTransferMs,
+  );
   if (error || !data || !formats.has(data.type) || data.size > maxUploadBytes)
     throw new Error("Invalid background");
   return data;
@@ -62,18 +72,18 @@ export function useSeatingBackground(
   useEffect(() => {
     setImage(null);
     if (!id) return;
-    let active = true;
+    const controller = new AbortController();
     let url: string | undefined;
     setFailedId(null);
     async function open(imageId: string) {
       try {
-        const blob = file ?? (await download(eventId, imageId));
-        if (!active) return;
+        const blob = file ?? (await download(eventId, imageId, controller.signal));
+        if (controller.signal.aborted) return;
         const probe = new Image();
         url = URL.createObjectURL(blob);
         probe.src = url;
         await probe.decode();
-        if (!active) return;
+        if (controller.signal.aborted) return;
         if (
           !probe.naturalWidth ||
           !probe.naturalHeight ||
@@ -87,12 +97,12 @@ export function useSeatingBackground(
           imageHeight: probe.naturalHeight,
         });
       } catch {
-        if (active) setFailedId(imageId);
+        if (!controller.signal.aborted) setFailedId(imageId);
       }
     }
     void open(id);
     return () => {
-      active = false;
+      controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
   }, [eventId, id, file, retry]);
@@ -137,15 +147,27 @@ export function useSeatingBackground(
     if (!target) return;
     const imageFile = files.current.get(target.id);
     if (!imageFile) return;
-    const { data, error } = await supabase.rpc("begin_seating_background_upload", {
-      _event_id: eventId,
-      _image_id: target.id,
-    });
+    const { data, error } = await withRequestDeadline((signal) =>
+      supabase
+        .rpc("begin_seating_background_upload", {
+          _event_id: eventId,
+          _image_id: target.id,
+        })
+        .abortSignal(signal),
+    );
     if (error || typeof data !== "boolean") throw error ?? new Error("Reservation failed");
     if (data || !active()) return;
-    const { error: uploadError } = await supabase.storage
-      .from(DOCUMENT_BUCKET)
-      .upload(path(eventId, target.id), imageFile, { contentType: imageFile.type, upsert: false });
+    // The SDK upload has no cancellation signal. On an interrupted wait, stop
+    // before saving the layout. An explicit retry rechecks the same path above.
+    const { error: uploadError } = await withRequestDeadline(
+      () =>
+        supabase.storage.from(DOCUMENT_BUCKET).upload(path(eventId, target.id), imageFile, {
+          contentType: imageFile.type,
+          upsert: false,
+        }),
+      undefined,
+      imageTransferMs,
+    );
     if (uploadError) throw uploadError;
   }
 
