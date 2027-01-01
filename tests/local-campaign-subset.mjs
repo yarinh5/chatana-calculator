@@ -112,6 +112,13 @@ async function exercise(mobile) {
       assert.ok(!actual.includes(removed));
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     };
+    const returnToManual = async (kind, ids) => {
+      stage = "retain manual filter " + kind;
+      await audience.selectOption("all");
+      await audience.selectOption("manual");
+      assert.equal(await subset.inputValue(), kind);
+      await preview(ids);
+    };
     const saved = async (kind, ids) => {
       const [row] = await rpc("get_workspace_rsvp_campaign_draft", event);
       assert.deepEqual(row.draft.manualGuestIds, [...ids].sort());
@@ -153,8 +160,10 @@ async function exercise(mobile) {
     await preview([first, second]);
     assert.ok(await save.isDisabled());
     await saved("awaiting_only", reminders);
+    await returnToManual("awaiting_only", [first, second]);
     await subset.selectOption("unanswered");
     await preview(reminders);
+    await returnToManual("unanswered", reminders);
 
     stage = "eligible recipients within first invitations";
     await audience.selectOption("not_sent");
@@ -167,6 +176,7 @@ async function exercise(mobile) {
     await refresh();
     await preview([second]);
     await saved("not_sent", [first, second]);
+    await returnToManual("not_sent", [second]);
     assert.ok(await save.isDisabled());
     await subset.selectOption("all");
     await preview([first, second]);
@@ -187,6 +197,9 @@ async function exercise(mobile) {
     );
 
     stage = "public answer outlives its link in first-invitation filters";
+    await subset.selectOption("not_sent");
+    await page.getByText(/קבוצות שהוצאו מהבחירה/).waitFor();
+    await preview([kept, second]);
     const visitor = createClient(API_URL, ANON_KEY, options);
     const [{ token }] = await rpc("issue_guest_rsvp_link", { _guest_id: second });
     checked(await visitor.rpc("get_public_rsvp", { _token: token }));
@@ -202,9 +215,40 @@ async function exercise(mobile) {
     assert.deepEqual(await rpc(replyIdsRpc, event), [second]);
     assert.ok((await visitor.rpc(replyIdsRpc, event)).error);
     assert.ok((await owner.rpc(replyIdsRpc, { _event_id: randomUUID() })).error);
-    await refresh();
-    await subset.selectOption("not_sent");
+    stage = "header refresh updates history, names and side without replacing unsaved edits";
+    const message = page.getByRole("textbox", { name: "נוסח ההודעה", exact: true });
+    const unsaved = "שלום $שם פרטי, נשמח לראותכם $קישור";
+    await message.fill(unsaved);
+    await rpc("update_workspace_guest_details", {
+      _guest_id: kept,
+      _phone: "+972501000311",
+      _side: "כלה",
+    });
+    await rpc("save_workspace_recipient_names", {
+      ...event,
+      _changes: [
+        {
+          guest_id: kept,
+          expected_phone: "+972501000311",
+          expected_name: null,
+          first_name: "נועה",
+        },
+      ],
+    });
+    await button(page.locator("main header"), "רענון").click();
+    await page.getByText(/מתאימות כעת 1 מתוך 3/).waitFor();
     await preview([kept]);
+    assert.equal(await message.inputValue(), unsaved);
+    await page.locator("pre").filter({ hasText: "שלום נועה," }).waitFor();
+    stage = "refreshed side selects only the updated guest";
+    await audience.selectOption("side");
+    await page.getByRole("combobox", { name: "צד", exact: true }).selectOption("כלה");
+    await preview([kept]);
+    await audience.selectOption("manual");
+    assert.equal(await subset.inputValue(), "not_sent");
+    await preview([kept]);
+    // The other groups do not have a first name for a personal greeting.
+    await button(page, "נוסח כללי").click();
     await subset.selectOption("all");
     await preview(reminders);
     await audience.selectOption("not_sent");
@@ -224,6 +268,12 @@ async function exercise(mobile) {
     await page.unroute(historyRoute);
     await button(page, "בדקו שוב הזמנות קודמות").click();
     await review.getByText("נמצאו 2 מתוך 2 קבוצות").waitFor();
+    stage = "explicit reload restores the saved manual filter and checked groups";
+    await confirm(page, button(page, "טען גרסה שמורה"), true);
+    await page.getByText(/מתאימות כעת 0 מתוך 2/).waitFor();
+    assert.equal(await subset.inputValue(), "not_sent");
+    await subset.selectOption("all");
+    await preview([first, second]);
     assert.deepEqual(writes, [saveRpc, saveRpc]);
   } finally {
     try {
@@ -240,7 +290,7 @@ try {
     try {
       await exercise(mobile);
       console.log(
-        "PASS campaign subset, duplicate, reload, partial, contact, retired public reply, history retry",
+        "PASS campaign subset, retained filter, duplicate, reload, partial, contact, header refresh, retired public reply, history retry",
         engine,
         viewport,
       );

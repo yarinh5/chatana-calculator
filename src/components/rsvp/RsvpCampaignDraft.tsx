@@ -4,6 +4,7 @@ import { InvitationLinkNotice } from "@/components/InvitationLinkNotice";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
+import { rsvpAudienceKey } from "@/hooks/useRsvp";
 import { supabase } from "@/integrations/supabase/client";
 import { normalizePhone, normalizeRecipientFirstName } from "@/lib/contact-import";
 import { validPreviousInvitations } from "@/lib/campaign-review";
@@ -192,9 +193,12 @@ export function RsvpCampaignDraft({
   const importSelection = useRef(importedGuestIds);
   const reminderSelection = useRef(reminderGuestIds);
   const keepImported = importReview?.keep;
-  const [audienceKind, setSelectionKind] = useState<StoredAudienceKind>(defaultAudience.current);
-  const selectionKind = isMainAudience(audienceKind) ? audienceKind : "manual";
-  const manualFilter = manualFilterForKind(audienceKind) ?? "all";
+  const [selectionKind, setSelectionKind] = useState<SelectionKind>(defaultAudience.current);
+  // Exploring another audience must not widen the checked selection when returning.
+  const [lastManualFilter, setManualFilter] = useState<ManualCampaignFilter>("all");
+  const manualFilter = selectionKind === "manual" ? lastManualFilter : "all";
+  const audienceKind =
+    selectionKind === "manual" ? manualCampaignKinds[manualFilter] : selectionKind;
   const retainedFilter: ManualCampaignFilter =
     selectionKind === "manual"
       ? manualFilter
@@ -282,10 +286,7 @@ export function RsvpCampaignDraft({
   const [senderSource, setSenderSource] = useState<"central" | "couple">("central");
   const [draftLoading, setDraftLoading] = useState(true);
   const [draftLoadError, setDraftLoadError] = useState(false);
-  const [draftRequest, setDraftRequest] = useState<{
-    savedOnly: boolean;
-    refreshMetadata?: boolean;
-  }>({ savedOnly: false });
+  const [draftRequest, setDraftRequest] = useState({ savedOnly: false });
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
   const [draftVersion, setDraftVersion] = useState<number | null>(null);
   const [savedDraftJson, setSavedDraftJson] = useState<string | null>(null);
@@ -302,8 +303,9 @@ export function RsvpCampaignDraft({
     [manualIds, currentGuestIds, rowsSourceReady],
   );
   const checkPrevious = retainedFilter === "not_sent";
+  const audienceKey = rsvpAudienceKey(eventId, user?.id);
   const previousQuery = useQuery({
-    queryKey: ["rsvp-campaign-previous", user?.id, eventId],
+    queryKey: [...audienceKey, "previous"],
     enabled: checkPrevious && !!user?.id,
     retry: false,
     gcTime: 0,
@@ -330,7 +332,7 @@ export function RsvpCampaignDraft({
   const previousAvailable = !checkPrevious || (!!previousQuery.data && !previousQuery.error);
   const previousReady = previousAvailable && (!checkPrevious || !previousQuery.isFetching);
   const metadataQuery = useQuery<Record<string, GuestMetadata>, Error>({
-    queryKey: ["rsvp-campaign-guest-metadata", user?.id, eventId],
+    queryKey: [...audienceKey, "guest-metadata"],
     enabled: canViewGuests,
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
@@ -357,7 +359,7 @@ export function RsvpCampaignDraft({
     },
   });
   const recipientNamesQuery = useQuery<Record<string, RecipientName>, Error>({
-    queryKey: ["rsvp-campaign-recipient-names", user?.id, eventId],
+    queryKey: [...audienceKey, "recipient-names"],
     enabled: !!user?.id,
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
@@ -384,6 +386,7 @@ export function RsvpCampaignDraft({
     previousWeddingDateRef.current = weddingDate;
     if (eventChanged) {
       setSelectionKind("all");
+      setManualFilter("all");
       setCategory("");
       setSide("משותף");
       setManualIds(new Set());
@@ -431,8 +434,6 @@ export function RsvpCampaignDraft({
     };
   }, [eventId]);
 
-  const { refetch: refetchNames } = recipientNamesQuery;
-  const { refetch: refetchMetadata } = metadataQuery;
   useEffect(() => {
     let cancelled = false;
     const lifecycle = lifecycleRef.current;
@@ -446,11 +447,7 @@ export function RsvpCampaignDraft({
       if ((saved && !imported) || reminder) {
         // A partner can add a group and save it while our list is open.
         // Never reconcile the new IDs against the list from before that save.
-        const [ready] = await Promise.all([
-          onRetryRows(),
-          draftRequest.savedOnly && refetchNames(),
-          draftRequest.refreshMetadata && refetchMetadata(),
-        ]);
+        const ready = await onRetryRows();
         if (cancelled || lifecycle !== lifecycleRef.current) return;
         if (!ready) throw Error("Campaign recipients unavailable");
       }
@@ -482,7 +479,8 @@ export function RsvpCampaignDraft({
         draft.manualGuestIds = [...selected];
         if (reminder) draft.plannedSendLocal = "";
       }
-      setSelectionKind(draft.selectionKind);
+      setSelectionKind(isMainAudience(draft.selectionKind) ? draft.selectionKind : "manual");
+      setManualFilter(manualFilterForKind(draft.selectionKind) ?? "all");
       setCategory(draft.category);
       setSide(draft.side);
       setManualIds(new Set(draft.manualGuestIds));
@@ -513,7 +511,7 @@ export function RsvpCampaignDraft({
     return () => {
       cancelled = true;
     };
-  }, [eventId, draftRequest, keepImported, onRetryRows, refetchNames, refetchMetadata]);
+  }, [eventId, draftRequest, keepImported, onRetryRows]);
 
   const draftToSave: PersistedCampaignDraft = {
     selectionKind: audienceKind,
@@ -574,7 +572,7 @@ export function RsvpCampaignDraft({
         .join("\n");
       if (!window.confirm(warning)) return;
     }
-    setDraftRequest({ savedOnly: true, refreshMetadata: canViewGuests });
+    setDraftRequest({ savedOnly: true });
   };
 
   // Do not reselect groups that the host already unchecked, even after
@@ -746,12 +744,7 @@ export function RsvpCampaignDraft({
         ? () => void recipientNamesQuery.refetch()
         : undefined,
   };
-  const refreshSources = () => {
-    onRetryRows();
-    if (canViewGuests) void metadataQuery.refetch();
-    if (checkPrevious) void previousQuery.refetch();
-    void recipientNamesQuery.refetch();
-  };
+  const refreshSources = () => void onRetryRows();
   const categories = useMemo(
     () =>
       [
@@ -958,8 +951,7 @@ export function RsvpCampaignDraft({
         setNameNotice(
           "הפרטים השתנו. השמות לא נשמרו. השוו את העריכות למידע המעודכן לפני שמירה נוספת.",
         );
-        onRetryRows();
-        await recipientNamesQuery.refetch();
+        await onRetryRows();
         return;
       }
       if (error && reply && reply.status >= 400 && reply.status < 500) {
@@ -1495,9 +1487,7 @@ export function RsvpCampaignDraft({
             סינון בתוך הבחירה הידנית
             <select
               value={manualFilter}
-              onChange={(event) =>
-                setSelectionKind(manualCampaignKinds[event.target.value as ManualCampaignFilter])
-              }
+              onChange={(event) => setManualFilter(event.target.value as ManualCampaignFilter)}
               disabled={savingDraft || savingNames || !!issuingGuestId}
               className="mt-1 min-h-11 w-full rounded-xl border border-input bg-background px-3"
             >
@@ -1567,9 +1557,9 @@ export function RsvpCampaignDraft({
             type="button"
             className="min-h-11 rounded-lg px-2 font-semibold underline focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() =>
-              setSelectionKind(
-                selectionKind === "manual" ? "manual_awaiting_only" : "awaiting_only",
-              )
+              selectionKind === "manual"
+                ? setManualFilter("awaiting_only")
+                : setSelectionKind("awaiting_only")
             }
           >
             {selectionKind === "manual"
@@ -1837,7 +1827,8 @@ export function RsvpCampaignDraft({
                   disabled={savingDraft || savingNames || !!issuingGuestId || !selectionSourceReady}
                   onSelectGroups={(ids) => {
                     setManualIds(new Set(ids));
-                    setSelectionKind(manualCampaignKinds[retainedFilter]);
+                    setManualFilter(retainedFilter);
+                    setSelectionKind("manual");
                     toast.info(
                       `נבחרו ${ids.length} קבוצות לטיוטה. אפשר לערוך את הבחירה הידנית למעלה.`,
                     );

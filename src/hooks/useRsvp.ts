@@ -30,6 +30,8 @@ const rowsKey = (eventId: string | null | undefined, userId: string | undefined)
   ["rsvp", eventId, "rows", userId] as const;
 const settingsKey = (eventId: string | null | undefined, userId: string | undefined) =>
   ["rsvp", eventId, "settings", userId] as const;
+export const rsvpAudienceKey = (eventId: string, userId: string | undefined) =>
+  ["rsvp", eventId, "campaign-audience", userId] as const;
 const EMPTY_RSVP_ROWS: RsvpRow[] = [];
 
 export function useRsvp(eventId: string | null | undefined) {
@@ -80,9 +82,14 @@ export function useRsvp(eventId: string | null | undefined) {
   const { refetch: refetchSettings } = settingsQuery;
   const refresh = useCallback(async () => {
     if (!eventId || !userId) return false;
-    const [list] = await Promise.all([refetchRows(), refetchSettings()]);
+    const [list] = await Promise.all([
+      refetchRows(),
+      refetchSettings(),
+      // Only refresh sources used by an open editor. Each gates its own actions on failure.
+      queryClient.refetchQueries({ queryKey: rsvpAudienceKey(eventId, userId), type: "active" }),
+    ]);
     return list.isSuccess && list.fetchStatus === "idle";
-  }, [eventId, userId, refetchRows, refetchSettings]);
+  }, [eventId, userId, refetchRows, refetchSettings, queryClient]);
 
   const reloadReply = useCallback(
     async (guestId: string) => {
