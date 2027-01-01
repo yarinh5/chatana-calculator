@@ -26,6 +26,7 @@ async function station(actor, sharedId) {
       : route.abort(),
   );
   await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|45321)\/)/, (ws) => ws.close());
+  if (mobile) await context.clock.install();
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   const posted = [];
@@ -63,15 +64,16 @@ async function station(actor, sharedId) {
   return { page, card, amount, count, search, show, focus, update, requests };
 }
 
-// The actual write finishes on the local server before another operator acts.
-// Only its HTTP response is delayed. Realtime and masked reads stay enabled.
-async function holdSave(station, submit, whilePending) {
-  const target = rpc + "set_workspace_guest_reception*";
+// The server finishes the first request. Delay only that HTTP response.
+async function holdResponse(station, name, submit, whilePending) {
+  const target = rpc + name + "*";
   const release = Promise.withResolvers();
   const committed = Promise.withResolvers();
   const delivered = Promise.withResolvers();
+  let held = false;
   const hold = async (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
+    if (held || route.request().method() !== "POST") return route.fallback();
+    held = true;
     const response = await route.fetch({ maxRedirects: 0 });
     committed.resolve(response.ok());
     await release.promise;
@@ -91,13 +93,19 @@ async function holdSave(station, submit, whilePending) {
         ),
       ]),
     );
-    await station.card.getByText("שומרים...").waitFor();
     await whilePending();
   } finally {
     release.resolve();
     await Promise.race([delivered.promise, station.page.waitForTimeout(2000)]);
     await station.page.unroute(target, hold);
   }
+}
+
+async function holdSave(station, submit, whilePending) {
+  await holdResponse(station, "set_workspace_guest_reception", submit, async () => {
+    await station.card.getByText("שומרים...").waitFor();
+    await whilePending();
+  });
   await station.card.getByText("שומרים...").waitFor({ state: "hidden" });
 }
 
@@ -167,8 +175,20 @@ try {
   stage = "remote changes preserve both drafts and require explicit review";
   await b.count.fill("2");
   await b.amount.fill("810");
-  await a.update(3);
-  await b.show(3);
+  await b.page.waitForLoadState("networkidle");
+  stage = "a stalled gift read cannot block a new arrival on the other station";
+  const pairedRead = b.page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().startsWith(rpc + "list_workspace_guests"),
+  );
+  await holdResponse(b, "list_guest_gifts", b.focus, async () => {
+    await pairedRead;
+    await a.update(3);
+    await b.focus();
+    await b.page.clock.fastForward(16_000);
+    await b.show(3);
+    assert.equal(await b.count.inputValue(), "2");
+    assert.equal(await b.amount.inputValue(), "810");
+  });
   const conflict = b.card.getByRole("alert").filter({ hasText: "עודכנו בעמדה אחרת" });
   await conflict.waitFor();
   assert.equal(await b.count.inputValue(), "2");
@@ -193,6 +213,31 @@ try {
   assert.equal(await b.amount.inputValue(), "460");
   console.log("PASS two conflicting drafts retained until explicit review");
 
+  stage = "a stalled guest read reports stale data and recovers without clearing an edit";
+  await b.count.fill("2");
+  await holdResponse(b, "list_workspace_guests", b.focus, async () => {
+    const alert = b.page.getByRole("alert").filter({ hasText: "רשימת המוזמנים לא התעדכנה" });
+    await b.page.clock.fastForward(16_000);
+    await alert.waitFor();
+    assert.equal(await b.count.inputValue(), "2");
+    assert.ok(await button(b.card, "שמור הגעה חלקית").isDisabled());
+    await b.focus();
+    await alert.waitFor({ state: "hidden" });
+    assert.ok(await button(b.card, "שמור הגעה חלקית").isEnabled());
+    await a.update(4);
+    await b.show(4);
+  });
+  // The original reply contains 3 arrivals. A late delivery must not undo 4.
+  await b.page.waitForLoadState("networkidle");
+  await b.show(4);
+  await conflict.waitFor();
+  assert.equal(await b.count.inputValue(), "2");
+  b.page.once("dialog", (d) => d.accept());
+  await button(b.card, "סגור פרטים").click();
+  await button(b.card, "הגעה חלקית / מתנה").click();
+  assert.equal(await b.count.inputValue(), "4");
+  console.log("PASS background deadlines release guest and gift reads, retain drafts and recover");
+
   stage = "a gift-restricted event manager still sees arrivals without gift details";
   const [member] = await owner.rpc("list_workspace_members", scope);
   let maskedReads;
@@ -210,7 +255,7 @@ try {
       });
       await b.focus();
       await b.amount.waitFor({ state: "hidden" });
-      await b.show(3);
+      await b.show(4);
       maskedReads = b.requests("list_guest_gifts");
     },
   );
@@ -230,7 +275,7 @@ try {
   assert.equal(b.requests("list_guest_gifts"), ledgerReads);
   assert.equal(await b.page.getByText("500 ₪", { exact: true }).count(), 0);
   assert.equal(b.requests("set_workspace_guest_reception"), 2);
-  assert.equal(a.requests("set_workspace_guest_reception"), 3);
+  assert.equal(a.requests("set_workspace_guest_reception"), 4);
   assert.equal((await read()).gift_amount, 500);
   console.log("PASS restricted operator sees the next change without access to gifts");
 

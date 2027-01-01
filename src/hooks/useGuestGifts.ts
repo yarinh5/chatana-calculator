@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { allOverviewRows } from "@/lib/dashboard-overview";
+import { readReceptionPage } from "./useReceptionSync";
 
 // Generated RPC args omit nullable gift fields, including the initial version.
 type RpcError = { code?: string; message: string };
@@ -125,9 +126,8 @@ export function useGuestGifts(eventId: string | null) {
           const query = giftClient
             .rpc("list_guest_gifts", { _event_id: eventId }, { count: "exact" })
             .order("id", { ascending: true });
-          const response = await (background ? query.abortSignal(background) : query).range(
-            from,
-            to,
+          const response = await readReceptionPage(background, (signal) =>
+            (signal ? query.abortSignal(signal) : query).range(from, to),
           );
           if (!current()) throw new Error("Gift request is no longer active");
           if (!Array.isArray(response.data)) throw new Error("Invalid gift response");

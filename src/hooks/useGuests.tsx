@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
+import { readReceptionPage } from "./useReceptionSync";
 import { contactSearch } from "@/lib/contact-import";
 import type { GuestSide } from "@/lib/guest-domain";
 
@@ -121,7 +122,9 @@ export function useGuests(
             .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
             .order("id")
             .range(from, to);
-          return background ? query.abortSignal(background) : query;
+          return readReceptionPage(background, (signal) =>
+            signal ? query.abortSignal(signal) : query,
+          );
         });
         if (!current()) return false;
         setGuests(rows.map(rowToGuest));
