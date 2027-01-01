@@ -112,15 +112,44 @@ test("savings caps the fixed option, rounds up the unit discount and keeps signe
   assert.equal(r.perSeat, 8.83);
   assert.equal(r.costAfter, 556.67);
   assert.equal(r.profitAfter, -541.67);
+  // Only 15 gifts, but the discount applies to all 17 seats, including reserves.
+  assert.deepEqual(r.seatOffer, {
+    price: 24.5,
+    saving: 150.11,
+    cost: 556.56,
+    profit: -541.56,
+  });
   assert.equal(save(100).variableCut, 0);
   assert.equal(save(567).perSeat, null);
+  assert.equal(save(567).seatOffer, null);
   assert.equal(save(707).kind, "unavailable");
   const noSeats = analyzeAdvisorQuestion("איך אפשר להוריד את עלות החתונה ב־100 ₪?", {
     ...source({ guests: 0 }),
     assumptions: { ...assumptions, attendanceRate: 0, reserveGuests: 0 },
   });
   assert.equal(noSeats.perSeat, null);
+  assert.equal(noSeats.seatOffer, null);
   assert.equal(noSeats.costAfter, 40.06);
+});
+
+test("a uniform discount combines per-person lines, changes no data and stays out of the provider request", () => {
+  const rows = [
+    { ...expenses[0], mealPrice: 0.41 },
+    { ...expenses[1], mealPrice: 0.59 },
+  ];
+  const data = source({ rows });
+  const before = structuredClone(data);
+  const save = (amount) =>
+    analyzeAdvisorQuestion(`איך אפשר להוריד את עלות החתונה ב־${amount} ₪?`, data);
+  const exact = save(17);
+  assert.equal(exact.perSeat, 1);
+  assert.deepEqual(exact.seatOffer, { price: 0, saving: 17, cost: 0, profit: 750 });
+  const rounded = save(1);
+  assert.equal(rounded.perSeat, 0.06);
+  assert.deepEqual(rounded.seatOffer, { price: 0.94, saving: 1.02, cost: 15.98, profit: 734.02 });
+  assert.deepEqual(rounded.request.scenario, { expectedExpenses: 17, expectedProfit: 733 });
+  assert.equal(validateAdvisorRequest(rounded.request), true);
+  assert.deepEqual(data, before);
 });
 
 test("only authorized, linked commitments appear in vendor analysis, no names, payments or IDs leave it", async () => {

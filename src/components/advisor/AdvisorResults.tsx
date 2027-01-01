@@ -143,24 +143,34 @@ export function AdvisorResults({ result: r }: { result: AdvisorAnalysis }) {
           title="מה יידרש כדי לעמוד ביעד החיסכון?"
           rows={[
             ["יעד חיסכון", ils(r.target)],
-            ["עלות אחרי הקיצוץ", ils(r.costAfter)],
-            ["יתרה צפויה אחרי הקיצוץ", ils(r.profitAfter)],
+            ["עלות בחיסכון של סכום היעד", ils(r.costAfter)],
+            ["יתרה צפויה בעמידה ביעד", ils(r.profitAfter)],
           ]}
         >
-          {r.variableCut === 0 ? (
+          {r.fixedCut > 0 &&
+            (r.variableCut === 0 ? (
+              <p>
+                אם המחירים עדיין פתוחים למשא ומתן, בדקו קיצוץ של {ils(r.fixedCut)} בהוצאות הקבועות.
+              </p>
+            ) : (
+              <p>
+                גם אם תקצצו את כל ההוצאות הקבועות ({ils(r.fixedCut)}), יידרש חיסכון נוסף של{" "}
+                {ils(r.variableCut)} בעלויות לפי אורח.
+              </p>
+            ))}
+          {r.seatOffer && r.perSeat !== null && (
             <p>
-              אם המחירים עדיין פתוחים למשא ומתן, בדקו קיצוץ של {ils(r.fixedCut)} בהוצאות הקבועות.
-            </p>
-          ) : (
-            <p>
-              גם אם תקצצו את כל ההוצאות הקבועות ({ils(r.fixedCut)}), יידרש חיסכון נוסף של{" "}
-              {ils(r.variableCut)} בעלויות לפי אורח.
-            </p>
-          )}
-          {r.perSeat !== null && (
-            <p>
-              במסלול שמתבסס רק על הוזלה לפי אורח, נדרשת הפחתה של לפחות {ils(r.perSeat)} לכל מקום
-              מתוך {r.seats} מקומות, כולל רזרבה.
+              כדי לעמוד ביעד דרך הוזלה אחידה בלבד, נדרשת הנחה של לפחות <bdi>{ils(r.perSeat)}</bdi>{" "}
+              לכל אחד מ־{r.seats} המקומות, כולל רזרבה. המחיר הכולל למקום אחרי ההנחה יהיה{" "}
+              <bdi>{ils(r.seatOffer.price)}</bdi>.
+              {r.seatOffer.saving > r.target && (
+                <>
+                  {" "}
+                  אחרי עיגול ההנחה כלפי מעלה לאגורה תחסכו <bdi>{ils(r.seatOffer.saving)}</bdi>.
+                  העלות תהיה <bdi>{ils(r.seatOffer.cost)}</bdi> והיתרה הצפויה תהיה{" "}
+                  <bdi>{ils(r.seatOffer.profit)}</bdi>.
+                </>
+              )}
             </p>
           )}
           <p>החישוב מניח שמספר המגיעים והמתנות לא ישתנו. בדקו את תנאי החוזים לפני קבלת החלטה.</p>

@@ -1,45 +1,11 @@
-// Start tests/local-browser-qa.mjs first, then run:
-// node tests/local-advisor.mjs <wedding-os-qa directory> [Playwright package root]
+// Start tests/local-browser-qa.mjs and use the same isolated fixture directory.
+// Pass --realtime for wedding-os-qa-sync and --webkit to exercise WebKit.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { resolve } from "node:path";
-import { createClient } from "@supabase/supabase-js";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const [, , directory, packageRoot] = process.argv;
-if (
-  !directory ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
-    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )
-)
-  throw Error("Select the isolated wedding-os-qa workspace");
-
-function localKeys() {
-  try {
-    return JSON.parse(
-      execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    );
-  } catch {
-    throw Error("Unable to read local Supabase status");
-  }
-}
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
-if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
-  throw Error("Local keys required");
-const app = "http://127.0.0.1:8097";
-const options = {
-  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
-};
-const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
-const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
+const { API_URL, app, service, chromium, webkit, checked, account, cleanupAccounts } =
+  localAuthFixture(false);
 const privateMarker = "qa-advisor-" + randomUUID();
 const questions = {
   budget: "איך כדאי לבחון את התקציב?",
@@ -51,17 +17,7 @@ const questions = {
   vendors: "מה מצב ההוצאות לספקים?",
 };
 
-function checked({ error, data }, action) {
-  if (error)
-    throw Error(
-      "Local advisor fixture failed at " + action + " (" + (error.code ?? "unknown") + ")",
-    );
-  return data;
-}
-
-async function seed(userId, credentials, premium) {
-  const owner = createClient(API_URL, ANON_KEY, options);
-  checked(await owner.auth.signInWithPassword(credentials), "sign in");
+async function seed(userId, owner, premium) {
   const { id: eventId } = checked(
     await owner.from("events").select("id").eq("owner_id", userId).single(),
     "owner event",
@@ -193,7 +149,9 @@ async function checkAdvisor(region, premium) {
   // Eight fewer meals save 2,000 but reduce income by 3,200.
   assert.ok(/\b72\b/.test(await show(28257, 28800, 1200)), "Incorrect reduced attendance");
   await choose(questions.savings);
-  await show(16743);
+  // 85 places including reserves. The minimum discount of 176.48 per place
+  // saves 15,000.80. The target alone implies a different balance of 16,743.
+  await show(16743, 176.48, 73.52, 15000.8, 15256.2, 16743.8);
   await question.fill("איך אפשר להוריד את עלות החתונה ב־5,000 ₪?");
   assert.ok(!(await result.isVisible()));
   await show(6743);
@@ -352,7 +310,7 @@ async function exercise(browser, credentials, mobile, premium, fixture) {
   });
   try {
     let watching = false;
-    let outbound = 0;
+    const outbound = [];
     await context.route("**/*", (route) => {
       const request = route.request();
       const origin = new URL(request.url()).origin;
@@ -367,19 +325,30 @@ async function exercise(browser, credentials, mobile, premium, fixture) {
           ["fetch", "xhr", "document", "ping", "eventsource"].includes(request.resourceType()) ||
           request.url().includes(privateMarker))
       ) {
-        outbound++;
+        const path = new URL(request.url()).pathname;
+        const endpoint =
+          origin === API_URL && /^\/rest\/v1\/(?:rpc\/)?[a-z_]+$/.test(path)
+            ? path
+            : local
+              ? "other local"
+              : "external";
+        outbound.push([request.method(), request.resourceType(), endpoint]);
         return route.abort();
       }
       return local ? route.continue() : route.abort();
     });
-    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => {
-      if (watching) outbound++;
-      ws.close();
-    });
+    const sockets = [app, API_URL].map((url) => url.replace(/^http:/, "ws:"));
+    await context.routeWebSocket(
+      (url) => !sockets.includes(url.origin),
+      (ws) => {
+        if (watching) outbound.push("socket");
+        ws.close();
+      },
+    );
     const page = await context.newPage();
     page.on("websocket", (socket) =>
       socket.on("framesent", ({ payload }) => {
-        if (watching && payload.toString().includes(privateMarker)) outbound++;
+        if (watching && payload.toString().includes(privateMarker)) outbound.push("socket payload");
       }),
     );
     try {
@@ -404,7 +373,7 @@ async function exercise(browser, credentials, mobile, premium, fixture) {
     assert.match(await summaryText("עלות למעטפה (כיסוי)"), /378\.22 ₪/);
     watching = true;
     await checkAdvisor(region, premium);
-    assert.equal(outbound, 0, "Unexpected network activity while calculating");
+    assert.deepEqual(outbound, [], "Unexpected network activity while calculating");
     assert.equal(context.pages().length, 1);
     assert.ok(page.url() === app + "/dashboard");
     watching = false;
@@ -429,7 +398,7 @@ async function exercise(browser, credentials, mobile, premium, fixture) {
       await button(region, "הצגת חישוב").click();
       await region.getByText(/אין כרגע מגיעים צפויים/).waitFor();
       assert.equal(await region.getByRole("region", { name: "תוצאות החישוב" }).count(), 0);
-      assert.equal(outbound, 0);
+      assert.deepEqual(outbound, []);
       watching = false;
       for (const target of [8000, 0, null]) {
         const plans = fixture.owner.from("event_budget_plans");
@@ -448,28 +417,20 @@ async function exercise(browser, credentials, mobile, premium, fixture) {
 }
 
 async function run(browser, premium) {
-  const credentials = {
-    email: "qa-advisor-" + randomUUID() + "@example.test",
-    password: randomUUID() + randomUUID(),
-  };
-  const { user } = checked(
-    await service.auth.admin.createUser({ ...credentials, email_confirm: true }),
-    "create owner",
-  );
-  try {
-    const fixture = await seed(user.id, credentials, premium);
-    for (const mobile of [true, false])
-      await exercise(browser, credentials, mobile, premium, fixture);
-  } finally {
-    checked(await service.auth.admin.deleteUser(user.id), "delete owner");
-  }
+  const user = await account();
+  const fixture = await seed(user.id, user.client, premium);
+  for (const mobile of [true, false]) await exercise(browser, user, mobile, premium, fixture);
 }
-const browser = await chromium.launch();
+const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 try {
   await run(browser, false);
   await run(browser, true);
 } finally {
-  await browser.close();
+  try {
+    await browser.close();
+  } finally {
+    await cleanupAccounts();
+  }
 }
 console.log(
   "PASS Trial and Premium local advisor, desktop and mobile, reserve, savings, guest impact, vendor totals, payment permissions, forecast rounding, keyboard focus and simulator isolation",

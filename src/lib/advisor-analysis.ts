@@ -201,8 +201,21 @@ export function analyzeAdvisorQuestion(
     if (target > committed) return unavailable("יעד החיסכון גבוה מסך ההוצאות. בחרו סכום קטן יותר.");
     const request = buildAdvisorRequest({ question, financial, scenario: current });
     const seats = current.expectedAttendees + assumptions.reserveGuests;
-    // Round up, since rounding down would not achieve the selected saving.
-    const perSeat = seats > 0 ? Math.ceil(target / seats) : null;
+    // A uniform discount must round up to whole agorot. Reprice the scenario
+    // because that discount may save more than the requested total.
+    const price = cents(input.mealPrice);
+    const discount = seats > 0 ? Math.ceil(target / seats) : null;
+    let seatOffer = null;
+    if (discount !== null && discount <= price) {
+      const mealPrice = money(price - discount);
+      const alternative = simulateScenario({ ...input, mealPrice });
+      seatOffer = {
+        price: mealPrice,
+        saving: compareScenarios(current, alternative).potentialSavings,
+        cost: alternative.expectedExpenses,
+        profit: alternative.expectedProfit,
+      };
+    }
     const fixedCut = Math.min(target, cents(input.fixedCosts));
     return {
       kind,
@@ -213,7 +226,8 @@ export function analyzeAdvisorQuestion(
       fixedCut: money(fixedCut),
       variableCut: money(target - fixedCut),
       seats,
-      perSeat: perSeat !== null && perSeat <= cents(input.mealPrice) ? money(perSeat) : null,
+      perSeat: seatOffer && discount !== null ? money(discount) : null,
+      seatOffer,
     } as const;
   } catch {
     return unavailable("לא ניתן לאמת את החישוב. בדקו שסכומי ההוצאות והגדרות האורחים תקינים.");
