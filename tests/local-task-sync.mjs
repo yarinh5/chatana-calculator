@@ -232,6 +232,8 @@ try {
     reconnect,
     async () => {
       await button(card, "מחק").click();
+      // The empty list appears before readback finishes and releases the write lock.
+      await tasks.getByText("המשימה נמחקה.", { exact: true }).waitFor();
       await empty.waitFor();
     },
     "cancel-error",
