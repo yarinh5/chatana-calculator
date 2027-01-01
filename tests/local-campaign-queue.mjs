@@ -1493,6 +1493,49 @@ async function checkRetryIdentity() {
   console.log("PASS retry binds original guest, name and link before spending quota");
 }
 
+async function checkLateBatchReceipt() {
+  const owner = await account();
+  const people = await audience(owner, 2, { deferLinks: true });
+  const batch = await scenario(owner, people);
+  const { senderId, campaignId, quoteId } = batch.quote;
+  batch.quote.scheduledAtMs -= 6 * 60_000;
+  const pending = await reserve(owner, batch);
+  const callback = signedStatusCallback(store, senderId);
+  const policy = policyFor(consentEvidence(people));
+  const id = "wamid." + randomUUID();
+  const receipt = [[id, "delivered"]];
+  let calls = 0;
+  let early;
+  const dispatcher = createCampaignDispatcher(store, {
+    concurrency: 1,
+    timeoutMs: 4000,
+    async submit() {
+      calls++;
+      if (calls === 1) {
+        // The second guest waits behind other calls longer than the grace period.
+        sql(`update private.rsvp_campaign_batches set claimed_at = now() - interval '6 minutes'
+             where quote_id='${quoteId}'`);
+        return { kind: "accepted", providerMessageId: "wamid." + randomUUID() };
+      }
+      early = await callback(receipt);
+      return { kind: "accepted", providerMessageId: id };
+    },
+  });
+  const run = () => dispatcher.resumePending(pending, policy, Date.now());
+  assert.deepEqual(await run(), { accepted: 2, rejected: 0, unresolved: 0 });
+  assert.equal(early, 503, "A receipt racing the second response must request redelivery");
+  const counts = async () => summarizeCampaignQueue(await store.load(owner.eid, campaignId)).counts;
+  assert.equal((await counts()).queued, 2);
+  assert.equal(await callback(receipt), 200);
+  assert.equal(await callback(receipt), 200);
+  assert.equal((await counts()).delivered, 1);
+  assert.equal((await run()).accepted, 0);
+  assert.equal(calls, 2);
+  console.log(
+    "PASS early receipt for a late recipient is retried without resending the invitation",
+  );
+}
+
 async function checkLateConsent() {
   const owner = await account();
   const people = await audience(owner, 1, { deferLinks: true });
@@ -1607,6 +1650,7 @@ async function checkLastMinuteChanges() {
   assert.deepEqual(submitted, allowed);
 }
 try {
+  await checkLateBatchReceipt();
   await checkRetryIdentity();
   await checkLateConsent();
   await checkLastMinuteChanges();
@@ -1844,6 +1888,7 @@ try {
   );
   const first = claims.find((job) => job.guestId === one.guestId);
   const second = claims.find((job) => job.guestId === two.guestId);
+  assert.ok(await store.canSubmit(owner.actor, eid, cid, second));
   assert.equal(await store.submission(eid, cid, second.key, { kind: "timeout" }), false);
   const mine = { eventId: eid, actorId: owner.actor };
   const scopeFor = ({ draftVersion }) => ({ ...mine, draftVersion });
@@ -1899,7 +1944,11 @@ try {
   // The timeout on the other claimed job stays unresolved. It must not cause
   // retries for unrelated message IDs on this sender indefinitely.
   sql(`update private.rsvp_campaign_batches set claimed_at = now() - interval '1 hour'
-        where campaign_id='${cid}'`);
+        where campaign_id='${cid}';
+      update private.rsvp_campaign_attempts set handoff_at = now() - interval '6 minutes'
+        where campaign_id='${cid}' and guest_id='${two.guestId}'`);
+  // Checking the same claim again must not restart the grace period.
+  assert.ok(await store.canSubmit(owner.actor, eid, cid, second));
   assert.equal(
     await callback([
       ["wamid." + randomUUID(), "sent"],

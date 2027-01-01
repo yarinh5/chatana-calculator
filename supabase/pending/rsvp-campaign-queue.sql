@@ -90,6 +90,7 @@ create table private.rsvp_campaign_attempts (
   link_id uuid check (link_id is not null or issue_on_claim),
   guest_updated_at timestamptz not null,
   name_updated_at timestamptz,
+  handoff_at timestamptz,
   status text not null default 'queued'
     check (status in ('queued','sent','delivered','read','failed','cancelled')),
   provider_id text unique check (
@@ -956,6 +957,8 @@ $$;
 
 -- A claimed batch can wait behind slower calls. Recheck this one attempt
 -- immediately before submission, excluding only its own claim from not_sent.
+-- Mark the first successful check so late recipients have their own window
+-- for callbacks racing the provider response. Rechecks cannot extend it.
 create function public.can_submit_campaign_attempt(
   _actor_id uuid, _event_id uuid, _campaign_id uuid, _quote_id uuid,
   _guest_id uuid, _attempt integer, _revision uuid
@@ -967,18 +970,18 @@ declare
 begin
   if _actor_id is null then return false; end if;
   perform set_config('request.jwt.claim.sub',_actor_id::text,true);
-  select exists (
-    select 1
-    from private.rsvp_campaign_attempts a
-    join private.rsvp_campaign_batches b on b.campaign_id = a.campaign_id and b.quote_id = a.quote_id
-    join private.rsvp_campaign_runs r on r.id = a.campaign_id and r.event_id = _event_id
+  update private.rsvp_campaign_attempts a
+    set handoff_at = coalesce(a.handoff_at, clock_timestamp())
+    from private.rsvp_campaign_batches b
+    join private.rsvp_campaign_runs r on r.id = b.campaign_id and r.event_id = _event_id
     join public.rsvp_campaign_drafts d on d.event_id = r.event_id and d.version = r.draft_version
-    join public.guests g on g.event_id = r.event_id and g.id = a.guest_id
-    join public.guest_rsvp_links l on l.id = a.link_id and l.guest_id = g.id
+    join public.guests g on g.event_id = r.event_id and g.id = _guest_id
+    join public.guest_rsvp_links l on l.guest_id = g.id
     left join public.guest_rsvps rv on rv.guest_id = g.id
     left join public.guest_recipient_names n on n.guest_id = g.id and n.event_id = g.event_id
       and n.phone_snapshot = g.phone and position('$שם_פרטי' in d.draft->>'template') > 0
     where a.campaign_id = _campaign_id and a.quote_id = _quote_id and b.actor_id = _actor_id
+      and b.campaign_id = a.campaign_id and b.quote_id = a.quote_id and l.id = a.link_id
       and a.guest_id = _guest_id and a.attempt = _attempt and a.revision = _revision
       and a.status = 'queued' and a.provider_id is null
       and b.claimed_at is not null and b.released_at is null and r.cancelled_at is null
@@ -988,8 +991,8 @@ begin
       and d.draft->>'senderSource' = r.sender_source
       and r.reviewed_event_date is not distinct from private.campaign_event_date(r.event_id,d.draft)
       and private.campaign_can_edit(_event_id, d.draft)
-      and private.campaign_selected(d.draft, g, rv, _quote_id)
-  ) into permitted;
+      and private.campaign_selected(d.draft, g, rv, _quote_id);
+  permitted := found;
   perform set_config('request.jwt.claim.sub',coalesce(previous_subject,''),true);
   return permitted;
 end;
@@ -1062,7 +1065,8 @@ begin
         -- A provider timeout can leave a claimed job unbound indefinitely.
         -- Only a recent handoff should defer unrelated callbacks on a shared number.
         where pending_run.sender_id=i.sender_id
-          and b.claimed_at >= statement_timestamp() - interval '5 minutes'
+          and b.claimed_at is not null
+          and coalesce(pending.handoff_at,b.claimed_at) >= statement_timestamp() - interval '5 minutes'
           and pending.status='queued' and pending.provider_id is null
       ) else false end as may_be_early
     from incoming i
