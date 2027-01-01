@@ -1536,6 +1536,113 @@ async function checkLateBatchReceipt() {
   );
 }
 
+async function checkStalledStorage() {
+  // Two events, two sender sources. Only this first test owns the pending list.
+  const slow = await account();
+  const ready = await account();
+  const waiting = await audience(slow, 1, { deferLinks: true });
+  const others = await audience(ready, 2, { deferLinks: true, offset: 5 });
+  const first = await scenario(slow, waiting, "couple");
+  first.quote.scheduledAtMs -= 2000;
+  const early = await reserve(slow, first);
+  const next = await reserve(ready, await scenario(ready, others, "central"));
+  const submitted = [];
+  const policy = (quoteId) =>
+    policyFor(consentEvidence(quoteId === early.quoteId ? waiting : others));
+  const eligibility = {
+    verify: (request) => policy(request.quoteId).verify(request),
+    authorizedPhone: (request) => policy(request.quoteId).authorizedPhone(request),
+  };
+  const transport = {
+    concurrency: 1,
+    timeoutMs: 4000,
+    async submit({ quoteId, senderSource, attemptKey }) {
+      submitted.push({ quoteId, senderSource, attemptKey });
+      return { kind: "accepted", providerMessageId: "wamid." + randomUUID() };
+    },
+  };
+  const poll = async (storage) => {
+    const worker = runCampaignScheduler({
+      store: storage,
+      eligibility,
+      transport,
+      batchSize: 5,
+      pollIntervalMs: 1000,
+      signal: AbortSignal.timeout(15000),
+    });
+    try {
+      return (await worker.next()).value;
+    } finally {
+      await worker.return();
+    }
+  };
+  for (const committing of [false, true]) {
+    const rpc = committing ? "commit_campaign_batch" : "read_pending_campaign_inputs";
+    const held = Promise.withResolvers();
+    let intercepted = 0;
+    let signal;
+    const client = createClient(API_URL, SERVICE_ROLE_KEY, {
+      ...options,
+      global: {
+        async fetch(url, init) {
+          const response = await options.global.fetch(url, init);
+          if (response.ok && new URL(url).pathname.endsWith("/rpc/" + rpc)) {
+            const args = JSON.parse(init.body);
+            if ((args._event_id ?? args._quote?.eventId) === slow.eid) {
+              intercepted++;
+              signal = init.signal;
+              // Supabase has already answered. Simulate a late acknowledgement
+              // even when the HTTP client is asked to stop waiting.
+              await held.promise;
+            }
+          }
+          return response;
+        },
+      },
+    });
+    const fallback = setTimeout(held.resolve, 9000);
+    try {
+      const report = await poll(createCampaignStore(client, origin, 1000));
+      assert.equal(intercepted, 1);
+      if (committing) assert.ok(!signal);
+      else assert.equal(signal?.aborted, true);
+      assert.equal(report.inspected, committing ? 1 : 2);
+      assert.equal(report.batchErrors, 1);
+      assert.equal(report.accepted, committing ? 0 : others.length);
+      assert.equal(report.rejected + report.unresolved, 0);
+      assert.ok(!report.expiryFailed && !report.discoveryFailed);
+      const state = summarizeCampaignQueue(await store.load(slow.eid, early.campaignId));
+      assert.deepEqual(state.queuedBreakdown, {
+        scheduled: committing ? 0 : 1,
+        unconfirmed: committing ? 1 : 0,
+        accepted: 0,
+      });
+      assert.equal(linkCount(early.campaignId), committing ? 1 : 0);
+      assert.equal(remaining(early.capacityId), 0);
+    } finally {
+      clearTimeout(fallback);
+      held.resolve();
+    }
+    assert.deepEqual(
+      (await store.pending()).map((b) => b.quoteId),
+      committing ? [] : [early.quoteId],
+    );
+    assert.equal(submitted.length, others.length);
+    assert.ok(
+      submitted.every((item) => item.quoteId === next.quoteId && item.senderSource === "central"),
+    );
+  }
+  // A restarted worker cannot spend again or release any late messages.
+  assert.equal((await poll(store)).inspected, 0);
+  assert.equal(submitted.length, others.length);
+  assert.equal(new Set(submitted.map((s) => s.attemptKey)).size, others.length);
+  assert.equal(linkCount(early.campaignId), 1);
+  assert.equal(linkCount(next.campaignId), others.length);
+  console.log(
+    "PASS delayed read and committed claim, independent campaign, restart without replay",
+  );
+}
+
 async function checkStalledBinding() {
   const owner = await account();
   const people = await audience(owner, 2, { deferLinks: true });
@@ -1712,6 +1819,7 @@ async function checkLastMinuteChanges() {
   assert.deepEqual(submitted, allowed);
 }
 try {
+  await checkStalledStorage();
   await checkStalledBinding();
   await checkLateBatchReceipt();
   await checkRetryIdentity();

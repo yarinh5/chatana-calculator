@@ -28,8 +28,14 @@ export type VerifiedCampaignStatus = Pick<
   "senderId" | "providerMessageId" | "status"
 >;
 
+type RpcResult = PromiseLike<{ data: unknown; error: unknown }>;
 type ServiceClient = {
-  rpc(name: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: unknown }>;
+  rpc(
+    name: string,
+    args: Record<string, unknown>,
+  ): RpcResult & {
+    abortSignal?(signal: AbortSignal): RpcResult;
+  };
 };
 
 type PendingBatch = {
@@ -333,9 +339,9 @@ function requireTemplate(check: CampaignTemplateCheck | undefined, scope: Templa
   if (ready !== true) throw new CampaignQuoteBlocked("campaign_template_unavailable");
 }
 
-// Race only an independent lookup. A provider that ignores abort must never
-// continue to a claim, even if it returns a valid decision after the timeout.
-async function checkPolicy<T>(
+// Bound one dependency at a time. Racing an entire workflow would let a late
+// result continue to a claim or a send after the worker moved on.
+async function waitForStep<T>(
   limits: PolicyLimits | undefined,
   expiresAtMs: number,
   lookup: (signal?: AbortSignal) => Promise<T>,
@@ -404,7 +410,7 @@ async function workerChecks(
     throw Error("Invalid campaign expiry");
   const guestIds = inputs.recipients.map((row) => internalId(row.guestId));
   const scope = { eventId, campaignId, draftVersion, senderId: internalId(senderId), senderSource };
-  const decision = await checkPolicy(limits, validUntil, async (signal) =>
+  const decision = await waitForStep(limits, validUntil, async (signal) =>
     policy.verify(
       {
         ...scope,
@@ -463,7 +469,7 @@ async function workerChecks(
       try {
         while (next < existing.length && !signal.aborted) {
           const { index, guestId, linkId, expiresAtMs } = existing[next++];
-          const url = await checkPolicy(lookupLimits, validUntil, async (lookupSignal) =>
+          const url = await waitForStep(lookupLimits, validUntil, async (lookupSignal) =>
             resolveLink({ eventId, guestId, linkId }, lookupSignal),
           );
           if (!url) throw new Error("Missing original RSVP link");
@@ -499,14 +505,32 @@ async function workerChecks(
 }
 
 /** Server only. Origin, actor, quote, recipient checks and receipt verification are trusted inputs. */
-export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: string) {
+export function createCampaignStore(
+  serviceClient: ServiceClient,
+  publicOrigin: string,
+  rpcTimeoutMs = 15_000,
+) {
   if (invitationOriginIssue(publicOrigin))
     throw new Error("Canonical HTTPS campaign origin required");
 
-  async function call(name: string, args: Record<string, unknown>) {
+  if (!Number.isSafeInteger(rpcTimeoutMs) || rpcTimeoutMs < 1 || rpcTimeoutMs > 2_147_483_647)
+    throw Error("Invalid campaign storage timeout");
+
+  async function call(name: string, args: Record<string, unknown>, shutdown?: AbortSignal) {
     let error: unknown;
     try {
-      const response = await serviceClient.rpc(name, args);
+      // Only interrupt polling and pre-claim reads on shutdown. A write already
+      // in flight may still commit, including the binding of a provider receipt.
+      const response = await waitForStep(
+        { timeoutMs: rpcTimeoutMs, signal: shutdown },
+        Date.now() + rpcTimeoutMs,
+        async (deadline) => {
+          const request = serviceClient.rpc(name, args);
+          return shutdown && deadline && request.abortSignal
+            ? request.abortSignal(deadline)
+            : request;
+        },
+      );
       if (response.error === null && response.data !== undefined) return response.data;
       error = response.data === null ? response.error : null;
     } catch {
@@ -543,18 +567,22 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     return value;
   }
 
-  async function load(eventId: string, campaignId: string) {
-    const data = await call("read_campaign_queue", scope(eventId, campaignId));
+  async function load(eventId: string, campaignId: string, signal?: AbortSignal) {
+    const data = await call("read_campaign_queue", scope(eventId, campaignId), signal);
     return restoreQueue(data, eventId, campaignId);
   }
 
   // Both steps start with the authenticated server actor and a saved draft
   // version. The client never gets to submit recipients, sender IDs or prices.
-  async function draftInputs(request: DraftScope, quoteId?: string) {
-    const inputs = (await call("read_campaign_draft_inputs", {
-      ...draftArgs(request),
-      _quote_id: quoteId ?? null,
-    })) as DraftInputs & { offer: StoredOffer | null };
+  async function draftInputs(request: DraftScope, quoteId?: string, signal?: AbortSignal) {
+    const inputs = (await call(
+      "read_campaign_draft_inputs",
+      {
+        ...draftArgs(request),
+        _quote_id: quoteId ?? null,
+      },
+      signal,
+    )) as DraftInputs & { offer: StoredOffer | null };
     if (
       inputs?.eventId !== request.eventId ||
       inputs.actorId !== request.actorId ||
@@ -633,11 +661,14 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
       )
         throw new CampaignQuoteBlocked("campaign_links_unavailable");
       const check = source.canResolveLinks.bind(source);
-      const available = await checkPolicy(preflight, Date.now() + preflight.timeoutMs, (signal) =>
+      const available = await waitForStep(preflight, Date.now() + preflight.timeoutMs, (signal) =>
         check({ eventId, links }, signal),
       ).catch(() => false);
       if (available !== true || preflight.signal?.aborted)
         throw new CampaignQuoteBlocked("campaign_links_unavailable");
+    } else if (preflight?.signal?.aborted) {
+      // A cancelled review with no existing links must not start pricing either.
+      throw Error("Campaign pricing unavailable");
     }
     let terms: OfferTerms;
     try {
@@ -712,7 +743,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     };
     const { actorId, eventId, draftVersion } = request;
     const { senderSource, scheduledAtMs, template, variables, recipients, offer } =
-      await draftInputs({ actorId, eventId, draftVersion }, confirmation.quoteId);
+      await draftInputs({ actorId, eventId, draftVersion }, confirmation.quoteId, limits?.signal);
     if (
       !offer ||
       offer.recipientCount !== recipientCount ||
@@ -812,7 +843,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     // Keep the exact approval and recipient snapshot stable across the database calls.
     ({ quote, current, confirmation } = structuredClone({ quote, current, confirmation }));
     const { eventId, campaignId } = quote;
-    const prior = await load(eventId, campaignId);
+    const prior = await load(eventId, campaignId, signal);
     const recipients = new Map(current.recipients.map((row) => [row.guestId, row]));
     // The caller supplies free slots after reservations. This quote already owns its slots.
     const reserved = prior?.jobs.filter((job) => job.quoteId === quote.quoteId).length ?? 0;
@@ -882,7 +913,8 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
       quoteId: quote.quoteId,
       template: current.template,
     });
-    // Once the RPC starts the claim may already have won. Always finish the handoff.
+    // Shutdown cannot withdraw an in-flight claim. If its acknowledgement times
+    // out, only database discovery can establish whether it is still pending.
     const beforeCommit = Date.now();
     if (
       signal?.aborted ||
@@ -911,7 +943,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
       return { ...planned, messages };
     }
     if (committed.links.length) throw new Error("Unexpected campaign link issue");
-    const winner = await load(eventId, campaignId);
+    const winner = await load(eventId, campaignId, signal);
     if (!winner) throw new Error("Committed campaign unavailable");
     return { queue: winner, claims: [], messages: [] };
   }
@@ -930,7 +962,7 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
   ) {
     const { eventId, campaignId, actorId, capacityId, quoteId, scheduledAtMs, expiresAtMs } =
       pendingBatch;
-    const queue = await load(eventId, campaignId);
+    const queue = await load(eventId, campaignId, signal);
     if (!queue || queue.cancelled) return null;
     const jobs = queue.jobs.filter((job) => job.quoteId === quoteId);
     const first = jobs[0];
@@ -977,10 +1009,14 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     limits?: PolicyLimits,
   ) {
     const batch = structuredClone(cursor);
-    const inputs = (await call("read_pending_campaign_inputs", {
-      ...scope(batch.eventId, batch.campaignId),
-      _quote_id: internalId(batch.quoteId),
-    })) as PendingInputs | null;
+    const inputs = (await call(
+      "read_pending_campaign_inputs",
+      {
+        ...scope(batch.eventId, batch.campaignId),
+        _quote_id: internalId(batch.quoteId),
+      },
+      limits?.signal,
+    )) as PendingInputs | null;
     if (inputs === null) return null;
     if (
       inputs.eventId !== batch.eventId ||
@@ -1047,14 +1083,19 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
   async function pending(
     limit = 50,
     after?: Pick<PendingBatch, "quoteId" | "scheduledAtMs">,
+    signal?: AbortSignal,
   ): Promise<PendingBatch[]> {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Invalid batch limit");
     if (after && !Number.isSafeInteger(after.scheduledAtMs)) throw new Error("Invalid cursor");
-    const rows = await call("list_pending_campaign_batches", {
-      _limit: limit,
-      _after_ms: after?.scheduledAtMs ?? null,
-      _after_quote: after ? internalId(after.quoteId) : null,
-    });
+    const rows = await call(
+      "list_pending_campaign_batches",
+      {
+        _limit: limit,
+        _after_ms: after?.scheduledAtMs ?? null,
+        _after_quote: after ? internalId(after.quoteId) : null,
+      },
+      signal,
+    );
     if (!Array.isArray(rows)) throw new Error("Invalid campaign schedule");
     return rows.map((row: PendingBatch) => {
       if (
@@ -1116,9 +1157,9 @@ export function createCampaignStore(serviceClient: ServiceClient, publicOrigin: 
     resume,
     resumePending,
     pending,
-    async expire(limit = 50) {
+    async expire(limit = 50, signal?: AbortSignal) {
       if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Invalid batch limit");
-      const count = await call("expire_campaign_batches", { _limit: limit });
+      const count = await call("expire_campaign_batches", { _limit: limit }, signal);
       if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0 || count > limit)
         throw new Error("Invalid campaign expiry result");
       return count;

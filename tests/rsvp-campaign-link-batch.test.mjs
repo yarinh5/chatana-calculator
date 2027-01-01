@@ -318,6 +318,13 @@ for (const scheduled of [false, true]) {
   );
 }
 
+test("a cancelled review with no existing links never requests pricing", async (t) => {
+  const f = fixture(t, { size: 1, issueFirst: true });
+  f.control.abort();
+  await assert.rejects(f.price({}), /^Error: Campaign pricing unavailable$/);
+  assert.deepEqual([f.prices, f.offers, f.lookups.length, f.commits.length], [0, 0, 0, 0]);
+});
+
 test("missing, unavailable, interrupted or failing link checks prevent a new offer", async (t) => {
   const f = fixture(t);
   const denied = /^Error: campaign_links_unavailable$/;

@@ -35,6 +35,12 @@ function options(controller, store) {
 
 test("configuration is validated before any schedule or expiry operation", async () => {
   let reads = 0;
+  for (const timeout of [0, -1, 0.5, NaN, Infinity, 2 ** 31]) {
+    assert.throws(
+      () => createCampaignStore({ rpc: () => ++reads }, "https://example.test", timeout),
+      /Invalid campaign storage timeout/,
+    );
+  }
   const services = options(new AbortController(), {
     expire: async () => ++reads,
   });
@@ -100,7 +106,7 @@ test("a failed claim and a failed discovery do not rewind paging or expose ident
 });
 
 // Real store, planner and dispatcher. Only the RPC transport and provider are synthetic.
-function scheduledWork(control, stopAtRpc) {
+function scheduledWork(control, stopAtRpc, stall) {
   const now = Date.now();
   const origin = "https://example.test";
   const phone = "+972501000000";
@@ -173,9 +179,21 @@ function scheduledWork(control, stopAtRpc) {
       return true;
     throw Error("unexpected RPC");
   }
+  let held = false;
   const store = createCampaignStore(
-    { rpc: async (name, args) => ({ data: rpc(name, args), error: null }) },
+    {
+      async rpc(name, args) {
+        const data = rpc(name, args);
+        if (!held && name === stall?.name) {
+          held = true;
+          stall.started?.();
+          await stall.release;
+        }
+        return { data, error: null };
+      },
+    },
     origin,
+    stall?.timeoutMs,
   );
   const services = options(control, store);
   services.batchSize = batches.length;
@@ -204,6 +222,97 @@ function scheduledWork(control, stopAtRpc) {
   };
   return { services, batches, reads, claimed, sent };
 }
+
+// Hold the acknowledgement after evaluating the RPC. A delayed commit may
+// already own the reservation, while a delayed read cannot start a claim.
+for (const step of [
+  "expire_campaign_batches",
+  "list_pending_campaign_batches",
+  "read_pending_campaign_inputs",
+  "read_campaign_queue",
+  "commit_campaign_batch",
+]) {
+  test(`a stalled ${step} cannot block the scheduler or dispatch a late result`, async () => {
+    const control = new AbortController();
+    const gate = Promise.withResolvers();
+    const { services, batches, claimed, sent } = scheduledWork(control, null, {
+      name: step,
+      release: gate.promise,
+      timeoutMs: 35,
+    });
+    const run = runCampaignScheduler(services);
+    const fallback = setTimeout(gate.resolve, 1500);
+    try {
+      const { value } = await run.next();
+      const expiry = step === "expire_campaign_batches";
+      const discovery = step === "list_pending_campaign_batches";
+      assert.equal(value.expiryFailed, expiry);
+      assert.equal(value.discoveryFailed, discovery);
+      assert.equal(value.batchErrors, expiry || discovery ? 0 : 1);
+      assert.equal(value.inspected, discovery ? 0 : 2);
+      const both = batches.map((b) => b.quoteId);
+      const expected = discovery ? [] : expiry ? both : both.slice(1);
+      assert.equal(value.accepted, expected.length);
+      assert.deepEqual(sent, expected);
+      gate.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(claimed, step === "commit_campaign_batch" ? both : expected);
+      assert.deepEqual(sent, expected);
+      assert.equal(getEventListeners(control.signal, "abort").length, 0);
+      if (discovery) {
+        const retry = await run.next();
+        assert.equal(retry.value.accepted, 2);
+        assert.deepEqual(sent, both);
+      }
+    } finally {
+      clearTimeout(fallback);
+      gate.resolve();
+      await run.return();
+    }
+  });
+}
+
+test("shutdown interrupts polling and stalled reads without continuing to a claim", async () => {
+  for (const name of [
+    "expire_campaign_batches",
+    "list_pending_campaign_batches",
+    "read_pending_campaign_inputs",
+    "read_campaign_queue",
+  ]) {
+    const control = new AbortController();
+    const gate = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const { services, claimed, sent } = scheduledWork(control, null, {
+      name,
+      release: gate.promise,
+      started: started.resolve,
+      timeoutMs: 30000,
+    });
+    const run = runCampaignScheduler(services);
+    const next = run.next();
+    await started.promise;
+    control.abort();
+    const fallback = setTimeout(() => gate.resolve("stalled"), 1500);
+    try {
+      const { value } = await next;
+      const startedBatch = Number(name.startsWith("read_"));
+      assert.equal(value.batchErrors, startedBatch);
+      assert.equal(value.inspected, startedBatch);
+      assert.equal(value.expiryFailed, name === "expire_campaign_batches");
+      assert.equal(value.discoveryFailed, name === "list_pending_campaign_batches");
+      assert.equal((await run.next()).done, true);
+      gate.resolve("released");
+      assert.equal(await gate.promise, "released");
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual([claimed, sent], [[], []]);
+      assert.equal(getEventListeners(control.signal, "abort").length, 0);
+    } finally {
+      clearTimeout(fallback);
+      gate.resolve();
+      await run.return();
+    }
+  }
+});
 
 for (const check of ["verify", "resolveLink"]) {
   test(`late ${check} cannot claim a reservation or block the next scheduled send`, async () => {

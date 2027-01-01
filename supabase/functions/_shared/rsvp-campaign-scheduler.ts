@@ -66,7 +66,7 @@ export async function* runCampaignScheduler({
     };
     try {
       // Expired reservations never appear on the list of due batches.
-      report.expired = await store.expire(batchSize);
+      report.expired = await store.expire(batchSize, signal);
     } catch {
       report.expiryFailed = true;
     }
@@ -74,7 +74,7 @@ export async function* runCampaignScheduler({
     let page;
     if (!signal.aborted) {
       try {
-        page = await store.pending(batchSize, after);
+        page = await store.pending(batchSize, after, signal);
       } catch {
         report.discoveryFailed = true;
       }
