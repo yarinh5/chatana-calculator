@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { RsvpReplyConflict, RsvpSaveUnverified } from "@/components/rsvp/RsvpReplyConflict";
 import { supabase } from "@/integrations/supabase/client";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import { nextCampaignLinkExpiryDelay } from "@/lib/rsvp-campaign";
 import {
   RSVP_STATUS_LABELS,
@@ -32,13 +33,13 @@ export default function PublicRsvp() {
   const [verifyOnly, setVerifyOnly] = useState(false);
   const [interrupted, setInterrupted] = useState(false);
   const requestIdRef = useRef(0);
-  const tokenVersionRef = useRef(0);
+  const invitationRef = useRef<AbortController | null>(null);
   const submitInFlightRef = useRef(false);
-  const mountedRef = useRef(true);
 
   const clearInvitation = useCallback(() => {
     requestIdRef.current += 1;
-    tokenVersionRef.current += 1;
+    invitationRef.current?.abort();
+    invitationRef.current = null;
     submitInFlightRef.current = false;
     setRsvp(null);
     setDraft(null);
@@ -54,7 +55,10 @@ export default function PublicRsvp() {
   const loadRsvp = useCallback(
     async ({ hydrateDraft }: { hydrateDraft: boolean }) => {
       const currentToken = token;
+      const invitation = invitationRef.current?.signal;
+      if (!invitation || invitation.aborted) return null;
       const requestId = ++requestIdRef.current;
+      const active = () => !invitation.aborted && requestId === requestIdRef.current;
       if (!currentToken) {
         clearInvitation();
         return null;
@@ -63,12 +67,13 @@ export default function PublicRsvp() {
       setLoading(true);
       setError(null);
       try {
-        const { data, error: rpcError } = await supabase.rpc("get_public_rsvp", {
-          _token: currentToken,
-        });
+        const { data, error: rpcError } = await withRequestDeadline(
+          (signal) => supabase.rpc("get_public_rsvp", { _token: currentToken }).abortSignal(signal),
+          invitation,
+        );
         if (rpcError) throw rpcError;
         const nextRsvp = data?.[0] ?? null;
-        if (!mountedRef.current || requestId !== requestIdRef.current) return null;
+        if (!active()) return null;
         if (!nextRsvp) {
           clearInvitation();
           return null;
@@ -82,12 +87,12 @@ export default function PublicRsvp() {
         }
         return nextRsvp;
       } catch (caught) {
-        if (mountedRef.current && requestId === requestIdRef.current) {
+        if (active()) {
           setError(caught instanceof Error ? caught : new Error("RSVP_LOAD_FAILED"));
         }
         return null;
       } finally {
-        if (mountedRef.current && requestId === requestIdRef.current) {
+        if (active()) {
           setLoading(false);
         }
       }
@@ -96,17 +101,11 @@ export default function PublicRsvp() {
   );
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      requestIdRef.current += 1;
-      tokenVersionRef.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
     clearInvitation();
+    const invitation = new AbortController();
+    invitationRef.current = invitation;
     void loadRsvp({ hydrateDraft: true });
+    return () => invitation.abort();
   }, [clearInvitation, loadRsvp]);
 
   const retry = useCallback(() => {
@@ -122,11 +121,12 @@ export default function PublicRsvp() {
       initial.confirmedCount !== draft.confirmedCount ||
       initial.note !== draft.note ||
       initial.dietaryNotes !== draft.dietaryNotes;
-    const version = tokenVersionRef.current;
+    const invitation = invitationRef.current?.signal;
+    if (!invitation || invitation.aborted) return;
     submitInFlightRef.current = true;
     try {
       const latest = await loadRsvp({ hydrateDraft: !keepDraft });
-      if (!mountedRef.current || version !== tokenVersionRef.current || !latest) return;
+      if (invitation.aborted || !latest) return;
       // An access check never wrote the draft. Even an identical answer from
       // another writer needs review before we can adopt a changed baseline.
       const before = expectedRsvpReply(rsvp, rsvp.rsvp_collect_dietary);
@@ -137,7 +137,7 @@ export default function PublicRsvp() {
       }
       if (latest.can_submit) setInterrupted(false);
     } finally {
-      if (version === tokenVersionRef.current) submitInFlightRef.current = false;
+      if (!invitation.aborted) submitInFlightRef.current = false;
     }
   }, [rsvp, draft, conflict, verifyOnly, loading, interrupted, loadRsvp]);
 
@@ -182,7 +182,10 @@ export default function PublicRsvp() {
 
   const submit = async () => {
     const currentToken = token;
+    const invitation = invitationRef.current?.signal;
     if (
+      !invitation ||
+      invitation.aborted ||
       !currentToken ||
       !rsvp ||
       !draft ||
@@ -203,12 +206,10 @@ export default function PublicRsvp() {
       toast.error("בחרו האם אתם מגיעים");
       return;
     }
-    const submitTokenVersion = tokenVersionRef.current;
-    const active = () => mountedRef.current && submitTokenVersion === tokenVersionRef.current;
     const before = expectedRsvpReply(rsvp, rsvp.rsvp_collect_dietary);
     const verify = async () => {
       const latest = await loadRsvp({ hydrateDraft: false });
-      if (!active()) return;
+      if (invitation.aborted) return;
       setVerifyOnly(!latest);
       if (!latest) return;
       const check = verifyRsvpReply(
@@ -235,15 +236,26 @@ export default function PublicRsvp() {
         await verify();
         return;
       }
-      const { data, error, status } = await supabase.rpc("submit_public_rsvp_if_current", {
-        _expected: before,
-        _confirmed_count: confirmedCount,
-        _dietary_notes: rsvp.rsvp_collect_dietary ? draft.dietaryNotes : undefined,
-        _note: draft.note,
-        _token: currentToken,
-      });
+      // Navigation cancels obsolete reads. An explicit save can still finish for
+      // its original invitation, but must never update the next invitation.
+      const response = await withRequestDeadline((signal) =>
+        supabase
+          .rpc("submit_public_rsvp_if_current", {
+            _expected: before,
+            _confirmed_count: confirmedCount,
+            _dietary_notes: rsvp.rsvp_collect_dietary ? draft.dietaryNotes : undefined,
+            _note: draft.note,
+            _token: currentToken,
+          })
+          .abortSignal(signal),
+      ).catch(() => null);
+      if (invitation.aborted) return;
+      if (!response || response.status === 0 || response.status >= 500) {
+        await verify();
+        return;
+      }
+      const { data, error } = response;
       const savedRow = data?.[0];
-      if (!active()) return;
       if (error?.message === "RSVP_LINK_INVALID") {
         clearInvitation();
         return;
@@ -257,10 +269,6 @@ export default function PublicRsvp() {
         setConflict(true);
         return;
       }
-      if (status === 0 || status >= 500) {
-        await verify();
-        return;
-      }
       if (error || !savedRow || data.length !== 1 || savedRow.confirmed_count !== confirmedCount) {
         toast.error("לא הצלחנו לשמור את אישור ההגעה");
         return;
@@ -270,7 +278,7 @@ export default function PublicRsvp() {
       setRsvp(confirmed);
       setDraft(savedDraft);
       const latest = await loadRsvp({ hydrateDraft: false });
-      if (!active()) return;
+      if (invitation.aborted) return;
       if (
         latest &&
         verifyRsvpReply(
@@ -286,14 +294,12 @@ export default function PublicRsvp() {
       setSaved(savedDraft);
       if (latest) toast.success("אישור ההגעה נשמר");
     } catch {
-      if (mountedRef.current && submitTokenVersion === tokenVersionRef.current) {
+      if (!invitation.aborted) {
         toast.error("לא הצלחנו לשמור את אישור ההגעה");
       }
     } finally {
-      if (submitTokenVersion === tokenVersionRef.current) {
+      if (!invitation.aborted) {
         submitInFlightRef.current = false;
-      }
-      if (mountedRef.current && submitTokenVersion === tokenVersionRef.current) {
         setSaving(false);
       }
     }
