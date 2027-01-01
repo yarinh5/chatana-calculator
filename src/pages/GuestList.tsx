@@ -764,6 +764,7 @@ export default function GuestList({
                 : undefined
             }
             memberNames={receptionMembers}
+            membersRefreshing={identities.refreshing}
             memberError={identities.unavailable}
             receptionReport={receptionReport}
             responsesLoading={responsesLoading}

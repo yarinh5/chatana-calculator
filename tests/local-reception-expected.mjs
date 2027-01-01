@@ -13,6 +13,7 @@ const anonymous = createClient(API_URL, ANON_KEY, {
 });
 const button = (root, name) => root.getByRole("button", { name, exact: true });
 const family = "משפחת נרקיס";
+const member = "עמית";
 const dial = "0044 20 7946 0123";
 const declined = "משפחת תמר";
 const unanswered = "משפחת אורן";
@@ -50,6 +51,14 @@ async function setup(user) {
     return id;
   }
   const guestId = await group(family, 4, null, 0);
+  checked(
+    await user.client
+      .from("guest_members")
+      .insert({ guest_id: guestId, full_name: member, position: 0 })
+      .select("id")
+      .single(),
+    "family member",
+  );
   await group("משפחת כוכב", 2, "confirmed", 2);
   await group(declined, 2, "declined", 0);
   // Their unexpected arrival cannot settle another family's outstanding headcount.
@@ -210,6 +219,28 @@ async function insertDuringReview(page, mobile, fixture) {
   assert.equal(inserts, 1);
 }
 
+async function checkEditorDuringRefresh(page, target, count, rpc) {
+  const endpoint = API_URL + "/rest/v1/rpc/" + rpc;
+  const field = target.getByLabel("מספר אנשים שהגיעו");
+  stage = "editing during a background " + rpc + " refresh";
+  await field.fill("2");
+  await field.focus();
+  // Inspect the original DOM node. A replacement with the same value loses the mobile keyboard.
+  const original = await field.elementHandle();
+  const response = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().startsWith(endpoint) && r.ok(),
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await (await response).finished();
+  await count(3);
+  await button(target, "הצגת שולחן 3 בסקיצה").waitFor();
+  stage = "the original count field remains mounted after " + rpc;
+  assert.ok(await original.evaluate((input) => input.isConnected));
+  stage = "the original count field retains focus after " + rpc;
+  assert.ok(await original.evaluate((input) => document.activeElement === input));
+  assert.equal(await field.inputValue(), "2");
+}
+
 async function exercise(browser, mobile) {
   stage = "local owner and invitation groups";
   const user = await account();
@@ -269,13 +300,27 @@ async function exercise(browser, mobile) {
     await cards.first().waitFor({ state: "hidden" });
     await search.fill("נרקיס");
     await target.waitFor();
-    await search.fill("");
+    if (!mobile) {
+      await filter.click();
+      await search.fill("שולחן 3");
+    }
 
     stage = "partial check-in";
     await button(target, "הגעה חלקית / מתנה").click();
-    await target.getByLabel("מספר אנשים שהגיעו").fill("2");
+    await checkEditorDuringRefresh(
+      page,
+      target,
+      count,
+      mobile ? "list_workspace_rsvps" : "list_seating_layouts",
+    );
+    await search.fill(member);
+    await target.getByText("בקבוצה · " + member).waitFor();
+    await checkEditorDuringRefresh(page, target, count, "list_workspace_guest_members");
+    stage = "save partial check-in after the refresh";
     await button(target, "שמור הגעה חלקית").click();
     await target.getByText("2 מתוך 4 הגיעו").waitFor();
+    await search.fill("");
+    if (!mobile) await filter.click();
     await count(1);
     await fixture.verify(3);
 
@@ -349,7 +394,7 @@ async function exercise(browser, mobile) {
     await insertDuringReview(page, mobile, fixture);
     await count(2);
     console.log(
-      "PASS reception gap, outage, seats, gift and manual refresh after interrupted review",
+      "PASS reception focus, gap, outage, seats, gift and manual refresh after interrupted review",
       mobile ? "mobile" : "desktop",
     );
   } finally {

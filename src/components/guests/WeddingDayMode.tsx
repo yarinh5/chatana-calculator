@@ -56,6 +56,7 @@ export function WeddingDayMode({
   onAssignPlaces,
   onRetryAssignmentAccess,
   memberNames,
+  membersRefreshing,
   memberError,
   receptionReport,
   responsesLoading,
@@ -83,6 +84,7 @@ export function WeddingDayMode({
   onAssignPlaces?: AssignReceptionPlaces;
   onRetryAssignmentAccess?: () => Promise<void>;
   memberNames: Readonly<Record<string, readonly string[]>>;
+  membersRefreshing: boolean;
   memberError: boolean;
   receptionReport: ReturnType<typeof receptionResponses> | null;
   responsesLoading: boolean;
@@ -97,9 +99,11 @@ export function WeddingDayMode({
   const targetGuest = target ? guests.find((guest) => guest.id === target.guestId) : null;
   const searchInput = useRef<HTMLInputElement | null>(null);
   const openCard = useRef<HTMLElement | null>(null);
-  const [details, setDetails] = useState<{ id: string; checkedInWith?: typeof filter } | null>(
-    null,
-  );
+  const [details, setDetails] = useState<{
+    id: string;
+    filter: typeof filter;
+    checkedIn?: boolean;
+  } | null>(null);
   const openId = details?.id;
   const [arrivalDraft, setArrivalDraft] = useState<string | null>(null);
   const [giftDraft, setGiftDraft] = useState<GiftDraft | null>(null);
@@ -165,7 +169,8 @@ export function WeddingDayMode({
   const filteringExpected = hasRsvp && onlyExpected;
   const pendingGroups = filteringExpected ? (expected?.pending ?? EMPTY_PENDING) : undefined;
   // A search or filter change, even while saving, starts a new check-in context.
-  const keepCheckedIn = filteringExpected && !!expected && details?.checkedInWith === filter;
+  const sameFilter = details?.filter === filter;
+  const keepCheckedIn = filteringExpected && !!expected && sameFilter && !!details?.checkedIn;
 
   const tableSearch = useMemo(() => {
     if (seating.kind !== "ready") return null;
@@ -192,13 +197,21 @@ export function WeddingDayMode({
       ),
     [guests, term, visibleLimit, tableSearch, memberNames, openId, pendingGroups, keepCheckedIn],
   );
+  const openGuest = openId ? guests.find((guest) => guest.id === openId) : undefined;
+  // During a background read the search indexes temporarily omit unverified data.
+  // Keep the keyed editor mounted using only the current authorized guest row.
+  const checkingFilter =
+    (filteringExpected && responsesLoading) ||
+    (!!term.trim() && (seating.kind === "loading" || membersRefreshing));
   const results = search.rows;
+  const retainedEditor =
+    sameFilter && checkingFilter && openGuest && !results.includes(openGuest) ? openGuest : null;
+  const cards = retainedEditor ? [retainedEditor, ...results] : results;
   const memberMatch = term.trim() ? contactSearch(term) : null;
   const calculated = useMemo(() => receptionSummary(guests), [guests]);
   const arrivedCount = calculated.arrived;
   const invitedCount = calculated.invited;
 
-  const openGuest = openId ? guests.find((guest) => guest.id === openId) : undefined;
   const hasDraft = arrivalDraft !== null || giftDraft !== null;
   const staleDraft = hasDraft && !!openGuest && draftRevision !== openGuest.updated_at;
   const arrivalChanged =
@@ -248,7 +261,7 @@ export function WeddingDayMode({
 
   function showDetails(guest: Guest) {
     if (pendingRef.current || refreshRef.current || !confirmLeave()) return;
-    setDetails((current) => (current?.id === guest.id ? null : { id: guest.id }));
+    setDetails((current) => (current?.id === guest.id ? null : { id: guest.id, filter }));
     setArrivalDraft(null);
     setGiftDraft(null);
     setErrors((current) => ({ ...current, [guest.id]: "" }));
@@ -300,7 +313,7 @@ export function WeddingDayMode({
       if (kind === "attendance") {
         setArrivalDraft(null);
         if (openId !== guest.id) setGiftDraft(null);
-        setDetails({ id: guest.id, checkedInWith: filter });
+        setDetails({ id: guest.id, filter, checkedIn: true });
       } else {
         setGiftDraft(null);
       }
@@ -553,7 +566,7 @@ export function WeddingDayMode({
           />
         </label>
       </div>
-      {hasChanges && openGuest && !results.includes(openGuest) && (
+      {hasChanges && openGuest && !cards.includes(openGuest) && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 text-sm">
           <span role="status" className="min-w-0 break-words">
             יש שינויים שלא נשמרו בקבוצה ״{openGuest.full_name}״
@@ -580,7 +593,7 @@ export function WeddingDayMode({
         </p>
       )}
       <div className="space-y-3">
-        {results.map((guest) => {
+        {cards.map((guest) => {
           const conflicted =
             receptionConflicts.has(guest.id) || (guest.id === openId && staleDraft);
           const assigned =
@@ -613,6 +626,11 @@ export function WeddingDayMode({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="truncate text-lg font-semibold">{guest.full_name}</h3>
+                  {guest === retainedEditor && (
+                    <p className="text-xs text-muted-foreground">
+                      הכרטיס נשאר פתוח לעריכה בזמן בדיקת ההתאמה לסינון.
+                    </p>
+                  )}
                   <p className="text-xs text-muted-foreground">
                     {currentCount} מתוך {guest.group_size} הגיעו
                     {guest.side ? ` · ${guest.side}` : ""}
@@ -731,7 +749,12 @@ export function WeddingDayMode({
                 </p>
               )}
               {open && (
-                <div className="mt-3 space-y-3 border-t border-border pt-3">
+                <div
+                  className="mt-3 space-y-3 border-t border-border pt-3"
+                  onFocusCapture={() => {
+                    if (!sameFilter) setDetails({ id: guest.id, filter });
+                  }}
+                >
                   <div className="flex flex-wrap items-end gap-2">
                     <label className="text-sm">
                       מספר אנשים שהגיעו
@@ -858,7 +881,7 @@ export function WeddingDayMode({
             </article>
           );
         })}
-        {results.length === 0 && (
+        {cards.length === 0 && (
           <div className="rounded-2xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
             {filteringExpected && !expected
               ? "הסינון ממתין לנתונים מעודכנים."
