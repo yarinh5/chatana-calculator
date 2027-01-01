@@ -21,6 +21,7 @@ import {
 } from "@/lib/rsvp";
 import type { IssuedRsvpLink } from "@/lib/rsvp-campaign";
 import { loadCompleteRsvpRows } from "@/lib/rsvp-pagination";
+import { withRequestDeadline } from "@/lib/request-deadline";
 
 type RsvpSettings = {
   rsvp_collect_dietary: boolean;
@@ -32,6 +33,14 @@ const settingsKey = (eventId: string | null | undefined, userId: string | undefi
   ["rsvp", eventId, "settings", userId] as const;
 export const rsvpAudienceKey = (eventId: string, userId: string | undefined) =>
   ["rsvp", eventId, "campaign-audience", userId] as const;
+// The campaign editor awaits these reads together. Don't pause an explicit
+// retry while offline. Still refresh a stale list when connectivity returns.
+export const rsvpReadOptions = {
+  networkMode: "always",
+  retry: false,
+  refetchOnReconnect: true,
+  refetchOnWindowFocus: true,
+} as const;
 const EMPTY_RSVP_ROWS: RsvpRow[] = [];
 
 export function useRsvp(eventId: string | null | undefined) {
@@ -43,28 +52,34 @@ export function useRsvp(eventId: string | null | undefined) {
   const rowsQuery = useQuery<RsvpRow[], Error>({
     queryKey: rowsKey(eventId, userId),
     enabled: !!eventId && !!userId,
-    refetchOnWindowFocus: true,
+    ...rsvpReadOptions,
     refetchInterval: 60_000,
-    queryFn: async () => {
+    queryFn: async ({ signal: parent }) => {
       if (!eventId) return [];
-      return loadCompleteRsvpRows<RsvpRow>((from, to) =>
-        supabase
+      return loadCompleteRsvpRows<RsvpRow>((from, to) => {
+        const query = supabase
           .rpc("list_workspace_rsvps_with_link_id", { _event_id: eventId }, { count: "exact" })
           .order("guest_id", { ascending: true })
-          .range(from, to),
-      );
+          .range(from, to);
+        return withRequestDeadline((signal) => query.abortSignal(signal), parent);
+      });
     },
   });
 
   const settingsQuery = useQuery<RsvpSettings, Error>({
     queryKey: settingsKey(eventId, userId),
     enabled: !!eventId && !!userId,
-    refetchOnWindowFocus: true,
-    queryFn: async () => {
+    ...rsvpReadOptions,
+    queryFn: async ({ signal: parent }) => {
       if (!eventId) return { rsvp_collect_dietary: false };
-      const { data, error } = await supabase
-        .rpc("get_workspace_rsvp_settings", { _event_id: eventId })
-        .maybeSingle();
+      const { data, error } = await withRequestDeadline(
+        (signal) =>
+          supabase
+            .rpc("get_workspace_rsvp_settings", { _event_id: eventId })
+            .abortSignal(signal)
+            .maybeSingle(),
+        parent,
+      );
       if (error) throw error;
       return { rsvp_collect_dietary: data?.rsvp_collect_dietary ?? false };
     },

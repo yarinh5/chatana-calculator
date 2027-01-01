@@ -4,13 +4,14 @@ import { InvitationLinkNotice } from "@/components/InvitationLinkNotice";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
-import { rsvpAudienceKey } from "@/hooks/useRsvp";
+import { rsvpAudienceKey, rsvpReadOptions } from "@/hooks/useRsvp";
 import { supabase } from "@/integrations/supabase/client";
 import { normalizePhone, normalizeRecipientFirstName } from "@/lib/contact-import";
 import { validPreviousInvitations } from "@/lib/campaign-review";
 import { campaignReviewQA } from "@/lib/campaign-review-qa";
 import { allOverviewRows } from "@/lib/dashboard-overview";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import {
   CAMPAIGN_PROBLEM_LABELS,
   campaignNameChanges,
@@ -128,9 +129,9 @@ function serializeCampaignDraft(draft: PersistedCampaignDraft): string {
 }
 
 async function readCampaignDraft(eventId: string) {
-  const { data, error } = await supabase.rpc("get_workspace_rsvp_campaign_draft", {
-    _event_id: eventId,
-  });
+  const { data, error } = await withRequestDeadline((signal) =>
+    supabase.rpc("get_workspace_rsvp_campaign_draft", { _event_id: eventId }).abortSignal(signal),
+  );
   if (error || !Array.isArray(data) || data.length > 1) throw Error("Draft unavailable");
   if (!data.length) return null;
   const row = data[0];
@@ -293,7 +294,7 @@ export function RsvpCampaignDraft({
   const [senderSource, setSenderSource] = useState<"central" | "couple">("central");
   const [draftLoading, setDraftLoading] = useState(true);
   const [draftLoadError, setDraftLoadError] = useState(false);
-  const [draftRequest, setDraftRequest] = useState({ savedOnly: false });
+  const [draftRequest, setDraftRequest] = useState<{ savedOnly: boolean } | null>(null);
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
   const [draftVersion, setDraftVersion] = useState<number | null>(null);
   const [savedDraftJson, setSavedDraftJson] = useState<string | null>(null);
@@ -314,23 +315,31 @@ export function RsvpCampaignDraft({
   const previousQuery = useQuery({
     queryKey: [...audienceKey, "previous"],
     enabled: checkPrevious && !!user?.id,
-    retry: false,
+    ...rsvpReadOptions,
     gcTime: 0,
-    refetchOnWindowFocus: true,
     refetchInterval: 60_000,
-    queryFn: async () => {
+    queryFn: async ({ signal: parent }) => {
       // Include replies through retired links without inferring delivery from
       // a host-entered RSVP. The review service also checks prior dispatches.
       if (!campaignReviewQA) {
-        const { data, error } = await supabase.rpc("list_workspace_rsvp_link_reply_ids", {
-          _event_id: eventId,
-        });
+        const { data, error } = await withRequestDeadline(
+          (signal) =>
+            supabase
+              .rpc("list_workspace_rsvp_link_reply_ids", { _event_id: eventId })
+              .abortSignal(signal),
+          parent,
+        );
         if (error || !validPreviousInvitations(data)) throw Error("RSVP link history unavailable");
         return new Set(data);
       }
-      const { data, error } = await supabase.functions.invoke("rsvp-campaign-review", {
-        body: { action: "previousInvitations", eventId },
-      });
+      const { data, error } = await withRequestDeadline(
+        (signal) =>
+          supabase.functions.invoke("rsvp-campaign-review", {
+            body: { action: "previousInvitations", eventId },
+            signal,
+          }),
+        parent,
+      );
       if (error || !validPreviousInvitations(data?.excludedGuestIds))
         throw Error("Campaign invitation history unavailable");
       return new Set<string>(data.excludedGuestIds);
@@ -341,20 +350,21 @@ export function RsvpCampaignDraft({
   const metadataQuery = useQuery<Record<string, GuestMetadata>, Error>({
     queryKey: [...audienceKey, "guest-metadata"],
     enabled: canViewGuests,
-    refetchOnWindowFocus: true,
+    ...rsvpReadOptions,
     refetchInterval: 60_000,
-    queryFn: async () => {
+    queryFn: async ({ signal: parent }) => {
       const guests = await loadCompleteGuestRows<{
         id: string;
         group_category: string | null;
         side: string | null;
-      }>((from, to) =>
-        supabase
+      }>((from, to) => {
+        const query = supabase
           .rpc("list_workspace_guests", { _event_id: eventId }, { count: "exact" })
           .select("id,group_category,side")
           .order("id")
-          .range(from, to),
-      );
+          .range(from, to);
+        return withRequestDeadline((signal) => query.abortSignal(signal), parent);
+      });
       const values: Record<string, GuestMetadata> = {};
       for (const guest of guests) {
         values[guest.id] = {
@@ -368,15 +378,16 @@ export function RsvpCampaignDraft({
   const recipientNamesQuery = useQuery<Record<string, RecipientName>, Error>({
     queryKey: [...audienceKey, "recipient-names"],
     enabled: !!user?.id,
-    refetchOnWindowFocus: true,
+    ...rsvpReadOptions,
     refetchInterval: 60_000,
-    queryFn: async () => {
-      const names = await allOverviewRows<RecipientName>((from, to) =>
-        supabase
+    queryFn: async ({ signal: parent }) => {
+      const names = await allOverviewRows<RecipientName>((from, to) => {
+        const query = supabase
           .rpc("list_workspace_guest_recipient_names", { _event_id: eventId }, { count: "exact" })
           .order("guest_id")
-          .range(from, to),
-      );
+          .range(from, to);
+        return withRequestDeadline((signal) => query.abortSignal(signal), parent);
+      });
       const mapped: Record<string, RecipientName> = {};
       for (const name of names) {
         if (mapped[name.guest_id]) throw new Error("Duplicate recipient identity");
@@ -446,19 +457,22 @@ export function RsvpCampaignDraft({
     const lifecycle = lifecycleRef.current;
     setDraftLoading(true);
     setDraftLoadError(false);
-    const imported = draftRequest.savedOnly ? undefined : importSelection.current;
-    const reminder = draftRequest.savedOnly ? undefined : reminderSelection.current;
+    const imported = draftRequest?.savedOnly ? undefined : importSelection.current;
+    const reminder = draftRequest?.savedOnly ? undefined : reminderSelection.current;
     void (async () => {
       const saved = await readCampaignDraft(eventId);
       if (cancelled || lifecycle !== lifecycleRef.current) return;
-      if ((saved && !imported) || reminder) {
+      // An explicit retry must also reload audience data that may have failed
+      // alongside the draft, without discarding the imported selection.
+      if (draftRequest || (saved && !imported) || reminder) {
         // A partner can add a group and save it while our list is open.
         // Never reconcile the new IDs against the list from before that save.
+        // Each page has its own deadline so a large list can finish loading.
         const ready = await onRetryRows();
         if (cancelled || lifecycle !== lifecycleRef.current) return;
         if (!ready) throw Error("Campaign recipients unavailable");
       }
-      if (draftRequest.savedOnly) {
+      if (draftRequest?.savedOnly) {
         // A missing row is valid on first open only. Never replace imported
         // recipients with the default event-wide audience on a failed reload.
         if (!saved) throw Error("No saved campaign draft");
@@ -507,7 +521,7 @@ export function RsvpCampaignDraft({
       setDraftLoading(false);
     })().catch(() => {
       if (!cancelled && lifecycle === lifecycleRef.current) {
-        if (draftRequest.savedOnly) {
+        if (draftRequest?.savedOnly) {
           setDraftNotice(
             "לא הצלחנו לטעון את הגרסה השמורה. הנוסח והנמענים שבחרתם נשארו כאן. נסו לטעון שוב.",
           );
@@ -654,11 +668,15 @@ export function RsvpCampaignDraft({
       toast.success("טיוטת הקמפיין נשמרה לאירוע.");
     };
     try {
-      const { data, error, status } = await supabase.rpc("save_workspace_rsvp_campaign_draft", {
-        _event_id: eventId,
-        _expected_version: draftVersion as number,
-        _draft: draftToSave,
-      });
+      const { data, error, status } = await withRequestDeadline((signal) =>
+        supabase
+          .rpc("save_workspace_rsvp_campaign_draft", {
+            _event_id: eventId,
+            _expected_version: draftVersion as number,
+            _draft: draftToSave,
+          })
+          .abortSignal(signal),
+      );
       if (lifecycle !== lifecycleRef.current) return;
       if (error?.code === "PT409") {
         setDraftNotice(
@@ -888,7 +906,7 @@ export function RsvpCampaignDraft({
     needsFirstName &&
     selectionSourceReady &&
     namesReady &&
-    !draftRequest.savedOnly &&
+    !draftRequest?.savedOnly &&
     importReview?.greetingHints
   ) {
     for (const { guestId, phone } of selectedCandidates) {
@@ -945,11 +963,13 @@ export function RsvpCampaignDraft({
     setNameNotice(null);
     const version = lifecycleRef.current;
     try {
-      const reply = await Promise.resolve(
-        supabase.rpc("save_workspace_recipient_names", {
-          _event_id: eventId,
-          _changes: changes,
-        }),
+      const reply = await withRequestDeadline((signal) =>
+        supabase
+          .rpc("save_workspace_recipient_names", {
+            _event_id: eventId,
+            _changes: changes,
+          })
+          .abortSignal(signal),
       ).catch(() => null);
       if (version !== lifecycleRef.current) return;
       const error = reply?.error;
@@ -957,7 +977,8 @@ export function RsvpCampaignDraft({
         setNameNotice(
           "הפרטים השתנו. השמות לא נשמרו. השוו את העריכות למידע המעודכן לפני שמירה נוספת.",
         );
-        await onRetryRows();
+        // Keep the conflict message even if reloading the workspace stalls.
+        await onRetryRows().catch(() => false);
         return;
       }
       if (error && reply && reply.status >= 400 && reply.status < 500) {
@@ -1335,7 +1356,7 @@ export function RsvpCampaignDraft({
               : "יש שינויי תכנון שלא נשמרו.")}
         {hasNameEdits && " עריכות לשמות פנייה נשמרות בנפרד. בדקו אותן לפני סגירה."}
       </p>
-      {reminderGuestIds && !draftRequest.savedOnly && !planSaved && (
+      {reminderGuestIds && !draftRequest?.savedOnly && !planSaved && (
         <p className="rounded-xl bg-secondary/60 p-3 text-sm">
           טיוטת תזכורת · הבחירה התחילה מהקבוצות שסוננו במעקב הקמפיין. בדקו את הנוסח ואת המספרים
           העדכניים לפני שמירה. שמירה תעדכן את הטיוטה המשותפת לאירוע.
@@ -1375,7 +1396,7 @@ export function RsvpCampaignDraft({
             onClick={refreshSources}
             className="min-h-11 rounded-full bg-card px-3 py-1 text-xs font-semibold text-foreground ring-1 ring-border hover:bg-secondary"
           >
-            נסו שוב
+            רענון רשימת הנמענים
           </button>
           {!!recoverableIds?.length && (
             <button
@@ -1594,7 +1615,7 @@ export function RsvpCampaignDraft({
         >
           <span>קטגוריות וצדדים לא התרעננו. הסינון לפיהם חסום עד לטעינה מוצלחת.</span>
           <button type="button" onClick={() => void metadataQuery.refetch()} className="underline">
-            נסו שוב
+            רענון קטגוריות וצדדים
           </button>
         </div>
       )}

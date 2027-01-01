@@ -49,6 +49,7 @@ import {
 } from "@/lib/rsvp-campaign";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import {
   RSVP_STATUS_LABELS,
   RSVP_LINK_CONFLICT,
@@ -91,8 +92,12 @@ function WorkspaceRsvp() {
   const { refresh: refreshRsvp } = rsvp;
   const { refresh: refreshEvent } = workspace;
   const refreshWithEvent = useCallback(async () => {
-    const [ready] = await Promise.all([refreshRsvp(), refreshEvent()]);
-    return ready;
+    try {
+      const [ready] = await Promise.all([refreshRsvp(), withRequestDeadline(refreshEvent)]);
+      return ready;
+    } catch {
+      return false;
+    }
   }, [refreshRsvp, refreshEvent]);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
