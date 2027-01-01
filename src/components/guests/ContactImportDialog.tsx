@@ -26,6 +26,7 @@ import { type Guest, type GuestSide } from "@/hooks/useGuests";
 import { useAuth } from "@/hooks/use-auth";
 import type { GuestCategory } from "@/hooks/useGuestCategories";
 import { supabase } from "@/integrations/supabase/client";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import { formatGuestRate, SIDES } from "@/lib/guest-domain";
 import {
   newContactImportRequestId,
@@ -1575,10 +1576,16 @@ export function ContactImportDialog({
         const payload = batch.map((request, i) =>
           contactImportPayload(request, rows[indexes[i]].givenName),
         );
-        const { data, error: rpcError } = await supabase.rpc("import_workspace_contacts", {
-          _event_id: startingScope,
-          _contacts: payload,
-        });
+        // A timeout leaves this batch unverified. Keep its request IDs for the
+        // user's next save, and don't send the remaining batches automatically.
+        const { data, error: rpcError } = await withRequestDeadline((signal) =>
+          supabase
+            .rpc("import_workspace_contacts", {
+              _event_id: startingScope,
+              _contacts: payload,
+            })
+            .abortSignal(signal),
+        );
         if (!active()) return;
         if (rpcError?.code === "42501") {
           setError("אין הרשאה לשמירת מוזמנים באירוע הזה. בדקו את ההרשאות ורעננו את הרשימה.");
