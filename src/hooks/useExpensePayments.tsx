@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import { isPaymentDate, matchesPayment, type Payment, type StoredPayment } from "@/lib/payments";
 import { loadCompleteFinanceRows, orderPaymentRows } from "@/lib/finance-pagination";
 
@@ -119,12 +120,15 @@ export function useExpensePayments(eventId: string | null | undefined) {
     }));
     try {
       const rows = await loadCompleteFinanceRows<Row>((from, to) =>
-        supabase
-          .from("expense_payments")
-          .select(`${paymentFields},expenses!inner(event_id)`, { count: "exact" })
-          .eq("expenses.event_id", currentEventId)
-          .order("id", { ascending: true })
-          .range(from, to),
+        withRequestDeadline((signal) =>
+          supabase
+            .from("expense_payments")
+            .select(`${paymentFields},expenses!inner(event_id)`, { count: "exact" })
+            .eq("expenses.event_id", currentEventId)
+            .order("id", { ascending: true })
+            .range(from, to)
+            .abortSignal(signal),
+        ),
       );
       if (!isActive(version, currentEventId) || request !== requestRef.current) return false;
       commit(version, currentEventId, () => ({
@@ -250,32 +254,43 @@ export function useExpensePayments(eventId: string | null | undefined) {
     (payment: Payment): Promise<boolean> =>
       mutate(`add:${payment.expenseId}`, async (version, requestEventId) => {
         const originalRows = snapshotRef.current.rows;
-        const result = await supabase
-          .from("expense_payments")
-          .insert({
-            id: payment.id,
-            expense_id: payment.expenseId,
-            amount: payment.amount,
-            payment_date: payment.paymentDate,
-            payment_type: payment.paymentType,
-            payment_method: payment.paymentMethod,
-            note: payment.note,
-          })
-          .select(paymentFields)
-          .single();
+        const result = await withRequestDeadline((signal) =>
+          supabase
+            .from("expense_payments")
+            .insert({
+              id: payment.id,
+              expense_id: payment.expenseId,
+              amount: payment.amount,
+              payment_date: payment.paymentDate,
+              payment_type: payment.paymentType,
+              payment_method: payment.paymentMethod,
+              note: payment.note,
+            })
+            .select(paymentFields)
+            .abortSignal(signal)
+            .single(),
+        ).catch(() => null);
         if (!isActive(version, requestEventId)) return false;
-        let row = result.data;
-        if (result.status === 0 || result.status >= 500 || result.error?.code === "23505") {
+        let row = result?.data;
+        if (
+          !result ||
+          result.status === 0 ||
+          result.status >= 500 ||
+          result.error?.code === "23505"
+        ) {
           // A lost response or replay can refer to a committed payment. Read it
           // through the user's RLS rather than overwriting a collaborator's edit.
-          const verified = await supabase
-            .from("expense_payments")
-            .select(paymentFields)
-            .eq("id", payment.id)
-            .eq("expense_id", payment.expenseId)
-            .maybeSingle();
+          const verified = await withRequestDeadline((signal) =>
+            supabase
+              .from("expense_payments")
+              .select(paymentFields)
+              .eq("id", payment.id)
+              .eq("expense_id", payment.expenseId)
+              .abortSignal(signal)
+              .maybeSingle(),
+          ).catch(() => null);
           if (!isActive(version, requestEventId)) return false;
-          row = verified.data;
+          row = verified?.data;
         }
         const saved = row && toPayment(row);
         if (!saved || !matchesPayment(saved, payment)) {
@@ -312,23 +327,26 @@ export function useExpensePayments(eventId: string | null | undefined) {
       mutate(`payment:${target.id}`, async (version, requestEventId) => {
         const { id, expenseId, updatedAt } = target;
         if (!isCurrentPayment(snapshotRef.current, version, target)) return false;
-        const { data, error, status } = await supabase
-          .from("expense_payments")
-          .update({
-            amount: patch.amount,
-            payment_date: patch.paymentDate,
-            payment_type: patch.paymentType,
-            payment_method: patch.paymentMethod,
-            note: patch.note,
-          })
-          .eq("id", id)
-          .eq("expense_id", expenseId)
-          .eq("updated_at", updatedAt)
-          .select(paymentFields)
-          .single();
+        const result = await withRequestDeadline((signal) =>
+          supabase
+            .from("expense_payments")
+            .update({
+              amount: patch.amount,
+              payment_date: patch.paymentDate,
+              payment_type: patch.paymentType,
+              payment_method: patch.paymentMethod,
+              note: patch.note,
+            })
+            .eq("id", id)
+            .eq("expense_id", expenseId)
+            .eq("updated_at", updatedAt)
+            .select(paymentFields)
+            .abortSignal(signal)
+            .single(),
+        ).catch(() => null);
         if (!isActive(version, requestEventId)) return false;
         const requested = { id, expenseId, ...patch };
-        if (status === 0 || status >= 500) {
+        if (!result || result.status === 0 || result.status >= 500) {
           // The PATCH may have committed. Only a fresh revision with every requested
           // field can confirm the outcome, even if the submitted values were unchanged.
           const refreshed = await reload();
@@ -343,6 +361,7 @@ export function useExpensePayments(eventId: string | null | undefined) {
           toast.success("פרטי התשלום אומתו בהיסטוריה");
           return true;
         }
+        const { data, error } = result;
         const saved = data && toPayment(data);
         if (error || !saved || !matchesPayment(saved, requested)) {
           void reload();
@@ -362,16 +381,19 @@ export function useExpensePayments(eventId: string | null | undefined) {
       mutate(`payment:${target.id}`, async (version, requestEventId) => {
         const { id, expenseId, updatedAt } = target;
         if (!isCurrentPayment(snapshotRef.current, version, target)) return false;
-        const { data, error } = await supabase
-          .from("expense_payments")
-          .delete()
-          .eq("id", id)
-          .eq("expense_id", expenseId)
-          .eq("updated_at", updatedAt)
-          .select("id")
-          .single();
+        const result = await withRequestDeadline((signal) =>
+          supabase
+            .from("expense_payments")
+            .delete()
+            .eq("id", id)
+            .eq("expense_id", expenseId)
+            .eq("updated_at", updatedAt)
+            .select("id")
+            .abortSignal(signal)
+            .single(),
+        ).catch(() => null);
         if (!isActive(version, requestEventId)) return false;
-        if (error || !data || data.id !== id) {
+        if (!result || result.error || result.data?.id !== id) {
           void reload();
           return false;
         }

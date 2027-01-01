@@ -1,4 +1,4 @@
-// node tests/local-finance-sync.mjs <isolated wedding-os-qa-sync> [Playwright root] --realtime [--webkit] [--trial-poll | --payment-edits | --payment-sync]
+// node tests/local-finance-sync.mjs <isolated wedding-os-qa-sync> [Playwright root] --realtime [--webkit] [--trial-poll | --payment-edits | --payment-sync | --payment-stall]
 import assert from "node:assert/strict";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 
@@ -9,6 +9,87 @@ const browser = await (process.argv.includes("--webkit") ? webkit : chromium).la
 let stage = "setup";
 const paymentEdits = process.argv.includes("--payment-edits");
 const paymentSync = process.argv.includes("--payment-sync");
+const paymentStall = process.argv.includes("--payment-stall");
+
+async function checkPaymentTimeouts(page, mobile, peer, expenseId, checkTotals) {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await (
+    mobile ? button("ניהול תשלומים") : page.getByTitle("ניהול תשלומים", { exact: true })
+  ).click();
+  const dialog = page
+    .getByRole("heading", { name: "היסטוריית תשלומים" })
+    .locator("xpath=ancestor::div[.//button[@aria-label='סגור']][1]");
+  const amount = dialog.getByLabel("סכום", { exact: true });
+  const writes = [];
+  let committed;
+  let blockVerification = false;
+  const verifying = Promise.withResolvers();
+  await page.route(API_URL + "/rest/v1/expense_payments?*", async (route) => {
+    const method = route.request().method();
+    if (
+      method === "GET" &&
+      blockVerification &&
+      new URL(route.request().url()).searchParams.has("id")
+    ) {
+      verifying.resolve(true);
+      return;
+    }
+    if (!["POST", "PATCH", "DELETE"].includes(method)) return route.continue();
+    writes.push(method);
+    // The write reaches the local database but its acknowledgement never reaches the UI.
+    const response = await route.fetch({ maxRedirects: 0 });
+    committed.resolve(response.ok());
+    await response.dispose();
+  });
+  async function stall(action) {
+    committed = Promise.withResolvers();
+    await button(action).click();
+    assert.equal(await Promise.race([committed.promise, page.waitForTimeout(4000)]), true);
+    assert.ok(await dialog.getByRole("button", { name: "סגור", exact: true }).isDisabled());
+    await page.clock.fastForward(16000);
+  }
+  stage = "verify stalled POST in payment history without a replay";
+  await button("תשלום חדש").click();
+  await amount.fill("135");
+  await stall("שמור תשלום");
+  await amount.waitFor({ state: "hidden", timeout: 4000 });
+  await checkTotals(480, 135);
+  stage = "verify stalled PATCH against a newer revision";
+  await button("ערוך תשלום").click();
+  await amount.fill("170");
+  await stall("עדכן תשלום");
+  await amount.waitFor({ state: "hidden", timeout: 4000 });
+  await checkTotals(480, 170);
+  stage = "stalled DELETE releases dialog after rereading history without claiming success";
+  page.once("dialog", (prompt) => prompt.accept());
+  await stall("מחק תשלום");
+  await dialog.getByRole("alert").filter({ hasText: "המחיקה לא אושרה" }).waitFor();
+  await checkTotals(480, 0);
+  assert.ok(await button("תשלום חדש").isEnabled());
+  stage = "verification itself stalls, keep draft until the result can be checked";
+  blockVerification = true;
+  await button("תשלום חדש").click();
+  await amount.fill("47");
+  await stall("שמור תשלום");
+  assert.equal(await Promise.race([verifying.promise, page.waitForTimeout(4000)]), true);
+  await page.clock.fastForward(16000);
+  await dialog.getByRole("alert").filter({ hasText: "לא הצלחנו לאמת" }).waitFor();
+  assert.equal(await amount.inputValue(), "47");
+  assert.ok(await button("שמור תשלום").isEnabled());
+  await checkTotals(480, 47);
+  assert.deepEqual(writes, ["POST", "PATCH", "DELETE", "POST"]);
+  assert.deepEqual(
+    checked(
+      await peer.client.from("expense_payments").select("amount").eq("expense_id", expenseId),
+      "check history",
+    ),
+    [{ amount: 47 }],
+  );
+  console.log(
+    "PASS stalled payment writes, verification, retained draft, no automatic replay",
+    mobile ? "mobile" : "desktop",
+  );
+}
 
 async function checkPaymentEdits(page, mobile, peer, expenseId, checkTotals, eventId) {
   stage = "locate workspace picker";
@@ -253,11 +334,11 @@ async function exercise(mobile, trial = false) {
     // Keep REST available while simulating a network that cannot carry WebSockets.
     const polling = paymentSync && mobile;
     await context.routeWebSocket(
-      paymentEdits || polling ? /.*/ : /^wss?:\/\/(?!127\.0\.0\.1:(8097|45321)\/)/,
+      paymentEdits || paymentStall || polling ? /.*/ : /^wss?:\/\/(?!127\.0\.0\.1:(8097|45321)\/)/,
       (ws) => ws.close(),
     );
     const page = await context.newPage();
-    if (polling) await page.clock.install();
+    if (polling || paymentStall) await page.clock.install();
     page.setDefaultTimeout(10000);
     let writes = 0;
     let reads = 0;
@@ -334,6 +415,7 @@ async function exercise(mobile, trial = false) {
       return;
     }
     await checkTotals(480);
+    if (paymentStall) return await checkPaymentTimeouts(page, mobile, peer, id, checkTotals);
     if (paymentSync) {
       const ledger = () => peer.client.from("expense_payments");
       const checkChange = async (action, expected) => {
@@ -380,17 +462,22 @@ async function exercise(mobile, trial = false) {
         "peer removes payment",
       );
       if (polling) {
-        stage = "missed deletion and failed payment read";
+        stage = "missed deletion and stalled payment read";
         const warning = page
           .getByRole("alert")
           .filter({ hasText: "מוצגים הנתונים האחרונים שנטענו" });
+        const stalled = Promise.withResolvers();
         const started = Promise.withResolvers();
         const release = Promise.withResolvers();
         let attempts = 0;
         await page.route(API_URL + "/rest/v1/expense_payments?*", async (route) => {
           const fields = new URL(route.request().url()).searchParams.get("select");
           if (!fields?.includes("payment_method")) return route.continue();
-          if (++attempts === 1)
+          if (++attempts === 1) {
+            stalled.resolve(true);
+            return;
+          }
+          if (attempts === 2)
             return route.fulfill({ status: 403, json: { message: "unavailable" } });
           started.resolve(true);
           await release.promise;
@@ -398,7 +485,15 @@ async function exercise(mobile, trial = false) {
         });
         try {
           await page.clock.fastForward(61000);
-          await warning.waitFor();
+          assert.equal(await Promise.race([stalled.promise, page.waitForTimeout(5000)]), true);
+          await page.clock.fastForward(16000);
+          await warning.waitFor({ timeout: 3500 });
+          const denied = page.waitForResponse(
+            (res) => res.url().includes("/expense_payments?") && res.status() === 403,
+          );
+          await warning.getByRole("button", { name: "נסו שוב" }).click();
+          await denied;
+          await warning.getByRole("button", { name: "נסו שוב" }).waitFor();
           stage = "stale balance warning inside the open payment dialog";
           assert.equal(
             await dialog
@@ -411,8 +506,8 @@ async function exercise(mobile, trial = false) {
           stage = "keep stale balance warning until a successful payment read";
           await page.clock.fastForward(61000);
           assert.equal(await Promise.race([started.promise, page.waitForTimeout(5000)]), true);
-          await page.clock.fastForward(61000);
-          assert.equal(attempts, 2);
+          await page.clock.fastForward(6000);
+          assert.equal(attempts, 3);
           assert.ok(await warning.isVisible());
           assert.ok(await warning.getByRole("button", { name: "מרעננים..." }).isDisabled());
         } finally {
