@@ -164,6 +164,7 @@ function reviewFixture(
   let recipientToken;
   let submissions = 0;
   let priceRequests = 0;
+  let interruptedQuote;
   const offers = new Map();
   let approvedQuoteId;
   let approvedCampaignId;
@@ -188,11 +189,16 @@ function reviewFixture(
     auth: service.auth,
     store,
     pricing: {
-      async quote(request) {
+      async quote(request, signal) {
         priceRequests++;
         assert.ok(!("eventWeddingDate" in request), "The workspace date is internal review data");
         if (!allowed(request)) throw Error("Unknown synthetic audience");
         const quoteId = randomUUID();
+        if (interruptedQuote) {
+          // The request ends, but the pricing adapter still returns valid terms.
+          interruptedQuote.abort();
+          assert.equal(signal?.aborted, true);
+        }
         offers.set(quoteId, request.draftVersion);
         return {
           quoteId,
@@ -395,6 +401,7 @@ function reviewFixture(
     const response = await handler(
       new Request(request.url(), {
         method: "POST",
+        signal: action === "quote" ? interruptedQuote?.signal : undefined,
         body: request.postData(),
         headers: {
           origin: headers.origin,
@@ -404,6 +411,26 @@ function reviewFixture(
       }),
     );
     const data = await response.json();
+    if (action === "quote" && interruptedQuote) {
+      assert.equal(interruptedQuote.signal.aborted, true);
+      interruptedQuote = undefined;
+      assert.equal(response.status, 409);
+      assert.deepEqual(data, { error: "campaign_review_unavailable" });
+      assert.equal(offers.size, 1, "The pricing adapter returned terms");
+      assert.equal(
+        sql(`select count(*) from private.rsvp_campaign_offers where event_id='${eventId}'`),
+        "0",
+      );
+      verifyQueue(false);
+      console.log(
+        "PASS request interrupted during pricing saved no offer, link, claim or quota debit",
+      );
+      return route.fulfill({
+        status: response.status,
+        headers: Object.fromEntries(response.headers),
+        json: data,
+      });
+    }
     // Simulate a response that stays open after the real handler has committed.
     // Returning without fulfilling leaves this request pending until the app aborts it.
     if (action === delayedAction) {
@@ -665,6 +692,9 @@ function reviewFixture(
       assert.equal(delayedAction, undefined);
       delayedAction = action;
     },
+    interruptQuote() {
+      interruptedQuote = new AbortController();
+    },
     verifyQueue,
     scheduled,
     editDraft,
@@ -879,13 +909,45 @@ async function checkRecovery(page, region, fixture, mobile) {
   const history = page.getByRole("region", { name: "מעקב קמפיינים" });
   const refresh = button(history, "רענון מצב");
   const expectText = (root, text) => root.getByText(text).waitFor({ timeout: 5000 });
-  if (!mobile) {
-    fixture.delay("quote");
-    await price.click();
-    await expectText(region, /לא התקבלה הצעת מחיר תקפה/);
-    assert.equal(await confirm.count(), 0);
-    fixture.verifyQueue(false);
-  }
+  // Hold only the estimate, before the local adapter. Playwright's route handler
+  // reconstructs a Request and cannot expose the actual browser signal.
+  await page.evaluate((endpoint) => {
+    const fetch = window.fetch;
+    window.fetch = async (...args) => {
+      if (String(args[0]) !== endpoint || JSON.parse(args[1].body).action !== "quote")
+        return fetch(...args);
+      window.fetch = fetch;
+      window.priceSignal = args[1].signal;
+      return new Promise((_, reject) =>
+        window.priceSignal.addEventListener("abort", () => reject(Error("cancelled")), {
+          once: true,
+        }),
+      );
+    };
+  }, endpoint);
+  await price.click();
+  await page.waitForFunction(() => !!window.priceSignal);
+  const template = page.getByRole("textbox", { name: "נוסח ההודעה", exact: true });
+  const before = await template.inputValue();
+  await template.fill(changed);
+  await page.getByText("יש שינויי תכנון שלא נשמרו.").waitFor();
+  assert.ok(
+    await page.evaluate(() => window.priceSignal.aborted),
+    "Editing must interrupt pricing without waiting for the deadline",
+  );
+  await template.fill(before);
+  await page.getByText("כל שינויי התכנון נשמרו.").waitFor();
+  await price.waitFor({ timeout: 3000 });
+  assert.ok(await price.isEnabled());
+  assert.equal(await confirm.count(), 0);
+  fixture.verifyQueue(false);
+  console.log("PASS editing interrupts obsolete pricing and restores the price button");
+  if (mobile) fixture.interruptQuote();
+  else fixture.delay("quote");
+  await price.click();
+  await expectText(region, /לא התקבלה הצעת מחיר תקפה/);
+  assert.equal(await confirm.count(), 0);
+  fixture.verifyQueue(false);
   await price.click();
   await region.getByRole("checkbox", { name: /בדקתי את הנמענים/ }).check();
   if (mobile) fixture.delay("confirm");

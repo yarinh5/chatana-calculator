@@ -186,8 +186,9 @@ function fixture(t, { size = 8, concurrency = 4, timeoutMs = 8000, issueFirst = 
     store.quoteDraft(
       scope,
       {
-        async quote() {
+        async quote(_, signal) {
           mock.prices++;
+          await mock.waitForPrice?.(signal);
           return batch;
         },
       },
@@ -323,6 +324,78 @@ test("a cancelled review with no existing links never requests pricing", async (
   f.control.abort();
   await assert.rejects(f.price({}), /^Error: Campaign pricing unavailable$/);
   assert.deepEqual([f.prices, f.offers, f.lookups.length, f.commits.length], [0, 0, 0, 0]);
+});
+
+for (const reason of ["cancelled", "timeout"]) {
+  test("a " + reason + " pricing request cannot publish late terms", async (t) => {
+    const f = fixture(t, { size: 2, issueFirst: true });
+    const started = Promise.withResolvers();
+    const reply = Promise.withResolvers();
+    f.waitForPrice = (signal) => {
+      started.resolve(signal);
+      return reply.promise; // A pricing adapter may ignore its signal.
+    };
+    const result = f
+      .price(
+        { canResolveLinks: async () => true },
+        {
+          timeoutMs: reason === "timeout" ? 25 : 2000,
+        },
+      )
+      .then(
+        () => "saved",
+        (error) => error.message,
+      );
+    const signal = await started.promise;
+    if (reason === "cancelled") f.control.abort();
+    let timer;
+    try {
+      const state = await Promise.race([
+        result,
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve("still waiting"), 500);
+        }),
+      ]);
+      assert.equal(state, "Campaign pricing unavailable");
+      assert.equal(signal?.aborted, true);
+    } finally {
+      clearTimeout(timer);
+      reply.resolve();
+      await result;
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(
+      [f.prices, f.offers, f.lookups.length, f.commits.length, f.messages.length],
+      [1, 0, 0, 0, 0],
+    );
+    assert.equal(
+      (
+        await f.price(
+          { canResolveLinks: async () => true },
+          { signal: new AbortController().signal },
+        )
+      ).recipientCount,
+      2,
+    );
+    assert.deepEqual([f.prices, f.offers], [2, 1]);
+  });
+}
+
+test("an aborted review cannot persist an offer even after a template check", async (t) => {
+  const f = fixture(t, { size: 1, issueFirst: true });
+  await assert.rejects(
+    f.price(
+      {},
+      {
+        canPrepareTemplate: () => {
+          f.control.abort();
+          return true;
+        },
+      },
+    ),
+    /^Error: Campaign pricing unavailable$/,
+  );
+  assert.deepEqual([f.prices, f.offers, f.commits.length], [1, 0, 0]);
 });
 
 test("missing, unavailable, interrupted or failing link checks prevent a new offer", async (t) => {

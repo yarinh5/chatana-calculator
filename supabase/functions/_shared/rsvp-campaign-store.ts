@@ -98,6 +98,7 @@ export type CampaignPricingPolicy = {
       Pick<DraftInputs, "senderSource" | "template" | "variables" | "scheduledAtMs"> & {
         guestIds: readonly string[];
       },
+    signal?: AbortSignal,
   ): Promise<OfferTerms>;
 };
 
@@ -666,20 +667,25 @@ export function createCampaignStore(
       ).catch(() => false);
       if (available !== true || preflight.signal?.aborted)
         throw new CampaignQuoteBlocked("campaign_links_unavailable");
-    } else if (preflight?.signal?.aborted) {
-      // A cancelled review with no existing links must not start pricing either.
-      throw Error("Campaign pricing unavailable");
     }
     let terms: OfferTerms;
     try {
-      terms = await policy.quote({
-        ...args,
-        senderSource,
-        guestIds,
-        scheduledAtMs,
-        template,
-        variables: display,
-      });
+      // Bound the provider lookup itself. A late response must never resume the
+      // pricing workflow or publish terms for a review the user already left.
+      const limits = preflight ?? { timeoutMs: rpcTimeoutMs };
+      terms = await waitForStep(limits, Date.now() + limits.timeoutMs, (signal) =>
+        policy.quote(
+          {
+            ...args,
+            senderSource,
+            guestIds,
+            scheduledAtMs,
+            template,
+            variables: display,
+          },
+          signal,
+        ),
+      );
     } catch {
       throw Error("Campaign pricing unavailable");
     }
@@ -711,6 +717,7 @@ export function createCampaignStore(
       quoteId: review.quoteId,
       template,
     });
+    if (preflight?.signal?.aborted) throw Error("Campaign pricing unavailable");
     const saved = await write("save_campaign_offer", {
       ...draftArgs(args),
       _offer: {

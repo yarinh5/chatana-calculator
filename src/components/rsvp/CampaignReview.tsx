@@ -143,6 +143,7 @@ function ReviewActions({
   const status = result?.status;
   const [now, setNow] = useState(Date.now);
   const busy = useRef(false);
+  const pricing = useRef<AbortController | null>(null);
   const mounted = useRef(false);
   const revision = useRef(0);
 
@@ -158,6 +159,9 @@ function ReviewActions({
     setOffer(null);
     setAgreed(false);
     setMessage(null);
+    // Only a price lookup becomes obsolete with its draft. A confirmation
+    // can already have committed and must remain available for status checks.
+    return () => pricing.current?.abort();
   }, [snapshot, blocked, senderSource, plannedInstant, submitted]);
   const deadline = offer ? Math.min(offer.expiresAtMs, plannedInstant ?? Infinity) : plannedInstant;
   useEffect(() => {
@@ -193,6 +197,8 @@ function ReviewActions({
     if (action === "confirm" && (!offer || !agreed || offer.expiresAtMs <= Date.now())) return;
     if (action === "status" && !submitted) return;
     const requesting = revision.current;
+    const priceRequest = action === "quote" ? new AbortController() : null;
+    pricing.current = priceRequest;
     busy.current = true;
     setPending(action);
     setMessage(null);
@@ -222,7 +228,7 @@ function ReviewActions({
             ? (await response.json().catch(() => null))?.error
             : undefined;
         return { ...result, reason };
-      });
+      }, priceRequest?.signal);
       if (!mounted.current) return;
       if (
         (action === "quote" || action === "confirm") &&
@@ -313,6 +319,7 @@ function ReviewActions({
         );
       }
     } finally {
+      pricing.current = null;
       busy.current = false;
       if (mounted.current) {
         setPending(null);
