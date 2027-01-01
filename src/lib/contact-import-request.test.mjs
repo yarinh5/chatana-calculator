@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { prepareContactPreview, sharedContactPhones } from "./contact-import.ts";
+import { parseContactCsv, prepareContactPreview, sharedContactPhones } from "./contact-import.ts";
 import {
   newContactImportRequestId,
   contactImportPayload,
@@ -210,6 +210,22 @@ test("greeting hints are scoped to explicitly chosen unique contacts, including 
       ["g1", { phone_snapshot: groups[1].phone, first_name: "דנה לי" }],
     ],
   );
+});
+
+test("a selected existing group's hint respects surname-first exports and explicit given names", () => {
+  const phone = "+972501234555";
+  const group = { id: "group", phone };
+  const selected = new Map([[group.id, { guestId: group.id, phone, existing: true }]]);
+  const hints = (first) => {
+    const contacts = parseContactCsv(
+      "Name,First Name,Last Name,Phone\nלוי דנה," + first + ",לוי,0501234555",
+    );
+    const rows = prepareContactPreview(contacts, [group]);
+    assert.equal(rows[0].status, "existing_guest");
+    return existingCampaignGreetings(rows, selected, sharedContactPhones(rows));
+  };
+  assert.equal(hints("").size, 0);
+  assert.deepEqual(hints("דנה").get(group.id), { phone_snapshot: phone, first_name: "דנה" });
 });
 
 test("an existing group cannot silently keep a number newly shared with another group", () => {

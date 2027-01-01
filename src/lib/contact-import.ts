@@ -104,8 +104,12 @@ function searchText(value: string) {
   return value.normalize("NFC").trim().replace(/\s+/gu, " ").toLowerCase();
 }
 
-function isFamilyNameOnly(fullName: string, familyName: string) {
-  return !!familyName && searchText(fullName) === searchText(familyName);
+function startsWithFamilyName(fullName: string, familyName: string) {
+  if (!familyName) return false;
+  // Exports can put the family name first. Never offer it as a given name.
+  const display = searchText(fullName);
+  const family = searchText(familyName);
+  return display === family || display.startsWith(family + " ");
 }
 
 /** Match imported numbers and saved RSVP destinations with the same phone conventions. */
@@ -728,7 +732,7 @@ function contactColumns(header: readonly string[]) {
         })
         .map((phone) => phone.trim())
         .filter(Boolean),
-      ...(givenName || isFamilyNameOnly(fullName, familyName) ? { givenName } : {}),
+      ...(givenName || startsWithFamilyName(fullName, familyName) ? { givenName } : {}),
     };
   };
 }
@@ -985,7 +989,7 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
     if (/^END:VCARD$/i.test(line)) {
       if (!card) throw new Error(VCARD_BOUNDARY_ERROR);
       card.fullName ||= [card.givenName, familyName].filter(Boolean).join(" ");
-      if (!card.givenName && isFamilyNameOnly(card.fullName, familyName)) card.givenName = "";
+      if (!card.givenName && startsWithFamilyName(card.fullName, familyName)) card.givenName = "";
       if (strictPaste && !card.fullName && !card.phones.some(Boolean))
         throw new Error(VCARD_BOUNDARY_ERROR);
       contacts.push(card);
@@ -1129,9 +1133,9 @@ export function correctContactPreview(
       {
         fullName,
         phones: keepPhones ? original.phones : [input.phone.trim()],
-        // Never carry a greeting to a different destination.
-        ...(original.givenName === "" || (keepPhones && original.givenName !== undefined)
-          ? { givenName: original.givenName }
+        // Dropping a known greeting must not enable a new guess from the display name.
+        ...(original.givenName !== undefined
+          ? { givenName: keepPhones ? original.givenName : "" }
           : {}),
         ...(original.photo ? { photo: original.photo } : {}),
       },

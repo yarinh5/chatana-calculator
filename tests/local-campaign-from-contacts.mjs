@@ -1,6 +1,6 @@
 // Load supabase/pending/rsvp-campaign-queue.sql only on the disposable local 46321 stack,
 // then run tests/local-browser-qa.mjs with --campaign-review.
-// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--tables | --legacy-vcf | --large | --draft-recovery | --reminder | --late-reply | --template | --sender]
+// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--picker | --family-first | --tables | --legacy-vcf | --large | --draft-recovery | --reminder | --late-reply | --template | --sender]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -18,6 +18,8 @@ const [, , directory, packageRoot] = process.argv.filter(
   (arg) =>
     ![
       "--webkit",
+      "--picker",
+      "--family-first",
       "--tables",
       "--legacy-vcf",
       "--large",
@@ -47,6 +49,8 @@ const lateReply = process.argv.includes("--late-reply");
 const templateMode = process.argv.includes("--template");
 const senderMode = process.argv.includes("--sender");
 const tables = process.argv.includes("--tables");
+const devicePicker = process.argv.includes("--picker");
+const familyFirst = process.argv.includes("--family-first");
 const legacyVcf = process.argv.includes("--legacy-vcf");
 const registryMode = templateMode || senderMode;
 const reminderMessage = "היי $שם פרטי, נשמח לקבל את תשובתך כאן $קישור";
@@ -115,21 +119,36 @@ async function tableFiles() {
   ];
 }
 
-async function importContacts(page, credentials, readRows) {
-  stage = "owner sign-in";
-  await page.goto(app + "/login");
-  await page.locator('input[type="email"]').fill(credentials.email);
-  await page.locator('input[type="password"]').fill(credentials.password);
-  await button(page, "התחבר").click();
-  await page.waitForURL(app + "/dashboard");
+function displayName({ first, last }) {
+  if (devicePicker) return first + " " + last;
+  if (familyFirst) return last + " " + first;
+  return "משפחת " + last;
+}
+
+async function chooseFiles(page, dialog) {
   stage = tables ? "RTL CSV and XLSX selection" : "VCF selection";
-  await page.goto(app + "/guests");
-  await button(page, "ייבוא אנשי קשר מהטלפון").click();
-  const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
   const [chooser] = await Promise.all([
     page.waitForEvent("filechooser"),
     dialog.getByText("בחרו קובץ אחד או כמה קובצי אנשי קשר", { exact: true }).click(),
   ]);
+  if (familyFirst) {
+    stage = "surname first with missing given name and corrected destination";
+    await chooser.setFiles([
+      {
+        name: "contacts.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from("Name,First Name,Last Name,Phone\nלוי דנה,,לוי,0501000451"),
+      },
+      {
+        name: "phone.vcf",
+        mimeType: "text/vcard",
+        buffer: Buffer.from(
+          "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:שקד נועם\r\nN:שקד;נועם;;;\r\nEND:VCARD",
+        ),
+      },
+    ]);
+    return;
+  }
   const vcf = contacts.flatMap(({ first, last, phone }, index) => [
     "BEGIN:VCARD",
     legacyVcf ? "VERSION:2.1" : "VERSION:3.0",
@@ -159,11 +178,90 @@ async function importContacts(page, credentials, readRows) {
           buffer: Buffer.from(vcf.join("\r\n")),
         },
   );
-  await dialog.getByRole("heading", { name: "משפחת לוי", exact: true }).waitFor();
+}
+
+async function importContacts(page, credentials, readRows) {
+  stage = "owner sign-in";
+  await page.goto(app + "/login");
+  await page.locator('input[type="email"]').fill(credentials.email);
+  await page.locator('input[type="password"]').fill(credentials.password);
+  await button(page, "התחבר").click();
+  await page.waitForURL(app + "/dashboard");
+  if (devicePicker) {
+    // Stand in for the native chooser only. All review, saving and RSVP steps use the app.
+    await page.addInitScript(
+      (people) => {
+        window.contactSelections = [];
+        Object.defineProperty(navigator, "contacts", {
+          value: {
+            getProperties: async () => ["name", "tel", "icon"],
+            select: async (fields, { multiple }) => {
+              window.contactSelections.push({
+                fields,
+                multiple,
+                active: navigator.userActivation.isActive,
+              });
+              return people;
+            },
+          },
+        });
+      },
+      [
+        ...contacts.map((person) => ({ name: [displayName(person)], tel: [person.phone] })),
+        { name: ["לא נבחר"], tel: ["0501000454"] },
+      ],
+    );
+  }
+  await page.goto(app + "/guests");
+  await button(page, "ייבוא אנשי קשר מהטלפון").click();
+  const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
+  const batches = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/rest/v1/rpc/import_workspace_contacts"
+    ) {
+      batches.push(
+        request
+          .postDataJSON()
+          ._contacts.map(({ _full_name, _phone, _first_name }) => [
+            _full_name,
+            _phone,
+            _first_name,
+          ]),
+      );
+    }
+  });
+  if (devicePicker) {
+    stage = "one user-initiated multi-select, no photos";
+    const pick = button(dialog, "בחרו אנשי קשר מהמכשיר");
+    await pick.waitFor();
+    assert.deepEqual(await page.evaluate(() => window.contactSelections), []);
+    await pick.click();
+    assert.deepEqual(await page.evaluate(() => window.contactSelections), [
+      { fields: ["name", "tel"], multiple: true, active: true },
+    ]);
+  } else await chooseFiles(page, dialog);
+  await dialog.getByRole("heading", { name: displayName(contacts[0]), exact: true }).waitFor();
   stage = "select both imported contacts";
   await dialog.getByLabel("כמות מוזמנים בקבוצה").fill("4");
+  if (devicePicker) {
+    for (const person of contacts) {
+      await dialog.getByRole("heading", { name: displayName(person), exact: true }).waitFor();
+      await button(dialog, "להזמין").click();
+    }
+    await dialog.getByRole("heading", { name: "לא נבחר", exact: true }).waitFor();
+    await button(dialog, "לא להזמין").click();
+  }
   await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
-  await button(dialog, "סימון להזמנה (2)").click();
+  if (familyFirst) {
+    const field = dialog.getByLabel("השלמת מספר טלפון");
+    await field.fill(contacts[1].phone);
+    await field.press("Enter");
+  }
+  if (devicePicker)
+    assert.equal(await dialog.getByLabel("החלטה עבור לא נבחר").inputValue(), "decline");
+  else await button(dialog, "סימון להזמנה (2)").click();
   if (tables) {
     stage = "shifted CSV columns must not change the two selected recipients";
     await dialog.getByRole("tab", { name: "ייבוא", exact: true }).click();
@@ -183,18 +281,26 @@ async function importContacts(page, credentials, readRows) {
   stage = "personal greeting review";
   await button(dialog, "בדיקת שמות לפנייה").click();
   const names = page.getByRole("dialog", { name: "שמות לפנייה אישית" });
-  for (const { first, last } of contacts)
-    assert.equal(await names.getByLabel("שם לפנייה עבור משפחת " + last).inputValue(), first);
+  for (const person of contacts) {
+    const greeting = names.getByLabel("שם לפנייה עבור " + displayName(person));
+    assert.equal(await greeting.inputValue(), familyFirst ? "" : person.first);
+    if (familyFirst) await greeting.fill(person.first);
+  }
   await button(names, "החילו על הטיוטה").click();
   await names.waitFor({ state: "hidden" });
   assert.equal((await readRows()).length, 1, "Only the unrelated group should exist");
+  assert.equal(batches.length, 0);
   stage = "batch save";
   await button(dialog, "שמור 2 מוזמנים שנבחרו").click();
   await button(dialog, "הכנת הודעה לקבוצות שנשמרו").click();
+  assert.deepEqual(batches, [
+    contacts.map((person) => [displayName(person), person.phone, person.first]),
+  ]);
   const rows = await readRows();
   assert.equal(rows.length, 3);
-  const recipients = contacts.map(({ first, last, phone }) => {
-    const row = rows.find((item) => item.guest_name === "משפחת " + last);
+  const recipients = contacts.map((person) => {
+    const { first, phone } = person;
+    const row = rows.find((item) => item.guest_name === displayName(person));
     assert.equal(row.guest_phone, phone);
     return { first, phone, guestId: row.guest_id, name: row.guest_name };
   });
@@ -1425,7 +1531,15 @@ async function run(browser, sender, large = false) {
   console.log(
     "PASS",
     sender,
-    tables ? "RTL CSV + XLSX," : legacyVcf ? "VCF 2.1 with photos," : "VCF,",
+    devicePicker
+      ? "simulated multi-select picker,"
+      : familyFirst
+        ? "surname-first CSV and corrected vCard,"
+        : tables
+          ? "RTL CSV + XLSX,"
+          : legacyVcf
+            ? "VCF 2.1 with photos,"
+            : "VCF,",
     "one approval, two personal handoffs, public RSVP, seating, arrival and gift after reload",
   );
 }

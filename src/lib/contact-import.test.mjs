@@ -924,6 +924,45 @@ test("a structured family name alone is not a personal greeting in files or past
   assert.deepEqual(rows.map(contactGreetingSuggestion), ["", "", "דנה", "אורי", "", "", "ג׳ורג׳"]);
 });
 
+test("a leading structured surname is never offered as a first name, even in reversed display order", () => {
+  const table = [
+    "Name,First Name,Last Name,Phone",
+    "\u200fלוי   דנה,,לוי,0501112221",
+    "SMITH Dana,,Smith,0501112222",
+    "לוי דנה,דנה,לוי,0501112223",
+    "דנה לוי,,לוי,0501112224",
+    "Levine Dana,,Levi,0501112225",
+  ].join("\n");
+  const csv = parseContactCsv(table);
+  assert.deepEqual(parsePastedContacts(table), { ok: true, contacts: csv });
+  const cards = parseVCardContacts(
+    [
+      "BEGIN:VCARD",
+      "FN:Smith Dana",
+      "N:Smith;;;;",
+      "TEL:0501112226",
+      "END:VCARD",
+      "BEGIN:VCARD",
+      "N:כהן;נועה;;;",
+      "FN:כהן נועה",
+      "TEL:0501112227",
+      "END:VCARD",
+    ].join("\r\n"),
+  );
+  const rows = prepareContactPreview([...csv, ...cards], []);
+  assert.deepEqual(rows.map(contactGreetingSuggestion), [
+    "",
+    "",
+    "דנה",
+    "דנה",
+    "Levine",
+    "",
+    "נועה",
+  ]);
+  assert.equal(rows[0].fullName, "לוי   דנה");
+  assert.equal(contactGreetingSuggestion({ ...rows[0], givenName: "דנה" }), "דנה");
+});
+
 test("does not suggest a name for ambiguous contacts or unselectable numbers", () => {
   const [row] = prepareContactPreview([{ fullName: "דנה כהן", phones: ["0501234567"] }], []);
   for (const fullName of [

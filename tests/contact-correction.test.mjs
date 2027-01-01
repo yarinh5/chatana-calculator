@@ -108,8 +108,35 @@ test("a new destination keeps the person's name but cannot inherit an old RSVP g
     assert.deepEqual(result.row.normalizedPhones, ["+972501234567"]);
     assert.equal(result.row.selectedPhone, "+972501234567");
     assert.equal(contactImportPayload({}, result.row.givenName)._first_name, null);
+    assert.equal(contactGreetingSuggestion(result.row), "");
     assert.deepEqual(rows, before);
   }
+});
+
+test("correcting the phone cannot turn a structured greeting into a surname suggestion on resume", () => {
+  const rows = prepareContactPreview(
+    parseContactCsv("Name,First Name,Last Name,Phone\nלוי דנה,דנה,לוי,"),
+    [],
+  );
+  const corrected = correctContactPreview(rows, 0, input, []);
+  assert.ok(corrected.ok);
+  const scope = { eventId: "event", userId: "user" };
+  const draft = makeContactDraft({
+    ...scope,
+    now: 1000,
+    rows: [corrected.row],
+    choices: { 0: "invite" },
+    phones: {},
+    groupSizes: {},
+    categoryIds: {},
+    sides: {},
+    requests: new Map(),
+    saved: new Set(),
+  });
+  const [restored] = prepareContactPreview(readContactDraft(draft, scope, 1001).rows, [], "saved");
+  assert.equal(restored.fullName, "לוי דנה");
+  assert.equal(contactGreetingSuggestion(restored), "");
+  assert.equal(contactGreetingSuggestion({ ...restored, givenName: "דנה" }), "דנה");
 });
 
 test("both missing fields are required and invalid submissions leave the original row intact", () => {
