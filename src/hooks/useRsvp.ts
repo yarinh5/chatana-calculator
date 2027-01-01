@@ -49,6 +49,9 @@ export function useRsvp(eventId: string | null | undefined) {
   const queryClient = useQueryClient();
   const pendingContactRef = useRef(new Set<string>());
   const [pendingContactKeys, setPendingContactKeys] = useState<Set<string>>(new Set());
+  const [replacingLink, setReplacingLink] = useState<{ guestId: string; linkId: string } | null>(
+    null,
+  );
 
   const rowsQuery = useQuery<RsvpRow[], Error>({
     queryKey: rowsKey(eventId, userId),
@@ -200,16 +203,26 @@ export function useRsvp(eventId: string | null | undefined) {
 
   const changeLink = useCallback(
     async (guest: RsvpRow, action: "issue" | "revoke", eventWeddingDate?: string | null) => {
-      const { data, error } = await supabase.rpc("change_guest_rsvp_link_if_current", {
-        _guest_id: guest.guest_id,
-        _action: action,
-        _expected: {
-          active_link_id: guest.active_link_id ?? null,
-          guest_name: guest.guest_name ?? null,
-          guest_phone: guest.guest_phone ?? null,
-          ...(eventWeddingDate !== undefined ? { event_wedding_date: eventWeddingDate } : {}),
-        },
-      });
+      // A confirmed replacement can invalidate the old link before we receive
+      // the response. Retire just that revision in an open campaign preview.
+      if (guest.active_link_id)
+        setReplacingLink({ guestId: guest.guest_id, linkId: guest.active_link_id });
+      const response = await withRequestDeadline((signal) =>
+        supabase
+          .rpc("change_guest_rsvp_link_if_current", {
+            _guest_id: guest.guest_id,
+            _action: action,
+            _expected: {
+              active_link_id: guest.active_link_id ?? null,
+              guest_name: guest.guest_name ?? null,
+              guest_phone: guest.guest_phone ?? null,
+              ...(eventWeddingDate !== undefined ? { event_wedding_date: eventWeddingDate } : {}),
+            },
+          })
+          .abortSignal(signal),
+      ).catch(() => null);
+      const data = response?.data;
+      const error = response?.error;
       const row = data?.[0];
       if (
         error ||
@@ -311,6 +324,7 @@ export function useRsvp(eventId: string | null | undefined) {
       markContact,
       markReminder,
       isContactPending,
+      replacingLink,
       issueLink,
       revokeLink,
       updateSettings,
@@ -325,6 +339,7 @@ export function useRsvp(eventId: string | null | undefined) {
       markReminder,
       refresh,
       reloadReply,
+      replacingLink,
       revokeLink,
       rows,
       rowsQuery.isFetching,

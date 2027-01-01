@@ -113,7 +113,6 @@ function WorkspaceRsvp() {
     linkGuestId && canView ? rsvp.rows.find((row) => row.guest_id === linkGuestId) : null;
   const [campaignDraft, setCampaignDraft] = useState<{ reminderGuestIds?: string[] } | null>(null);
   const campaignLeaveGuard = useRef<(() => boolean) | null>(null);
-  const [linkMutationVersion, setLinkMutationVersion] = useState(0);
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
   const canEdit = canView && workspace.can("rsvp_edit") && subscription.canEdit;
   const readOnly = !canEdit;
@@ -254,7 +253,7 @@ function WorkspaceRsvp() {
                   canEdit={canEdit}
                   canViewGuests={workspace.can("guests_view")}
                   weddingDate={workspace.activeWorkspace?.wedding_date ?? null}
-                  linkMutationVersion={linkMutationVersion}
+                  replacingLink={rsvp.replacingLink}
                   onIssueLink={rsvp.issueLink}
                   onClose={() => setCampaignDraft(null)}
                 />
@@ -475,15 +474,8 @@ function WorkspaceRsvp() {
           readOnly={readOnly}
           onClose={() => setLinkGuestId(null)}
           onBlocked={blockEdit}
-          onIssue={async (row) => {
-            const issued = await rsvp.issueLink(row);
-            setLinkMutationVersion((current) => current + 1);
-            return issued;
-          }}
-          onRevoke={async (row) => {
-            await rsvp.revokeLink(row);
-            setLinkMutationVersion((current) => current + 1);
-          }}
+          onIssue={rsvp.issueLink}
+          onRevoke={rsvp.revokeLink}
         />
       )}
       <UpgradeDialog
@@ -911,12 +903,12 @@ function RsvpLinkDialog({
 
     pending.current = true;
     setBusy(true);
+    setIssued(null);
     setError("");
     try {
       if (action === "revoke") {
         await onRevoke(row);
         if (!mounted.current) return;
-        setIssued(null);
         toast.success("הקישור בוטל");
       } else {
         const result = await onIssue(row);

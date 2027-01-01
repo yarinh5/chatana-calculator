@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DraftExitGuard, type DraftLeaveGuard } from "@/components/DraftExitGuard";
 import { InvitationLinkNotice } from "@/components/InvitationLinkNotice";
 import { useQuery } from "@tanstack/react-query";
@@ -163,7 +163,7 @@ export function RsvpCampaignDraft({
   canEdit,
   canViewGuests,
   weddingDate,
-  linkMutationVersion,
+  replacingLink,
   onIssueLink,
   onClose,
 }: {
@@ -188,7 +188,7 @@ export function RsvpCampaignDraft({
   canEdit: boolean;
   canViewGuests: boolean;
   weddingDate: string | null;
-  linkMutationVersion: number;
+  replacingLink: { guestId: string; linkId: string } | null;
   onIssueLink: (guest: RsvpRow, eventWeddingDate?: string | null) => Promise<IssuedRsvpLink>;
   onClose: () => void;
 }) {
@@ -425,9 +425,16 @@ export function RsvpCampaignDraft({
     }
   }, [eventId, weddingDate]);
 
-  useEffect(() => {
-    setLinks({});
-  }, [linkMutationVersion]);
+  useLayoutEffect(() => {
+    if (!replacingLink) return;
+    const { guestId, linkId } = replacingLink;
+    // An earlier issue can finish refreshing settings after the organizer
+    // already started replacing its link in the separate dialog.
+    if (links[guestId]?.linkId !== linkId) return;
+    const next = { ...links };
+    delete next[guestId];
+    setLinks(next);
+  }, [links, replacingLink]);
 
   useEffect(() => {
     const delay = nextCampaignLinkExpiryDelay(Object.values(links));

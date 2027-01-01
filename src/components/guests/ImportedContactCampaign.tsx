@@ -79,7 +79,7 @@ export default function ImportedContactCampaign({
       onRetrySubscription={onRetrySubscription}
       canViewGuests
       weddingDate={weddingDate}
-      linkMutationVersion={0}
+      replacingLink={rsvp.replacingLink}
       onIssueLink={rsvp.issueLink}
       onClose={onClose}
     />
