@@ -1,8 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
-import type { useFinancialPlans, SavedPlanTarget } from "@/hooks/useFinancialPlans";
-import { editPlanDraft, planDraftChanged, type PlanDraft } from "@/lib/financial-plan-draft";
+import type { useFinancialPlans } from "@/hooks/useFinancialPlans";
+import {
+  editPlanDraft,
+  planDraftChanged,
+  type PlanDraft,
+  type SavedPlanTarget,
+} from "@/lib/financial-plan-draft";
 import {
   buildPlanPreviewSnapshot,
   parseOptionalPlanTarget,
@@ -18,7 +23,6 @@ type Props = {
   eventId: string;
   plans: ReturnType<typeof useFinancialPlans>;
   today: string;
-  canEditPlan: boolean;
   expenses: readonly (PlanPreviewExpense & { name: string })[];
   guestCount: number;
   paymentsByExpense: ReadonlyMap<string, Payment[]> | null;
@@ -36,7 +40,6 @@ export function FinancialPlanPreview({
   eventId,
   plans,
   today,
-  canEditPlan,
   expenses,
   guestCount,
   paymentsByExpense,
@@ -45,19 +48,38 @@ export function FinancialPlanPreview({
   advisor,
   advisorBasis,
 }: Props) {
-  const { plan, loading, refreshing, error, refresh, saveEvent, saveExpense } = plans;
+  const {
+    plan,
+    loading,
+    refreshing,
+    error,
+    refresh,
+    saveEvent,
+    saveExpense,
+    canEdit: canEditPlan,
+    isCurrent,
+  } = plans;
   const [eventDraft, setEventDraft] = useState<PlanDraft | null>(null);
   const [expenseDrafts, setExpenseDrafts] = useState<Record<string, PlanDraft>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const savingRef = useRef(false);
-  const mountedRef = useRef(true);
+  const visibleRef = useRef(true);
+  const editSession = useRef(isCurrent);
 
-  useEffect(() => {
-    mountedRef.current = true;
+  useLayoutEffect(() => {
+    if (editSession.current !== isCurrent) {
+      editSession.current = isCurrent;
+      setEventDraft(null);
+      setExpenseDrafts({});
+      savingRef.current = false;
+      setSavingKey(null);
+    }
+    // Activity hides the forecast during a guest outage. Settle saves silently while hidden.
+    visibleRef.current = true;
     return () => {
-      mountedRef.current = false;
+      visibleRef.current = false;
     };
-  }, []);
+  }, [isCurrent]);
 
   const saveDraft = async (key: string, draft: PlanDraft, saved: SavedPlanTarget | null) => {
     const amount = parseOptionalPlanTarget(draft.text);
@@ -70,20 +92,17 @@ export function FinancialPlanPreview({
       return;
     savingRef.current = true;
     setSavingKey(key);
-    const base =
-      draft.baseVersion === null
-        ? null
-        : { amount: saved?.amount ?? 0, version: draft.baseVersion };
     try {
       const ok =
         key === "event"
-          ? await saveEvent(amount, base)
-          : await saveExpense(key.slice("expense:".length), amount, base);
-      if (!mountedRef.current) return;
+          ? await saveEvent(amount, draft.base)
+          : await saveExpense(key.slice("expense:".length), amount, draft.base);
+      if (!isCurrent()) return;
       if (!ok) {
-        toast.error(
-          "היעד לא נשמר. ייתכן שהשתנה במקום אחר או שאין הרשאה. רעננו את הנתונים, בטלו את השינוי והזינו אותו מחדש.",
-        );
+        if (visibleRef.current)
+          toast.error(
+            "היעד לא נשמר. ייתכן שהשתנה במקום אחר או שאין הרשאה. רעננו את הנתונים, בטלו את השינוי והזינו אותו מחדש.",
+          );
         return;
       }
       if (key === "event") setEventDraft(null);
@@ -93,10 +112,12 @@ export function FinancialPlanPreview({
           delete next[key.slice("expense:".length)];
           return next;
         });
-      toast.success("יעד התכנון נשמר");
+      if (visibleRef.current) toast.success("יעד התכנון נשמר");
     } finally {
-      savingRef.current = false;
-      if (mountedRef.current) setSavingKey(null);
+      if (isCurrent()) {
+        savingRef.current = false;
+        setSavingKey(null);
+      }
     }
   };
 

@@ -1,4 +1,4 @@
-// Run against tests/local-browser-qa.mjs with the isolated wedding-os-qa directory.
+// Run with tests/local-browser-qa.mjs on wedding-os-qa or wedding-os-qa-sync (--realtime).
 import assert from "node:assert/strict";
 import { localAuthFixture } from "./local-auth-fixture.mjs";
 
@@ -51,7 +51,12 @@ async function exercise(mobile) {
         ? route.continue()
         : route.abort(),
     );
-    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+    await context.routeWebSocket("**/*", (ws) => {
+      const target = new URL(ws.url());
+      target.protocol = "http:";
+      if ([app, API_URL].includes(target.origin)) ws.connectToServer();
+      else ws.close();
+    });
     const page = await context.newPage();
     page.setDefaultTimeout(12000);
     stage = "sign in";
@@ -110,6 +115,87 @@ async function exercise(mobile) {
     assert.equal(
       checked(await scoped().select("amount").eq("expense_id", id).single(), "stored goal").amount,
       101.25,
+    );
+    await page.getByRole("button", { name: "בטל שינוי", exact: true }).click();
+
+    const peer = await account();
+    const [invite] = await owner.rpc("create_event_invitation", {
+      _event_id: event_id,
+      _email: peer.email,
+      _role: "editor",
+    });
+    await peer.rpc("accept_event_invitation", { _token: invite.token });
+
+    // Deleting a target and then inserting a different one restarts version at 1.
+    // A refresh must update the summary without rebasing an already open draft.
+    async function checkReplacement(field, table, column, key, report, clearing) {
+      stage = table + (clearing ? " stale DELETE" : " stale PATCH");
+      const targets = () => peer.client.from(table);
+      const fields = "amount,version,updated_at";
+      const read = async () =>
+        checked(await targets().select(fields).eq(column, key).maybeSingle(), "stored target");
+      const replace = async (amount) => {
+        checked(await targets().delete().eq(column, key), "remove target");
+        return checked(
+          await targets()
+            .insert({ [column]: key, amount })
+            .select(fields)
+            .single(),
+          "replace target",
+        );
+      };
+      const refresh = async (amount) => {
+        await page.getByRole("button", { name: "רעננו יעדים שמורים" }).click();
+        await report
+          .getByText(amount + " ₪", { exact: true })
+          .first()
+          .waitFor();
+      };
+      const submit = async () => {
+        await save(field).click();
+        await field.locator("..").getByRole("button", { name: "שמור", exact: true }).waitFor();
+      };
+      const initial = await replace(214);
+      await refresh(214);
+      assert.equal(await field.inputValue(), "214");
+      await field.fill("333");
+      const replacement = await replace(287);
+      assert.equal(initial.version, 1);
+      assert.equal(replacement.version, initial.version);
+      assert.notEqual(replacement.updated_at, initial.updated_at);
+      await refresh(287);
+      assert.equal(await field.inputValue(), "333");
+      const draft = clearing ? "" : "334";
+      await field.fill(draft);
+      await submit();
+      const stored = await read();
+      if (stored?.amount !== replacement.amount)
+        stage += ` replaced ${replacement.amount} with ${stored?.amount ?? "no row"}`;
+      assert.deepEqual(stored, replacement);
+      assert.equal(await field.inputValue(), draft);
+      await page.getByRole("button", { name: "בטל שינוי", exact: true }).click();
+      assert.equal(await field.inputValue(), "287");
+      stage = table + (clearing ? " fresh DELETE" : " fresh PATCH");
+      await field.fill(clearing ? "" : "390");
+      await submit();
+      assert.equal((await read())?.amount ?? null, clearing ? null : 390);
+      assert.equal(await page.getByRole("button", { name: "בטל שינוי", exact: true }).count(), 0);
+    }
+    for (const clearing of [false, true]) {
+      await checkReplacement(
+        event,
+        "event_budget_plans",
+        "event_id",
+        event_id,
+        summary.locator("strong"),
+        clearing,
+      );
+      await checkReplacement(expense, "expense_budget_targets", "expense_id", id, rows, clearing);
+    }
+    console.log(
+      "PASS",
+      mobile ? "mobile" : "desktop",
+      "replacement survives stale PATCH and DELETE on both targets; fresh edits succeed",
     );
   } finally {
     await context.close();

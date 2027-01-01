@@ -1,15 +1,16 @@
 import { parseOptionalPlanTarget } from "./financial-plan-preview.ts";
 
-export type PlanDraft = { text: string; baseVersion: number | null };
-export type SavedPlanValue = { amount: number; version: number } | null;
+export type SavedPlanTarget = { amount: number; version: number; updatedAt: string };
+type SavedPlanValue = SavedPlanTarget | null;
+export type PlanDraft = { text: string; base: SavedPlanValue };
 
-/** Keep the version seen at edit start, including the absence of a row. */
+/** A recreated target can reuse version 1. Keep the original server timestamp and absence too. */
 export function editPlanDraft(
   draft: PlanDraft | null,
   saved: SavedPlanValue,
   text: string,
 ): PlanDraft {
-  return { text, baseVersion: draft ? draft.baseVersion : (saved?.version ?? null) };
+  return { text, base: draft ? draft.base : saved };
 }
 
 export function planDraftChanged(draft: PlanDraft | null, saved: SavedPlanValue): boolean {

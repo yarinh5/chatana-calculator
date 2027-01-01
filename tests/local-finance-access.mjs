@@ -48,6 +48,10 @@ try {
       .single(),
     "expense",
   );
+  const eventGoals = () => owner.client.from("event_budget_plans");
+  const lineGoals = () => owner.client.from("expense_budget_targets");
+  checked(await eventGoals().insert({ event_id, amount: 950 }), "event target");
+  checked(await lineGoals().insert({ expense_id, amount: 650 }), "expense target");
   checked(
     await payments()
       .insert({ expense_id, payment_date: "2026-01-02", amount: 100 })
@@ -106,6 +110,121 @@ try {
   await picker.selectOption(event_id);
   await totals(480, 100);
 
+  const plan = page.locator("details").filter({ has: page.locator("#event-plan") });
+  const eventTarget = plan.locator("#event-plan");
+  const expenseTarget = plan.locator("#plan-" + expense_id);
+  const planButton = (name) => plan.getByRole("button", { name, exact: true });
+  const saveGoal = (field) =>
+    field.locator("..").getByRole("button", { name: "שמור", exact: true });
+  // The authorized change commits first. Only the HTTP acknowledgement is delayed.
+  async function delayEventSave(value, whilePending) {
+    const pattern = API_URL + "/rest/v1/event_budget_plans?*";
+    const committed = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const delivered = Promise.withResolvers();
+    let holding = false;
+    const hold = async (route) => {
+      if (holding || route.request().method() !== "PATCH") return route.fallback();
+      holding = true;
+      const response = await route.fetch({ maxRedirects: 0 });
+      const data = await response.json();
+      committed.resolve(
+        response.ok() && (Array.isArray(data) ? data[0] : data)?.amount === Number(value),
+      );
+      await release.promise;
+      await route.fulfill({ response });
+      delivered.resolve();
+    };
+    await page.route(pattern, hold);
+    try {
+      await eventTarget.fill(value);
+      await saveGoal(eventTarget).click();
+      assert.equal(await Promise.race([committed.promise, page.waitForTimeout(5000)]), true);
+      await whilePending();
+    } finally {
+      release.resolve();
+      if (holding) await Promise.race([delivered.promise, page.waitForTimeout(5000)]);
+      await page.unroute(pattern, hold);
+    }
+    await page.waitForLoadState("networkidle");
+  }
+  const question = page.getByRole("region", { name: "יועץ AI" }).locator("textarea");
+  const targetState = async () => [
+    await eventTarget.inputValue(),
+    await expenseTarget.inputValue(),
+    await planButton("בטל שינוי").count(),
+    await plan.getByRole("alert").count(),
+  ];
+  stage = "plan drafts survive ordinary refresh";
+  await page.locator("summary").filter({ hasText: "תכנון תקציב" }).click();
+  await eventTarget.fill("1250");
+  await expenseTarget.fill("660.002");
+  await question.fill("שאלת תקציב");
+  await refresh();
+  assert.deepEqual(await targetState(), ["1250", "660.002", 2, 1]);
+  stage = "view and restored edit access show saved targets only";
+  await refresh("viewer");
+  assert.ok(await eventTarget.isDisabled());
+  assert.ok(await expenseTarget.isDisabled());
+  const viewerState = await targetState();
+  await refresh("editor");
+  assert.ok(await eventTarget.isEnabled());
+  assert.equal(await question.inputValue(), "שאלת תקציב");
+  const restoredState = await targetState();
+  const savedState = ["950", "650", 0, 0];
+  assert.deepEqual(viewerState, savedState);
+  assert.deepEqual(restoredState, savedState);
+  stage = "a delayed write must not keep the promoted editor locked";
+  await delayEventSave("980", async () => {
+    checked(
+      await eventGoals()
+        .update({ amount: 990 })
+        .eq("event_id", event_id)
+        .select("event_id")
+        .single(),
+      "owner changed target",
+    );
+    const goalRead = page.waitForResponse(
+      (r) =>
+        r.request().method() === "GET" &&
+        r.url().startsWith(API_URL + "/rest/v1/event_budget_plans?") &&
+        r.url().includes("version"),
+    );
+    await refresh("viewer");
+    const latest = await (await goalRead).json();
+    assert.equal((Array.isArray(latest) ? latest[0] : latest).amount, 990);
+    await refresh("editor");
+    assert.ok(await eventTarget.isEnabled());
+    assert.equal(await eventTarget.inputValue(), "990");
+    await eventTarget.fill("1000");
+    await saveGoal(eventTarget).click();
+    await planButton("בטל שינוי").waitFor({ state: "detached" });
+    await eventTarget.fill("1010");
+  });
+  stage = "a late response cannot replace the new editor's draft";
+  assert.equal(await eventTarget.inputValue(), "1010");
+  await planButton("בטל שינוי").click();
+  assert.equal(await eventTarget.inputValue(), "1000");
+  assert.equal(
+    checked(
+      await eventGoals().select("amount").eq("event_id", event_id).single(),
+      "event target after late response",
+    ).amount,
+    1000,
+  );
+  stage = "expiry and renewal cannot restore event or expense targets in progress";
+  await eventTarget.fill("1020");
+  await expenseTarget.fill("680");
+  await setPlan("expired");
+  await refresh();
+  await plan.getByText(/אין הרשאה לערוך אותם/).waitFor();
+  assert.deepEqual(await targetState(), ["1000", "650", 0, 0]);
+  await setPlan("premium");
+  await refresh();
+  await saveGoal(eventTarget).waitFor();
+  assert.deepEqual(await targetState(), ["1000", "650", 0, 0]);
+  console.log("PASS view and restored edit access show only persisted plan targets");
+
   stage = "ordinary refresh preserves inline draft";
   const price = page.getByRole("spinbutton", { name: "מחיר ההוצאה", exact: true });
   await button("ערוך").click();
@@ -128,15 +247,22 @@ try {
           json: { message: "Temporary guest list outage" },
         }),
   );
-  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
   const outage = page.getByRole("alert").filter({ hasText: "רשימת המוזמנים אינה זמינה לחישוב" });
-  await outage.waitFor({ timeout: 18000 });
-  assert.equal(await page.getByRole("region", { name: "תחזית כספית" }).count(), 0);
+  await delayEventSave("1030", async () => {
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await outage.waitFor({ timeout: 18000 });
+    assert.equal(await page.getByRole("region", { name: "תחזית כספית" }).count(), 0);
+  });
   await page.unroute(guestsUrl);
   await outage.getByRole("button", { name: "נסו לטעון שוב" }).click();
   await totals(490, 100);
   stage = "after guest read recovery the pending price should still be 700";
   assert.equal(await price.inputValue(), "700");
+  stage = "a save acknowledged while the forecast was hidden releases the form";
+  assert.deepEqual(await targetState(), ["1030", "650", 0, 0]);
+  assert.ok(await eventTarget.isEnabled());
+  await plan.locator("summary").click();
+  console.log("PASS a plan save can finish while the guest source is unavailable");
   stage = "viewer must lose inline editor";
   await refresh("viewer");
   await totals(490, 100);
@@ -242,8 +368,16 @@ try {
     mobile ? "WebKit mobile" : "Chromium desktop",
     "refresh, downgrade and restore, expiry, renewal, Trial, expense, payment, deletion and market import",
   );
-} catch {
-  throw Error("Shared financial access failed at " + stage);
+} catch (error) {
+  throw Error(
+    "Shared financial access failed at " +
+      stage +
+      " (" +
+      error.name +
+      ", " +
+      error.stack?.match(/local-finance-access\.mjs:\d+/)?.[0] +
+      ")",
+  );
 } finally {
   try {
     await browser.close();

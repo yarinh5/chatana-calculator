@@ -443,7 +443,11 @@ export function WeddingCalculator({
   );
   const plans = useFinancialPlans(
     eventId,
-    canEditBudget && !effectiveReadOnly,
+    readOnly || !canEditBudget || subscription?.isExpired
+      ? "view"
+      : effectiveReadOnly
+        ? "paused"
+        : "edit",
     canViewBudget && canViewExpenses && expensesDataEventId === eventId && !expensesLoadError,
   );
   // Keep the shared forecast scoped to this dialog. Never switch the user's calculator mode.
@@ -1268,7 +1272,6 @@ export function WeddingCalculator({
               plans={plans}
               today={today}
               eventId={eventId}
-              canEditPlan={canEditBudget && !effectiveReadOnly}
               advisorBasis={
                 subscription?.canEdit &&
                 !effectiveReadOnly &&

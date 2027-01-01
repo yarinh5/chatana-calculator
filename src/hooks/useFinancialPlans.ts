@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
+import type { SavedPlanTarget } from "@/lib/financial-plan-draft";
 
-export type SavedPlanTarget = { amount: number; version: number; updatedAt?: string };
 type PlanState = {
   event: SavedPlanTarget | null;
   expenses: ReadonlyMap<string, SavedPlanTarget>;
@@ -22,37 +22,29 @@ const EMPTY_PLAN: PlanState = { event: null, expenses: new Map() };
 const queryKey = (userId: string | null, eventId: string | null) =>
   ["financial-plans", userId ?? "anonymous", eventId ?? "none"] as const;
 
-export function useFinancialPlans(eventId: string, canEdit: boolean, enabled = true) {
+export function useFinancialPlans(
+  eventId: string,
+  access: "edit" | "view" | "paused",
+  enabled = true,
+) {
   const { user } = useAuth();
   const userId = user?.id ?? null;
   const queryClient = useQueryClient();
-  const lifecycle = useRef({ eventId, userId, version: 0, mounted: true });
-  const pending = useRef(new Set<string>());
-  if (lifecycle.current.eventId !== eventId || lifecycle.current.userId !== userId) {
-    lifecycle.current = {
-      eventId,
-      userId,
-      version: lifecycle.current.version + 1,
-      mounted: true,
-    };
-  }
-
-  useEffect(() => {
-    lifecycle.current.mounted = true;
-    return () => {
-      lifecycle.current.mounted = false;
-      lifecycle.current.version += 1;
-    };
-  }, []);
-
-  const active = useCallback(
-    (version: number) =>
-      lifecycle.current.mounted &&
-      lifecycle.current.version === version &&
-      lifecycle.current.eventId === eventId &&
-      lifecycle.current.userId === userId,
-    [eventId, userId],
+  const canEdit = enabled && access === "edit";
+  // Pause writes during a subscription check. Only confirmed access changes end a draft.
+  const editable = enabled && access !== "view";
+  const session = useMemo(
+    () => ({ eventId, userId, editable, pending: new Set<string>() }),
+    [eventId, userId, editable],
   );
+  const activeSession = useRef<typeof session | null>(null);
+  useLayoutEffect(() => {
+    activeSession.current = session;
+    return () => {
+      activeSession.current = null;
+    };
+  }, [session]);
+  const isCurrent = useCallback(() => activeSession.current === session, [session]);
 
   const query = useQuery<PlanState, Error>({
     queryKey: queryKey(userId, eventId),
@@ -63,7 +55,7 @@ export function useFinancialPlans(eventId: string, canEdit: boolean, enabled = t
       const [{ data: eventRow, error: eventError }, expenseRows] = await Promise.all([
         supabase
           .from("event_budget_plans")
-          .select("event_id,amount,version")
+          .select("event_id,amount,version,updated_at")
           .eq("event_id", eventId)
           .maybeSingle(),
         loadCompleteFinanceRows<{
@@ -100,7 +92,9 @@ export function useFinancialPlans(eventId: string, canEdit: boolean, enabled = t
       if (expenseRows.some((row) => row.eventId !== eventId))
         throw new Error("יעד הוצאה אינו תואם לאירוע");
       return {
-        event: eventRow ? { amount: eventRow.amount, version: eventRow.version } : null,
+        event: eventRow
+          ? { amount: eventRow.amount, version: eventRow.version, updatedAt: eventRow.updated_at }
+          : null,
         expenses: new Map(
           expenseRows.map((row) => [
             row.id,
@@ -121,17 +115,16 @@ export function useFinancialPlans(eventId: string, canEdit: boolean, enabled = t
       amount: number | null,
       write: () => Promise<SavedPlanTarget | null>,
     ): Promise<boolean> => {
-      if (!canEdit || !userId || !eventId || !query.data) return false;
-      if (pending.current.has(key)) return false;
-      const version = lifecycle.current.version;
-      pending.current.add(key);
+      if (!canEdit || !userId || !eventId || !query.data || !isCurrent()) return false;
+      if (session.pending.has(key)) return false;
+      session.pending.add(key);
       try {
         const row = await write();
-        if (!active(version) || (amount !== null && !row)) return false;
+        if (!isCurrent() || (amount !== null && !row)) return false;
         await queryClient
           .cancelQueries({ queryKey: queryKey(userId, eventId), exact: true })
           .catch(() => undefined);
-        if (!active(version)) return false;
+        if (!isCurrent()) return false;
         queryClient.setQueryData<PlanState>(queryKey(userId, eventId), (previous) => {
           const state = previous ?? EMPTY_PLAN;
           if (key === "event") return { ...state, event: row };
@@ -152,13 +145,13 @@ export function useFinancialPlans(eventId: string, canEdit: boolean, enabled = t
         void refresh().catch(() => undefined);
         return true;
       } catch {
-        if (active(version)) void refresh().catch(() => undefined);
+        if (isCurrent()) void refresh().catch(() => undefined);
         return false;
       } finally {
-        pending.current.delete(key);
+        session.pending.delete(key);
       }
     },
-    [active, canEdit, eventId, query.data, queryClient, refresh, userId],
+    [isCurrent, session, canEdit, eventId, query.data, queryClient, refresh, userId],
   );
 
   const saveEvent = useCallback(
@@ -171,6 +164,7 @@ export function useFinancialPlans(eventId: string, canEdit: boolean, enabled = t
             .delete()
             .eq("event_id", eventId)
             .eq("version", current!.version)
+            .eq("updated_at", current!.updatedAt)
             .select("event_id")
             .maybeSingle();
           if (error || !data) throw error ?? new Error("היעד השתנה או שאין הרשאה למחוק אותו");
@@ -182,11 +176,14 @@ export function useFinancialPlans(eventId: string, canEdit: boolean, enabled = t
               .update({ amount })
               .eq("event_id", eventId)
               .eq("version", current.version)
+              .eq("updated_at", current.updatedAt)
           : supabase.from("event_budget_plans").insert({ event_id: eventId, amount });
-        const { data, error } = await request.select("event_id,amount,version").maybeSingle();
+        const { data, error } = await request
+          .select("event_id,amount,version,updated_at")
+          .maybeSingle();
         if (error || !data || data.event_id !== eventId)
           throw error ?? new Error("היעד השתנה או שאין הרשאה לשמור אותו");
-        return { amount: data.amount, version: data.version };
+        return { amount: data.amount, version: data.version, updatedAt: data.updated_at };
       });
     },
     [eventId, save],
@@ -206,6 +203,7 @@ export function useFinancialPlans(eventId: string, canEdit: boolean, enabled = t
             .delete()
             .eq("expense_id", expenseId)
             .eq("version", current!.version)
+            .eq("updated_at", current!.updatedAt)
             .select("expense_id")
             .maybeSingle();
           if (error || !data) throw error ?? new Error("היעד השתנה או שאין הרשאה למחוק אותו");
@@ -217,6 +215,7 @@ export function useFinancialPlans(eventId: string, canEdit: boolean, enabled = t
               .update({ amount })
               .eq("expense_id", expenseId)
               .eq("version", current.version)
+              .eq("updated_at", current.updatedAt)
           : supabase.from("expense_budget_targets").insert({ expense_id: expenseId, amount });
         const { data, error } = await request
           .select("expense_id,amount,version,updated_at")
@@ -230,6 +229,8 @@ export function useFinancialPlans(eventId: string, canEdit: boolean, enabled = t
   );
 
   return {
+    isCurrent,
+    canEdit,
     plan: query.data ?? EMPTY_PLAN,
     loading: query.isLoading && !query.data,
     refreshing: query.isFetching && !!query.data,
