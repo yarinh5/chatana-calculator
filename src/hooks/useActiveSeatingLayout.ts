@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import {
@@ -13,6 +13,7 @@ import {
   type ReceptionAssignment,
 } from "@/lib/reception-assignment";
 import { newSecureUuid } from "@/lib/secure-uuid";
+import { withRequestDeadline } from "@/lib/request-deadline";
 
 export type AssignReceptionPlaces = (
   request: ReceptionAssignment,
@@ -31,12 +32,21 @@ export function useActiveSeatingLayout(
   const query = useQuery<SavedSeatingLayout[], Error>({
     queryKey: keyFor(userId, eventId),
     enabled: active,
+    // End an offline verification now instead of pausing the open seating dialog.
+    networkMode: "always",
+    retry: false,
+    refetchOnReconnect: true,
     queryFn: async ({ signal }) => {
       if (!active || !eventId) throw new Error("אין אירוע פעיל");
-      const { data, error } = await supabase
-        .rpc("list_seating_layouts", { _event_id: eventId })
-        .eq("is_active", true)
-        .abortSignal(signal);
+      if (!onlineManager.isOnline()) throw new Error("אין חיבור לרשת");
+      const { data, error } = await withRequestDeadline(
+        (request) =>
+          supabase
+            .rpc("list_seating_layouts", { _event_id: eventId })
+            .eq("is_active", true)
+            .abortSignal(request),
+        signal,
+      );
       if (error) throw error;
       return parseSeatingLayouts(data, eventId);
     },
@@ -57,7 +67,7 @@ export function useActiveSeatingLayout(
   }, [active, query]);
   const refresh = useCallback(async () => (await refreshLayout()) !== undefined, [refreshLayout]);
 
-  // Offline refetches can be paused with a successful but obsolete plan still in the cache.
+  // A pending refresh can still have the previous plan in the cache.
   const available = active && query.fetchStatus === "idle" && query.isSuccess && !!query.data;
   const activeLayout = available ? (query.data?.find((row) => row.isActive) ?? null) : null;
 
@@ -78,14 +88,18 @@ export function useActiveSeatingLayout(
     let conflict = false;
     let forbidden = false;
     try {
-      const { data, error } = await supabase.rpc("save_seating_layout", {
-        _event_id: eventId,
-        _layout_id: activeLayout.id,
-        _name: activeLayout.name,
-        _expected_version: activeLayout.version,
-        _plan: JSON.parse(JSON.stringify(plan)) as Json,
-        _activate: false,
-      });
+      const { data, error } = await withRequestDeadline((signal) =>
+        supabase
+          .rpc("save_seating_layout", {
+            _event_id: eventId,
+            _layout_id: activeLayout.id,
+            _name: activeLayout.name,
+            _expected_version: activeLayout.version,
+            _plan: JSON.parse(JSON.stringify(plan)) as Json,
+            _activate: false,
+          })
+          .abortSignal(signal),
+      );
       if (error) {
         conflict = error.code === "PT409" || error.message === "SEATING_LAYOUT_NOT_FOUND";
         forbidden = error.code === "42501";
@@ -106,7 +120,7 @@ export function useActiveSeatingLayout(
     }
     const state = client.getQueryState<SavedSeatingLayout[]>(key);
     const current =
-      state?.status === "success" && !state.isInvalidated
+      state?.status === "success" && state.fetchStatus === "idle" && !state.isInvalidated
         ? state.data?.find((layout) => layout.isActive)
         : undefined;
     if (forbidden) return "forbidden";

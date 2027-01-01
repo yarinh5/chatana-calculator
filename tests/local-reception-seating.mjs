@@ -181,6 +181,7 @@ async function login(browser, mobile, email, password) {
     ws.close(),
   );
   const page = await context.newPage();
+  if (mobile) await page.clock.install();
   try {
     await page.goto(app + "/login");
     await page.locator('input[type="email"]').fill(email);
@@ -203,7 +204,7 @@ async function checkScreen(page, locator) {
     "Private note in reception",
   );
 }
-async function checkQuickAssignment(page, eventId, guest) {
+async function checkQuickAssignment(page, eventId, guest, mobile) {
   const args = { _event_id: eventId };
   const layouts = () => rpc("list_seating_layouts", args);
   const guestState = () => rpc("list_workspace_guests", args);
@@ -228,15 +229,22 @@ async function checkQuickAssignment(page, eventId, guest) {
   let attempts = 0;
   let hold;
   let failure;
-  let lostReplyStatus;
+  const lostReply = Promise.withResolvers();
+  let assignedId;
   await page.route(write, async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     attempts++;
     if (hold) await hold.promise;
     if (failure === "offline") return route.abort();
     if (failure === "lost-response") {
-      const response = await route.fetch();
-      lostReplyStatus = response.status();
+      const draft = route.request().postDataJSON();
+      assignedId = draft._plan.assignments.find(
+        (seat) => seat.guestId === guest.id && seat.tableId === tableId(8),
+      )?.id;
+      const response = await route.fetch({ maxRedirects: 0 });
+      lostReply.resolve(response.status());
+      await response.dispose();
+      if (mobile) return; // Hold the response until the client deadline.
       return route.abort();
     }
     return route.continue();
@@ -314,6 +322,8 @@ async function checkQuickAssignment(page, eventId, guest) {
 
   failure = null;
   hold = Promise.withResolvers();
+  const read = API_URL + "/rest/v1/rpc/list_seating_layouts*";
+  const verification = Promise.withResolvers();
   try {
     const pending = page.waitForRequest((req) => req.method() === "POST" && req.url() === write);
     await save.evaluate((el) => {
@@ -323,17 +333,25 @@ async function checkQuickAssignment(page, eventId, guest) {
     await pending;
     await page.keyboard.press("Escape");
     for (const input of [select, count, save]) assert.ok(await input.isDisabled());
-    // The POST succeeds while the browser puts subsequent reads on hold.
-    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+    // The save is acknowledged but verification hangs or the browser goes offline.
+    if (mobile) {
+      await page.route(read, () => verification.resolve(true), { times: 1 });
+    } else await page.evaluate(() => window.dispatchEvent(new Event("offline")));
   } finally {
     hold.resolve();
     hold = undefined;
   }
-  await dialog.waitFor({ state: "hidden" });
+  if (mobile) {
+    assert.equal(await Promise.race([verification.promise, page.waitForTimeout(5000)]), true);
+    await dialog.getByText("בודקים את השיבוץ שנשמר…").waitFor();
+    await page.clock.fastForward(16_000);
+  }
+  await dialog.waitFor({ state: "hidden", timeout: 5000 });
   await page.getByText(/השיבוץ נשמר. רעננו את הרשימה/).waitFor({ timeout: 5500 });
-  assert.equal(await open.count(), 0, "Stale seating is editable while the refetch is paused");
+  assert.equal(await open.count(), 0, "Stale seating must not be editable");
   await page.getByText(/שיבוץ לא זמין/).waitFor({ timeout: 3500 });
-  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  if (mobile) await button(page, "רענון רשימת המוזמנים").click();
+  else await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await card.getByText(/1 מתוך 3 שובצו/).waitFor();
   assert.equal(attempts, 3, "Double submission");
   await open.click();
@@ -343,9 +361,14 @@ async function checkQuickAssignment(page, eventId, guest) {
   await checkScreen(page, dialog);
   failure = "lost-response";
   await save.click();
-  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await Promise.race([lostReply.promise, page.waitForTimeout(5000)]), 200);
+  if (mobile) {
+    assert.ok(await save.isDisabled());
+    await page.clock.fastForward(16_000);
+  }
+  await dialog.waitFor({ state: "hidden", timeout: 5000 });
+  await page.getByText("השיבוץ נשמר בסקיצה הפעילה", { exact: true }).waitFor({ timeout: 3000 });
   await button(card, "הצגת שולחן 8 בסקיצה").waitFor();
-  assert.equal(lostReplyStatus, 200);
   assert.equal(attempts, 4, "Retried a committed write");
   await page.unroute(write);
   const [after, untouched] = await layouts();
@@ -355,7 +378,8 @@ async function checkQuickAssignment(page, eventId, guest) {
   const ours = after.plan.assignments.filter((a) => a.guestId === guest.id);
   assert.equal(ours.length, 2);
   assert.equal(ours.find((a) => a.tableId === tableId(2))?.count, 1);
-  assert.equal(ours.find((a) => a.tableId === tableId(8))?.count, 2);
+  assert.ok(assignedId);
+  assert.equal(ours.find((a) => a.id === assignedId && a.tableId === tableId(8))?.count, 2);
   assert.deepEqual(
     {
       ...after.plan,
@@ -366,6 +390,8 @@ async function checkQuickAssignment(page, eventId, guest) {
   );
   assert.deepEqual(await guestState(), beforeGuests, "Guest, attendance or gift changed");
   assert.deepEqual(await responses(), beforeResponses, "RSVP changed");
+  if (mobile)
+    console.log("PASS stalled layout verification and committed seating reply, no replay");
   await page.reload();
   const enter = button(page, "מצב יום החתונה");
   await enter.or(search).first().waitFor();
@@ -474,7 +500,7 @@ async function checkReception(page, { eventId, imports, alternate }, mobile) {
   await checkSplit();
   await checkScreen(page, page.locator("html"));
 
-  await checkQuickAssignment(page, eventId, imports[Number(mobile)]);
+  await checkQuickAssignment(page, eventId, imports[Number(mobile)], mobile);
   await checkSplit();
   await search.fill("");
   await button(card, "הגעה חלקית / מתנה").click();
