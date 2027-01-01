@@ -24,7 +24,7 @@
 | [14 · התראות](../src/hooks/useEventNotices.ts) | [מעבר לפריט](../tests/local-notice-navigation.mjs), [מועדי תשלום](../tests/payment-notices.test.mjs) ו[מקדמה לפי מנה](../tests/local-meal-payment-notices.mjs) | לוודא מול Wedding שהתחזית והסכום תואמים בפתיחת חלון התשלום ושבחירה ידנית נשמרת. לבדוק העדפות וסימוני קריאה בשתי לשוניות |
 | [15 · מדד מוכנות](../src/lib/health-score-evidence.ts) | [התאמת הציון לנתונים הזמינים](../src/lib/health-score-evidence.test.mjs) ו[התאמה לשרת היועץ](../tests/advisor-health-source.test.mjs) | להשוות ב־Wedding את נימוק התשלומים לפי מנה עם ובלי יעד תקציבי. לוודא שאין חישוב לפי כמות ידנית או ציון חלקי בהיעדר הרשאה |
 | [16 · תרחישים](../src/pages/Scenarios.tsx) | [השוואת חלופות בלי שינוי התקציב](../tests/local-scenario-comparison.mjs) | להשוות לחישוב ב־Wedding לפי רשימה ולפי כמות ידנית, ולוודא שהנתונים השמורים לא השתנו |
-| [17 · יועץ](../src/components/advisor/AdvisorComposer.tsx) | [תשובות מקומיות](../tests/local-advisor.mjs) ו[אישור עלות חד־פעמי](../tests/local-advisor-approvals.mjs) | לאשר ספק וחיוב, לבדוק את השרת וההרשאות ב־Wedding ולוודא שלא מחייבים פעמיים |
+| [17 · יועץ](../src/components/advisor/AdvisorComposer.tsx) | [תשובות מקומיות](../tests/local-advisor.mjs) כולל [חיסכון לפי מקום ורזרבה](../src/lib/advisor-analysis.test.mjs) ו[אישור עלות חד־פעמי](../tests/local-advisor-approvals.mjs) | לאשר ספק וחיוב, לבדוק את השרת וההרשאות ב־Wedding ולוודא שלא מחייבים פעמיים |
 
 בדיקות רוחב משלימות כוללות [מסע בעל אירוע בארבעה מצבי מנוי](../tests/wedding-owner-smoke.mjs), [בידוד והרשאות](qa/workspace-rsvp-payments-rollback.sql) ו[מסלולים ציבוריים](../tests/wedding-public-smoke.mjs). יש לתעד בנפרד את גרסת האתר שנבדקה, חשבונות הבדיקה, סוגי המכשירים וניקוי נתוני הבדיקה, ללא פרטי התחברות.
 
