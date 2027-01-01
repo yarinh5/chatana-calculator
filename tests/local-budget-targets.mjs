@@ -6,6 +6,242 @@ const { API_URL, app, account, checked, cleanupAccounts, chromium, webkit } =
   localAuthFixture(false);
 const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 let stage = "setup";
+const recovery = process.argv.includes("--recovery");
+
+async function checkRecovery(page, mobile, owner, eventId, expenseId) {
+  const peer = await account();
+  const [invite] = await owner.rpc("create_event_invitation", {
+    _event_id: eventId,
+    _email: peer.email,
+    _role: "editor",
+  });
+  await peer.rpc("accept_event_invitation", { _token: invite.token });
+  const goals = () => peer.client.from("event_budget_plans");
+  const change = async (amount) =>
+    checked(
+      await goals().update({ amount }).eq("event_id", eventId).select("amount").single(),
+      "peer target",
+    );
+  checked(await goals().insert({ event_id: eventId, amount: 150 }), "event target");
+  const event = page.locator("#event-plan");
+  const expense = page.locator("#plan-" + expenseId);
+  const submit = (input) => input.locator("..").getByRole("button");
+  const plan = page.locator("summary").filter({ hasText: "תכנון תקציב" });
+  const summary = page.getByRole("region", { name: "פירוט כספי לקריאה בלבד" });
+  const health = page.getByRole("region", { name: "מדד מצב החתונה" });
+  const overrun = page
+    .getByRole("region", { name: "התראות באירוע" })
+    .getByText("חריגה ממסגרת התקציב");
+  const refresh = page.getByRole("button", { name: "רעננו יעדים שמורים" });
+  const cancel = page.getByRole("button", { name: "בטל שינוי", exact: true });
+  const stored = (amount) => summary.locator("strong").getByText(amount + " ₪", { exact: true });
+  const checkDashboard = async (amount) => {
+    await stored(amount).waitFor({ timeout: 4000 });
+    const current = health.getByText(new RegExp("מסגרת ₪" + amount + "\\b"));
+    try {
+      await current.waitFor({ timeout: 4000 });
+    } catch {
+      stage +=
+        " breakdown=" +
+        amount +
+        " previous health still 150=" +
+        (await health.getByText(/מסגרת ₪150/).isVisible()) +
+        " alert=" +
+        (await overrun.isVisible());
+      throw Error("health target out of sync");
+    }
+    await overrun.waitFor({ state: amount < 100.01 ? "visible" : "hidden", timeout: 4000 });
+  };
+  await page.clock.install();
+  const firstHealth = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let holdHealth = mobile;
+  let delayedAck;
+  let stall;
+  let reached;
+  const writes = [];
+  await page.route(
+    (url) =>
+      url.origin === API_URL &&
+      /^\/rest\/v1\/(event_budget_plans|expense_budget_targets)$/.test(url.pathname),
+    async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const method = req.method();
+      if (method === "GET" && url.searchParams.get("select") === "amount") {
+        if (!holdHealth) return route.continue();
+        holdHealth = false;
+        const response = await route.fetch({ maxRedirects: 0 });
+        firstHealth.resolve(response.ok());
+        await release.promise;
+        return route.fulfill({ response }).catch(() => {});
+      }
+      if (method !== "GET") writes.push(method);
+      if (stall !== method) return route.continue();
+      stall = null;
+      const response = await route.fetch({ maxRedirects: 0 });
+      reached.resolve(response.ok());
+      if ((method === "PATCH" || method === "POST") && delayedAck) {
+        await delayedAck.promise;
+        return route.fulfill({ response }).catch(() => {});
+      }
+      await response.dispose();
+    },
+  );
+  const hold = async (method, act) => {
+    stall = method;
+    reached = Promise.withResolvers();
+    await act();
+    assert.equal(await Promise.race([reached.promise, page.waitForTimeout(4000)]), true);
+  };
+  stage = "start separate budget and health reads";
+  await page.goto(app + "/login");
+  await page.locator('input[type="email"]').fill(owner.email);
+  await page.locator('input[type="password"]').fill(owner.password);
+  await page.getByRole("button", { name: "התחבר", exact: true }).click();
+  await page.waitForURL(app + "/dashboard");
+  await plan.click();
+  await stored(150).waitFor();
+  if (mobile) {
+    stage = "old first health read cannot undo a confirmed save";
+    try {
+      assert.equal(await Promise.race([firstHealth.promise, page.waitForTimeout(4000)]), true);
+      await event.fill("80");
+      await submit(event).click();
+      await stored(80).waitFor();
+    } finally {
+      release.resolve();
+    }
+    await checkDashboard(80);
+    assert.deepEqual(writes.splice(0), ["PATCH"]);
+  } else {
+    await checkDashboard(150);
+    stage = "peer target updates the plan, dashboard score and alert on manual refresh";
+    await event.fill("333");
+    await change(80);
+    await refresh.click();
+    await checkDashboard(80);
+    assert.equal(await event.inputValue(), "333");
+    await cancel.click();
+    assert.equal(await event.inputValue(), "80");
+  }
+  stage = "stalled read hides stale summary, keeps draft for retry even when panel collapsed";
+  await expense.fill("144.01");
+  await change(220);
+  await hold("GET", () => refresh.click());
+  await plan.click();
+  await page.clock.fastForward(16000);
+  const warning = page.getByRole("alert").filter({ hasText: "יעדי תכנון" });
+  await warning.waitFor({ timeout: 4000 });
+  assert.equal(await summary.count(), 0);
+  await warning.getByRole("button", { name: "נסו שוב" }).click();
+  await checkDashboard(220);
+  await plan.click();
+  assert.equal(await expense.inputValue(), "144.01");
+  stage = "missing insert response, verify before editing the same target again";
+  await hold("POST", () => submit(expense).click());
+  await page.clock.fastForward(16000);
+  await cancel.waitFor({ state: "hidden", timeout: 4000 });
+  await expense.fill("145.02");
+  await submit(expense).click();
+  await summary.getByText("145.02 ₪", { exact: true }).first().waitFor();
+  stage = "missing event update response, verify summary and dependent dashboard reads";
+  await event.fill("70");
+  await hold("PATCH", () => submit(event).click());
+  await page.clock.fastForward(16000);
+  await checkDashboard(70);
+  assert.equal(await cancel.count(), 0);
+  stage = "partner supersedes a committed request, keep the draft without certifying it";
+  await event.fill("50");
+  await hold("PATCH", () => submit(event).click());
+  await change(160);
+  await page.clock.fastForward(16000);
+  await checkDashboard(160);
+  assert.equal(await event.inputValue(), "50");
+  await cancel.click();
+  assert.equal(await event.inputValue(), "160");
+  stage = "late acknowledgement cannot roll back a newer read in the same session";
+  delayedAck = Promise.withResolvers();
+  await event.fill("120");
+  try {
+    await hold("PATCH", () => submit(event).click());
+    await change(90);
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true })),
+    );
+    await checkDashboard(90);
+    // Hold the refresh after the acknowledgement so it cannot mask a stale cache write.
+    await hold("GET", () => delayedAck.resolve());
+    await checkDashboard(90);
+    assert.equal(await event.inputValue(), "120");
+    await cancel.click();
+    assert.equal(await event.inputValue(), "90");
+  } finally {
+    delayedAck.resolve();
+  }
+  await page.clock.fastForward(16000);
+  await warning.waitFor({ timeout: 4000 });
+  await warning.getByRole("button", { name: "נסו שוב" }).click();
+  await checkDashboard(90);
+  stage = "absence after interrupted deletion cannot certify the write";
+  await event.fill("");
+  await hold("DELETE", () => submit(event).click());
+  await page.clock.fastForward(16000);
+  await health.getByText(/אין מסגרת תקציב כוללת שמורה/).waitFor({ timeout: 4000 });
+  await overrun.waitFor({ state: "hidden" });
+  assert.ok(await cancel.isEnabled());
+  await cancel.click();
+  assert.equal(await event.inputValue(), "");
+  assert.deepEqual(writes, ["POST", "PATCH", "PATCH", "PATCH", "PATCH", "DELETE"]);
+
+  stage = "an insert acknowledgement must not restore a target already deleted by the peer";
+  delayedAck = Promise.withResolvers();
+  await event.fill("190");
+  let restored;
+  try {
+    await hold("POST", () => submit(event).click());
+    checked(
+      await goals().delete().eq("event_id", eventId).select().single(),
+      "delete inserted target",
+    );
+    // A changed expense proves that the subsequent combined read reached the UI.
+    checked(
+      await peer.client
+        .from("expense_budget_targets")
+        .update({ amount: 175.25 })
+        .eq("expense_id", expenseId)
+        .select()
+        .single(),
+      "mark fresh read",
+    );
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true })),
+    );
+    await summary.getByText("175.25 ₪", { exact: true }).first().waitFor();
+    await hold("GET", () => delayedAck.resolve());
+    await page.getByText("מרעננים יעדים שמורים…").waitFor();
+    restored = await stored(190).isVisible();
+  } finally {
+    delayedAck.resolve();
+  }
+  stage = "late insert restored deleted target=" + restored + ", recover failed first read";
+  checked(await goals().insert({ event_id: eventId, amount: 150 }), "target before reload");
+  await hold("GET", () => page.reload());
+  await health.getByText(/מסגרת ₪150/).waitFor();
+  await page.clock.fastForward(16000);
+  await warning.waitFor({ timeout: 4000 });
+  await change(80);
+  await warning.getByRole("button", { name: "נסו שוב" }).click();
+  await checkDashboard(80);
+  assert.equal(restored, false);
+  assert.equal(writes.length, 7);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  console.log(
+    "PASS",
+    mobile ? "mobile" : "desktop",
+    "budget health and alerts, partner updates, pending reads, lost write responses, no replay",
+  );
+}
 
 async function exercise(mobile) {
   stage = "create workspace";
@@ -59,6 +295,7 @@ async function exercise(mobile) {
     });
     const page = await context.newPage();
     page.setDefaultTimeout(12000);
+    if (recovery) return await checkRecovery(page, mobile, owner, event_id, id);
     stage = "sign in";
     await page.goto(app + "/login");
     await page.locator('input[type="email"]').fill(owner.email);
@@ -214,6 +451,7 @@ try {
     await cleanupAccounts();
   }
 }
-console.log(
-  "PASS desktop and mobile budget goals, reload, quote isolation, hidden payments and edit conflict",
-);
+if (!recovery)
+  console.log(
+    "PASS desktop and mobile budget goals, reload, quote isolation, hidden payments and edit conflict",
+  );

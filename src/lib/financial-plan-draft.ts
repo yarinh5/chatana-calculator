@@ -4,6 +4,24 @@ export type SavedPlanTarget = { amount: number; version: number; updatedAt: stri
 type SavedPlanValue = SavedPlanTarget | null;
 export type PlanDraft = { text: string; base: SavedPlanValue };
 
+export function samePlanRevision(left: SavedPlanValue, right: SavedPlanValue): boolean {
+  return left?.version === right?.version && left?.updatedAt === right?.updatedAt;
+}
+
+// Verify the resulting value, not who wrote it. Absence alone cannot prove a deletion.
+export function verifiedPlanChange(
+  base: SavedPlanValue,
+  requested: number | null,
+  latest: SavedPlanValue,
+): boolean {
+  return (
+    latest !== null &&
+    latest.amount === requested &&
+    latest.version === (base?.version ?? 0) + 1 &&
+    latest.updatedAt !== base?.updatedAt
+  );
+}
+
 /** A recreated target can reuse version 1. Keep the original server timestamp and absence too. */
 export function editPlanDraft(
   draft: PlanDraft | null,

@@ -93,12 +93,19 @@ export function FinancialPlanPreview({
     savingRef.current = true;
     setSavingKey(key);
     try {
-      const ok =
+      const result =
         key === "event"
           ? await saveEvent(amount, draft.base)
           : await saveExpense(key.slice("expense:".length), amount, draft.base);
       if (!isCurrent()) return;
-      if (!ok) {
+      if (result === "unconfirmed") {
+        if (visibleRef.current)
+          toast.warning(
+            "לא הצלחנו לאמת את השינוי. הטיוטה נשמרה בטופס. בדקו את היעד השמור לפני עריכה נוספת.",
+          );
+        return;
+      }
+      if (result === "rejected") {
         if (visibleRef.current)
           toast.error(
             "היעד לא נשמר. ייתכן שהשתנה במקום אחר או שאין הרשאה. רעננו את הנתונים, בטלו את השינוי והזינו אותו מחדש.",
@@ -112,7 +119,8 @@ export function FinancialPlanPreview({
           delete next[key.slice("expense:".length)];
           return next;
         });
-      if (visibleRef.current) toast.success("יעד התכנון נשמר");
+      if (visibleRef.current)
+        toast.success(result === "verified" ? "הסכום אומת מול היעד השמור" : "יעד התכנון נשמר");
     } finally {
       if (isCurrent()) {
         savingRef.current = false;
@@ -179,21 +187,6 @@ export function FinancialPlanPreview({
           <p role="status" className="mt-3 flex items-center gap-2 text-sm">
             <Loader2 className="size-4 animate-spin" /> טוענים יעדי תכנון…
           </p>
-        )}
-        {error && (
-          <div
-            role="alert"
-            className="mt-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive"
-          >
-            לא הצלחנו לטעון יעדי תכנון. הסיכום לא מוצג עד שהנתונים ייטענו.
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="ms-2 inline-flex items-center gap-1 underline"
-            >
-              <RefreshCw size={14} /> נסו שוב
-            </button>
-          </div>
         )}
         {!loading && !error && (
           <>
@@ -341,6 +334,19 @@ export function FinancialPlanPreview({
           </>
         )}
       </details>
+      {error && (
+        <div role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
+          לא הצלחנו לטעון יעדי תכנון. הסיכום לא מוצג עד שהנתונים ייטענו.
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            disabled={refreshing}
+            className="ms-2 inline-flex items-center gap-1 underline disabled:opacity-50"
+          >
+            <RefreshCw size={14} /> {refreshing ? "מרעננים…" : "נסו שוב"}
+          </button>
+        </div>
+      )}
       {sourceError && (
         <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
           לא ניתן להציג את הפירוט הכספי בגלל נתון סכום לא תקין. בדקו את ההוצאות והתשלומים.
