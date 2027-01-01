@@ -41,7 +41,13 @@ import {
   type CampaignSelection,
   type IssuedRsvpLink,
 } from "@/lib/rsvp-campaign";
-import { isUnansweredRsvp, RSVP_LINK_CONFLICT, RSVP_DATE_CONFLICT, type RsvpRow } from "@/lib/rsvp";
+import {
+  isUnansweredRsvp,
+  RSVP_LINK_CONFLICT,
+  RSVP_DATE_CONFLICT,
+  rsvpLinkChangePrompt,
+  type RsvpRow,
+} from "@/lib/rsvp";
 import { RsvpCampaignRecipientList } from "./RsvpCampaignRecipientList";
 import { CampaignRecipientNames } from "./CampaignRecipientNames";
 import { CampaignReview } from "./CampaignReview";
@@ -276,6 +282,7 @@ export function RsvpCampaignDraft({
     setPartialDate(event.currentTarget.validity.badInput);
   const [exampleGuestId, setExampleGuestId] = useState("");
   const [showLinkOptions, setShowLinkOptions] = useState(false);
+  const linkOptionsId = useId();
   const [links, setLinks] = useState<Record<string, IssuedRsvpLink>>({});
   const [linkClock, setLinkClock] = useState(() => Date.now());
   const [issuingGuestId, setIssuingGuestId] = useState<string | null>(null);
@@ -699,8 +706,7 @@ export function RsvpCampaignDraft({
       return;
     }
     if (issuingRef.current) return;
-    if (row.link_active && !window.confirm("יצירת קישור חדש תבטל את הקישור הפעיל הקיים. להמשיך?"))
-      return;
+    if (row.link_active && !window.confirm(rsvpLinkChangePrompt(row, "issue"))) return;
     issuingRef.current = true;
     setIssuingGuestId(guestId);
     const version = lifecycleRef.current;
@@ -1876,8 +1882,8 @@ export function RsvpCampaignDraft({
         <InvitationLinkNotice />
         <p className="mt-1 text-xs text-muted-foreground">
           כדי למנוע שיוך קישור לקבוצת הזמנה שגויה, אפשר להשתמש רק בקישור שמופק כאן עבור אותה קבוצה.
-          אין צורך להפיק קישור לכל הנמענים כדי לבדוק את הטיוטה המרוכזת. הפקת קישור אישי היא שינוי חי
-          במסד הנתונים; הפקת קישור חדש מבטלת קישור פעיל קודם. אין כאן שליחת הודעות WhatsApp.
+          בדקו את שם הקבוצה ומספר הטלפון לפני ההפקה. הפקת קישור חדש מבטלת את הקישור הפעיל הקודם.
+          אפשר לבדוק את הטיוטה המרוכזת גם בלי להפיק קישורים. לא תישלח הודעת WhatsApp.
         </p>
         <div className="mt-3 max-h-56 space-y-3 overflow-y-auto">
           {showLinkOptions &&
@@ -1885,10 +1891,27 @@ export function RsvpCampaignDraft({
             selectedCandidates.map((candidate) => {
               const row = rowByGuest.get(candidate.guestId);
               const canPreview = previewableIds.has(candidate.guestId);
+              const recipientId = `${linkOptionsId}-${candidate.guestId}`;
+              const phone = normalizePhone(candidate.phone ?? "");
               return (
-                <div key={candidate.guestId} className="flex flex-wrap items-center gap-2 text-sm">
+                <div
+                  key={candidate.guestId}
+                  role="group"
+                  aria-labelledby={recipientId}
+                  className="flex flex-wrap items-center gap-2 text-sm"
+                >
                   <span className="min-w-0 flex-1">
-                    {candidate.fullName || "ללא שם"}
+                    <span id={recipientId} className="[overflow-wrap:anywhere]">
+                      <bdi>{candidate.fullName || "ללא שם"}</bdi>
+                      {" · "}
+                      {phone ? (
+                        <bdi dir="ltr" className="inline-block tabular-nums">
+                          {phone}
+                        </bdi>
+                      ) : (
+                        "ללא טלפון תקין"
+                      )}
+                    </span>
                     {!row?.link_active && !currentLinks[candidate.guestId]
                       ? " · אין קישור פעיל"
                       : ""}
@@ -1912,6 +1935,7 @@ export function RsvpCampaignDraft({
                       !selectionSourceReady ||
                       !!issuingGuestId
                     }
+                    aria-describedby={recipientId}
                     onClick={() => void issueLinkForPreview(candidate.guestId)}
                     className="min-h-10 rounded-lg border border-border bg-background px-3 text-xs hover:bg-secondary disabled:opacity-50"
                   >
@@ -1942,7 +1966,11 @@ export function RsvpCampaignDraft({
                 >
                   <h4 className="font-semibold">
                     {recipient.fullName || "ללא שם"} ·{" "}
-                    {recipient.normalizedPhone ?? "ללא טלפון תקין"}
+                    {recipient.normalizedPhone ? (
+                      <bdi dir="ltr">{recipient.normalizedPhone}</bdi>
+                    ) : (
+                      "ללא טלפון תקין"
+                    )}
                   </h4>
                   {recipient.problems.length ? (
                     <p className="mt-1 text-destructive">

@@ -62,6 +62,7 @@ import {
   getConfirmedCountForStatus,
   isUnansweredRsvp,
   normalizePhoneForWhatsapp,
+  rsvpLinkChangePrompt,
   rsvpReplyDraft,
   validateConfirmedCount,
   verifyRsvpReply,
@@ -597,11 +598,17 @@ function RsvpCard(props: {
   reminderBusy: boolean;
 }) {
   const { row } = props;
+  const phone = normalizePhoneForWhatsapp(row.guest_phone);
   return (
     <div className="rounded-xl border border-border bg-background p-4">
       <div className="flex items-start justify-between gap-2">
-        <div>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
           <div className="font-semibold">{row.guest_name}</div>
+          {phone && (
+            <bdi dir="ltr" className="block w-fit text-sm tabular-nums text-muted-foreground">
+              +{phone}
+            </bdi>
+          )}
           <div className="text-xs text-muted-foreground">
             הוזמנו {row.group_size} · אישרו {row.confirmed_count ?? "—"}
           </div>
@@ -894,10 +901,8 @@ function RsvpLinkDialog({
   async function changeLink(action: "issue" | "revoke") {
     if (readOnly) return onBlocked();
     if (pending.current || !verified) return;
-    if (action === "revoke") {
-      if (!row.link_active || !confirm("לבטל את הקישור הפעיל?")) return;
-    } else if (row.link_active && !confirm("יצירת קישור חדש תבטל את הקישור הפעיל הקיים. להמשיך?"))
-      return;
+    if (action === "revoke" && !row.link_active) return;
+    if (row.link_active && !window.confirm(rsvpLinkChangePrompt(row, action))) return;
 
     pending.current = true;
     setBusy(true);
@@ -943,6 +948,17 @@ function RsvpLinkDialog({
           </DialogTitle>
           <DialogDescription>
             כל מי שיקבל את הקישור יוכל להשיב בשם הקבוצה. שתפו אותו רק עם המוזמנים שלה.
+            {!link && verified && !refreshError && (
+              <span className="mt-1 block">
+                {phone ? (
+                  <>
+                    טלפון הקבוצה <bdi dir="ltr">+{phone}</bdi>
+                  </>
+                ) : (
+                  `ללא טלפון תקין · הוזמנו ${row.group_size}`
+                )}
+              </span>
+            )}
           </DialogDescription>
         </DialogHeader>
         <div className="min-w-0 space-y-4">

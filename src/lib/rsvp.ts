@@ -224,6 +224,25 @@ export function normalizePhoneForWhatsapp(phone: string | null | undefined) {
   return normalizePhone(phone ?? "")?.slice(1) ?? null;
 }
 
+/** Confirm the same group snapshot that the link mutation checks on the server. */
+export function rsvpLinkChangePrompt(
+  row: Pick<RsvpRow, "guest_name" | "guest_phone" | "group_size">,
+  action: "issue" | "revoke",
+) {
+  const name = row.guest_name
+    ?.replace(/\p{Bidi_Control}/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  const label = name && !containsPersonalRsvpLink(name) ? name : "קבוצת הזמנה";
+  const phone = normalizePhone(row.guest_phone ?? "");
+  const contact = phone ? `\u2066${phone}\u2069` : `ללא טלפון תקין · הוזמנו ${row.group_size}`;
+  const question =
+    action === "revoke"
+      ? "לבטל את הקישור הפעיל של הקבוצה?"
+      : "יצירת קישור חדש תבטל את הקישור הפעיל של הקבוצה. להמשיך?";
+  return `\u2068${label}\u2069 · ${contact}\n${question}`;
+}
+
 export function invitationTitle(value: string | null | undefined) {
   const title = value?.trim();
   return title && !containsPersonalRsvpLink(title) ? title : "החתונה שלנו";

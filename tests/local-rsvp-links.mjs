@@ -90,20 +90,26 @@ async function exercise(mobile) {
     const create = button(dialog, "יצירת קישור אישי");
     const replace = button(dialog, "קישור חדש");
     const revoke = button(dialog, "ביטול קישור");
+    const secondPhone = "+447700900123";
     const open = async (name) => {
       await page.getByPlaceholder("חיפוש לפי שם, טלפון או אימייל").fill(name);
+      if (mobile && name === second) {
+        stage = "the mobile card identifies the group before opening its link dialog";
+        await page.getByText(secondPhone, { exact: true }).and(page.locator(":visible")).waitFor();
+      }
       await button(page, "קישור").click();
       await dialog.getByRole("heading", { name: "קישור אישי · " + name, exact: true }).waitFor();
     };
     const confirm = async (action, accept) => {
-      let prompted = false;
+      let question = "";
       page.once("dialog", async (prompt) => {
-        prompted = prompt.type() === "confirm";
+        if (prompt.type() === "confirm") question = prompt.message();
         if (accept) await prompt.accept();
         else await prompt.dismiss();
       });
       await action.click();
-      assert.ok(prompted);
+      assert.ok(question);
+      return question;
     };
     const enabled = (action) => action.and(page.locator(":enabled")).waitFor();
     stage = "owner login";
@@ -131,6 +137,9 @@ async function exercise(mobile) {
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
     await open(second);
+    stage = "the individual link dialog identifies the destination before the first issue";
+    await enabled(create);
+    assert.ok(await dialog.getByText(secondPhone, { exact: true }).isVisible());
     assert.equal(await input.count(), 0);
     assert.ok(await revoke.isDisabled());
 
@@ -200,7 +209,8 @@ async function exercise(mobile) {
     assert.ok((await manual.inputValue()).endsWith("\n" + original));
     assert.equal(await page.getByText(/הקישור הועתק|ההודעה הועתקה/).count(), 0);
     stage = "replacement requires confirmation";
-    await confirm(replace, false);
+    const question = await confirm(replace, false);
+    assert.ok(question.includes(second) && question.includes(secondPhone));
     assert.equal(issues, 3);
     await checkPublicLink(original, second);
     await confirm(replace, true);
@@ -219,7 +229,8 @@ async function exercise(mobile) {
         });
     });
     await button(dialog, "העתק הודעה").click();
-    await confirm(revoke, true);
+    const revokeQuestion = await confirm(revoke, true);
+    assert.ok(revokeQuestion.includes(second) && revokeQuestion.includes(secondPhone));
     await enabled(create);
     await page.evaluate(() => window.denyCopy());
     assert.equal(await manual.count(), 0);
@@ -337,8 +348,56 @@ async function exercise(mobile) {
     assert.equal(after.last_contact_at, null);
     assert.equal(after.last_reminder_at, null);
     assert.equal(after.status, "not_sent");
+
+    stage = "two groups with the same name have separate active links";
+    const [{ id: otherId }] = await owner.rpc("create_workspace_guest", {
+      _event_id: event_id,
+      _full_name: second,
+      _group_size: 2,
+      _phone: "050-000-1273",
+    });
+    const [{ token }] = await owner.rpc("issue_guest_rsvp_link", { _guest_id: otherId });
+    const otherLink = app + "/rsvp/" + token;
+    await checkPublicLink(otherLink, second);
+    await button(page, "רענן נמענים וקטגוריות לפני בדיקת הקמפיין").click();
+    const twins = choices.getByRole("group").filter({ hasText: second });
+    await twins.nth(1).waitFor();
+    stage = "both destinations are visible before replacing a link";
+    const targetPhone = "+972500001273";
+    const untouchedPhone = "+12025550171";
+    for (const phone of [targetPhone, untouchedPhone]) {
+      const destination = twins.getByText(phone, { exact: true });
+      assert.equal(await destination.count(), 1);
+      assert.ok(await destination.isVisible());
+      assert.equal(await destination.evaluate((node) => getComputedStyle(node).direction), "ltr");
+    }
+    const target = twins.filter({ hasText: targetPhone });
+    const reissue = button(target, "הפקת קישור חדש");
+    await enabled(reissue);
+    const describedBy = await reissue.evaluate(
+      (button) => document.getElementById(button.getAttribute("aria-describedby"))?.textContent,
+    );
+    assert.ok(describedBy?.includes(second) && describedBy.includes(targetPhone));
+    const priorIssues = issues;
+    stage = "cancelling a named replacement preserves both live links";
+    const cancelled = await confirm(reissue, false);
+    assert.ok(cancelled.includes(second) && cancelled.includes(targetPhone));
+    assert.ok(!cancelled.includes(untouchedPhone) && !cancelled.includes(token));
+    assert.equal(issues, priorIssues);
+    await checkPublicLink(link, second);
+    await checkPublicLink(otherLink, second);
+    stage = "only the chosen destination is replaced";
+    assert.equal(await confirm(reissue, true), cancelled);
+    await body.waitFor();
+    assert.equal(issues, priorIssues + 1);
+    assert.ok((await previews.innerText()).includes(targetPhone));
+    await checkPublicLink((await body.innerText()).trim().split(/\s+/).at(-1), second);
+    await checkPublicLink(otherLink, null);
+    await checkPublicLink(link, second);
+    stage = "the link preview panel fits the screen";
+    assert.ok(await choices.evaluate((el) => el.scrollWidth <= el.clientWidth));
     console.log(
-      "PASS stale link changes, same expiry, campaign preview and changed number",
+      "PASS stale links, same expiry, phone change and targeted same-name replacement",
       mobile ? "mobile" : "desktop",
     );
   } finally {

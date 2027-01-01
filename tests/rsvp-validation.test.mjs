@@ -5,9 +5,28 @@ import {
   expectedRsvpReply,
   invitationTitle,
   normalizePhoneForWhatsapp,
+  rsvpLinkChangePrompt,
   validateConfirmedCount,
   verifyRsvpReply,
 } from "../src/lib/rsvp.ts";
+
+test("replacement and revocation identify the current group and preserve phone direction", () => {
+  const row = { guest_name: "משפחת\nכהן\u202e", guest_phone: "050-000-1273", group_size: 3 };
+  for (const action of ["issue", "revoke"]) {
+    const prompt = rsvpLinkChangePrompt(row, action);
+    assert.ok(prompt.startsWith("\u2068משפחת כהן\u2069 · \u2066+972500001273\u2069\n"));
+    assert.ok(prompt.includes(action === "issue" ? "קישור חדש" : "לבטל"));
+  }
+});
+
+test("link confirmation never suggests a malformed destination or echoes a personal link", () => {
+  const prompt = rsvpLinkChangePrompt(
+    { guest_name: "https://example.test/rsvp/private", guest_phone: "052-000", group_size: 4 },
+    "revoke",
+  );
+  assert.ok(prompt.includes("ללא טלפון תקין · הוזמנו 4"));
+  assert.doesNotMatch(prompt, /052|example|private/);
+});
 
 const before = {
   status: "partially_confirmed",
