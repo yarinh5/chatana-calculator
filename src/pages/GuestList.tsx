@@ -564,7 +564,10 @@ export default function GuestList({
             <p className="mt-2 text-sm text-muted-foreground">{eventError}</p>
             <button
               type="button"
-              onClick={() => void loadEvent()}
+              onClick={() => {
+                if (!eventIdOverride && workspace.error) void workspace.refresh();
+                else void loadEvent();
+              }}
               className="mt-5 rounded-xl bg-rose px-4 py-2 text-sm font-medium text-white hover:bg-rose/90"
             >
               נסה שוב

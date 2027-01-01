@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bus, Plus, Trash2 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
+import { WorkspaceLoadError } from "@/components/WorkspaceLoadError";
 import { useGuests } from "@/hooks/useGuests";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
@@ -31,7 +32,7 @@ export default function TransportPlanner() {
   const canView = !!workspace.activeWorkspace && workspace.can("guests_view");
   const canEdit = canView && workspace.can("guests_edit") && subscription.canEdit;
   if (workspace.loading) return <State title="טוענים סביבת עבודה" />;
-  if (workspace.error) return <State title="לא הצלחנו לטעון את סביבת העבודה" />;
+  if (workspace.error) return <WorkspaceLoadError />;
   if (!workspace.activeWorkspace || !eventId) return <State title="אין סביבת עבודה פעילה" />;
   if (!canView) return <State title="אין לך הרשאה לצפייה בנתוני ההסעות של המוזמנים" />;
   return (

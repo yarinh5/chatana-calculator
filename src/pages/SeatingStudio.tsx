@@ -18,6 +18,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
+import { WorkspaceLoadError } from "@/components/WorkspaceLoadError";
 import { SeatDiagram } from "@/components/seating/SeatDiagram";
 import { SeatingNoticeReview } from "@/components/seating/SeatingNoticeReview";
 import { resolveSeatingNoticeTarget, type SeatingNoticeFocus } from "@/lib/notifications";
@@ -245,7 +246,7 @@ export default function SeatingStudio() {
   const canViewRsvp = canViewGuests && workspace.can("rsvp_view");
 
   if (workspace.loading) return <PageState title="טוענים את סביבת העבודה" />;
-  if (workspace.error) return <PageState title="לא הצלחנו לטעון את סביבת העבודה" />;
+  if (workspace.error) return <WorkspaceLoadError />;
   if (!workspace.activeWorkspace) return <PageState title="אין סביבת עבודה פעילה" />;
   if (!canView) return <PageState title="אין לך הרשאה לצפייה בסקיצת האולם" />;
 

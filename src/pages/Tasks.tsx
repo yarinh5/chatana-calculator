@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
+import { WorkspaceLoadError } from "@/components/WorkspaceLoadError";
 import { WeddingDetailControl } from "@/components/wedding/WeddingDetailControl";
 import { useAuth } from "@/hooks/use-auth";
 import { useSubscription } from "@/hooks/useSubscription";
@@ -72,7 +73,7 @@ export default function Tasks() {
     isPremiumActive: subscription.canUsePayments,
   });
   if (workspace.loading) return <State title="טוענים סביבת עבודה" />;
-  if (workspace.error) return <State title="לא הצלחנו לטעון את סביבת העבודה" />;
+  if (workspace.error) return <WorkspaceLoadError />;
   if (!workspace.activeWorkspace) return <State title="אין סביבת עבודה פעילה" />;
   if (!workspace.can("tasks_view"))
     return <State title="אין לך הרשאה לצפות במשימות בסביבת העבודה הזו" />;

@@ -13,6 +13,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { useAuth } from "@/hooks/use-auth";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import { readWorkspaceSelection, rememberWorkspaceSelection } from "@/lib/workspace-selection";
 
 export type WorkspaceCapability = Database["public"]["Enums"]["workspace_capability"];
@@ -64,7 +65,10 @@ async function fetchWorkspaceAccess({
 }: {
   signal: AbortSignal;
 }): Promise<WorkspaceAccess[]> {
-  const { data, error } = await supabase.rpc("list_my_workspace_access").abortSignal(signal);
+  const { data, error } = await withRequestDeadline(
+    (request) => supabase.rpc("list_my_workspace_access").abortSignal(request),
+    signal,
+  );
   if (error) throw error;
   return (data ?? []).map((workspace) => ({
     ...workspace,
@@ -74,6 +78,15 @@ async function fetchWorkspaceAccess({
   }));
 }
 
+const accessReadOptions = {
+  queryFn: fetchWorkspaceAccess,
+  // Keep usable rows during background refresh, never across a new login.
+  gcTime: 0,
+  retry: false,
+  networkMode: "always",
+  refetchOnReconnect: true,
+} as const;
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const { user, isAdmin } = useAuth();
   const userId = user?.id ?? null;
@@ -81,11 +94,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
 
   const query = useQuery<WorkspaceAccess[], Error>({
+    ...accessReadOptions,
     queryKey: queryKey(userId),
     enabled: !!userId,
     refetchOnWindowFocus: true,
     refetchInterval: 60_000,
-    queryFn: fetchWorkspaceAccess,
   });
 
   const workspaces = useMemo(
@@ -194,7 +207,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const cancel = () => void queryClient.cancelQueries({ queryKey: key, exact: true });
       signal.addEventListener("abort", cancel, { once: true });
       const latest = await queryClient
-        .fetchQuery({ queryKey: key, queryFn: fetchWorkspaceAccess })
+        .fetchQuery({ ...accessReadOptions, queryKey: key })
         .finally(() => signal.removeEventListener("abort", cancel));
       const exists = latest.some(
         (workspace) =>

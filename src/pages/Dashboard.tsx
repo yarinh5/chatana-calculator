@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { useSubscription } from "@/hooks/useSubscription";
@@ -14,6 +14,7 @@ import { WeddingDetailControl } from "@/components/wedding/WeddingDetailControl"
 import { HealthScorePanel } from "@/components/dashboard/HealthScorePanel";
 import { GiftChart } from "@/components/dashboard/GiftChart";
 import { AppTopBar } from "@/components/AppTopBar";
+import { WorkspaceLoadError } from "@/components/WorkspaceLoadError";
 import { daysUntilWedding } from "@/lib/dashboard-overview";
 import { formatRsvpResponseRate } from "@/lib/rsvp";
 import { summarizeTasks } from "@/lib/task-domain";
@@ -25,7 +26,7 @@ export default function Dashboard() {
   const location = useLocation();
   const navigate = useNavigate();
   const { profile, user } = useAuth();
-  const { activeEventId: eventId, activeWorkspace, loading, error, can, refresh } = useWorkspace();
+  const { activeEventId: eventId, activeWorkspace, loading, error, can } = useWorkspace();
   const overviewEventId = can("event_view") ? eventId : null;
   const canShowBudget = can("budget_view");
   const subscription = useSubscription(overviewEventId, {
@@ -195,28 +196,7 @@ export default function Dashboard() {
     );
   }
 
-  if (error) {
-    return (
-      <div className="min-h-screen bg-background" dir="rtl">
-        <AppTopBar />
-        <main className="mx-auto max-w-3xl px-4 py-10 text-center">
-          <div className="rounded-2xl border border-destructive/20 bg-card p-8 shadow-sm">
-            <h1 className="font-display text-2xl text-foreground">שגיאה בטעינת סביבת העבודה</h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              לא הצלחנו לטעון את האירועים הזמינים.
-            </p>
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="mt-5 inline-flex min-h-10 items-center gap-2 rounded-xl bg-rose px-4 text-sm font-medium text-white hover:bg-rose/90"
-            >
-              <RefreshCw size={15} /> נסה שוב
-            </button>
-          </div>
-        </main>
-      </div>
-    );
-  }
+  if (error) return <WorkspaceLoadError />;
 
   if (!eventId) {
     return (

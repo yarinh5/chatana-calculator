@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Bell, CheckCheck } from "lucide-react";
 import { AppTopBar } from "@/components/AppTopBar";
+import { WorkspaceLoadError } from "@/components/WorkspaceLoadError";
 import { useAuth } from "@/hooks/use-auth";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
@@ -41,7 +42,7 @@ export default function Notifications() {
   const subscription = useSubscription(eventId, { includeExpenseCount: false });
 
   if (workspace.loading) return <State title="טוענים סביבת עבודה" />;
-  if (workspace.error) return <State title="לא הצלחנו לטעון את סביבת העבודה" />;
+  if (workspace.error) return <WorkspaceLoadError />;
   if (!workspace.activeWorkspace || !eventId) return <State title="אין סביבת עבודה פעילה" />;
 
   return (

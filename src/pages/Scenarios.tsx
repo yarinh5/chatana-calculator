@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { AppTopBar } from "@/components/AppTopBar";
+import { WorkspaceLoadError } from "@/components/WorkspaceLoadError";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
 import { useScenarioBaseline } from "@/hooks/useScenarioBaseline";
@@ -507,6 +508,8 @@ export default function Scenarios() {
       !subscription.error,
   });
 
+  if (workspace.error) return <WorkspaceLoadError />;
+
   return (
     <div dir="rtl" className="min-h-screen bg-background">
       <AppTopBar subscription={subscription} />
@@ -519,10 +522,6 @@ export default function Scenarios() {
         </header>
         {workspace.loading ? (
           <p className="text-sm text-muted-foreground">טוענים סביבת עבודה...</p>
-        ) : workspace.error ? (
-          <p role="alert" className="text-sm text-destructive">
-            לא ניתן לטעון את סביבת העבודה. נסו לרענן את העמוד.
-          </p>
         ) : !workspace.activeWorkspace ? (
           <p className="text-sm text-muted-foreground">אין סביבת עבודה להצגה.</p>
         ) : !canView ? (
