@@ -197,7 +197,12 @@ type Props = {
   today: string;
   guestCounts: ReturnType<typeof usePlanningGuests>["counts"];
   giftSummary: Pick<ReturnType<typeof useDashboardGifts>, "data" | "error">;
-  paymentNoticeTarget?: { expenseId: string; requestKey: string } | null;
+  paymentNoticeTarget?: {
+    expenseId: string;
+    requestKey: string;
+    forecastPending: boolean;
+    forecastCount?: number;
+  } | null;
   onClearPaymentNoticeTarget?: () => void;
   readOnly?: boolean;
   permissions?: {
@@ -441,16 +446,24 @@ export function WeddingCalculator({
     canEditBudget && !effectiveReadOnly,
     canViewBudget && canViewExpenses && expensesDataEventId === eventId && !expensesLoadError,
   );
-  const [openExpenseId, setOpenExpenseId] = useState<string | null>(null);
+  // Keep the shared forecast scoped to this dialog. Never switch the user's calculator mode.
+  const [openPayment, setOpenPayment] = useState<{ id: string; forecastCount?: number } | null>(
+    null,
+  );
   const [paymentNoticeUnavailable, setPaymentNoticeUnavailable] = useState(false);
   const handledPaymentNoticeRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!canConfirmDeletion) setDeletion(null);
     if (expenseAccess === "view") setShowMarket(false);
-    if (!canViewExpenses || !canViewPayments || subscription?.isTrialActive) setOpenExpenseId(null);
+    if (!canViewExpenses || !canViewPayments || subscription?.isTrialActive) setOpenPayment(null);
+    else if (openPayment?.forecastCount != null && (!canViewGuests || !canViewBudget))
+      setOpenPayment(null);
   }, [
     canConfirmDeletion,
+    canViewGuests,
+    canViewBudget,
+    openPayment?.forecastCount,
     expenseAccess,
     canViewExpenses,
     canViewPayments,
@@ -463,7 +476,7 @@ export function WeddingCalculator({
     setDeletion(null);
     setDeleteBusy(false);
     setUpgradeReason(null);
-    setOpenExpenseId(null);
+    setOpenPayment(null);
     setPaymentNoticeUnavailable(false);
     setGuestSyncRetrying(false);
     handledPaymentNoticeRef.current = null;
@@ -481,24 +494,34 @@ export function WeddingCalculator({
       if (!expensesLoadError) return;
     }
     if (canOpenPayments && (paymentsLoading || (!paymentsLoaded && !paymentsError))) return;
+    const target = expenses.find((expense) => expense.id === paymentNoticeTarget.expenseId);
+    const needsForecast = canOpenPayments && target?.mealPrice != null;
+    if (needsForecast && paymentNoticeTarget.forecastPending) return;
     handledPaymentNoticeRef.current = paymentNoticeTarget.requestKey;
     if (
       !canViewExpenses ||
       !canViewPayments ||
       expensesLoadError ||
       (canOpenPayments && !paymentsLoaded) ||
-      !expenses.some((expense) => expense.id === paymentNoticeTarget.expenseId)
+      !target ||
+      (needsForecast &&
+        (!canViewGuests || !canViewBudget || paymentNoticeTarget.forecastCount == null))
     ) {
       setPaymentNoticeUnavailable(true);
     } else if (!canOpenPayments) {
       setUpgradeReason(subscription?.isExpired ? expiredReason : "payments");
     } else {
       setPaymentNoticeUnavailable(false);
-      setOpenExpenseId(paymentNoticeTarget.expenseId);
+      setOpenPayment({
+        id: target.id,
+        forecastCount: needsForecast ? paymentNoticeTarget.forecastCount : undefined,
+      });
     }
     onClearPaymentNoticeTarget?.();
   }, [
     canOpenPayments,
+    canViewGuests,
+    canViewBudget,
     canViewExpenses,
     canViewPayments,
     eventId,
@@ -627,9 +650,13 @@ export function WeddingCalculator({
   }, [expenseNames, paymentTimeline.timeline, today]);
 
   const openExpense =
-    canOpenPayments && paymentsLoaded && openExpenseId
-      ? (expenses.find((e) => e.id === openExpenseId) ?? null)
+    canOpenPayments &&
+    paymentsLoaded &&
+    openPayment &&
+    (openPayment.forecastCount == null || (canViewGuests && canViewBudget))
+      ? (expenses.find((e) => e.id === openPayment.id) ?? null)
       : null;
+  const noticeMeals = openExpense?.mealPrice != null ? openPayment?.forecastCount : undefined;
 
   function openCommercialBlock(reason?: UpgradeReason) {
     setUpgradeReason(reason ?? (subscription?.isExpired ? expiredReason : "generic"));
@@ -1217,7 +1244,7 @@ export function WeddingCalculator({
                 return;
               }
               if (!paymentsLoaded) return;
-              setOpenExpenseId(id);
+              setOpenPayment({ id });
             }}
           />
         )}
@@ -1226,7 +1253,7 @@ export function WeddingCalculator({
             key={`payments:${eventId}`}
             timeline={paymentTimeline.timeline}
             expenseNames={expenseNames}
-            onOpenExpense={setOpenExpenseId}
+            onOpenExpense={(id) => setOpenPayment({ id })}
             loading={loading || paymentsLoading || !paymentsLoaded}
             error={!!paymentsError || !!expensesLoadError || paymentTimeline.error}
           />
@@ -1383,7 +1410,7 @@ export function WeddingCalculator({
               toast.error("נתוני התשלומים עדיין לא זמינים. נסו שוב לאחר הטעינה.");
               return;
             }
-            setOpenExpenseId(id);
+            setOpenPayment({ id });
           }}
         />
 
@@ -1422,7 +1449,18 @@ export function WeddingCalculator({
       {openExpense && (
         <ExpensePaymentDialog
           key={`${eventId}:${openExpense.id}:${canManagePayments ? "edit" : "view"}`}
-          paymentWarning={paymentWarning}
+          paymentWarning={
+            <>
+              {paymentWarning}
+              {noticeMeals != null && (
+                <p className="mb-3 rounded-xl bg-secondary/50 px-3 py-2 text-sm text-muted-foreground">
+                  הסכומים בחלון זה מבוססים על תחזית של {noticeMeals.toLocaleString("he-IL")} מנות
+                  מרשימת המוזמנים בעת פתיחת ההתראה.
+                  {!linked && " המחשבון נשאר במצב ידני."}
+                </p>
+              )}
+            </>
+          }
           today={today}
           expense={{
             id: openExpense.id,
@@ -1433,22 +1471,18 @@ export function WeddingCalculator({
             balanceDate: openExpense.balanceDate,
           }}
           finance={
-            financeById.get(openExpense.id) ??
-            computeFinance(
-              getEffectivePrice(openExpense, totalGuestsForCost),
-              [],
-              {
-                requiresDeposit: openExpense.requiresDeposit,
-                depositPercent: openExpense.depositPercent,
-                depositDate: openExpense.depositDate,
-                balanceDate: openExpense.balanceDate,
-              },
-              today,
-            )
+            noticeMeals == null
+              ? financeById.get(openExpense.id)!
+              : computeFinance(
+                  getEffectivePrice(openExpense, noticeMeals),
+                  byExpense.get(openExpense.id) ?? [],
+                  openExpense,
+                  today,
+                )
           }
           payments={byExpense.get(openExpense.id) ?? []}
           readOnly={!canManagePayments}
-          onClose={() => setOpenExpenseId(null)}
+          onClose={() => setOpenPayment(null)}
           onUpdateExpense={(patch) => updateExpense(openExpense.id, patch)}
           onAddPayment={async (payment) => {
             if (!ensureEditable("payments")) return false;

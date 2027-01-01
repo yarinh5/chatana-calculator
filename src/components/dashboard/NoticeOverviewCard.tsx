@@ -24,6 +24,7 @@ export function NoticeOverviewCard({
     !!documents.error ||
     !!audience.seating.error ||
     !!budgetIncomplete ||
+    paymentProjection.excludedVariableCount > 0 ||
     paymentProjection.invalidExpenseCount > 0;
   const { visible, unreadCount } = projectNoticesForDisplay(
     notices,

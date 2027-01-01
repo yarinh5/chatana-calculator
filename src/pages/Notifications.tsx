@@ -167,9 +167,10 @@ function NotificationList({
         </button>
       </div>
       <p role="status" className="mb-5 rounded-xl border border-gold/40 bg-gold/10 p-4 text-sm">
-        ההתראות מחושבות ממידע שמור ובהתאם להרשאות הצפייה. תזכורות תשלום מוצגות ל־Premium רק עבור
-        הוצאות במחיר קבוע עם מועדי תשלום ויתרה פתוחה. סימון כנקרא והעדפות קטגוריות נשמרים לאירוע
-        ולחשבון. הסינון והבחירה להציג נקראו זמניים למסך. לא נשלחות הודעות Push, דוא״ל או WhatsApp.
+        ההתראות מבוססות על מידע שמור בהתאם להרשאות הצפייה. ב־Premium מוצגות תזכורות לתשלומים עם מועד
+        ויתרה פתוחה. בהוצאה לפי מנה הסכום הוא תחזית לפי רשימת המוזמנים, שיעור ההגעה והרזרבה השמורים.
+        סימון כנקרא והעדפות נשמרים לאירוע ולחשבון. הסינון זמני. לא נשלחות הודעות Push, דוא״ל או
+        WhatsApp.
         {canViewContracts && " התראות על חוזים מתייחסות לספקים שנסגרו ללא חוזה מקושר."}
       </p>
       {subscription.isExpired && (
@@ -231,10 +232,10 @@ function NotificationList({
           )}
         </div>
       )}
-      {canViewPaymentNotices && paymentProjection.excludedVariableCount > 0 && (
+      {canViewPaymentNotices && !loadingSources && paymentProjection.excludedVariableCount > 0 && (
         <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm">
-          {paymentProjection.excludedVariableCount} הוצאות במחיר לפי אורח אינן נכללות בהתראות
-          התשלום, כי סכומן תלוי בחישוב מספר האורחים.
+          חסרה תחזית מאומתת עבור {paymentProjection.excludedVariableCount} הוצאות לפי מנה. תזכורות
+          התשלום שלהן יופיעו כשיהיו רשימת מוזמנים והגדרות הגעה זמינות.
         </p>
       )}
       {canViewContracts && documents.error && (

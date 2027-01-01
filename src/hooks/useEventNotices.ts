@@ -30,6 +30,7 @@ export function useEventNotices({
 }) {
   const canViewContracts = can("documents_view") && can("vendors_view");
   const canViewBudget = can("budget_view") && can("expenses_view");
+  const canViewGuests = can("guests_view");
   const canViewRsvp = can("rsvp_view");
   const canViewTasks = can("tasks_view");
   const canViewPaymentNotices =
@@ -40,46 +41,73 @@ export function useEventNotices({
     !subscription.error;
   const notificationState = useNotificationState(userId, eventId, subscription.canEdit);
   const audience = usePlanningAudience(eventId, userId, {
-    guests: can("guests_view"),
+    guests: canViewGuests,
     rsvp: canViewRsvp,
     seating: can("seating_view"),
     attendance: includeAttendance && can("wedding_day_view"),
   });
   const { seating, guests, rsvp } = audience;
-  const budgetSource = useBudgetHealthSource(eventId, userId, canViewBudget);
   const paymentSource = usePaymentNoticeSource(eventId, userId, canViewPaymentNotices);
+  const paymentMeals = !!(
+    canViewPaymentNotices &&
+    !paymentSource.error &&
+    paymentSource.data?.expenses.some((expense) => expense.meal_price !== null)
+  );
+  const budgetSource = useBudgetHealthSource(eventId, userId, {
+    enabled: canViewBudget,
+    canViewGuests,
+    paymentMeals,
+  });
+  const verifiedGuests =
+    canViewGuests && !guests.error && !guests.isFetching ? guests.data : undefined;
+  const savedSettings =
+    canViewBudget && !budgetSource.error && !budgetSource.isFetching
+      ? (budgetSource.data?.settings ?? null)
+      : null;
   const taskSource = useTaskNoticeSource(userId, eventId, canViewTasks);
   const documents = useDocumentRequirements(userId, eventId, canViewContracts);
   const contractSummary = canViewContracts && !documents.refreshing ? documents.summary : undefined;
   const paymentProjection = useMemo(() => {
+    const unavailable = {
+      items: null,
+      forecastCount: undefined,
+      excludedVariableCount: 0,
+      invalidExpenseCount: 0,
+    };
     if (!canViewPaymentNotices || paymentSource.error || !paymentSource.data)
-      return { items: null, excludedVariableCount: 0, invalidExpenseCount: 0, error: false };
+      return { ...unavailable, error: false };
     try {
       return {
-        ...derivePaymentDueItems(paymentSource.data.expenses, paymentSource.data.payments, today),
+        ...derivePaymentDueItems(paymentSource.data.expenses, paymentSource.data.payments, today, {
+          settings: savedSettings,
+          guestCounts: verifiedGuests ? { status: "ready", data: verifiedGuests } : undefined,
+        }),
         error: false,
       };
     } catch {
-      return { items: null, excludedVariableCount: 0, invalidExpenseCount: 0, error: true };
+      return { ...unavailable, error: true };
     }
-  }, [canViewPaymentNotices, paymentSource.data, paymentSource.error, today]);
+  }, [
+    canViewPaymentNotices,
+    paymentSource.data,
+    paymentSource.error,
+    today,
+    savedSettings,
+    verifiedGuests,
+  ]);
   const budget = useMemo(() => {
     if (!canViewBudget || !budgetSource.data || budgetSource.error || budgetSource.isFetching)
       return null;
     return compareBudget(
       { status: "ready", data: budgetSource.data },
-      guests.data && !guests.error && !guests.isFetching
-        ? { status: "ready", data: guests.data }
-        : undefined,
+      verifiedGuests ? { status: "ready", data: verifiedGuests } : undefined,
     );
   }, [
     canViewBudget,
     budgetSource.data,
     budgetSource.error,
     budgetSource.isFetching,
-    guests.data,
-    guests.error,
-    guests.isFetching,
+    verifiedGuests,
   ]);
   const stats = canViewRsvp && !rsvp.error && !rsvp.isFetching ? rsvp.data : undefined;
   const notices = createNotices({
@@ -109,7 +137,16 @@ export function useEventNotices({
       (category !== "document" || canViewContracts),
   );
   const usesGuestCount =
-    canViewBudget && budgetSource.data?.expenses.some((e) => e.meal_price !== null);
+    canViewBudget &&
+    canViewGuests &&
+    (paymentMeals || budgetSource.data?.expenses.some((e) => e.meal_price !== null));
+  const paymentForecastPending =
+    canViewPaymentNotices &&
+    (paymentSource.isFetching ||
+      (paymentMeals &&
+        canViewBudget &&
+        canViewGuests &&
+        (budgetSource.isFetching || guests.isFetching)));
   const budgetIncomplete = !!(
     canViewBudget &&
     (budgetSource.error ||
@@ -125,7 +162,7 @@ export function useEventNotices({
     (canViewContracts && (documents.loading || documents.refreshing)) ||
     (canViewPaymentNotices && paymentSource.isLoading) ||
     (canViewBudget && (budgetSource.isPending || budgetSource.isFetching)) ||
-    (usesGuestCount && can("guests_view") && guests.isFetching) ||
+    (usesGuestCount && guests.isFetching) ||
     seating.loading ||
     seating.refreshing;
   const partial = !!(
@@ -148,7 +185,9 @@ export function useEventNotices({
     documents,
     paymentSource,
     paymentProjection,
+    paymentForecastPending,
     budgetSource,
+    usesGuestCount,
     budgetIncomplete,
     budgetError: budgetIncomplete && budget?.kind === "unavailable" ? budget.reason : null,
   };

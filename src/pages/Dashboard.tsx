@@ -47,6 +47,7 @@ export default function Dashboard() {
     budgetSource,
     canViewPaymentNotices: paymentHealthEnabled,
     canViewBudget: budgetHealthEnabled,
+    usesGuestCount,
   } = feed;
   const charts = useDashboardOverview(overviewEventId, user?.id ?? null, {
     vendors: can("vendors_view"),
@@ -63,6 +64,7 @@ export default function Dashboard() {
       : null;
   const daysLeft = daysUntilWedding(activeWorkspace?.wedding_date ?? null, today);
   const healthLoading =
+    (usesGuestCount && overview.guests.isPending) ||
     (can("rsvp_view") && overview.rsvp.isPending) ||
     (can("vendors_view") && overview.vendors.isPending) ||
     (can("tasks_view") && overview.tasks.isPending) ||
@@ -71,6 +73,7 @@ export default function Dashboard() {
     (budgetHealthEnabled && budgetSource.isPending) ||
     (paymentHealthEnabled && paymentSource.isPending);
   const healthRefreshing =
+    (usesGuestCount && overview.guests.isFetching) ||
     (can("rsvp_view") && overview.rsvp.isFetching) ||
     (can("vendors_view") && overview.vendors.isFetching) ||
     (can("tasks_view") && overview.tasks.isFetching) ||
@@ -563,7 +566,12 @@ export default function Dashboard() {
       giftSummary={overview.gifts}
       paymentNoticeTarget={
         paymentNotice.expenseId
-          ? { expenseId: paymentNotice.expenseId, requestKey: location.key }
+          ? {
+              expenseId: paymentNotice.expenseId,
+              requestKey: location.key,
+              forecastPending: feed.paymentForecastPending,
+              forecastCount: feed.paymentProjection.forecastCount,
+            }
           : null
       }
       onClearPaymentNoticeTarget={clearPaymentNotice}
