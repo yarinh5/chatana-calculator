@@ -185,6 +185,7 @@ export function useGuestCategories(eventId: string | null, canManage: boolean) {
     categories: query.data ?? [],
     loading: query.isLoading && !query.data,
     refreshing: query.isFetching && !!query.data,
+    readFailed: query.isError,
     error: query.error && !query.data ? query.error : null,
     saving,
     refresh,

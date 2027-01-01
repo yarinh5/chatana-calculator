@@ -1110,7 +1110,9 @@ export default function GuestList({
           readOnly={effectiveReadOnly}
           listUnavailable={!!guestsError}
           categories={guestCategories.categories}
-          categoriesAvailable={categoriesAvailable}
+          categoriesAvailable={categoriesAvailable && !guestCategories.readFailed}
+          categoryReadFailed={guestCategories.readFailed}
+          reloadCategories={guestCategories.refresh}
           canManageCategories={canManageCategories}
           onCreateCategory={guestCategories.create}
           reloadGuests={reloadGuests}

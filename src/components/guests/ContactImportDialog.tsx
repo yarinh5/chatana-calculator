@@ -146,6 +146,8 @@ type ContactImportDialogProps = {
   listUnavailable: boolean;
   categories: readonly GuestCategory[];
   categoriesAvailable: boolean;
+  categoryReadFailed: boolean;
+  reloadCategories: () => Promise<void>;
   canManageCategories: boolean;
   onCreateCategory: (name: string, color: string) => Promise<GuestCategory | null>;
   reloadGuests: () => Promise<boolean>;
@@ -411,6 +413,8 @@ export function ContactImportDialog({
   listUnavailable,
   categories,
   categoriesAvailable,
+  categoryReadFailed,
+  reloadCategories,
   canManageCategories,
   onCreateCategory,
   reloadGuests,
@@ -420,7 +424,13 @@ export function ContactImportDialog({
   const userId = user?.id ?? null;
   const readOnly = accessReadOnly || listUnavailable;
   const retryList = listUnavailable && !accessReadOnly;
-  const retryAction = onRetrySubscription ?? (retryList ? reloadGuests : undefined);
+  const retryAction =
+    onRetrySubscription ??
+    (retryList
+      ? reloadGuests
+      : categoryReadFailed && !accessReadOnly
+        ? reloadCategories
+        : undefined);
   const retryButton = useRef<HTMLButtonElement>(null);
   const retryPending = useRef(false);
   const [retrying, setRetrying] = useState(false);
@@ -910,6 +920,32 @@ export function ContactImportDialog({
     () => getPendingInvitedContactIndexes(rows ?? [], choices, saved, uncertain),
     [uncertain, choices, rows, saved],
   );
+  const availableCategoryIds = useMemo(
+    () => new Set(categories.map((category) => category.id)),
+    [categories],
+  );
+  const missingCategory = reviewable.find(
+    (index) => categoryIds[index] && !availableCategoryIds.has(categoryIds[index]),
+  );
+  // Without a matching option the browser displays "unassigned" even though
+  // the draft still contains a category ID and requires an explicit decision.
+  function categoryOptions(selected: string | undefined) {
+    return (
+      <>
+        {selected && !availableCategoryIds.has(selected) && (
+          <option value={selected} disabled>
+            הקטגוריה אינה זמינה
+          </option>
+        )}
+        <option value="">ללא קטגוריה</option>
+        {categories.map((category) => (
+          <option key={category.id} value={category.id}>
+            {category.name}
+          </option>
+        ))}
+      </>
+    );
+  }
   // Restore the saved selection as-is. Require an explicit change before any
   // batch is written, even when the affected contact is on a different page.
   const invalidSelection = useMemo(() => {
@@ -1222,7 +1258,7 @@ export function ContactImportDialog({
         categoryIds,
         new Set([...confirmedRef.current, ...requests.current.keys()]),
         categoryId,
-        new Set(categories.map((category) => category.id)),
+        availableCategoryIds,
       );
       if (!result.count) {
         setBulkMessage("אין קבוצות מוזמנים ממתינות לשיוך.");
@@ -1439,14 +1475,17 @@ export function ContactImportDialog({
       setError("הקטגוריות עדיין לא נטענו. רעננו אותן לפני שמירת המוזמנים.");
       return;
     }
-    const missingCategory = currentPending.find(
-      (index) =>
-        categoryIds[index] &&
-        !requests.current.has(index) &&
-        !categories.some((category) => category.id === categoryIds[index]),
-    );
     if (missingCategory !== undefined) {
-      setError("קטגוריה שנבחרה אינה קיימת עוד. בחרו קטגוריה שמורה לפני שמירת המוזמנים.");
+      resetReview();
+      setReviewPage(Math.floor(missingCategory / REVIEW_PAGE_SIZE));
+      requestAnimationFrame(() =>
+        pane.current
+          ?.querySelector<HTMLSelectElement>(`[data-contact-category="${missingCategory}"]`)
+          ?.focus(),
+      );
+      setError(
+        `הקטגוריה של ${rows[missingCategory].fullName} אינה זמינה. בחרו קטגוריה אחרת או ״ללא קטגוריה״.`,
+      );
       return;
     }
     saveInFlight.current = true;
@@ -1510,6 +1549,13 @@ export function ContactImportDialog({
         }
 
         // Freeze just this batch. Later groups stay editable if a request fails.
+        const firstAttempts = indexes.filter((index) => !requests.current.has(index));
+        // Only safe before dispatch or after a confirmed rollback. A prior
+        // request whose response was lost must keep its exact retry payload.
+        const releaseFirstAttempts = () => {
+          firstAttempts.forEach((index) => requests.current.delete(index));
+          setAttempted([...requests.current.keys()]);
+        };
         indexes.forEach((index, i) => requests.current.set(index, batch[i]));
         setAttempted(
           [...requests.current.keys()].filter((index) => !confirmedRef.current.has(index)),
@@ -1518,8 +1564,10 @@ export function ContactImportDialog({
           try {
             await persistDraft();
           } catch {
-            if (active())
+            if (active()) {
+              releaseFirstAttempts();
               setError("מזהי הייבוא לא נשמרו במכשיר. הקבוצות הממתינות לא נשלחו לשרת. נסו שוב.");
+            }
             return;
           }
         }
@@ -1537,6 +1585,24 @@ export function ContactImportDialog({
           return;
         }
         if (rpcError?.code === "PT409") {
+          if (rpcError.message === "IMPORT_CATEGORY_CHANGED") {
+            releaseFirstAttempts();
+            setBulkCategoryId("");
+            let message =
+              "קטגוריה שונתה או נמחקה. בדקו את השיוך לפני שמירה חוזרת. אפשר גם לבחור ״ללא קטגוריה״.";
+            if (draftEnabled && firstAttempts.length) {
+              try {
+                await persistDraft();
+              } catch {
+                message += " השינוי בטיוטה לא נשמר במכשיר.";
+              }
+            }
+            if (!active()) return;
+            setError(message);
+            // A slow category read must not hold the import form in saving mode.
+            void reloadCategories().catch(() => undefined);
+            return;
+          }
           setError("פרטי הייבוא או הקטגוריה השתנו. בדקו את רשימת המוזמנים לפני ייבוא נוסף.");
           return;
         }
@@ -1772,7 +1838,9 @@ export function ContactImportDialog({
             <p>
               {onRetrySubscription
                 ? "לא הצלחנו לבדוק את המנוי. בדקו שוב כדי להמשיך בייבוא."
-                : "רשימת המוזמנים לא התעדכנה. רעננו אותה כדי להמשיך בלי לייבא שוב."}
+                : retryList
+                  ? "רשימת המוזמנים לא התעדכנה. רעננו אותה כדי להמשיך בלי לייבא שוב."
+                  : "רשימת הקטגוריות לא התעדכנה. רעננו אותה לפני שמירה עם קטגוריה."}
             </p>
             <button
               type="button"
@@ -1785,7 +1853,11 @@ export function ContactImportDialog({
               {retrying && (
                 <Loader2 size={16} className="motion-safe:animate-spin" aria-hidden="true" />
               )}
-              {onRetrySubscription ? "בדיקה חוזרת של המנוי" : "רענון רשימת המוזמנים"}
+              {onRetrySubscription
+                ? "בדיקה חוזרת של המנוי"
+                : retryList
+                  ? "רענון רשימת המוזמנים"
+                  : "רענון קטגוריות"}
             </button>
           </div>
         )}
@@ -2344,12 +2416,7 @@ export function ContactImportDialog({
                               disabled={saving || readOnly}
                               className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
                             >
-                              <option value="">ללא קטגוריה</option>
-                              {categories.map((category) => (
-                                <option key={category.id} value={category.id}>
-                                  {category.name}
-                                </option>
-                              ))}
+                              {categoryOptions(categoryIds[currentIndex])}
                             </select>
                           </label>
                           <label className="text-sm">
@@ -2881,6 +2948,7 @@ export function ContactImportDialog({
                         <label className="min-w-0 text-xs">
                           קטגוריה
                           <select
+                            data-contact-category={index}
                             value={categoryIds[index] ?? ""}
                             onChange={(event) =>
                               setCategoryIds((previous) => ({
@@ -2891,12 +2959,7 @@ export function ContactImportDialog({
                             disabled={saving || readOnly || isSaved || isAttempted}
                             className="mt-1 min-h-9 w-full rounded-lg border border-border bg-card px-2"
                           >
-                            <option value="">ללא קטגוריה</option>
-                            {categories.map((category) => (
-                              <option key={category.id} value={category.id}>
-                                {category.name}
-                              </option>
-                            ))}
+                            {categoryOptions(categoryIds[index])}
                           </select>
                         </label>
                         <label className="col-span-2 min-w-0 text-xs sm:col-span-1">
@@ -3180,7 +3243,7 @@ export function ContactImportDialog({
                 המספר קיים או שהבקשה אינה זמינה. בדקו את הסימון ליד כל קבוצה.
               </p>
             )}
-            {hasUnresolvedAttempt && (
+            {hasUnresolvedAttempt && !saving && (
               <p role="status" className="text-sm text-muted-foreground">
                 ניסיון שמירה שלא אומת יישלח שוב עם אותו מזהה בקשה. פרטי השורה נעולים כדי למנוע שינוי
                 בבקשה החוזרת.{" "}
