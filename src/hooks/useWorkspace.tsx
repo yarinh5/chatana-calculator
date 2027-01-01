@@ -3,7 +3,9 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -49,6 +51,12 @@ type WorkspaceState = {
 const WorkspaceContext = createContext<WorkspaceState | undefined>(undefined);
 const EMPTY_WORKSPACES: WorkspaceAccess[] = [];
 
+// In list_my_workspace_access only administrators get non-owned events
+// without an explicit membership. Cached rows may predate a role change.
+function canAccessWorkspace(row: WorkspaceAccess, isAdmin: boolean) {
+  return row.is_owner || !!row.workspace_role || isAdmin;
+}
+
 const queryKey = (userId: string | null | undefined) => ["workspace-access", userId] as const;
 
 async function fetchWorkspaceAccess(): Promise<WorkspaceAccess[]> {
@@ -63,7 +71,7 @@ async function fetchWorkspaceAccess(): Promise<WorkspaceAccess[]> {
 }
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
   const userId = user?.id ?? null;
   const queryClient = useQueryClient();
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
@@ -76,7 +84,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     queryFn: fetchWorkspaceAccess,
   });
 
-  const workspaces = query.data ?? EMPTY_WORKSPACES;
+  const workspaces = useMemo(
+    () => query.data?.filter((row) => canAccessWorkspace(row, isAdmin)) ?? EMPTY_WORKSPACES,
+    [query.data, isAdmin],
+  );
+  // Role changes must not restart the single-use invitation effect.
+  const currentAdmin = useRef(isAdmin);
+  useLayoutEffect(() => {
+    currentAdmin.current = isAdmin;
+  }, [isAdmin]);
   const hasWorkspaceData = !!query.data;
 
   useEffect(() => {
@@ -179,7 +195,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         queryKey: key,
         queryFn: fetchWorkspaceAccess,
       });
-      const exists = latest.some((workspace) => workspace.event_id === eventId);
+      const exists = latest.some(
+        (workspace) =>
+          workspace.event_id === eventId && canAccessWorkspace(workspace, currentAdmin.current),
+      );
       if (!exists || signal.aborted) return false;
       setSelectedEventId(eventId);
       localStorage.setItem(storageKey(userId), eventId);

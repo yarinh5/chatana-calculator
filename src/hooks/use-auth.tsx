@@ -259,6 +259,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [session, suspended, loadProfile, attempt]);
 
   const verified = loading ? null : session;
+  // Supabase checks a restored session when a tab becomes visible. An already
+  // visible tab can lose its role or be suspended without any auth event.
+  useEffect(() => {
+    if (!verified || suspended || signOutStatus === "pending") return;
+    let checking = false;
+    const interval = window.setInterval(async () => {
+      if (checking || document.visibilityState !== "visible" || pendingSignOut.current) return;
+      checking = true;
+      try {
+        await loadProfile(verified);
+      } finally {
+        checking = false;
+      }
+    }, 60_000);
+    return () => window.clearInterval(interval);
+  }, [verified, suspended, signOutStatus, loadProfile]);
+
   const value = useMemo<AuthState>(
     () => ({
       session: verified,
