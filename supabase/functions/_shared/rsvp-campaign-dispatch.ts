@@ -95,6 +95,28 @@ export function createCampaignDispatcher(
       return (await store.canSubmit(actorId, queue.eventId, queue.campaignId, job)) === true;
     }
 
+    async function record(
+      job: CampaignJob,
+      outcome: Parameters<Store["recordClaim"]>[3],
+    ): Promise<keyof Report> {
+      // Bound the wait, not the write. The provider may already have accepted
+      // the message and a late commit can still bind its ID for delivery receipts.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const saved = await Promise.race([
+          store.recordClaim(queue.eventId, queue.campaignId, job, outcome),
+          new Promise<false>((resolve) => {
+            timer = setTimeout(() => resolve(false), timeoutMs);
+          }),
+        ]);
+        return saved === true ? outcome.kind : "unresolved";
+      } catch {
+        return "unresolved";
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     async function submit(
       job: CampaignJob,
       message: Prepared["messages"][number],
@@ -116,13 +138,7 @@ export function createCampaignDispatcher(
             clearTimeout(limit);
           }
         }
-        if (!allowed || !live()) {
-          return (await store.recordClaim(queue.eventId, queue.campaignId, job, {
-            kind: "rejected",
-          }))
-            ? "rejected"
-            : "unresolved";
-        }
+        if (!allowed || !live()) return record(job, { kind: "rejected" });
         const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timeout = new Promise<null>((resolve) => {
@@ -153,20 +169,16 @@ export function createCampaignDispatcher(
           clearTimeout(timer);
         }
         if (result?.kind === "accepted" && validProviderMessageId(result.providerMessageId)) {
-          const bound = await store.recordClaim(queue.eventId, queue.campaignId, job, {
+          return record(job, {
             kind: "accepted",
             providerMessageId: result.providerMessageId,
           });
-          return bound ? "accepted" : "unresolved";
         }
         if (result?.kind === "rejected" && !("providerMessageId" in result)) {
-          const failed = await store.recordClaim(queue.eventId, queue.campaignId, job, {
-            kind: "rejected",
-          });
-          return failed ? "rejected" : "unresolved";
+          return record(job, { kind: "rejected" });
         }
       } catch {
-        // Sending or binding may have succeeded. Leave the attempt claimed.
+        // Sending may have succeeded. Leave the attempt claimed.
         // Never retry an uncertain submission, even if other attempts succeed.
       }
       return "unresolved";

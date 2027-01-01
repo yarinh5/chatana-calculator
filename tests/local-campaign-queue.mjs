@@ -1536,6 +1536,68 @@ async function checkLateBatchReceipt() {
   );
 }
 
+async function checkStalledBinding() {
+  const owner = await account();
+  const people = await audience(owner, 2, { deferLinks: true });
+  const batch = await scenario(owner, people, "couple");
+  const { senderId, campaignId } = batch.quote;
+  const pending = await reserve(owner, batch);
+  const policy = policyFor(consentEvidence(people));
+  const callback = signedStatusCallback(store, senderId);
+  const held = Promise.withResolvers();
+  const submissions = new Set();
+  const id = "wamid." + randomUUID();
+  let writes = 0;
+  let calls = 0;
+  let committed = false;
+  const delayed = createCampaignStore(
+    {
+      async rpc(name, args) {
+        const response = await service.rpc(name, args);
+        if (name === "transition_campaign_attempt" && ++writes === 1) {
+          // Keep the real commit visible to webhooks, but withhold the PostgREST response.
+          committed = response.error === null && response.data === true;
+          await held.promise;
+        }
+        return response;
+      },
+    },
+    origin,
+  );
+  const dispatcher = createCampaignDispatcher(delayed, {
+    concurrency: 1,
+    timeoutMs: 1000,
+    async submit({ attemptKey }) {
+      submissions.add(attemptKey);
+      calls++;
+      return { kind: "accepted", providerMessageId: calls === 1 ? id : "wamid." + randomUUID() };
+    },
+  });
+  const run = () => dispatcher.resumePending(pending, policy, Date.now());
+  const fallback = setTimeout(held.resolve, 8000);
+  try {
+    const report = await run();
+    assert.ok(committed);
+    assert.deepEqual(report, { accepted: 1, rejected: 0, unresolved: 1 });
+    assert.equal(submissions.size, 2);
+    assert.equal(await callback([[id, "delivered"]]), 200);
+    assert.equal(await callback([[id, "delivered"]]), 200);
+    const state = await store.load(owner.eid, campaignId);
+    assert.equal(state.jobs.length, 2);
+    assert.equal(state.jobs.find((j) => j.providerMessageId === id)?.status, "delivered");
+    assert.equal(summarizeCampaignQueue(state).counts.delivered, 1);
+  } finally {
+    clearTimeout(fallback);
+    held.resolve();
+  }
+  assert.deepEqual(await run(), { accepted: 0, rejected: 0, unresolved: 0 });
+  assert.equal(calls, 2);
+  assert.equal(writes, 2);
+  assert.equal(remaining(pending.capacityId), 0);
+  assert.equal(linkCount(campaignId), 2);
+  console.log("PASS a stalled binding does not block another invitation, lose delivery or replay");
+}
+
 async function checkLateConsent() {
   const owner = await account();
   const people = await audience(owner, 1, { deferLinks: true });
@@ -1650,6 +1712,7 @@ async function checkLastMinuteChanges() {
   assert.deepEqual(submitted, allowed);
 }
 try {
+  await checkStalledBinding();
   await checkLateBatchReceipt();
   await checkRetryIdentity();
   await checkLateConsent();

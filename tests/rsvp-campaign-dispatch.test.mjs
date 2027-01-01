@@ -251,6 +251,54 @@ test("an unconfirmed database binding is not an acceptance or a reason to resend
   assert.equal(submissions.length, 3);
 });
 
+for (const path of ["confirmDraft", "resumePending"]) {
+  test(
+    path + " moves past a stalled acceptance, rejection or withdrawn consent without replay",
+    async () => {
+      const batch = claimBatch(4);
+      const [accepted, rejected, revoked, last] = batch.messages;
+      const held = batch.messages.slice(0, 3).map(() => Promise.withResolvers());
+      const { dispatcher, writes, submissions } = fixture(
+        batch,
+        ({ attemptKey }) =>
+          attemptKey === rejected.key
+            ? { kind: "rejected" }
+            : { kind: "accepted", providerMessageId: "provider-" + submissions.length },
+        (job) => held[batch.claims.indexOf(job)]?.promise ?? true,
+        { concurrency: 1, timeoutMs: 20 },
+        {
+          async authorizedPhone({ guestId }) {
+            return guestId === revoked.guestId
+              ? null
+              : batch.messages.find((m) => m.guestId === guestId).phone;
+          },
+        },
+      );
+      const expected = { accepted: 1, rejected: 0, unresolved: 3 };
+      const fallback = setTimeout(() => held.forEach((entry) => entry.resolve(true)), 1000);
+      try {
+        const report = await dispatcher[path]();
+        assert.deepEqual(report, expected);
+        assert.deepEqual(submissions, [accepted.key, rejected.key, last.key]);
+        assert.deepEqual(
+          writes.map(({ value }) => value.kind),
+          ["accepted", "rejected", "rejected", "accepted"],
+        );
+        held[0].resolve(true);
+        held[1].reject(Error("late storage failure"));
+        held[2].resolve(false);
+        await wait(1);
+        assert.deepEqual(report, expected);
+        assert.equal(submissions.length, 3);
+        assert.equal(writes.length, 4);
+      } finally {
+        clearTimeout(fallback);
+        held.forEach((entry) => entry.resolve(false));
+      }
+    },
+  );
+}
+
 test("empty, cancelled and inconsistent claims do not release personal data", async () => {
   for (const mutate of [
     (p) => {
