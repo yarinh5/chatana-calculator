@@ -1,15 +1,22 @@
 // Client-side wrapper that invokes the `admin-actions` Edge Function.
 // Same signatures as the old server functions to minimize call-site changes.
 import { supabase } from "@/integrations/supabase/client";
+import { withRequestDeadline } from "@/lib/request-deadline";
+import { newSecureUuid } from "@/lib/secure-uuid";
 
 type FunctionError = {
   message?: string;
   context?: { json?: () => Promise<unknown> };
 };
 
-async function call<T>(action: string, payload?: Record<string, unknown>): Promise<T> {
+async function call<T>(
+  action: string,
+  payload?: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<T> {
   const { data, error } = await supabase.functions.invoke("admin-actions", {
     body: { action, payload: payload ?? {} },
+    signal,
   });
   if (error) {
     // FunctionsHttpError includes { context: Response } — try to extract server message.
@@ -44,7 +51,52 @@ export type AdminUser = {
   isAdmin: boolean;
 };
 
-export const adminListUsers = () => call<AdminUser[]>("list_users");
+export const adminListUsers = (signal: AbortSignal) =>
+  call<AdminUser[]>("list_users", undefined, signal);
+
+export type SubscriptionAction =
+  "grant_premium" | "extend_premium" | "reset_trial" | "revoke_premium";
+
+export async function adminChangeSubscription(
+  actorId: string,
+  eventId: string,
+  action: SubscriptionAction,
+  options: { months?: number; customExpires?: string },
+  lifetime: AbortSignal,
+): Promise<"confirmed" | "rejected" | "unknown"> {
+  // Extending twice adds another six months. Only read the audit on a lost response.
+  const note = "עודכן מפאנל האדמין · " + newSecureUuid();
+  const result = await withRequestDeadline(
+    (signal) =>
+      supabase
+        .rpc("admin_set_subscription", {
+          _event_id: eventId,
+          _action: action,
+          _months: options.months,
+          _custom_expires: options.customExpires,
+          _note: note,
+        })
+        .abortSignal(signal),
+    lifetime,
+  ).catch(() => null);
+  if (result?.data?.event_id === eventId && result.data.id) return "confirmed";
+  if (result?.error?.code === "P0001" || result?.error?.code === "42501") return "rejected";
+
+  const audit = await withRequestDeadline(
+    (signal) =>
+      supabase
+        .from("subscription_events")
+        .select("id")
+        .eq("event_id", eventId)
+        .eq("actor_id", actorId)
+        .eq("action", action)
+        .eq("details->>note", note)
+        .abortSignal(signal)
+        .maybeSingle(),
+    lifetime,
+  ).catch(() => null);
+  return audit?.data?.id ? "confirmed" : "unknown";
+}
 export const adminCreateUser = (data: { email: string; password: string; fullName: string }) =>
   call<{ id: string; email: string }>("create_user", data);
 export const adminInviteUser = (data: { email: string }) => call<{ ok: true }>("invite_user", data);

@@ -7,6 +7,8 @@ import { AppTopBar } from "@/components/AppTopBar";
 import { supabase } from "@/integrations/supabase/client";
 import {
   adminListUsers,
+  adminChangeSubscription,
+  type SubscriptionAction,
   adminCreateUser,
   adminInviteUser,
   adminToggleActive,
@@ -23,6 +25,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { usePlanningGuests } from "@/hooks/usePlanningAudience";
 import { useDashboardGifts } from "@/hooks/useDashboardOverview";
 import { loadCompleteFinanceRows } from "@/lib/finance-pagination";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import GuestList from "@/pages/GuestList";
 import {
   currentExpiry,
@@ -77,6 +80,10 @@ export default function Admin() {
   >({});
   const [subscriptionNow, setSubscriptionNow] = useState(Date.now);
   const [subscriptionBusy, setSubscriptionBusy] = useState<Set<string>>(() => new Set());
+  const [needsReview, setNeedsReview] = useState<Set<string>>(() => new Set());
+  const [listError, setListError] = useState<string | null>(null);
+  const lifetime = useRef<AbortController | null>(null);
+  const listVersion = useRef(0);
   const [documentCleanupBusy, setDocumentCleanupBusy] = useState(false);
   const documentCleanupPending = useRef(false);
   const pendingSubscriptionsRef = useRef(new Set<string>());
@@ -120,44 +127,75 @@ export default function Admin() {
     );
   }, [subscriptionsByUser, subscriptionNow]);
 
-  const refreshSubscriptions = useCallback(async (nextUsers: AdminUser[]) => {
-    if (nextUsers.length === 0) {
-      setSubscriptionsByUser({});
-      return;
-    }
+  const refresh = useCallback(async (changeConfirmed = false) => {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted) return false;
+    const version = ++listVersion.current;
+    const current = () => !signal.aborted && version === listVersion.current;
+    setBusy(true);
     try {
-      const rows = await loadCompleteFinanceRows((from, to) =>
-        supabase
-          .from("events")
-          .select(
-            "id,owner_id,event_name,wedding_date,subscriptions(id,event_id,plan,trial_started_at,trial_expires_at,premium_started_at,premium_expires_at)",
-            { count: "exact" },
+      const nextUsers = await withRequestDeadline(adminListUsers, signal);
+      if (!current()) return false;
+      const rows = nextUsers.length
+        ? await loadCompleteFinanceRows((from, to) =>
+            withRequestDeadline(
+              (pageSignal) =>
+                supabase
+                  .from("events")
+                  .select(
+                    "id,owner_id,event_name,wedding_date,subscriptions(id,event_id,plan,trial_started_at,trial_expires_at,premium_started_at,premium_expires_at)",
+                    { count: "exact" },
+                  )
+                  .order("id")
+                  .range(from, to)
+                  .abortSignal(pageSignal),
+              signal,
+            ),
           )
-          .order("id")
-          .range(from, to),
-      );
+        : [];
+      if (!current()) return false;
+      setUsers(nextUsers);
       setSubscriptionsByUser(groupAdminSubscriptions(rows as AdminEventSubscriptionRow[]));
+      setListError(null);
+      return true;
     } catch {
-      toast.error("טעינת נתוני המנויים נכשלה");
+      if (current()) {
+        setListError(
+          changeConfirmed
+            ? "השינוי במנוי נשמר, אך הרשימה לא התרעננה. רעננו את הרשימה בלי לבצע את הפעולה שוב."
+            : "לא הצלחנו לטעון את רשימת המשתמשים והמנויים.",
+        );
+      }
+      return false;
+    } finally {
+      if (current()) setBusy(false);
     }
   }, []);
 
-  const refresh = useCallback(async () => {
-    setBusy(true);
-    try {
-      const nextUsers = await adminListUsers();
-      setUsers(nextUsers);
-      await refreshSubscriptions(nextUsers);
-    } catch (e: unknown) {
-      toast.error(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  }, [refreshSubscriptions]);
-
   useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    const pending = pendingSubscriptionsRef.current;
+    setSubscriptionBusy(new Set());
+    setNeedsReview(new Set());
+    setSubscriptionsByUser({});
+    setUsers([]);
     void refresh();
-  }, [refresh]);
+    return () => {
+      controller.abort();
+      pending.clear();
+    };
+  }, [refresh, user?.id]);
+
+  async function reviewSubscription(eventId: string) {
+    if (!(await refresh())) return;
+    setNeedsReview((previous) => {
+      const next = new Set(previous);
+      next.delete(eventId);
+      return next;
+    });
+    toast.info("הוצג המצב העדכני מהשרת. בדקו את התוקף לפני שינוי נוסף.");
+  }
 
   useEffect(() => {
     if (!view) {
@@ -240,7 +278,7 @@ export default function Admin() {
 
   async function setSubscription(
     eventId: string,
-    action: "grant_premium" | "extend_premium" | "reset_trial" | "revoke_premium",
+    action: SubscriptionAction,
     options: { months?: number; customExpires?: string } = {},
   ) {
     if (pendingSubscriptionsRef.current.has(eventId)) return;
@@ -257,36 +295,30 @@ export default function Admin() {
       return;
     }
 
+    const signal = lifetime.current?.signal;
+    if (!user || !signal || signal.aborted || needsReview.has(eventId)) return;
     pendingSubscriptionsRef.current.add(eventId);
     setSubscriptionBusy(new Set(pendingSubscriptionsRef.current));
     try {
-      const rpcArgs: {
-        _event_id: string;
-        _action: string;
-        _months?: number;
-        _custom_expires?: string;
-        _note: string;
-      } = {
-        _event_id: eventId,
-        _action: action,
-        _note: "עודכן מפאנל האדמין",
-      };
-      if (options.months !== undefined) rpcArgs._months = options.months;
-      if (options.customExpires) rpcArgs._custom_expires = options.customExpires;
-
-      const { error } = await supabase.rpc("admin_set_subscription", rpcArgs);
-      if (error) throw error;
-
-      await Promise.all([
-        refresh(),
-        queryClient.invalidateQueries({ queryKey: ["subscription", eventId] }),
-      ]);
-      toast.success("המנוי עודכן בהצלחה");
+      const outcome = await adminChangeSubscription(user.id, eventId, action, options, signal);
+      if (signal.aborted) return;
+      if (outcome === "unknown") {
+        setNeedsReview((previous) => new Set(previous).add(eventId));
+      } else if (outcome === "rejected") {
+        toast.error("השרת דחה את השינוי. בדקו את ההרשאות ואת תאריך הסיום.");
+      }
+      void queryClient.invalidateQueries({ queryKey: ["subscription", eventId] });
+      const refreshed = await refresh(outcome === "confirmed");
+      if (refreshed && !signal.aborted && outcome === "confirmed") {
+        toast.success("המנוי עודכן בהצלחה");
+      }
     } catch (e: unknown) {
-      toast.error(errorMessage(e));
+      if (!signal.aborted) toast.error(errorMessage(e));
     } finally {
-      pendingSubscriptionsRef.current.delete(eventId);
-      setSubscriptionBusy(new Set(pendingSubscriptionsRef.current));
+      if (!signal.aborted) {
+        pendingSubscriptionsRef.current.delete(eventId);
+        setSubscriptionBusy(new Set(pendingSubscriptionsRef.current));
+      }
     }
   }
 
@@ -426,6 +458,17 @@ export default function Admin() {
           <div className="mt-4 rounded-2xl bg-card p-8 text-center text-muted-foreground ring-1 ring-border">
             <Loader2 className="mx-auto size-6 animate-spin" />
           </div>
+        ) : listError ? (
+          <div role="alert" className="mt-4 rounded-2xl bg-card p-6 text-sm ring-1 ring-border">
+            <p>{listError}</p>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              className="mt-2 min-h-11 font-semibold text-rose underline"
+            >
+              רענון נתוני המנויים
+            </button>
+          </div>
         ) : (
           <>
             {/* Desktop table */}
@@ -464,6 +507,8 @@ export default function Admin() {
                             values={liveSubscriptionsByUser[u.id]}
                             viewUserId={u.id}
                             busyEventIds={subscriptionBusy}
+                            needsReview={needsReview}
+                            onReview={reviewSubscription}
                             onAction={setSubscription}
                           />
                         </td>
@@ -588,6 +633,8 @@ export default function Admin() {
                       values={liveSubscriptionsByUser[u.id]}
                       viewUserId={u.id}
                       busyEventIds={subscriptionBusy}
+                      needsReview={needsReview}
+                      onReview={reviewSubscription}
                       onAction={setSubscription}
                     />
                   </div>
@@ -816,7 +863,7 @@ function Stat({
 
 type AdminSubscriptionAction = (
   eventId: string,
-  action: "grant_premium" | "extend_premium" | "reset_trial" | "revoke_premium",
+  action: SubscriptionAction,
   options?: { months?: number; customExpires?: string },
 ) => Promise<void>;
 
@@ -824,11 +871,15 @@ function SubscriptionList({
   values,
   viewUserId,
   busyEventIds,
+  needsReview,
+  onReview,
   onAction,
 }: {
   values?: AdminSubscriptionView[];
   viewUserId: string;
   busyEventIds: ReadonlySet<string>;
+  needsReview: ReadonlySet<string>;
+  onReview: (eventId: string) => Promise<void>;
   onAction: AdminSubscriptionAction;
 }) {
   if (!values?.length) return <span className="text-xs text-muted-foreground">אין נתון</span>;
@@ -845,6 +896,7 @@ function SubscriptionList({
           <SubscriptionCell
             value={value}
             busy={busyEventIds.has(value.eventId)}
+            onReview={needsReview.has(value.eventId) ? onReview : undefined}
             onAction={onAction}
           />
         </div>
@@ -856,10 +908,12 @@ function SubscriptionList({
 function SubscriptionCell({
   value,
   busy,
+  onReview,
   onAction,
 }: {
   value: AdminSubscriptionView;
   busy: boolean;
+  onReview?: (eventId: string) => Promise<void>;
   onAction: AdminSubscriptionAction;
 }) {
   const [customDate, setCustomDate] = useState("");
@@ -903,71 +957,84 @@ function SubscriptionCell({
       <div className="mt-0.5 text-[11px] text-muted-foreground">
         התחלת ניסיון: {formatDateHe(value.subscription?.trial_started_at ?? null)}
       </div>
-      <details className="mt-2">
-        <summary className="cursor-pointer select-none text-[11px] font-semibold text-rose">
-          ניהול מנוי
-        </summary>
-        <div className="mt-2 flex max-w-64 flex-wrap gap-1.5">
-          <SubscriptionActionButton
-            disabled={busy}
-            onClick={() => onAction(value.eventId, "grant_premium", { months: 1 })}
+      {onReview ? (
+        <div role="alert" className="mt-2 max-w-64 rounded-lg bg-gold/15 p-2 text-xs">
+          <p>לא התקבל אישור לשינוי. לפני פעולה נוספת רעננו ובדקו את תוקף המנוי.</p>
+          <button
+            type="button"
+            className="min-h-11 font-semibold text-rose underline"
+            onClick={() => void onReview(value.eventId)}
           >
-            Premium לחודש
-          </SubscriptionActionButton>
-          <SubscriptionActionButton
-            disabled={busy}
-            onClick={() => onAction(value.eventId, "grant_premium", { months: 6 })}
-          >
-            Premium ל-6 חודשים
-          </SubscriptionActionButton>
-          <SubscriptionActionButton
-            disabled={busy}
-            onClick={() => onAction(value.eventId, "grant_premium", { months: 12 })}
-          >
-            Premium ל-12 חודשים
-          </SubscriptionActionButton>
-          <SubscriptionActionButton
-            disabled={busy}
-            onClick={() => onAction(value.eventId, "extend_premium", { months: 6 })}
-          >
-            הארכה ב-6 חודשים
-          </SubscriptionActionButton>
-          <div className="flex w-full gap-1.5 pt-1">
-            <input
-              type="date"
-              value={customDate}
-              min={new Date().toISOString().slice(0, 10)}
-              onChange={(event) => setCustomDate(event.target.value)}
-              aria-label="תאריך סיום Premium מותאם"
-              className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-[11px]"
-            />
-            <SubscriptionActionButton
-              disabled={busy || !customDate}
-              onClick={() =>
-                onAction(value.eventId, "grant_premium", {
-                  customExpires: new Date(`${customDate}T23:59:59`).toISOString(),
-                })
-              }
-            >
-              עד תאריך
-            </SubscriptionActionButton>
-          </div>
-          <SubscriptionActionButton
-            disabled={busy}
-            onClick={() => onAction(value.eventId, "reset_trial", { months: 21 })}
-          >
-            איפוס ניסיון
-          </SubscriptionActionButton>
-          <SubscriptionActionButton
-            disabled={busy}
-            danger
-            onClick={() => onAction(value.eventId, "revoke_premium")}
-          >
-            ביטול Premium
-          </SubscriptionActionButton>
-          {busy && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
+            רענון נתוני המנויים
+          </button>
         </div>
-      </details>
+      ) : (
+        <details className="mt-2">
+          <summary className="cursor-pointer select-none text-[11px] font-semibold text-rose">
+            ניהול מנוי
+          </summary>
+          <div className="mt-2 flex max-w-64 flex-wrap gap-1.5">
+            <SubscriptionActionButton
+              disabled={busy}
+              onClick={() => onAction(value.eventId, "grant_premium", { months: 1 })}
+            >
+              Premium לחודש
+            </SubscriptionActionButton>
+            <SubscriptionActionButton
+              disabled={busy}
+              onClick={() => onAction(value.eventId, "grant_premium", { months: 6 })}
+            >
+              Premium ל-6 חודשים
+            </SubscriptionActionButton>
+            <SubscriptionActionButton
+              disabled={busy}
+              onClick={() => onAction(value.eventId, "grant_premium", { months: 12 })}
+            >
+              Premium ל-12 חודשים
+            </SubscriptionActionButton>
+            <SubscriptionActionButton
+              disabled={busy}
+              onClick={() => onAction(value.eventId, "extend_premium", { months: 6 })}
+            >
+              הארכה ב-6 חודשים
+            </SubscriptionActionButton>
+            <div className="flex w-full gap-1.5 pt-1">
+              <input
+                type="date"
+                value={customDate}
+                min={new Date().toISOString().slice(0, 10)}
+                onChange={(event) => setCustomDate(event.target.value)}
+                aria-label="תאריך סיום Premium מותאם"
+                className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-[11px]"
+              />
+              <SubscriptionActionButton
+                disabled={busy || !customDate}
+                onClick={() =>
+                  onAction(value.eventId, "grant_premium", {
+                    customExpires: new Date(`${customDate}T23:59:59`).toISOString(),
+                  })
+                }
+              >
+                עד תאריך
+              </SubscriptionActionButton>
+            </div>
+            <SubscriptionActionButton
+              disabled={busy}
+              onClick={() => onAction(value.eventId, "reset_trial", { months: 21 })}
+            >
+              איפוס ניסיון
+            </SubscriptionActionButton>
+            <SubscriptionActionButton
+              disabled={busy}
+              danger
+              onClick={() => onAction(value.eventId, "revoke_premium")}
+            >
+              ביטול Premium
+            </SubscriptionActionButton>
+            {busy && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
+          </div>
+        </details>
+      )}
     </div>
   );
 }
