@@ -611,6 +611,63 @@ test("unquoted Hebrew initials coexist with escaped quotes and multiline fields"
   ]);
 });
 
+test("a Hebrew mobile column is checked against existing guests even after a landline", () => {
+  const csv =
+    "שם מלא,טלפון,טלפון נייד,טלפון פקס,טלפון לחירום\nנועה לב,030001234,0501234567,040001234,0507654321";
+  const expected = [{ fullName: "נועה לב", phones: ["030001234", "0501234567"] }];
+  assert.deepEqual(parseContactCsv(csv), expected);
+  assert.deepEqual(parsePastedContacts(csv.replaceAll(",", "\t")), {
+    ok: true,
+    contacts: expected,
+  });
+  const rows = prepareContactPreview(parseContactCsv(csv), [
+    { id: "saved", phone: "+972501234567" },
+  ]);
+  assert.equal(rows[0].status, "existing_guest");
+  assert.equal(rows[0].matchedPhone, "+972501234567");
+  assert.deepEqual(reviewContactSelection(rows, {}, new Set(), "", "all").eligible, []);
+  const fresh = prepareContactPreview(parseContactCsv(csv), []);
+  assert.deepEqual(reviewContactSelection(fresh, {}, new Set(), "", "all").eligible, []);
+});
+
+test("Hebrew contact columns retain the first name, label pairing and source order", () => {
+  const csv = [
+    "שם פרטי,שם משפחה,טלפון 2 – ערך,טלפון 1 - סוג,טלפון 1 - ערך,טלפון 2 – תווית,הערות",
+    "יעל,בר,0520012345,פקס בעבודה,030001234,נייד,0501234567",
+    "גיל,לב,0520012346,נייד,0540012345,זימונית,0501234567",
+  ].join("\n");
+  const contacts = [
+    { fullName: "יעל בר", givenName: "יעל", phones: ["0520012345"] },
+    { fullName: "גיל לב", givenName: "גיל", phones: ["0540012345"] },
+  ];
+  assert.deepEqual(parseContactCsv(csv), contacts);
+  assert.deepEqual(parsePastedContacts(csv.replaceAll(",", "\t")), { ok: true, contacts });
+  assert.deepEqual(parseContactCsv("שם,טלפון נייד\nיעל,0520012345"), [
+    { fullName: "יעל", phones: ["0520012345"] },
+  ]);
+});
+
+test("numbered phone types cannot be overwritten by a second label or a different export", () => {
+  const mixed = [
+    "שם,טלפון 1 - סוג,טלפון 1,טלפון 1 - תווית,Phone 1 - Label,Phone 1 - Value",
+    "אור,פקס,030001234,עבודה,Mobile,0501234567",
+    "טל,עבודה,0501234568,נייד,Pager,030001235",
+    "דנה,זימונית ::: נייד,030001236 ::: 0521234567,עבודה,Fax,030001237",
+  ].join("\n");
+  const contacts = [
+    { fullName: "אור", phones: ["0501234567"] },
+    { fullName: "טל", phones: ["0501234568"] },
+    { fullName: "דנה", phones: ["0521234567"] },
+  ];
+  assert.deepEqual(parseContactCsv(mixed), contacts);
+  assert.deepEqual(parsePastedContacts(mixed), { ok: true, contacts });
+  for (const labels of ["טלפון 1 - סוג,טלפון 1 - תווית", "Phone 1 - Type,טלפון 1 - תווית"]) {
+    const faxOnly = "שם,טלפון 1 - ערך," + labels + "\nאור,030001234,פקס,עבודה";
+    assert.deepEqual(parseContactCsv(faxOnly), [{ fullName: "אור", phones: [] }]);
+    assert.deepEqual(parsePastedContacts(faxOnly), { ok: false, line: 2, format: "table" });
+  }
+});
+
 test("parses Google Contacts CSV and semicolon separated exports", () => {
   assert.deepEqual(
     parseContactCsv(

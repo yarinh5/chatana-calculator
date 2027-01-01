@@ -30,8 +30,11 @@ async function prepareStructured(dialog, activate, checkLayout, useSecond) {
       await activate(dialog.locator("summary").filter({ hasText: "הדבקת רשימת אנשי קשר" }));
   };
   const table = [
-    "שם פרטי\tשם משפחה\tPhone 1 - Label\tPhone 1 - Value\tנייד\tטלפון 2\tהערות",
-    "דנה\tכהן\tWork Fax\t030015863\t0500015861\t0540015862\tTSV_LOCAL_ONLY",
+    useSecond
+      ? "שם פרטי\tשם משפחה\tטלפון 1 - סוג\tטלפון 1 - ערך\tטלפון\tטלפון נייד\tהערות\tטלפון 1 - תווית"
+      : "שם פרטי\tשם משפחה\tPhone 1 - Label\tPhone 1 - Value\tנייד\tטלפון 2\tהערות",
+    "דנה\tכהן\tWork Fax\t030015863\t0500015861\t0540015862\tTSV_LOCAL_ONLY" +
+      (useSecond ? "\tעבודה" : ""),
   ].join("\n");
   stage = "malformed spreadsheet must not stage even the first row";
   await openPaste();
@@ -444,6 +447,24 @@ async function exercise(browser, mobile, structured = false) {
     assert.equal(rows.length, 1);
     assert.equal(rows[0].full_name, selected);
     assert.equal(rows[0].phone, "+972500015841");
+    stage = "CSV with a second Hebrew mobile column must match the group just saved";
+    await page.reload();
+    await activate(button(page, "ייבוא אנשי קשר מהטלפון"));
+    await dialog.getByLabel("בחירת קובצי אנשי קשר").setInputFiles({
+      name: "hebrew.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        "שם מלא,טלפון,טלפון נייד,טלפון לחירום\nשם אחר,030015840,0500015841,0500015899",
+      ),
+    });
+    await activate(tab("סקירה ושמירה"));
+    await dialog.getByText("כבר ברשימת המוזמנים", { exact: true }).waitFor();
+    assert.equal(await dialog.getByLabel("החלטה עבור שם אחר").count(), 0);
+    assert.ok(await button(dialog, "סימון להזמנה (0)").isDisabled());
+    assert.doesNotMatch(await dialog.innerText(), /500015899/);
+    assert.equal(imports.length, 1);
+    assert.equal((await guests()).length, 1);
+    await checkLayout();
     const rsvps = await user.rpc("list_workspace_rsvps", scope);
     assert.equal(rsvps.length, 1);
     assert.ok(!rsvps[0].link_active && !rsvps[0].last_reminder_at);

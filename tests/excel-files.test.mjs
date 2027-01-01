@@ -99,6 +99,24 @@ test("contact spreadsheets use structured names when display names are blank and
   ]);
 });
 
+test("Hebrew Excel mobile and work columns stay available for destination review", async () => {
+  const item = {
+    "שם פרטי": "דנה",
+    "שם משפחה": "כהן",
+    "טלפון בעבודה": "030012345",
+    "טלפון נייד": "0500012345",
+    "טלפון 1 - ערך": "030012346",
+    "טלפון 1 - סוג": "פקס",
+    "טלפון לחירום": "0500012346",
+  };
+  const file = await workbook("contacts.xlsx", [
+    { sheet: "אנשי קשר", data: toExcelSheetData(Object.keys(item), [item]) },
+  ]);
+  assert.deepEqual(await readContactSpreadsheet(file), [
+    { fullName: "דנה כהן", givenName: "דנה", phones: ["030012345", "0500012345"] },
+  ]);
+});
+
 test("Excel export phone labels match by number even when reordered", async () => {
   const file = await workbook("contacts.xlsx", [
     {

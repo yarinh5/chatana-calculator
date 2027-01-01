@@ -687,7 +687,9 @@ function isPhoneHeader(header: string): boolean {
     /^(טלפון|נייד|סלולרי|מספר טלפון|phone|mobile|cell|telephone|tel)(\s*\d+|\s*[-_ ]\s*(home|work|mobile))?$/.test(
       header,
     ) ||
-    /^phone\s*\d+\s*-\s*value$/.test(header) ||
+    /^(?:(?:מספר )?טלפון (?:נייד|סלולרי|בבית|ביתי|בעבודה|נוסף)|מספר (?:נייד|סלולרי))(?: \d+)?$/.test(
+      header,
+    ) ||
     /^(mobile|home|work) phone$/.test(header)
   );
 }
@@ -701,20 +703,42 @@ function isNonPhoneLabel(label: string | undefined) {
 
 /** Use identical column selection for an export and for rows copied from it. */
 function contactColumns(header: readonly string[]) {
-  const headers = header.map((cell) => cell.trim().toLowerCase());
+  const headers = header.map((cell) => cell.trim().replace(/\s+/gu, " ").toLowerCase());
   const nameColumn = headers.findIndex((key) => NAME_HEADERS.has(key));
   const firstNameColumn = headers.findIndex((key) => FIRST_NAME_HEADERS.has(key));
   const lastNameColumn = headers.findIndex((key) => LAST_NAME_HEADERS.has(key));
-  const labels = new Map<string, number>();
+  // A joined sheet can contain both Phone 1 and טלפון 1. Only share labels
+  // across languages when there is a single destination column for that slot.
+  const phoneColumns: { index: number; types: number[] }[] = [];
+  const bySlot = new Map<string, Map<string, number[]>>();
+  const labels: { slot: string; prefix: string; index: number }[] = [];
   headers.forEach((key, index) => {
-    const field = /^phone\s*(\d+)\s*-\s*(?:label|type)$/.exec(key);
-    if (field) labels.set(field[1], index);
+    const field =
+      /^(phone|טלפון)\s*(\d+)(?:\s*[-\u05be\u2010-\u2013]\s*(value|ערך|label|type|סוג|תווית))?$/.exec(
+        key,
+      );
+    if (!field) {
+      if (isPhoneHeader(key)) phoneColumns.push({ index, types: [] });
+      return;
+    }
+    const [, prefix, slot, kind] = field;
+    if (kind && kind !== "value" && kind !== "ערך") {
+      labels.push({ slot, prefix, index });
+      return;
+    }
+    const columns = bySlot.get(slot) ?? new Map<string, number[]>();
+    const types = columns.get(prefix) ?? [];
+    columns.set(prefix, types);
+    bySlot.set(slot, columns);
+    phoneColumns.push({ index, types });
   });
-  const phoneColumns = headers.flatMap((key, index) => {
-    if (!isPhoneHeader(key)) return [];
-    const field = /^phone\s*(\d+)\s*-\s*value$/.exec(key);
-    return [{ index, label: field ? labels.get(field[1]) : undefined }];
-  });
+  for (const { slot, prefix, index } of labels) {
+    const columns = bySlot.get(slot);
+    if (!columns) continue;
+    for (const [language, types] of columns) {
+      if (columns.size === 1 || language === prefix) types.push(index);
+    }
+  }
   if ((nameColumn < 0 && firstNameColumn < 0 && lastNameColumn < 0) || !phoneColumns.length)
     return null;
 
@@ -726,12 +750,15 @@ function contactColumns(header: readonly string[]) {
     return {
       fullName,
       phones: phoneColumns
-        .flatMap(({ index, label }) => {
+        .flatMap(({ index, types }) => {
           const values = (row[index] ?? "").split(":::");
-          if (label === undefined || !row[label]) return values;
-          const types = row[label].split(":::");
+          if (!types.length) return values;
+          const descriptions = types.map((column) => row[column].split(":::"));
           return values.filter(
-            (_, i) => !isNonPhoneLabel(types.length === 1 ? types[0] : types[i]),
+            (_, i) =>
+              !descriptions.some((parts) =>
+                isNonPhoneLabel(parts.length === 1 ? parts[0] : parts[i]),
+              ),
           );
         })
         .map((phone) => phone.trim())
