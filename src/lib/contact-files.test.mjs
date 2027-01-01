@@ -175,6 +175,25 @@ test("a broken card boundary never returns a partial phone export or leaks field
 
 const limit = 5 * 1024 * 1024;
 
+test("a labeled fax is excluded on both sides of the photo streaming threshold", async () => {
+  for (const size of [24, limit]) {
+    const card = [
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      "FN:נועה",
+      "item1.TEL;TYPE=WORK:030015863",
+      "PHOTO;ENCODING=b:" + "A".repeat(size),
+      "item1.X-ABLabel;ENCODING=QUOTED-PRINTABLE:=D7=A4=D7=A7=D7=A1",
+      "item2.TEL;TYPE=PREF:0520015863",
+      "item2.X-ABLabel:private-label",
+      "END:VCARD",
+    ].join("\r\n");
+    assert.deepEqual(await readContactFiles([new File([card], "contacts.vcf")]), [
+      { fullName: "נועה", phones: ["0520015863"] },
+    ]);
+  }
+});
+
 test("quoted vCard parameters do not become names or phone values across folds", async () => {
   for (const size of [24, limit]) {
     const body = [

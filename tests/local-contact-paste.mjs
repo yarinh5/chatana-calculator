@@ -119,7 +119,9 @@ async function prepareStructured(dialog, activate, checkLayout, useSecond) {
       "N:זיו;גל;;;",
       "FN:משפחת זיו",
       "TEL;TYPE=WORK,FAX:030015863",
+      "item1.TEL;TYPE=WORK:030015863",
       "TEL;TYPE=CELL:052-001-5863",
+      "item1.X-ABLabel:פקס בעבודה",
       "NOTE:VCARD_LOCAL_ONLY",
       "END:VCARD",
       "BEGIN:VCARD",
@@ -131,6 +133,9 @@ async function prepareStructured(dialog, activate, checkLayout, useSecond) {
   );
   await activate(append);
   await dialog.getByRole("heading", { name: "משפחת זיו", exact: true }).waitFor();
+  stage = "only the mobile number is offered when the fax label follows it";
+  assert.equal(await number.count(), 0);
+  assert.doesNotMatch(await dialog.innerText(), /30015863/);
   await activate(button(dialog, "להזמין"));
   await activate(tab("סקירה ושמירה"));
   await dialog.getByText("3 בייבוא", { exact: true }).waitFor();
@@ -292,7 +297,7 @@ async function exercise(browser, mobile, structured = false) {
       return;
     }
     if (mobile) {
-      stage = "one contact still open after a bulk choice, fax-only card excluded";
+      stage = "one contact still open after a bulk choice, fax and labeled pager excluded";
       const contacts = Array.from({ length: 201 }, (_, i) =>
         [
           "BEGIN:VCARD",
@@ -302,6 +307,9 @@ async function exercise(browser, mobile, structured = false) {
         ].join("\r\n"),
       );
       contacts.unshift("BEGIN:VCARD\r\nFN:משרד\r\nTEL;TYPE=FAX:030015863\r\nEND:VCARD");
+      contacts.unshift(
+        "BEGIN:VCARD\r\nFN:מוקד\r\nitem1.X-ABLabel:Pager\r\nitem1.TEL:0500015864\r\nEND:VCARD",
+      );
       await dialog.getByLabel("בחירת קובצי אנשי קשר").setInputFiles({
         name: "many.vcf",
         mimeType: "text/vcard",
@@ -311,7 +319,7 @@ async function exercise(browser, mobile, structured = false) {
       await bar.waitFor();
       assert.equal(await bar.getAttribute("aria-valuemax"), "201");
       await activate(tab("סקירה ושמירה"));
-      await dialog.getByText("חסר מספר טלפון", { exact: true }).waitFor();
+      assert.equal(await dialog.getByText("חסר מספר טלפון", { exact: true }).count(), 2);
       await dialog.getByLabel("חיפוש אנשי קשר לפי שם או טלפון").fill("משפחה");
       await activate(button(dialog, "סימון להזמנה (200)"));
       await activate(tab("בוחרים את המוזמנים"));

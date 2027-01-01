@@ -690,6 +690,68 @@ test("pager-only lines do not compete with a phone or match an existing guest", 
   assert.equal(rows[1].status, "missing_phone");
 });
 
+test("grouped vCard labels apply to their number before matching guests or choosing a greeting", () => {
+  const cards = [
+    "BEGIN:VCARD",
+    "FN:גל לוי",
+    "item1.TEL;TYPE=WORK,PREF:030015863",
+    "item2.TEL;TYPE=HOME:0520015863",
+    "ITEM1.X-ABLabel:\u2067פקס בעבו",
+    " דה\u2069",
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "FN:רון",
+    "item1.X-ABLabel:Pager",
+    "item1.TEL:0500015864",
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "FN:אור",
+    "item1.TEL:0500015864",
+    "END:VCARD",
+  ].join("\r\n");
+  const raw = parseVCardContacts(cards);
+  assert.deepEqual(raw, [
+    { fullName: "גל לוי", phones: ["0520015863"] },
+    { fullName: "רון", phones: [] },
+    { fullName: "אור", phones: ["0500015864"] },
+  ]);
+  assert.deepEqual(parsePastedContacts(cards), { ok: true, contacts: raw });
+  const rows = prepareContactPreview(raw, [{ id: "unrelated", phone: "030015863" }]);
+  assert.deepEqual(
+    rows.map((row) => row.status),
+    ["ready", "missing_phone", "ready"],
+  );
+  assert.equal(rows[0].selectedPhone, "+972520015863");
+  assert.equal(contactGreetingSuggestion(rows[0]), "גל");
+  assert.deepEqual(reviewContactSelection(rows, {}, new Set(), "", "all").eligible, [0, 2]);
+});
+
+test("group labels cannot hide an explicit phone, another group's line or an ungrouped number", () => {
+  const [card] = parseVCardContacts(
+    [
+      "BEGIN:VCARD",
+      "FN:זיו",
+      "a.X-ABLabel:_$!<HomeFAX>!$_",
+      "a.TEL:030015864",
+      "a.TEL;TYPE=VOICE:030015865",
+      "b.TEL:030015864",
+      "b.X-ABLabel:Voice/Fax",
+      "c.TEL;CELL:0500015866",
+      "c.X-ABLabel:זימונית",
+      "d.TEL:0500015867",
+      "NOTE;ENCODING=QUOTED-PRINTABLE:private=",
+      "d.X-ABLabel:Fax",
+      "X-ABLabel:Pager",
+      "TEL:0520015868",
+      "END:VCARD",
+    ].join("\n"),
+  );
+  assert.deepEqual(card, {
+    fullName: "זיו",
+    phones: ["030015865", "030015864", "0500015866", "0500015867", "0520015868"],
+  });
+});
+
 test("pager labels in exported and pasted tables exclude only their corresponding number", () => {
   const csv = [
     "Name,Phone 1 - Type,Phone 1 - Value,Phone 2 - Value",

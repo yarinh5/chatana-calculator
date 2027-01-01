@@ -692,6 +692,13 @@ function isPhoneHeader(header: string): boolean {
   );
 }
 
+function isNonPhoneLabel(label: string | undefined) {
+  const text = contactName(label).replace(/^_\$!<([^<>]+)>!\$_$/, "$1");
+  return /^(?:(?:(?:work|home|other)\s*)?(?:fax|pager)|(?:פקס|זימונית|ביפר)(?: בבית| בעבודה)?)$/i.test(
+    text,
+  );
+}
+
 /** Use identical column selection for an export and for rows copied from it. */
 function contactColumns(header: readonly string[]) {
   const headers = header.map((cell) => cell.trim().toLowerCase());
@@ -723,12 +730,9 @@ function contactColumns(header: readonly string[]) {
           const values = (row[index] ?? "").split(":::");
           if (label === undefined || !row[label]) return values;
           const types = row[label].split(":::");
-          return values.filter((_, i) => {
-            const type = types.length === 1 ? types[0] : types[i];
-            return !/^(?:(?:(?:work|home|other)\s+)?(?:fax|pager)|(?:פקס|זימונית|ביפר)(?: בבית| בעבודה)?)$/i.test(
-              type?.trim() ?? "",
-            );
-          });
+          return values.filter(
+            (_, i) => !isNonPhoneLabel(types.length === 1 ? types[0] : types[i]),
+          );
         })
         .map((phone) => phone.trim())
         .filter(Boolean),
@@ -920,6 +924,7 @@ function decodeVCardValue(value: string, quotedPrintable: boolean): string {
 export function readVCardHeader(lines: readonly string[], index: number) {
   let inQuotes = false;
   let key: string | undefined;
+  let group = "";
   let quotedPrintable = false;
   let base64 = false;
   let nonPhone = false;
@@ -935,8 +940,11 @@ export function readVCardHeader(lines: readonly string[], index: number) {
       fragments.push(line.slice(start, i));
       const part = fragments.join("");
       fragments.length = 0;
-      if (key === undefined) key = part.replace(/^.*\./, "").toUpperCase();
-      else if (/^ENCODING=(?:QUOTED-PRINTABLE|"QUOTED-PRINTABLE")$/i.test(part))
+      if (key === undefined) {
+        const dot = part.lastIndexOf(".");
+        if (dot !== -1) group = part.slice(0, dot).toUpperCase();
+        key = part.slice(dot + 1).toUpperCase();
+      } else if (/^ENCODING=(?:QUOTED-PRINTABLE|"QUOTED-PRINTABLE")$/i.test(part))
         quotedPrintable = true;
       else if (/^ENCODING=(?:BASE64|"BASE64"|B|"B")$/i.test(part)) base64 = true;
       else if (key === "TEL" && (!part.includes("=") || /^TYPE=/i.test(part))) {
@@ -954,6 +962,8 @@ export function readVCardHeader(lines: readonly string[], index: number) {
       if (char === ":")
         return {
           key,
+          group,
+          hasPhoneType: phone,
           quotedPrintable,
           base64,
           nonPhoneOnly: nonPhone && !phone,
@@ -978,16 +988,23 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
   const contacts: RawContact[] = [];
   let card: RawContact | null = null;
   let familyName = "";
+  // A grouped X-ABLabel can follow its TEL. Match by field, never by phone value.
+  const phoneGroups: string[] = [];
+  const nonPhoneGroups = new Set<string>();
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (/^BEGIN:VCARD$/i.test(line)) {
       if (card) throw new Error(VCARD_BOUNDARY_ERROR);
       card = { fullName: "", phones: [] };
       familyName = "";
+      phoneGroups.length = 0;
+      nonPhoneGroups.clear();
       continue;
     }
     if (/^END:VCARD$/i.test(line)) {
       if (!card) throw new Error(VCARD_BOUNDARY_ERROR);
+      if (nonPhoneGroups.size)
+        card.phones = card.phones.filter((_, i) => !nonPhoneGroups.has(phoneGroups[i]));
       card.fullName ||= [card.givenName, familyName].filter(Boolean).join(" ");
       if (!card.givenName && startsWithFamilyName(card.fullName, familyName)) card.givenName = "";
       if (strictPaste && !card.fullName && !card.phones.some(Boolean))
@@ -1005,7 +1022,9 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
     if (!header) continue;
     index = header.index;
     const { key, quotedPrintable: quoted } = header;
-    const keep = key === "FN" || key === "N" || (key === "TEL" && !header.nonPhoneOnly);
+    const groupedLabel = key === "X-ABLABEL" && !!header.group && !header.base64;
+    const keep =
+      groupedLabel || key === "FN" || key === "N" || (key === "TEL" && !header.nonPhoneOnly);
     // Consume continuations even for ignored fields. A NOTE may contain text resembling TEL.
     const parts: string[] = [];
     let part = header.value;
@@ -1040,7 +1059,11 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
       const name = contactName(unescapeVCard(given));
       if (name) card.givenName = name;
     }
-    if (key === "TEL") card.phones.push(value.replace(/^tel:/i, "").trim());
+    if (groupedLabel && isNonPhoneLabel(value)) nonPhoneGroups.add(header.group);
+    if (key === "TEL") {
+      phoneGroups.push(header.hasPhoneType ? "" : header.group);
+      card.phones.push(value.replace(/^tel:/i, "").trim());
+    }
   }
   if (card) throw new Error(VCARD_BOUNDARY_ERROR);
   return contacts;
