@@ -489,7 +489,14 @@ export function ContactImportDialog({
     [attempted, saved],
   );
   const hasUnresolvedAttempt = uncertain.size > 0;
-  const [step, setStep] = useState("import");
+  const [step, setActiveStep] = useState("import");
+  // Returning to deferred cards never clears a choice or makes it eligible for bulk invitation.
+  const [revisit, setRevisit] = useState<{ indexes: number[]; position: number } | null>(null);
+  const deck = useRef<HTMLDivElement>(null);
+  const setStep = (next: string) => {
+    setRevisit(null);
+    setActiveStep(next);
+  };
   const pane = useRef<HTMLDivElement>(null);
   useEffect(() => {
     pane.current?.scrollTo({ top: 0 });
@@ -923,8 +930,11 @@ export function ContactImportDialog({
   };
 
   const currentIndex = useMemo(
-    () => rows?.findIndex((row, index) => row.status === "ready" && !choices[index]) ?? -1,
-    [choices, rows],
+    () =>
+      revisit
+        ? (revisit.indexes[revisit.position] ?? -1)
+        : (rows?.findIndex((row, index) => row.status === "ready" && !choices[index]) ?? -1),
+    [choices, rows, revisit],
   );
   const pending = useMemo(
     () => getPendingInvitedContactIndexes(rows ?? [], choices, saved),
@@ -1009,6 +1019,9 @@ export function ContactImportDialog({
     () => summarizeContactDecisions(rows ?? [], choices, saved),
     [choices, rows, saved],
   );
+  const reviewed = revisit?.position ?? summary.decided;
+  const cardCount = revisit?.indexes.length ?? summary.eligible;
+  const progress = cardCount ? (100 * reviewed) / cardCount : 0;
   const invitedByCategory = useMemo(
     () =>
       summarizeInvitedByCategory(rows ?? [], choices, categoryIds, categories, saved, uncertain),
@@ -1213,7 +1226,7 @@ export function ContactImportDialog({
     setDragging(false);
   };
 
-  const choose = (index: number, choice: ContactDecision) => {
+  const choose = (index: number, choice: ContactDecision | "") => {
     if (
       !rows ||
       rows[index]?.status !== "ready" ||
@@ -1223,12 +1236,21 @@ export function ContactImportDialog({
       readOnly
     )
       return;
-    if (choices[index] === choice) return;
+    if (revisit) {
+      if (index !== currentIndex || !choice) return;
+      // Keeping “maybe” or skipping again counts as reviewing this card once.
+      setRevisit({ ...revisit, position: revisit.position + 1 });
+    } else if ((choices[index] ?? "") === choice) return;
     resetSwipe();
     setBulkMessage("");
-    setCardTransition(choice);
+    setCardTransition(choice || "undo");
     setHistory((previous) => [...previous, { index, previous: choices[index] }]);
-    setChoices((previous) => ({ ...previous, [index]: choice }));
+    setChoices((previous) => {
+      if (choice) return { ...previous, [index]: choice };
+      const next = { ...previous };
+      delete next[index];
+      return next;
+    });
   };
 
   const undo = () => {
@@ -1238,6 +1260,9 @@ export function ContactImportDialog({
     resetSwipe();
     setBulkMessage("");
     setCardTransition("undo");
+    if (revisit) {
+      setRevisit(revisit.position > 0 ? { ...revisit, position: revisit.position - 1 } : null);
+    }
     setChoices(result.choices);
     setHistory(result.history);
   };
@@ -1737,6 +1762,28 @@ export function ContactImportDialog({
     />
   );
 
+  const deferredCount = summary.skipped + summary.maybe;
+  const revisitButton = rows && !summary.undecided && deferredCount > 0 && !readOnly && (
+    <button
+      type="button"
+      disabled={saving || reading}
+      className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-border bg-card px-3 text-sm font-medium text-primary-deep disabled:opacity-50"
+      onClick={() => {
+        const indexes = rows.flatMap((_, i) =>
+          !locked.has(i) && (choices[i] === "maybe" || choices[i] === "skip") ? [i] : [],
+        );
+        if (!indexes.length) return;
+        resetSwipe();
+        setActiveStep("choose");
+        setRevisit({ indexes, position: 0 });
+        requestAnimationFrame(() => deck.current?.focus());
+      }}
+    >
+      <RotateCcw size={15} aria-hidden="true" />
+      חזרה לכרטיסים הממתינים ({deferredCount})
+    </button>
+  );
+
   const undoButton = (
     <button
       type="button"
@@ -2228,32 +2275,37 @@ export function ContactImportDialog({
               )}
               <div className="flex justify-between gap-2">
                 <span>
-                  {rows.length === 1 ? "איש קשר אחד" : `${rows.length} אנשי קשר`} ·{" "}
-                  {summary.invited} להזמנה
+                  {revisit
+                    ? "סבב נוסף"
+                    : rows.length === 1
+                      ? "איש קשר אחד"
+                      : `${rows.length} אנשי קשר`}{" "}
+                  · {summary.invited} להזמנה
                 </span>
                 <span>
-                  {summary.decided} מתוך {summary.eligible} ·{" "}
-                  {formatGuestRate(summary.decided, summary.eligible, Math.round(summary.percent))}
+                  {reviewed} מתוך {cardCount} ·{" "}
+                  {formatGuestRate(reviewed, cardCount, Math.round(progress))}
                 </span>
               </div>
               <div
                 role="progressbar"
                 aria-label="התקדמות בבחירת אנשי קשר"
-                aria-valuenow={summary.decided}
+                aria-valuenow={reviewed}
                 aria-valuemin={0}
-                aria-valuemax={summary.eligible || 1}
+                aria-valuemax={cardCount || 1}
                 className="h-2 overflow-hidden rounded-full bg-secondary"
               >
                 <div
                   className="h-full rounded-full bg-rose"
                   style={{
-                    width: `${summary.percent}%`,
+                    width: `${progress}%`,
                   }}
                 />
               </div>
             </div>
             {summary.eligible > 0 && (
               <div
+                ref={deck}
                 className="relative rounded-2xl pb-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose"
                 tabIndex={current ? 0 : -1}
                 role="group"
@@ -2378,7 +2430,9 @@ export function ContactImportDialog({
                           </span>
                         )}
                         <p className="text-xs text-muted-foreground">
-                          איש קשר {currentIndex + 1} מתוך {rows.length}
+                          {revisit
+                            ? `כרטיס ${reviewed + 1} מתוך ${cardCount} · קודם בחרתם ״${DECISION_LABELS[choices[currentIndex]]}״`
+                            : `איש קשר ${currentIndex + 1} מתוך ${rows.length}`}
                         </p>
                         <div className="mt-3 flex items-center gap-3">
                           <ContactAvatar photo={current.photo} fullName={current.fullName} />
@@ -2528,11 +2582,14 @@ export function ContactImportDialog({
                 className="rounded-xl border border-border bg-secondary/50 p-3 text-sm"
                 role="status"
               >
-                {summary.eligible
-                  ? "סיימתם לבחור. בסקירה אפשר לשנות החלטות ולבדוק שמות לפני השמירה."
-                  : "אין אנשי קשר זמינים לבחירה. בסקירה תוכלו לראות מה דורש בדיקה."}
+                {deferredCount > 0
+                  ? "אפשר לחזור למי שסימנתם ״אולי״ או דילגתם עליהם. הם יישארו מחוץ להזמנה עד שתבחרו להזמין אותם."
+                  : summary.eligible
+                    ? "סיימתם לבחור. בסקירה אפשר לשנות החלטות ולבדוק שמות לפני השמירה."
+                    : "אין אנשי קשר זמינים לבחירה. בסקירה תוכלו לראות מה דורש בדיקה."}
               </p>
             )}
+            {!current && revisitButton}
             {summary.blocked > 0 && (
               <p className="text-xs text-muted-foreground">
                 {summary.blocked === 1
@@ -2656,6 +2713,7 @@ export function ContactImportDialog({
                 {summary.undecided} טרם נבדקו
               </span>
             </div>
+            {!filtered && revisitButton}
             <div className="space-y-2">
               <div className="flex flex-wrap gap-2 text-sm">
                 <input
@@ -2870,10 +2928,9 @@ export function ContactImportDialog({
                           aria-describedby={mismatchId}
                           data-contact-decision={index}
                           value={choices[index] ?? ""}
-                          onChange={(event) => {
-                            if (event.target.value)
-                              choose(index, event.target.value as ContactDecision);
-                          }}
+                          onChange={(event) =>
+                            choose(index, event.target.value as ContactDecision | "")
+                          }
                           disabled={saving || readOnly || isAttempted}
                           className="min-h-9 rounded-lg border border-border bg-card px-2 text-xs disabled:opacity-50"
                         >

@@ -161,14 +161,111 @@ try {
   stage = "explicit changes in review remain available";
   await decision("נועה").selectOption("decline");
   assert.equal(await decision("נועה").inputValue(), "decline");
+  stage = "reset the decision from the review list, then undo the reset";
+  await decision("נועה").selectOption("");
+  assert.equal(await decision("נועה").inputValue(), "");
+  await undo.tap();
+  assert.equal(await decision("נועה").inputValue(), "decline");
   await undo.tap();
   assert.ok(await undo.isDisabled());
   assert.equal(importRequests, 0);
+  stage = "resume a saved draft with two pending decisions and one invitation";
+  await decision("נועה").selectOption("invite");
+  await decision("אור").selectOption("maybe");
+  await decision("עדי").selectOption("skip");
+  await tab("ייבוא").tap();
+  await button(dialog, "שמור את הטיוטה במכשיר הזה").tap();
+  await dialog.getByText("הטיוטה שמורה במכשיר", { exact: true }).waitFor();
+  await button(dialog, "סגור ושמור טיוטה במכשיר").tap();
+  await dialog.waitFor({ state: "hidden" });
+  await button(page, "ייבוא אנשי קשר מהטלפון").tap();
+  await button(dialog, "המשך טיוטה שמורה במכשיר").tap();
+  const revisit = dialog.getByRole("button", { name: /חזרה לכרטיסים הממתינים/ });
+  await revisit.tap();
+  await ready(1);
+  assert.equal(await decisionCount(), 0);
+  assert.equal(await progress.getAttribute("aria-valuemax"), "2");
+  stage = "leaving another pass cannot turn maybe or skipped into a bulk invitation";
+  await tab("סקירה ושמירה").tap();
+  assert.equal(await decision("אור").inputValue(), "maybe");
+  assert.equal(await decision("עדי").inputValue(), "skip");
+  assert.ok(await button(dialog, "שמור את המוזמן שנבחר").isEnabled());
+  assert.ok(await button(dialog, "סימון להזמנה (0)").isDisabled());
+  await tab("בוחרים את המוזמנים").tap();
+  await revisit.tap();
+  await ready(1);
+  stage = "repeat maybe, undo, invite, then undo and restore the original decision";
+  await button(card, "אולי").tap();
+  await ready(2);
+  assert.equal(await decisionCount(), 1);
+  await undo.tap();
+  await ready(1);
+  assert.equal(await decisionCount(), 0);
+  await button(card, "להזמין").tap();
+  await ready(2);
+  await undo.tap();
+  await ready(1);
+  await tab("סקירה ושמירה").tap();
+  assert.equal(await decision("אור").inputValue(), "maybe");
+  assert.equal(await decision("עדי").inputValue(), "skip");
+  await revisit.tap();
+  await ready(1);
+  stage = "final decisions, undo the last deferred card via keyboard";
+  const deck = (name) => dialog.getByRole("group", { name: new RegExp("^" + name + ",") });
+  await deck("אור").press("ArrowRight");
+  await ready(2);
+  await deck("עדי").press("ArrowLeft");
+  await card.waitFor({ state: "hidden" });
+  await undo.tap();
+  await ready(2);
+  await deck("עדי").press("ArrowLeft");
+  await card.waitFor({ state: "hidden" });
+  assert.equal(await revisit.count(), 0);
+  await tab("סקירה ושמירה").tap();
+  assert.equal(await decision("נועה").inputValue(), "invite");
+  assert.equal(await decision("אור").inputValue(), "invite");
+  assert.equal(await decision("עדי").inputValue(), "decline");
+  assert.equal(importRequests, 0);
+  stage = "confirm the two selected names before personalizing the message";
+  await button(dialog, "בדיקת שמות לפנייה").tap();
+  const names = page.getByRole("dialog", { name: "שמות לפנייה אישית" });
+  for (const name of ["נועה", "אור"]) {
+    assert.equal(await names.getByLabel("שם לפנייה עבור " + name).inputValue(), name);
+  }
+  assert.equal(await names.getByLabel("שם לפנייה עבור עדי").count(), 0);
+  await button(names, "החילו על הטיוטה").tap();
+  await names.waitFor({ state: "hidden" });
+  assert.equal(importRequests, 0);
+  stage = "only explicitly saved invitees enter the campaign preview";
+  await button(dialog, "שמור 2 מוזמנים שנבחרו").tap();
+  await button(dialog, "הכנת הודעה לקבוצות שנשמרו").tap();
+  const preview = dialog.getByLabel("תצוגה מקדימה לפי קבוצת הזמנה");
+  await preview.waitFor();
+  assert.equal(importRequests, 1);
+  const [{ event_id }] = await owner.rpc("list_my_workspace_access");
+  const groups = await owner.rpc("list_workspace_guests", { _event_id: event_id });
+  assert.deepEqual(groups.map((g) => g.full_name).sort(), ["אור", "נועה"]);
+  const recipients = await preview
+    .locator("option")
+    .evaluateAll((options) => options.map((o) => o.value));
+  assert.deepEqual(recipients.sort(), groups.map((g) => g.id).sort());
+  for (const group of groups) {
+    await preview.selectOption(group.id);
+    await dialog
+      .locator("pre")
+      .filter({ hasText: "היי " + group.full_name + "," })
+      .waitFor();
+  }
+  assert.deepEqual(
+    await owner.rpc("get_workspace_rsvp_campaign_draft", { _event_id: event_id }),
+    [],
+  );
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   await context.close();
   console.log(
     "PASS",
     useWebkit ? "WebKit" : "Chromium",
-    "mobile, rapid taps during exit, single undo, review edit, no import",
+    "rapid taps, reset and undo, resumed deferred choices, two saved invitations, no implicit import",
   );
 } catch (error) {
   throw Error(
