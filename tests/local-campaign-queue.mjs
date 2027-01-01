@@ -293,7 +293,7 @@ async function rejected(p) {
 function linkCount(campaignId) {
   return Number(
     sql(`
-    select count(*) from public.guest_rsvp_links l
+    select count(distinct l.id) from public.guest_rsvp_links l
     join private.rsvp_campaign_attempts a on a.guest_id = l.guest_id
     where a.campaign_id = '${campaignId}'
   `),
@@ -1402,6 +1402,97 @@ async function checkWhatsAppResponses() {
   );
 }
 
+async function checkRetryIdentity() {
+  const owner = await account();
+  const { eid, c } = owner;
+  const people = [
+    ...(await audience(owner, 5)),
+    ...(await audience(owner, 1, { deferLinks: true, offset: 5 })),
+  ];
+  const [renamed, moved, replaced, revoked, resized, unchanged] = people;
+  const { quote, current } = await scenario(owner, people);
+  const { campaignId } = quote;
+  const cap = capacity(eid, people.length + 1);
+  const initial = await plan(owner, cap, { quote, current });
+  assert.equal(initial.claims.length, people.length);
+  for (const claim of initial.claims)
+    assert.ok(await store.recordClaim(eid, campaignId, claim, { kind: "rejected" }));
+
+  // Each retry has a fresh quote and valid current proofs, but still refers
+  // to the same recipient revision as the first (definitively failed) attempt.
+  const retry = (person) =>
+    plan(owner, cap, {
+      quote: {
+        ...quote,
+        quoteId: randomUUID(),
+        targets: [
+          {
+            guestId: person.guestId,
+            revision: person.revision,
+            attempt: 2,
+            issueOnClaim: !person.rsvpLink,
+          },
+        ],
+      },
+      current: { ...current, recipients: [person], remainingMessages: 1 },
+    });
+
+  renamed.firstName = "שירה";
+  moved.phone = moved.consentedPhone = "+972501555321";
+  ok(
+    await c.rpc("update_workspace_guest_details", {
+      _guest_id: moved.guestId,
+      _phone: moved.phone,
+      _side: "משותף",
+    }),
+  );
+  for (const person of [renamed, moved]) {
+    ok(
+      await c.rpc("set_workspace_guest_recipient_name", {
+        _event_id: eid,
+        _guest_id: person.guestId,
+        _expected_phone: person.phone,
+        _first_name: person.firstName,
+      }),
+    );
+  }
+  replaced.rsvpLink = { ...(await issue(c, replaced.guestId)), eventId: eid };
+  ok(await c.rpc("revoke_guest_rsvp_link", { _guest_id: revoked.guestId }));
+  revoked.rsvpLink = null;
+  sql(`update public.guests set group_size = 2 where id = '${resized.guestId}'`);
+  const revised = [renamed, moved, replaced, revoked, resized];
+  const linksBefore = linkCount(campaignId);
+  for (const person of revised) {
+    await rejected(retry(person));
+    assert.equal(remaining(cap), 1);
+  }
+  assert.equal((await store.load(eid, campaignId)).jobs.length, people.length);
+  // A link issued during the first claim can still be reused if unchanged.
+  const original = initial.messages.find((message) => message.guestId === unchanged.guestId);
+  unchanged.rsvpLink = {
+    eventId: eid,
+    issuedForGuestId: unchanged.guestId,
+    active: true,
+    url: original.parameters.at(-1),
+    expiresAtMs: original.linkExpiresAtMs,
+  };
+  const second = await retry(unchanged);
+  assert.equal(second.claims.length, 1);
+  assert.equal(second.claims[0].attempt, 2);
+  assert.ok(second.messages[0].body === original.body);
+  assert.equal(remaining(cap), 0);
+  assert.equal(linkCount(campaignId), linksBefore);
+  const fresh = await scenario(owner, revised);
+  const approved = await plan(owner, capacity(eid, revised.length), fresh);
+  assert.equal(approved.claims.length, revised.length);
+  for (const person of revised) {
+    const message = approved.messages.find((item) => item.guestId === person.guestId);
+    assert.ok(message.phone === person.phone && message.parameters[0] === person.firstName);
+    await verifyPublicLink(message.parameters.at(-1).split("/").at(-1), person);
+  }
+  console.log("PASS retry binds original guest, name and link before spending quota");
+}
+
 async function checkLateConsent() {
   const owner = await account();
   const people = await audience(owner, 1, { deferLinks: true });
@@ -1516,6 +1607,7 @@ async function checkLastMinuteChanges() {
   assert.deepEqual(submitted, allowed);
 }
 try {
+  await checkRetryIdentity();
   await checkLateConsent();
   await checkLastMinuteChanges();
   await checkConcurrentApprovals();

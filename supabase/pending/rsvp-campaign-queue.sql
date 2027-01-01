@@ -612,13 +612,19 @@ begin
     if exists (
       select 1 from jsonb_populate_recordset(null::private.rsvp_campaign_attempts,pending) p
       left join lateral (
-        select a.status,a.revision,a.attempt from private.rsvp_campaign_attempts a
+        select a.status,a.revision,a.attempt,a.guest_updated_at,a.name_updated_at,a.link_id
+        from private.rsvp_campaign_attempts a
         where a.campaign_id = cid and a.guest_id = p.guest_id
         order by a.attempt desc limit 1
       ) prior on true
       where case when is_initial then p.attempt is distinct from 1
         else prior.status is distinct from 'failed' or p.revision is distinct from prior.revision
-          or p.attempt is distinct from prior.attempt+1 end
+          or p.attempt is distinct from prior.attempt+1
+          -- New consent and price do not let a retry change the original invitation.
+          -- A first claim that issued a link has its concrete ID by this point.
+          or p.guest_updated_at is distinct from prior.guest_updated_at
+          or p.name_updated_at is distinct from prior.name_updated_at
+          or p.link_id is distinct from prior.link_id end
     ) then raise exception 'CAMPAIGN_INVALID_ATTEMPT' using errcode = 'PT409'; end if;
     update private.rsvp_campaign_capacity c set remaining = c.remaining - n
       where c.id = _capacity_id and c.event_id = eid and c.remaining >= n;
