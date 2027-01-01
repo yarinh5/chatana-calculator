@@ -444,6 +444,31 @@ test("pasting a phone spreadsheet keeps structured greetings, multiple destinati
   assert.ok(!JSON.stringify(result).includes("סודי"));
 });
 
+test("direction marks around CSV fields preserve the personal name and exclude fax numbers", () => {
+  for (const separator of [",", ";", "\t"]) {
+    const table = [
+      ["שם מלא", '\u200f"שם פרטי"\u200f', "Phone 1 - \u2066Type\u2069", "Phone 1 - Value", "טלפון"],
+      ["כהן דנה", "דנה", "\u200eWork Fax", "030001234", "0500012345"],
+      ["בר טל", "טל", "\u2067פקס בבית\u2069", "030001235", "0500012346"],
+    ]
+      .map((row) => row.join(separator))
+      .join("\r\n");
+    const contacts = [
+      { fullName: "כהן דנה", givenName: "דנה", phones: ["0500012345"] },
+      { fullName: "בר טל", givenName: "טל", phones: ["0500012346"] },
+    ];
+    assert.deepEqual(parsePastedContacts(table), { ok: true, contacts });
+    const parsed = parseContactCsv(table);
+    assert.deepEqual(parsed, contacts);
+    const rows = prepareContactPreview(parsed, [{ id: "other", phone: "030001234" }]);
+    assert.deepEqual(rows.map(contactGreetingSuggestion), ["דנה", "טל"]);
+    assert.deepEqual(
+      rows.map((row) => row.selectedPhone),
+      ["+972500012345", "+972500012346"],
+    );
+  }
+});
+
 test("numbered export types apply only to the corresponding phone values", () => {
   const csv = [
     "Name,Phone 1 - Label,Phone 1 - Value,Email 1 - Label,Phone 2 - Value",

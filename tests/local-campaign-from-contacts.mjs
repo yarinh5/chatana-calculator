@@ -1,11 +1,13 @@
-// Run tests/local-browser-qa.mjs with --campaign-review on the isolated 46321 stack.
-// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--large | --draft-recovery | --reminder | --late-reply | --template | --sender]
+// Load supabase/pending/rsvp-campaign-queue.sql only on the disposable local 46321 stack,
+// then run tests/local-browser-qa.mjs with --campaign-review.
+// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--tables | --large | --draft-recovery | --reminder | --late-reply | --template | --sender]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
+import writeExcelFile from "write-excel-file/browser";
 import { createCampaignReviewHandler } from "../supabase/functions/_shared/rsvp-campaign-review.ts";
 import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign-store.ts";
 import { createWhatsAppTemplateTransport } from "../supabase/functions/_shared/rsvp-campaign-whatsapp.ts";
@@ -16,6 +18,7 @@ const [, , directory, packageRoot] = process.argv.filter(
   (arg) =>
     ![
       "--webkit",
+      "--tables",
       "--large",
       "--draft-recovery",
       "--reminder",
@@ -42,6 +45,7 @@ const reminderMode = process.argv.includes("--reminder");
 const lateReply = process.argv.includes("--late-reply");
 const templateMode = process.argv.includes("--template");
 const senderMode = process.argv.includes("--sender");
+const tables = process.argv.includes("--tables");
 const registryMode = templateMode || senderMode;
 const reminderMessage = "היי $שם פרטי, נשמח לקבל את תשובתך כאן $קישור";
 const contacts = [
@@ -80,6 +84,35 @@ async function localContext(browser, mobile, guest = false) {
   return context;
 }
 
+async function tableFiles() {
+  const header = ["שם מלא", "\u200fשם פרטי", "Phone 1 - Label", "Phone 1 - Value", "נייד"];
+  const rows = contacts.map(({ first, last, phone }, index) => [
+    "משפחת " + last,
+    first,
+    index ? "\u2067פקס בבית\u2069" : "\u200eWork Fax",
+    "03000123" + index,
+    phone.replace("+972", "0"),
+  ]);
+  const workbook = await writeExcelFile([
+    {
+      sheet: "אנשי קשר",
+      data: [header, rows[1]].map((row) => row.map((value) => ({ value, type: String }))),
+    },
+  ]).toBlob();
+  return [
+    {
+      name: "first.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from([header, rows[0]].map((row) => row.join(",")).join("\r\n")),
+    },
+    {
+      name: "second.xlsx",
+      mimeType: workbook.type,
+      buffer: Buffer.from(await workbook.arrayBuffer()),
+    },
+  ];
+}
+
 async function importContacts(page, credentials, readRows) {
   stage = "owner sign-in";
   await page.goto(app + "/login");
@@ -87,7 +120,7 @@ async function importContacts(page, credentials, readRows) {
   await page.locator('input[type="password"]').fill(credentials.password);
   await button(page, "התחבר").click();
   await page.waitForURL(app + "/dashboard");
-  stage = "VCF selection";
+  stage = tables ? "RTL CSV and XLSX selection" : "VCF selection";
   await page.goto(app + "/guests");
   await button(page, "ייבוא אנשי קשר מהטלפון").click();
   const dialog = page.getByRole("dialog", { name: "ייבוא אנשי קשר להזמנה" });
@@ -103,15 +136,36 @@ async function importContacts(page, credentials, readRows) {
     "TEL;TYPE=CELL:" + phone.replace("+972", "0"),
     "END:VCARD",
   ]);
-  await chooser.setFiles({
-    name: "contacts.vcf",
-    mimeType: "text/vcard",
-    buffer: Buffer.from(vcf.join("\r\n")),
-  });
+  await chooser.setFiles(
+    tables
+      ? await tableFiles()
+      : {
+          name: "contacts.vcf",
+          mimeType: "text/vcard",
+          buffer: Buffer.from(vcf.join("\r\n")),
+        },
+  );
   await dialog.getByRole("heading", { name: "משפחת לוי", exact: true }).waitFor();
+  stage = "select both imported contacts";
   await dialog.getByLabel("כמות מוזמנים בקבוצה").fill("4");
   await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
   await button(dialog, "סימון להזמנה (2)").click();
+  if (tables) {
+    stage = "shifted CSV columns must not change the two selected recipients";
+    await dialog.getByRole("tab", { name: "ייבוא", exact: true }).click();
+    await dialog.getByLabel("בחירת קובצי אנשי קשר").setInputFiles({
+      name: "private.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from("שם,הערה,טלפון\nנוסף,כהן,0501000199,0501000100"),
+    });
+    const error = dialog.getByRole("alert").filter({ hasText: /רשומה 2.*עמודות/ });
+    await error.waitFor();
+    assert.doesNotMatch(await error.innerText(), /נוסף|כהן|0501000|private/);
+    await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
+    await dialog.getByText("2 בייבוא", { exact: true }).waitFor();
+    for (const { last } of contacts)
+      assert.equal(await dialog.getByLabel("החלטה עבור משפחת " + last).inputValue(), "invite");
+  }
   stage = "personal greeting review";
   await button(dialog, "בדיקת שמות לפנייה").click();
   const names = page.getByRole("dialog", { name: "שמות לפנייה אישית" });
@@ -155,6 +209,7 @@ function bridge(scope, recipients, senderSource, source) {
   const calls = [];
   const consents = recipients.map((r) => ({ guestId: r.guestId, consentedPhone: r.phone }));
   const granted = recipients.length;
+  stage = "seed local capacity for the simulated campaign provider";
   assert.ok(granted > 0);
   assert.match(eventId, /^[0-9a-f-]{36}$/);
   execFileSync(
@@ -828,12 +883,15 @@ async function largeImport(page, credentials, readRows) {
   const tab = (name) => dialog.getByRole("tab", { name, exact: true });
   stage = "large local CSV and explicit selection";
   await button(dialog, "שמור את הטיוטה במכשיר הזה").click();
+  // All contacts share the office fax. Only their mobile numbers should enter the audience.
   await dialog.getByLabel("בחירת קובצי אנשי קשר").setInputFiles({
     name: "selected.csv",
     mimeType: "text/csv",
     buffer: Buffer.from(
-      "Name,Given Name,Phone\n" +
-        people.map((p) => [p.name, p.first, p.phone].join(",")).join("\n"),
+      "Name,\u200fGiven Name,Phone 1 - Type,Phone 1 - Value,Phone\n" +
+        people
+          .map((p) => [p.name, p.first, "\u200eFax", "030001234", p.phone].join(","))
+          .join("\n"),
     ),
   });
   await dialog.getByRole("heading", { name: people[0].name, exact: true }).waitFor();
@@ -1353,7 +1411,8 @@ async function run(browser, sender, large = false) {
   console.log(
     "PASS",
     sender,
-    "VCF, one approval, two personal handoffs, public RSVP, seating, arrival and gift after reload",
+    tables ? "RTL CSV + XLSX," : "VCF,",
+    "one approval, two personal handoffs, public RSVP, seating, arrival and gift after reload",
   );
 }
 
@@ -1361,7 +1420,7 @@ async function run(browser, sender, large = false) {
 try {
   const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
   try {
-    console.log("Local VCF campaign QA", browser.browserType().name(), browser.version());
+    console.log("Local campaign QA", browser.browserType().name(), browser.version());
     if (process.argv.includes("--large"))
       await run(browser, process.argv.includes("--webkit") ? "couple" : "central", true);
     else for (const sender of ["central", "couple"]) await run(browser, sender);

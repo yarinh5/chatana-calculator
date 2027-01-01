@@ -118,6 +118,28 @@ test("a bad file rejects the batch with its position, without identifying contac
   await assert.rejects(readContactFiles([new File([""], "old.xls")]), /XLS/);
 });
 
+test("a shifted CSV column never promotes a private number or releases a partial file batch", async () => {
+  for (const [header, row] of [
+    ["שם,הערה,טלפון", "דנה,כהן,0501000199,0501000100"],
+    ["שם,טלפון,הערה", "דנה,0501000199"],
+  ]) {
+    const text = header + '\r\n"אור, בר",0501000101,0501000102\r\n' + row;
+    await assert.rejects(
+      readContactFiles([first, new File([text], "private.csv")]),
+      (error) =>
+        /קובץ 2 מתוך 2.*רשומה 3.*עמודות/.test(error.message) &&
+        !/private|דנה|כהן|050/.test(error.message),
+    );
+  }
+  const contacts = await readContactFiles([
+    new File(['שם,הערה,טלפון\n"כהן, דנה","0501000199\nטיוטה",0501000100\n\nאור,,'], "ok.csv"),
+  ]);
+  assert.deepEqual(contacts, [
+    { fullName: "כהן, דנה", phones: ["0501000100"] },
+    { fullName: "אור", phones: [] },
+  ]);
+});
+
 test("broken quoted CSV fields cannot swallow another contact or release a partial batch", async () => {
   for (const broken of [
     '"דנה,0501234555\nנועם מנכ"ל,0501234566',

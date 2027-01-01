@@ -791,7 +791,7 @@ export function parsePastedContacts(
   let first = true;
   let table: ReturnType<typeof pastedTable> = null;
   for (const [index, raw] of text.split(/\r\n?|[\n\u2028\u2029]/).entries()) {
-    const source = raw.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+    const source = raw.replace(/\p{Bidi_Control}/gu, "");
     const line = source.trim();
     if (!line) continue;
     if (first) {
@@ -847,7 +847,8 @@ export const CONTACT_CSV_ENCODING_ERROR =
 
 /** Parse a local CSV export without sending its contents to a server. */
 export function parseContactCsv(text: string): RawContact[] {
-  const source = text.replace(/^\uFEFF/, "");
+  // RTL exports may wrap even the quotes around a header or a phone label.
+  const source = text.replace(/\p{Bidi_Control}/gu, "").replace(/^\uFEFF/, "");
   if (source.includes("\uFFFD") || source.includes("\0"))
     throw new Error(CONTACT_CSV_ENCODING_ERROR);
   const rows = parseDelimited(source, contactDelimiter(source));
@@ -858,10 +859,18 @@ export function parseContactCsv(text: string): RawContact[] {
     throw new Error("לא נמצאו עמודות שם וטלפון בקובץ אנשי הקשר");
   }
 
-  return rows
-    .slice(1)
-    .filter((row) => row.some((cell) => cell.trim()))
-    .map(read);
+  const contacts: RawContact[] = [];
+  for (let index = 1; index < rows.length; index++) {
+    const row = rows[index];
+    if (!row.some((cell) => cell.trim())) continue;
+    // A missing separator can put a private value in the phone column.
+    if (row.length !== rows[0].length)
+      throw new Error(
+        `ברשומה ${index + 1} מספר העמודות שונה מהכותרת. בדקו את המפרידים והשאירו תא ריק לכל פרט חסר.`,
+      );
+    contacts.push(read(row));
+  }
+  return contacts;
 }
 
 function unescapeVCard(value: string): string {
