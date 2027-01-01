@@ -1,7 +1,7 @@
 import { calculateHealthScore, type HealthArea, type HealthScoreInput } from "./health-score.ts";
 import { wholeAgorot } from "./agorot.ts";
 import { derivePaymentDueItems, type ExpensePaymentNoticeSource } from "./payment-notices.ts";
-import { isFuturePayment, type PaymentMovement } from "./payments.ts";
+import type { PaymentMovement } from "./payments.ts";
 import type { SeatingOverview } from "./seating-overview.ts";
 import { summarizeTasks, type WeddingTask } from "./task-domain.ts";
 import type { DocumentRequirementSummary } from "./document-requirements.ts";
@@ -45,15 +45,17 @@ const formatMoney = (value: number) =>
     maximumFractionDigits: 2,
   }).format(value);
 
-function paymentSignal(source: Evidence<PaymentRows>, today: string) {
+function paymentSignal(
+  source: Evidence<PaymentRows>,
+  today: string,
+  budget?: Evidence<BudgetRows>,
+  guestCounts?: Evidence<GuestCounts>,
+) {
   if (source.status === "unavailable") return { value: null, detail: unavailable(source.reason) };
   if (!validDate(today)) return { value: null, detail: unavailable("תאריך היום אינו תקין") };
   const { expenses, payments } = source.data;
   if (expenses.length === 0) {
     return { value: null, detail: unavailable("אין הוצאות שמורות לבדיקת תשלומים") };
-  }
-  if (!expenses.some((expense) => Number(expense.price) > 0)) {
-    return { value: null, detail: unavailable("אין התחייבויות תשלום שמורות") };
   }
   const ids = new Set(expenses.map((expense) => expense.id));
   if (ids.size !== expenses.length || payments.some((payment) => !ids.has(payment.expenseId))) {
@@ -63,50 +65,30 @@ function paymentSignal(source: Evidence<PaymentRows>, today: string) {
     if (payments.some((payment) => wholeAgorot(payment.amount) === null)) {
       return { value: null, detail: unavailable("סכומי תשלום לא תקינים") };
     }
-    const projection = derivePaymentDueItems(expenses, payments, today);
-    if (projection.excludedVariableCount || projection.invalidExpenseCount) {
-      return {
-        value: null,
-        detail: unavailable("חלק מההוצאות משתנות לפי אורח או מכילות סכום לא תקין"),
-      };
+    const projection = derivePaymentDueItems(expenses, payments, today, {
+      settings: budget?.status === "ready" ? budget.data.settings : null,
+      guestCounts,
+    });
+    if (projection.excludedVariableCount) {
+      return { value: null, detail: unavailable("חסרה תחזית מאומתת לחישוב תשלומים לפי אורח") };
     }
-    if (expenses.some((expense) => Number(expense.price) <= 0)) {
-      return { value: null, detail: unavailable("יש הוצאה ללא התחייבות כספית מוגדרת") };
+    if (projection.invalidExpenseCount) {
+      return { value: null, detail: unavailable("חלק מההוצאות מכילות סכום או אחוז מקדמה לא תקין") };
     }
-    for (const expense of expenses) {
-      const amount = wholeAgorot(Number(expense.price));
-      const recorded = payments
-        .filter(
-          (payment) =>
-            payment.expenseId === expense.id && !isFuturePayment(payment.paymentDate, today),
-        )
-        .reduce<number | null>((sum, payment) => {
-          const paymentAmount = wholeAgorot(payment.amount);
-          if (sum === null || paymentAmount === null) return null;
-          const total = sum + paymentAmount;
-          return Number.isSafeInteger(total) ? total : null;
-        }, 0);
-      if (recorded === null || amount === null) {
-        return { value: null, detail: unavailable("סכומי תשלום לא תקינים") };
+    // The timeline already reconciled paid and open amounts in whole agorot at today's cutoff.
+    for (const { finance, requiresDeposit, depositDate, balanceDate } of projection.obligations) {
+      if (finance.price <= 0) {
+        return { value: null, detail: unavailable("יש הוצאה ללא התחייבות כספית מוגדרת") };
       }
-      if (recorded > amount) {
+      if (finance.overpaid > 0) {
         return { value: null, detail: unavailable("קיימת הוצאה ששולמה ביתר") };
       }
-      if (recorded < amount) {
-        if (
-          !expense.balance_date ||
-          !validDate(expense.balance_date) ||
-          (expense.requires_deposit && (!expense.deposit_date || !validDate(expense.deposit_date)))
-        ) {
-          return {
-            value: null,
-            detail: unavailable("יש הוצאה שטרם שולמה ואין לה מועדי תשלום מלאים"),
-          };
-        }
+      if (finance.remaining > 0 && (!balanceDate || (requiresDeposit && !depositDate))) {
+        return {
+          value: null,
+          detail: unavailable("יש הוצאה שטרם שולמה ואין לה מועדי תשלום מלאים"),
+        };
       }
-    }
-    if (projection.items.some((item) => !validDate(item.dueDate))) {
-      return { value: null, detail: unavailable("מועד תשלום שמור אינו תקין") };
     }
     const dueCount = new Set(projection.items.map((item) => item.id)).size;
     const overdueCount = new Set(
@@ -114,7 +96,12 @@ function paymentSignal(source: Evidence<PaymentRows>, today: string) {
     ).size;
     return {
       value: { dueCount, overdueCount },
-      detail: available(`${dueCount} הוצאות עם יתרה מתוזמנת · ${overdueCount} באיחור`),
+      detail: available(
+        `${dueCount} הוצאות עם יתרה מתוזמנת · ${overdueCount} באיחור` +
+          (projection.forecastCount === undefined
+            ? ""
+            : ` · לפי תחזית של ${projection.forecastCount.toLocaleString("he-IL")} מנות מרשימת המוזמנים`),
+      ),
     };
   } catch {
     return { value: null, detail: unavailable("לא ניתן לאמת את נתוני התשלומים") };
@@ -307,7 +294,7 @@ export function buildHealthScoreEvidence(input: {
     details.vendors = unavailable(input.vendors.reason);
   }
 
-  const payment = paymentSignal(input.payments, input.today);
+  const payment = paymentSignal(input.payments, input.today, input.budget, input.guestCounts);
   if (payment.value) scoreInput.payments = payment.value;
   details.payments = payment.detail;
 

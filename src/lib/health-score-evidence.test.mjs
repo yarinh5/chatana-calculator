@@ -189,7 +189,66 @@ test("missing date and empty collections cannot claim preparedness", () => {
   assert.match(view.details.rsvp.missingReason, /תאריך חתונה/);
 });
 
-test("variable expenses and undated unpaid expenses make payment area unknown", () => {
+test("verified meal forecast scores the same payment schedule with or without an event target", () => {
+  const expenses = [
+    {
+      ...expense,
+      price: 0,
+      meal_price: 100,
+      requires_deposit: true,
+      deposit_percent: 20,
+      deposit_date: "2026-11-26",
+    },
+  ];
+  const settings = { attendance_rate: 80, reserve: 5 };
+  const base = {
+    daysUntilWedding: null,
+    today: "2026-11-27",
+    vendors: missing(),
+    rsvp: missing(),
+    payments: ready({ expenses, payments: [] }),
+    guestCounts: ready({ groups: 2, invited: 100 }),
+  };
+  for (const planAmount of [null, 0, 8400]) {
+    const view = buildHealthScoreEvidence({
+      ...base,
+      budget: ready({ planAmount, settings, expenses }),
+    });
+    assert.equal(view.result.areas.payments.score, 30);
+    assert.match(view.details.payments.summary, /1 באיחור.*לפי תחזית.*85/);
+    if (planAmount) assert.match(view.details.budget.summary, /8,500/);
+    else assert.equal(view.result.areas.budget, null);
+  }
+  const amount = (value) =>
+    buildHealthScoreEvidence({
+      ...base,
+      budget: ready({ planAmount: null, settings, expenses: [] }),
+      payments: ready({
+        expenses,
+        payments: [
+          {
+            id: "p",
+            expenseId: expense.id,
+            paymentType: "מקדמה",
+            amount: value,
+            paymentDate: base.today,
+          },
+        ],
+      }),
+    });
+  assert.equal(amount(1699.99).result.areas.payments.score, 30);
+  assert.equal(amount(1700).result.areas.payments.score, 100);
+  assert.match(amount(8500.01).details.payments.missingReason, /ביתר/);
+  const restricted = buildHealthScoreEvidence({
+    ...base,
+    budget: ready({ planAmount: 9000, settings, expenses }),
+    guestCounts: missing(),
+  });
+  assert.equal(restricted.result.areas.payments, null);
+  assert.equal(restricted.result.areas.budget, null);
+});
+
+test("unverified variable expenses and undated unpaid expenses make payment area unknown", () => {
   const base = {
     daysUntilWedding: 5,
     today: "2026-11-29",

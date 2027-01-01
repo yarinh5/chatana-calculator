@@ -143,6 +143,7 @@ export type NoticeInput = {
         part?: "deposit" | "balance";
         dueDate: string;
         dueAmount: number;
+        forecastCount?: number;
       }[]
     | null;
   tasks?: readonly { id: string; title: string; dueDate: string; done: boolean }[] | null;
@@ -279,7 +280,11 @@ export function createNotices(input: NoticeInput): Notice[] {
       category: "payment",
       severity: days < 0 ? "urgent" : "soon",
       title: days < 0 ? "תשלום באיחור" : "תשלום קרוב",
-      detail: `${payment.name}${payment.part ? ` · ${payment.part === "deposit" ? "מקדמה" : "יתרה"}` : ""} · ${payment.dueDate}`,
+      detail:
+        `${payment.name}${payment.part ? ` · ${payment.part === "deposit" ? "מקדמה" : "יתרה"}` : ""} · ${payment.dueDate}` +
+        (payment.forecastCount === undefined
+          ? ""
+          : ` · ₪${payment.dueAmount.toLocaleString("he-IL", { maximumFractionDigits: 2 })} לפי תחזית של ${payment.forecastCount.toLocaleString("he-IL")} מנות`),
       path: "/dashboard",
       expenseId: payment.id,
     });

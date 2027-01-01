@@ -100,7 +100,8 @@ async function financeEvidence({ client, eventId, can, canViewPayments }: Adviso
         .eq("event_id", eventId)
         .maybeSingle();
       if (error) throw error;
-      return data?.amount;
+      // A valid empty response has no target. A failed or unauthorized read stays undefined.
+      return data?.amount ?? null;
     }),
     optional(canViewPayments && can("payments_view") && can("expenses_view"), () =>
       loadCompleteFinanceRows((from, to) =>
@@ -116,8 +117,11 @@ async function financeEvidence({ client, eventId, can, canViewPayments }: Adviso
       ),
     ),
   ]);
-  const [budget, payments] = await Promise.all([
-    optional(plan !== undefined && plan > 0, async () => {
+  // Payment deadlines still apply when the event has no budget target or wedding date.
+  const needsMealPricing = obligations?.some((row) => row.meal_price !== null) ?? false;
+  const budget = await optional(
+    plan !== undefined && ((plan !== null && plan > 0) || needsMealPricing),
+    async () => {
       const expenses =
         obligations ??
         (await loadCompleteFinanceRows((from, to) =>
@@ -140,9 +144,11 @@ async function financeEvidence({ client, eventId, can, canViewPayments }: Adviso
         .maybeSingle();
       if (error || !settings) return undefined;
       return { planAmount, expenses, settings };
-    }),
-    obligations?.length && obligations.every((row) => row.meal_price === null)
-      ? optional(true, async () => {
+    },
+  );
+  const payments =
+    obligations?.length && (!needsMealPricing || budget?.settings)
+      ? await optional(true, async () => {
           const rows = await loadCompleteFinanceRows((from, to) =>
             client
               .from("expense_payments")
@@ -165,8 +171,7 @@ async function financeEvidence({ client, eventId, can, canViewPayments }: Adviso
             })),
           };
         })
-      : undefined,
-  ]);
+      : undefined;
   return { budget: evidence(budget), payments: evidence(payments) };
 }
 

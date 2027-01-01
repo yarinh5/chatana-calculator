@@ -33,10 +33,7 @@ function cents(value: number | string | null): number {
 }
 
 /** Fail closed when the complete saved cost basis cannot be established. */
-export function estimateCommittedAgorot(
-  rows: readonly CommittedExpenseRow[],
-  settings: GuestCostSettings | null,
-): number {
+export function savedMealCount(settings: GuestCostSettings | null): number {
   if (
     !settings ||
     !Number.isSafeInteger(settings.total_invited) ||
@@ -52,15 +49,27 @@ export function estimateCommittedAgorot(
     forecastAttendees(settings.total_invited, attendanceRatio(settings.attendance_rate)) +
     settings.reserve;
   if (!Number.isSafeInteger(expected)) throw new Error("תחזית האורחים גדולה מדי");
+  return expected;
+}
+
+export function committedLineAgorot(row: CommittedExpenseRow, expected: number): number {
+  const amount = row.meal_price === null ? cents(row.price) : cents(row.meal_price) * expected;
+  if (!Number.isSafeInteger(amount) || amount < 0) throw new Error("סכום הוצאה אינו תקין");
+  return amount;
+}
+
+export function estimateCommittedAgorot(
+  rows: readonly CommittedExpenseRow[],
+  settings: GuestCostSettings | null,
+): number {
+  const expected = savedMealCount(settings);
   const seen = new Set<string>();
   let totalCents = 0;
   for (const row of rows) {
     if (!row.id || seen.has(row.id)) throw new Error("רשימת ההוצאות אינה שלמה");
     seen.add(row.id);
-    const mealCents = row.meal_price === null ? null : cents(row.meal_price);
-    const lineCents = mealCents === null ? cents(row.price) : mealCents * expected;
-    if (!Number.isSafeInteger(lineCents) || !Number.isSafeInteger(totalCents + lineCents))
-      throw new Error("סכום ההוצאות גדול מדי");
+    const lineCents = committedLineAgorot(row, expected);
+    if (!Number.isSafeInteger(totalCents + lineCents)) throw new Error("סכום ההוצאות גדול מדי");
     totalCents += lineCents;
   }
   return totalCents;

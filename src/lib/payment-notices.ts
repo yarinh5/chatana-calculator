@@ -1,5 +1,9 @@
 import { computeFinance, type PaymentMovement } from "./payments.ts";
 import { buildPaymentTimeline, type PaymentTimelineExpense } from "./payment-timeline.ts";
+import { canStoreAgorot } from "./agorot.ts";
+import { listPricing, type BudgetRows, type GuestCounts } from "./budget-comparison.ts";
+import { committedLineAgorot, savedMealCount } from "./expense-pricing.ts";
+import type { Evidence } from "./health-score-evidence.ts";
 
 export type ExpensePaymentNoticeSource = {
   id: string;
@@ -18,14 +22,16 @@ export type PaymentDueItem = {
   part: "deposit" | "balance";
   dueDate: string;
   dueAmount: number;
+  forecastCount?: number;
 };
 
-/** Use the calculator's finance contract; per-person prices need guest settings and are excluded. */
+/** Use the calculator's schedule. Only variable prices depend on the shared guest forecast. */
 export function derivePaymentDueItems(
   expenses: readonly ExpensePaymentNoticeSource[],
   payments: readonly PaymentMovement[],
   today: string,
-): { items: PaymentDueItem[]; excludedVariableCount: number; invalidExpenseCount: number } {
+  forecast?: { settings: BudgetRows["settings"]; guestCounts?: Evidence<GuestCounts> },
+) {
   const byExpense = new Map<string, PaymentMovement[]>();
   for (const payment of payments) {
     if (!Number.isFinite(payment.amount) || payment.amount < 0) {
@@ -35,20 +41,37 @@ export function derivePaymentDueItems(
     current.push(payment);
     byExpense.set(payment.expenseId, current);
   }
-  const timelineExpenses: PaymentTimelineExpense[] = [];
-  const names = new Map<string, string>();
+  const obligations: (PaymentTimelineExpense & { requiresDeposit: boolean })[] = [];
+  const included = new Map<string, { name: string; forecastCount?: number }>();
+  let forecastCount: number | undefined;
+  if (expenses.some((expense) => expense.meal_price !== null) && forecast) {
+    const pricing = listPricing(forecast.settings, forecast.guestCounts);
+    if (pricing.status === "ready") {
+      try {
+        forecastCount = savedMealCount(pricing.data);
+      } catch {
+        // A count outside the supported range must not hide fixed-price reminders.
+      }
+    }
+  }
   let excludedVariableCount = 0;
   let invalidExpenseCount = 0;
   for (const expense of expenses) {
-    if (expense.meal_price !== null) {
+    const perGuest = expense.meal_price !== null;
+    if (perGuest && forecastCount === undefined) {
       excludedVariableCount += 1;
       continue;
     }
-    const price = Number(expense.price);
+    let amount: number;
+    try {
+      amount = committedLineAgorot(expense, forecastCount ?? 0);
+    } catch {
+      invalidExpenseCount += 1;
+      continue;
+    }
     const depositPercent = Number(expense.deposit_percent);
     if (
-      !Number.isFinite(price) ||
-      price < 0 ||
+      !canStoreAgorot(amount) ||
       !Number.isFinite(depositPercent) ||
       depositPercent < 0 ||
       depositPercent > 100
@@ -57,7 +80,7 @@ export function derivePaymentDueItems(
       continue;
     }
     const finance = computeFinance(
-      price,
+      amount / 100,
       byExpense.get(expense.id) ?? [],
       {
         requiresDeposit: expense.requires_deposit,
@@ -67,26 +90,29 @@ export function derivePaymentDueItems(
       },
       today,
     );
-    timelineExpenses.push({
+    obligations.push({
       id: expense.id,
       finance,
+      requiresDeposit: expense.requires_deposit,
       depositDate: expense.deposit_date,
       balanceDate: expense.balance_date,
     });
-    names.set(expense.id, expense.name);
+    included.set(
+      expense.id,
+      perGuest ? { name: expense.name, forecastCount } : { name: expense.name },
+    );
   }
-  const includedIds = new Set(timelineExpenses.map((expense) => expense.id));
   const dueItems = buildPaymentTimeline(
-    timelineExpenses,
-    payments.filter((payment) => includedIds.has(payment.expenseId)),
+    obligations,
+    payments.filter((payment) => included.has(payment.expenseId)),
     today,
   ).dueItems;
   const items: PaymentDueItem[] = dueItems.map((item) => ({
     id: item.expenseId,
-    name: names.get(item.expenseId) ?? "הוצאה",
+    ...included.get(item.expenseId)!,
     part: item.part,
     dueDate: item.dueDate,
     dueAmount: item.amount,
   }));
-  return { items, excludedVariableCount, invalidExpenseCount };
+  return { items, obligations, forecastCount, excludedVariableCount, invalidExpenseCount };
 }

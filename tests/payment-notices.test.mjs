@@ -15,6 +15,95 @@ const fixedExpense = (patch = {}) => ({
   ...patch,
 });
 
+const venue = fixedExpense({
+  id: "venue",
+  name: "אולם",
+  price: 0,
+  meal_price: "100",
+  deposit_percent: 20,
+  deposit_date: "2026-12-31",
+  balance_date: "2027-05-01",
+});
+const forecast = {
+  settings: { attendance_rate: 80, reserve: 5 },
+  guestCounts: { status: "ready", data: { groups: 2, invited: 100 } },
+};
+
+test("the shared list and reserve set both parts of a per-person expense", () => {
+  const today = "2027-01-01";
+  const schedule = derivePaymentDueItems([venue], [], today, forecast);
+  assert.deepEqual(
+    schedule.items.map(({ part, dueAmount, forecastCount }) => [part, dueAmount, forecastCount]),
+    [
+      ["deposit", 1700, 85],
+      ["balance", 6800, 85],
+    ],
+  );
+  assert.equal(schedule.excludedVariableCount, 0);
+  const notices = createNotices({ today, payments: schedule.items });
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].title, "תשלום באיחור");
+  assert.match(notices[0].detail, /לפי תחזית.*85/);
+  const paid = {
+    id: "partial",
+    expenseId: venue.id,
+    amount: 1699.99,
+    paymentDate: today,
+    paymentType: "מקדמה",
+  };
+  const tomorrow = { ...paid, id: "last", paymentDate: "2027-01-02", amount: 0.01 };
+  const parts = (day) => derivePaymentDueItems([venue], [paid, tomorrow], day, forecast).items;
+  assert.equal(parts(today)[0].dueAmount, 0.01);
+  assert.equal(createNotices({ today, payments: parts(today) })[0].id, notices[0].id);
+  assert.deepEqual(parts(tomorrow.paymentDate), [schedule.items[1]]);
+});
+
+test("a missing or invalid forecast suppresses only variable expenses, even with a stale saved price", () => {
+  for (const input of [
+    { ...forecast, guestCounts: { status: "unavailable", reason: "אין הרשאה" } },
+    { ...forecast, guestCounts: { status: "ready", data: { groups: 0, invited: 0 } } },
+    { ...forecast, guestCounts: { status: "ready", data: { groups: 2, invited: 1 } } },
+    { ...forecast, settings: null },
+    { ...forecast, settings: { attendance_rate: 101, reserve: 0 } },
+    { ...forecast, settings: { attendance_rate: 75, reserve: -1 } },
+  ]) {
+    const result = derivePaymentDueItems(
+      [{ ...venue, price: 9000 }, fixedExpense()],
+      [],
+      "2027-01-01",
+      input,
+    );
+    assert.equal(result.excludedVariableCount, 1);
+    assert.deepEqual(
+      result.items.map((item) => item.id),
+      ["expense-1", "expense-1"],
+    );
+    assert.ok(result.items.every((item) => item.forecastCount === undefined));
+  }
+});
+
+test("price per guest uses exact rounding and invalid meal prices never fall back to price", () => {
+  const result = derivePaymentDueItems(
+    [
+      { ...venue, price: 999, meal_price: "8.05", requires_deposit: false },
+      { ...venue, id: "zero", price: 999, meal_price: 0 },
+      { ...venue, id: "bad", price: 999, meal_price: 0.005 },
+    ],
+    [],
+    "2027-01-01",
+    {
+      settings: { attendance_rate: 57, reserve: 0 },
+      guestCounts: { status: "ready", data: { groups: 1, invited: 150 } },
+    },
+  );
+  assert.equal(result.invalidExpenseCount, 1);
+  assert.equal(result.excludedVariableCount, 0);
+  assert.deepEqual(
+    result.items.map((item) => item.dueAmount),
+    [692.3],
+  );
+});
+
 test("recorded deposit reduces the next due amount and creates a near-term notice", () => {
   const payment = {
     id: "paid-1",
@@ -25,7 +114,15 @@ test("recorded deposit reduces the next due amount and creates a near-term notic
     paymentMethod: "מזומן",
     note: null,
   };
-  const result = derivePaymentDueItems([fixedExpense()], [payment], "2026-11-27");
+  const { obligations, forecastCount, ...result } = derivePaymentDueItems(
+    [fixedExpense()],
+    [payment],
+    "2026-11-27",
+  );
+  assert.equal(forecastCount, undefined);
+  assert.equal(obligations.length, 1);
+  assert.equal(obligations[0].finance.remaining, 900);
+  assert.equal(obligations[0].finance.depositPaid, 100);
   assert.deepEqual(result, {
     items: [
       { id: "expense-1", name: "צלם", part: "deposit", dueDate: "2026-11-30", dueAmount: 200 },

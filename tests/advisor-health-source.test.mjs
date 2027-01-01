@@ -200,3 +200,116 @@ test("per-person budget needs an authorized guest count even without a wedding d
     }),
   );
 });
+
+// 100 invited, 80% attendance and 5 reserve places at ₪100. A 20% deposit is ₪1,700.
+function mealSources(paid) {
+  return {
+    event_budget_plans: [],
+    expenses: [
+      {
+        id: "venue",
+        price: 0,
+        meal_price: 100,
+        requires_deposit: true,
+        deposit_percent: 20,
+        deposit_date: "2027-02-28",
+        balance_date: "2027-05-01",
+      },
+    ],
+    expense_payments: [
+      {
+        id: "deposit",
+        expense_id: "venue",
+        amount: paid,
+        payment_date: "2027-02-25",
+        payment_type: "מקדמה",
+      },
+    ],
+    guest_settings: [{ attendance_rate: 80, reserve: 5 }],
+    list_workspace_guests: [
+      { id: "a", group_size: 40 },
+      { id: "b", group_size: 60 },
+    ],
+  };
+}
+
+test("a per-person deposit is scored from both guest pages without a target or date", async () => {
+  for (const [paid, overdueCount] of [
+    [1699.99, 1],
+    [1700, 0],
+  ]) {
+    const { load, calls } = fixture(mealSources(paid), { weddingDate: null });
+    const result = await load();
+    assert.deepEqual(
+      calls.filter((c) => c.source === "list_workspace_guests").map((c) => c.offset),
+      [0, 1],
+    );
+    for (const { event, select } of calls) {
+      assert.ok(event === "workspace" || event === "eq.workspace");
+      assert.doesNotMatch(select, /\*|name|phone|email|note|gift|arrived|total_invited/);
+    }
+    assert.deepEqual(result, calculateHealthScore({ payments: { dueCount: 1, overdueCount } }));
+  }
+});
+
+test("a budget target and the payment score share one saved meal forecast", async () => {
+  for (const amount of [0, 8000]) {
+    const { load, calls } = fixture({
+      ...mealSources(1699.99),
+      event_budget_plans: [{ amount }],
+    });
+    assert.deepEqual(
+      await load(),
+      calculateHealthScore({
+        daysUntilWedding: 4,
+        budget: amount ? { plannedAmount: amount, projectedAmount: 8500 } : null,
+        payments: { dueCount: 1, overdueCount: 1 },
+      }),
+    );
+    for (const source of ["expenses", "guest_settings", "expense_payments"]) {
+      assert.equal(calls.filter((c) => c.source === source).length, 1);
+    }
+  }
+});
+
+test("a fixed deposit still scores without access to guest data or a budget target", async () => {
+  const data = mealSources(1699.99);
+  data.expenses[0] = { ...data.expenses[0], price: 8500, meal_price: null };
+  const { load, calls } = fixture(data, {
+    weddingDate: null,
+    can: (cap) => cap === "expenses_view" || cap === "payments_view",
+  });
+  assert.deepEqual(
+    await load(),
+    calculateHealthScore({ payments: { dueCount: 1, overdueCount: 1 } }),
+  );
+  assert.deepEqual(
+    calls.map((c) => c.source),
+    ["expenses", "expense_payments"],
+  );
+});
+
+test("unavailable or unauthorized meal data cannot become a payment score", async () => {
+  for (const denied of ["budget_view", "guests_view", "expenses_view", "payments_view", "trial"]) {
+    const { load, calls } = fixture(mealSources(1700), {
+      weddingDate: null,
+      can: (cap) => cap !== denied,
+      canViewPayments: denied !== "trial",
+    });
+    assert.equal((await load()).areas.payments, null);
+    assert.ok(
+      !calls.some((c) =>
+        ["guest_settings", "list_workspace_guests", "expense_payments"].includes(c.source),
+      ),
+    );
+  }
+  for (const source of [
+    "event_budget_plans",
+    "guest_settings",
+    "list_workspace_guests",
+    "expense_payments",
+  ]) {
+    const { load } = fixture({ ...mealSources(1700), [source]: undefined }, { weddingDate: null });
+    assert.equal((await load()).areas.payments, null);
+  }
+});

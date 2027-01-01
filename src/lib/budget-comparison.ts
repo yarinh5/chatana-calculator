@@ -1,5 +1,9 @@
 import { wholeAgorot } from "./agorot.ts";
-import { estimateCommittedAgorot, type CommittedExpenseRow } from "./expense-pricing.ts";
+import {
+  estimateCommittedAgorot,
+  type CommittedExpenseRow,
+  type GuestCostSettings,
+} from "./expense-pricing.ts";
 import type { Evidence } from "./health-score-evidence.ts";
 
 export type GuestCounts = { groups: number; invited: number };
@@ -20,6 +24,40 @@ export type BudgetComparison =
 
 const unavailable = (reason: string): BudgetComparison => ({ kind: "unavailable", reason });
 
+/** Shared costs always use complete invitation groups, never an editor's manual count. */
+export function listPricing(
+  settings: BudgetRows["settings"],
+  guestCounts?: Evidence<GuestCounts>,
+): Evidence<GuestCostSettings> {
+  if (!guestCounts || guestCounts.status === "unavailable") {
+    const suffix = guestCounts ? ` · ${guestCounts.reason}` : "";
+    return {
+      status: "unavailable",
+      reason: `חסרה רשימת מוזמנים מלאה לחישוב הוצאה לפי אורח${suffix}`,
+    };
+  }
+  const { groups, invited } = guestCounts.data;
+  if (
+    !Number.isSafeInteger(groups) ||
+    groups < 1 ||
+    !Number.isSafeInteger(invited) ||
+    invited < groups
+  ) {
+    return { status: "unavailable", reason: "אין קבוצות הזמנה תקינות לחישוב הוצאה לפי אורח" };
+  }
+  if (
+    !settings ||
+    !Number.isFinite(settings.attendance_rate) ||
+    settings.attendance_rate < 0 ||
+    settings.attendance_rate > 100 ||
+    !Number.isSafeInteger(settings.reserve) ||
+    settings.reserve < 0
+  ) {
+    return { status: "unavailable", reason: "שיעור ההגעה או הרזרבה השמורים חסרים או אינם תקינים" };
+  }
+  return { status: "ready", data: { ...settings, total_invited: invited } };
+}
+
 /** Compare the full saved commitment with the event target, independent of payments. */
 export function compareBudget(
   source: Evidence<BudgetRows>,
@@ -35,34 +73,10 @@ export function compareBudget(
   let pricing = { total_invited: 0, attendance_rate: 0, reserve: 0 };
   let invitedFromList: number | null = null;
   if (expenses.some((expense) => expense.meal_price !== null)) {
-    if (!guestCounts || guestCounts.status === "unavailable") {
-      return unavailable(
-        guestCounts
-          ? `חסרה רשימת מוזמנים מלאה לחישוב הוצאה לפי אורח · ${guestCounts.reason}`
-          : "חסרה רשימת מוזמנים מלאה לחישוב הוצאה לפי אורח",
-      );
-    }
-    const { groups, invited } = guestCounts.data;
-    if (
-      !Number.isSafeInteger(groups) ||
-      groups < 1 ||
-      !Number.isSafeInteger(invited) ||
-      invited < groups
-    ) {
-      return unavailable("אין קבוצות הזמנה תקינות לחישוב הוצאה לפי אורח");
-    }
-    if (
-      !settings ||
-      !Number.isFinite(settings.attendance_rate) ||
-      settings.attendance_rate < 0 ||
-      settings.attendance_rate > 100 ||
-      !Number.isSafeInteger(settings.reserve) ||
-      settings.reserve < 0
-    ) {
-      return unavailable("שיעור ההגעה או הרזרבה השמורים חסרים או אינם תקינים");
-    }
-    pricing = { ...settings, total_invited: invited };
-    invitedFromList = invited;
+    const result = listPricing(settings, guestCounts);
+    if (result.status === "unavailable") return unavailable(result.reason);
+    pricing = result.data;
+    invitedFromList = pricing.total_invited;
   }
   try {
     const committedAgorot = estimateCommittedAgorot(expenses, pricing);
