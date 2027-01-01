@@ -1,16 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
-import { withRequestDeadline } from "@/lib/request-deadline";
-
-// Give each background page its own deadline. A stalled ledger page must not
-// hold up later arrivals. The parent signal still marks silent lifecycle exits.
-export async function readReceptionPage<T>(
-  background: AbortSignal | undefined,
-  page: (signal?: AbortSignal) => PromiseLike<T>,
-): Promise<T> {
-  if (!background) return page();
-  return withRequestDeadline(page, background);
-}
 
 /** Signals only. All displayed data must come from the capability-checked list RPCs. */
 export function useReceptionSync(

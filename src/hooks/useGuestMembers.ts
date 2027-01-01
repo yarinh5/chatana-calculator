@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { loadCompleteGuestRows } from "@/lib/guest-pagination";
+import { withRequestDeadline } from "@/lib/request-deadline";
 
 export type GuestMember = Database["public"]["Tables"]["guest_members"]["Row"];
 export type NewGuestMember = Omit<
@@ -65,14 +66,14 @@ export function useGuestMembers(eventId: string | null) {
   const loadSeq = useRef(0);
   const contextVersion = useRef(0);
 
-  const refresh = useCallback(async () => {
+  const readMembers = useCallback(async () => {
     const requestId = ++loadSeq.current;
     if (!eventId) {
       setMembers([]);
       setLoading(false);
       setError(null);
       setLoadedEventId(null);
-      return false;
+      return null;
     }
 
     setLoading(true);
@@ -80,12 +81,15 @@ export function useGuestMembers(eventId: string | null) {
     try {
       const rows = await loadCompleteGuestRows<GuestMember>((from, to) => {
         if (requestId !== loadSeq.current) throw new Error("Superseded member request");
-        return supabase
-          .rpc("list_workspace_guest_members", { _event_id: eventId }, { count: "exact" })
-          .order("id")
-          .range(from, to);
+        return withRequestDeadline((signal) =>
+          supabase
+            .rpc("list_workspace_guest_members", { _event_id: eventId }, { count: "exact" })
+            .order("id")
+            .range(from, to)
+            .abortSignal(signal),
+        );
       });
-      if (requestId !== loadSeq.current) return false;
+      if (requestId !== loadSeq.current) return null;
       // Page by a unique key, then restore the RPC's display order.
       rows.sort(
         (a, b) =>
@@ -95,16 +99,18 @@ export function useGuestMembers(eventId: string | null) {
       );
       setMembers(rows);
       setLoadedEventId(eventId);
-      return true;
+      return rows;
     } catch {
-      if (requestId !== loadSeq.current) return false;
+      if (requestId !== loadSeq.current) return null;
       setError("טעינת פירוט המוזמנים נכשלה");
       toast.error("טעינת פירוט המוזמנים נכשלה");
-      return false;
+      return null;
     } finally {
       if (requestId === loadSeq.current) setLoading(false);
     }
   }, [eventId]);
+
+  const refresh = useCallback(async () => (await readMembers()) !== null, [readMembers]);
 
   useEffect(() => {
     setMembers([]);
@@ -126,81 +132,77 @@ export function useGuestMembers(eventId: string | null) {
   );
 
   const addMember = useCallback(
-    async (guestId: string, values: NewGuestMember = {}) => {
+    async (guestId: string, values: NewGuestMember, id: string) => {
+      const version = contextVersion.current;
       const nextPosition = (membersByGuest[guestId]?.length ?? 0) + 1;
       try {
-        const { data, error: addError } = await supabase
-          .from("guest_members")
-          .insert({ ...values, guest_id: guestId, position: values.position ?? nextPosition })
-          .select()
-          .single();
-
-        if (addError) throw addError;
-
-        setMembers((prev) => [...prev, data as GuestMember]);
+        const { data, error } = await withRequestDeadline((signal) =>
+          supabase
+            .from("guest_members")
+            .insert({ ...values, id, guest_id: guestId, position: values.position ?? nextPosition })
+            .select()
+            .abortSignal(signal)
+            .single(),
+        );
+        if (version !== contextVersion.current) return false;
+        if (error || data?.id !== id || data.guest_id !== guestId)
+          throw Error("Unconfirmed member");
+        loadSeq.current += 1;
+        setLoading(false);
+        setMembers((prev) => [...prev.filter((member) => member.id !== id), data]);
         return true;
       } catch {
-        toast.error("הוספת משתתף נכשלה");
-        await refresh();
+        if (version !== contextVersion.current) return false;
+        // A timeout can follow a committed INSERT. Never match by name or position.
+        const current = await readMembers();
+        if (version !== contextVersion.current) return false;
+        if (current?.some((member) => member.id === id && member.guest_id === guestId)) return true;
+        toast.error("לא התקבל אישור להוספת המשתתף. הפרטים נשמרו בטופס.");
         return false;
       }
     },
-    [membersByGuest, refresh],
+    [membersByGuest, readMembers],
   );
 
-  const updateMember = useCallback(
-    async (id: string, updates: GuestMemberUpdate) => {
+  const changeMember = useCallback(
+    async (member: GuestMember, updates: GuestMemberUpdate | null) => {
+      const version = contextVersion.current;
+      const { id, guest_id, updated_at } = member;
       try {
-        const { data, error: updateError } = await supabase
-          .from("guest_members")
-          .update(updates)
-          .eq("id", id)
-          .select()
-          .single();
-
-        if (updateError) throw updateError;
-
+        const { data, error } = await withRequestDeadline((signal) => {
+          const table = supabase.from("guest_members");
+          const mutation = updates === null ? table.delete() : table.update(updates);
+          return mutation
+            .eq("id", id)
+            .eq("guest_id", guest_id)
+            .eq("updated_at", updated_at)
+            .select()
+            .abortSignal(signal)
+            .single();
+        });
+        if (version !== contextVersion.current) return false;
+        if (error?.code === "42501") {
+          toast.error(updates === null ? "אין הרשאה למחיקה הזו" : "אין הרשאה לעריכת המשתתף");
+          return false;
+        }
+        if (error || data?.id !== id || data.guest_id !== guest_id)
+          throw Error("Unconfirmed member");
+        loadSeq.current += 1;
+        setLoading(false);
         setMembers((prev) =>
-          prev.map((member) => (member.id === id ? (data as GuestMember) : member)),
+          updates === null
+            ? prev.filter((row) => row.id !== id)
+            : prev.map((row) => (row.id === id ? data : row)),
         );
         return true;
       } catch {
-        toast.error("עדכון משתתף נכשל");
-        await refresh();
+        if (version !== contextVersion.current) return false;
+        toast.error("לא התקבל אישור לשינוי. בדקו את הפרטים העדכניים של המשתתף.");
+        await readMembers();
         return false;
       }
     },
-    [refresh],
-  );
-
-  const deleteMember = useCallback(
-    async (id: string) => {
-      const version = contextVersion.current;
-      try {
-        const { data, error: deleteError } = await supabase
-          .from("guest_members")
-          .delete()
-          .eq("id", id)
-          .select("id")
-          .single();
-        if (version !== contextVersion.current) return false;
-        if (deleteError?.code === "42501") {
-          toast.error("אין הרשאה למחיקה הזו");
-          return false;
-        }
-        if (deleteError || data?.id !== id) throw new Error("Member deletion not confirmed");
-        loadSeq.current += 1;
-        setLoading(false);
-        setMembers((prev) => prev.filter((member) => member.id !== id));
-        return true;
-      } catch {
-        if (version !== contextVersion.current) return false;
-        toast.error("מחיקת משתתף נכשלה");
-        await refresh();
-        return false;
-      }
-    },
-    [refresh],
+    [readMembers],
   );
 
   return {
@@ -211,7 +213,8 @@ export function useGuestMembers(eventId: string | null) {
     loadedEventId,
     refresh,
     addMember,
-    updateMember,
-    deleteMember,
+    updateMember: (member: GuestMember, updates: GuestMemberUpdate) =>
+      changeMember(member, updates),
+    deleteMember: (member: GuestMember) => changeMember(member, null),
   };
 }

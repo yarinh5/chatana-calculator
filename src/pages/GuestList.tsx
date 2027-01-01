@@ -1141,33 +1141,33 @@ export default function GuestList({
         readOnly={guestListReadOnly || !memberDataReady}
         onClose={() => setSelectedGuestId(null)}
         onUpdateGuest={handleUpdateGuest}
-        onAddMember={async (guestId, values) => {
+        onAddMember={async (guestId, values, id) => {
           if (blockStaleGuestList()) return false;
           if (blockIncompleteMembers()) return false;
           if (effectiveReadOnly) {
             openBlocked(subscription.isExpired ? expiredReason : "generic");
             return false;
           }
-          return await guestMembers.addMember(guestId, values);
+          return await guestMembers.addMember(guestId, values, id);
         }}
-        onUpdateMember={async (id, updates) => {
+        onUpdateMember={async (member, updates) => {
           if (blockStaleGuestList()) return false;
           if (blockIncompleteMembers()) return false;
           if (effectiveReadOnly) {
             openBlocked(subscription.isExpired ? expiredReason : "generic");
             return false;
           }
-          return await guestMembers.updateMember(id, updates);
+          return await guestMembers.updateMember(member, updates);
         }}
-        onDeleteMember={async (id) => {
+        onDeleteMember={async (member) => {
           if (blockStaleGuestList()) return false;
           if (blockIncompleteMembers()) return false;
           if (effectiveReadOnly) {
             openBlocked(subscription.isExpired ? expiredReason : "generic");
             return false;
           }
-          const deleted = await guestMembers.deleteMember(id);
-          if (deleted && canViewGifts) await guestGifts.refresh();
+          const deleted = await guestMembers.deleteMember(member);
+          if (deleted && canViewGifts) void guestGifts.refresh();
           return deleted;
         }}
       />

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { newSecureUuid } from "@/lib/secure-uuid";
 import {
   Dialog,
   DialogContent,
@@ -44,9 +45,9 @@ type Props = {
     updates: Partial<Guest>,
     onCommitted: (revision: string) => void,
   ) => Promise<boolean>;
-  onAddMember: (guestId: string, values: NewGuestMember) => Promise<boolean>;
-  onUpdateMember: (id: string, updates: GuestMemberUpdate) => Promise<boolean>;
-  onDeleteMember: (id: string) => Promise<boolean>;
+  onAddMember: (guestId: string, values: NewGuestMember, id: string) => Promise<boolean>;
+  onUpdateMember: (member: GuestMember, updates: GuestMemberUpdate) => Promise<boolean>;
+  onDeleteMember: (member: GuestMember) => Promise<boolean>;
 };
 
 const field = "min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm";
@@ -103,7 +104,11 @@ export function GuestDetailsDialog({
   const [savingGroup, setSavingGroup] = useState(false);
   const [newMember, setNewMember] = useState<MemberDraft>(toDraft());
   const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, MemberDraft>>({});
+  const [drafts, setDrafts] = useState<
+    Record<string, { revision: string | null; fields: MemberDraft }>
+  >({});
+  const memberBusy = useRef(false);
+  const pendingAddition = useRef<string | null>(null);
   const [draftRevision, setDraftRevision] = useState<string | null>(null);
   const savingRef = useRef(false);
 
@@ -128,14 +133,22 @@ export function GuestDetailsDialog({
     else if (draftRevision === null) loadGroup(guest);
   }, [guest, open, draftRevision, loadGroup]);
 
-  useEffect(() => {
-    setDrafts(
-      members.reduce<Record<string, MemberDraft>>((acc, member) => {
-        acc[member.id] = toDraft(member);
-        return acc;
-      }, {}),
-    );
-  }, [members]);
+  useLayoutEffect(() => {
+    // Reconcile even on a delayed reload, before the add form becomes interactive again.
+    const id = pendingAddition.current;
+    if (!id) return;
+    const saved = members.find((member) => member.id === id);
+    if (!saved) return;
+    pendingAddition.current = null;
+    // The first INSERT may have landed after the user revised the retry.
+    const stored = toMemberPayload(toDraft(saved));
+    const entered = toMemberPayload(newMember);
+    const fields = Object.keys(newMember) as (keyof MemberDraft)[];
+    if (fields.some((key) => entered[key] !== stored[key])) {
+      setDrafts((prev) => ({ ...prev, [id]: { revision: null, fields: newMember } }));
+    }
+    setNewMember(toDraft());
+  }, [members, newMember]);
 
   const memberLimitReached = !!guest && members.length >= guest.group_size;
   const arrivedCount = canViewAttendance ? (guest?.arrived_count ?? 0) : 0;
@@ -204,52 +217,83 @@ export function GuestDetailsDialog({
     }
   };
 
+  function startMemberSave(id: string) {
+    if (readOnly || memberBusy.current) return false;
+    memberBusy.current = true;
+    setSavingMemberId(id);
+    return true;
+  }
+
+  function finishMemberSave() {
+    memberBusy.current = false;
+    setSavingMemberId(null);
+  }
+
   const addMember = async () => {
-    if (!guest || readOnly || memberLimitReached || savingMemberId) return;
-    setSavingMemberId("new");
+    if (!guest || memberLimitReached || !startMemberSave("new")) return;
     try {
-      const ok = await onAddMember(guest.id, toMemberPayload(newMember));
-      if (ok) setNewMember(toDraft());
+      const id = (pendingAddition.current ??= newSecureUuid());
+      await onAddMember(guest.id, toMemberPayload(newMember), id);
+    } catch {
+      toast.error("לא ניתן להוסיף את המשתתף כרגע. הפרטים נשמרו בטופס.");
     } finally {
-      setSavingMemberId(null);
+      finishMemberSave();
     }
   };
 
-  const updateMember = async (member: GuestMember) => {
-    if (readOnly || savingMemberId) return;
-    setSavingMemberId(member.id);
-    try {
-      await onUpdateMember(member.id, toMemberPayload(drafts[member.id] ?? toDraft(member)));
-    } finally {
-      setSavingMemberId(null);
-    }
-  };
+  function discardDraft(id: string) {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
 
-  const deleteMember = async (member: GuestMember) => {
-    if (readOnly || savingMemberId) return;
-    const warning = canViewGifts ? " מתנות משויכות יישמרו בקבוצה ללא שיוך אישי." : "";
-    if (
-      !window.confirm(
-        `למחוק את המשתתף מהפירוט האישי?\nהשיבוצים האישיים שלו יימחקו מכל סקיצות ההושבה.${warning}\nכדי לשמור מקום לקבוצה, בחרו קודם ״הסרת השם בלבד״ בשולחן ושמרו את הסקיצה.`,
+  function updateDraft(member: GuestMember, patch: Partial<MemberDraft>) {
+    setDrafts((prev) => {
+      const current = prev[member.id];
+      return {
+        ...prev,
+        [member.id]: {
+          revision: current?.revision ?? member.updated_at,
+          fields: { ...(current?.fields ?? toDraft(member)), ...patch },
+        },
+      };
+    });
+  }
+
+  const saveMember = async (member: GuestMember, remove: boolean) => {
+    const draft = drafts[member.id];
+    if (readOnly || memberBusy.current || (draft && draft.revision !== member.updated_at)) return;
+    if (remove) {
+      const warning = canViewGifts ? " מתנות משויכות יישמרו בקבוצה ללא שיוך אישי." : "";
+      if (
+        !window.confirm(
+          `למחוק את המשתתף מהפירוט האישי?\nהשיבוצים האישיים שלו יימחקו מכל סקיצות ההושבה.${warning}\nכדי לשמור מקום לקבוצה, בחרו קודם ״הסרת השם בלבד״ בשולחן ושמרו את הסקיצה.`,
+        )
       )
-    )
-      return;
-    setSavingMemberId(member.id);
-    try {
-      await onDeleteMember(member.id);
-    } finally {
-      setSavingMemberId(null);
+        return;
     }
-  };
-
-  const updateDraft = (id: string, patch: Partial<MemberDraft>) => {
-    setDrafts((prev) => ({ ...prev, [id]: { ...(prev[id] ?? toDraft()), ...patch } }));
+    if (!startMemberSave(member.id)) return;
+    // Keep the reviewed version even if a delete conflicts on an untouched row.
+    if (!draft) updateDraft(member, {});
+    try {
+      const ok = remove
+        ? await onDeleteMember(member)
+        : await onUpdateMember(member, toMemberPayload(draft?.fields ?? toDraft(member)));
+      if (ok) discardDraft(member.id);
+    } finally {
+      finishMemberSave();
+    }
   };
 
   if (!guest) return null;
 
   return (
-    <Dialog open={open} onOpenChange={(value) => (!value ? onClose() : undefined)}>
+    <Dialog
+      open={open}
+      onOpenChange={(value) => (!value && !memberBusy.current ? onClose() : undefined)}
+    >
       <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto" dir="rtl">
         <DialogHeader className="text-right">
           <DialogTitle>פרטי קבוצה</DialogTitle>
@@ -465,28 +509,46 @@ export function GuestDetailsDialog({
             ) : (
               <div className="space-y-3">
                 {sortedMembers.map((member) => {
-                  const draft = drafts[member.id] ?? toDraft(member);
+                  const edit = drafts[member.id];
+                  const stale = !!edit && edit.revision !== member.updated_at;
                   return (
                     <div key={member.id} className="rounded-xl bg-secondary/30 p-3">
                       <MemberFields
-                        draft={draft}
-                        disabled={readOnly}
-                        onChange={(patch) => updateDraft(member.id, patch)}
+                        draft={edit?.fields ?? toDraft(member)}
+                        disabled={readOnly || stale || savingMemberId === member.id}
+                        onChange={(patch) => updateDraft(member, patch)}
                       />
+                      {stale && (
+                        <div role="alert" className="mt-2 rounded-lg bg-gold/15 p-3 text-sm">
+                          <p>
+                            {edit.revision === null
+                              ? "המשתתף נוסף עם פרטים שונים מהטיוטה שמוצגת כאן."
+                              : "פרטי המשתתף השתנו."}{" "}
+                            טעינת הפרטים העדכניים תחליף רק את הטיוטה הזו.
+                          </p>
+                          <button
+                            type="button"
+                            className="min-h-11 font-semibold text-rose underline"
+                            onClick={() => discardDraft(member.id)}
+                          >
+                            טעינת פרטי המשתתף העדכניים
+                          </button>
+                        </div>
+                      )}
                       {!readOnly && (
                         <div className="mt-3 flex flex-wrap justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => deleteMember(member)}
-                            disabled={savingMemberId === member.id}
+                            onClick={() => saveMember(member, true)}
+                            disabled={stale || !!savingMemberId}
                             className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-destructive/40 px-3 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-50"
                           >
                             <Trash2 size={14} /> מחק
                           </button>
                           <button
                             type="button"
-                            onClick={() => updateMember(member)}
-                            disabled={!!savingMemberId}
+                            onClick={() => saveMember(member, false)}
+                            disabled={stale || !!savingMemberId}
                             className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 text-xs hover:bg-secondary disabled:opacity-50"
                           >
                             {savingMemberId === member.id && (
@@ -502,7 +564,7 @@ export function GuestDetailsDialog({
               </div>
             )}
 
-            {!readOnly && (
+            {!readOnly && !membersError && !loadingMembers && (
               <div className="rounded-xl border border-border p-3">
                 <MemberFields
                   draft={newMember}
