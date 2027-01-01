@@ -19,6 +19,22 @@ export type TransportPlan = {
   assignments: readonly TransportAssignment[];
 };
 
+// The read RPC orders rows by ID, while the editor appends in selection order.
+export function sameTransportPlan(left: TransportPlan, right: TransportPlan): boolean {
+  function contents(plan: TransportPlan) {
+    return [
+      plan.vehicles.map(({ id, label, capacity }) => JSON.stringify([id, label, capacity])).sort(),
+      plan.routes
+        .map(({ id, label, pickupLocation, vehicleId }) =>
+          JSON.stringify([id, label, pickupLocation, vehicleId]),
+        )
+        .sort(),
+      plan.assignments.map(({ guestId, routeId }) => JSON.stringify([guestId, routeId])).sort(),
+    ];
+  }
+  return JSON.stringify(contents(left)) === JSON.stringify(contents(right));
+}
+
 /** Reject an unexpected server payload instead of replacing a local plan with partial data. */
 export function decodeTransportPlan(value: unknown): TransportPlan | null {
   if (!value || typeof value !== "object") return null;

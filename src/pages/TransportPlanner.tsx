@@ -6,6 +6,7 @@ import { useGuests } from "@/hooks/useGuests";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspace } from "@/hooks/useWorkspace";
 import { supabase } from "@/integrations/supabase/client";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import { newSecureUuid } from "@/lib/secure-uuid";
 import {
   addPickupRoutesToPlan,
@@ -15,6 +16,7 @@ import {
   decodeTransportPlan,
   routeOccupancy,
   routesForPickupLocations,
+  sameTransportPlan,
   setRouteVehicle,
   type TransportGuest,
   type TransportPlan,
@@ -42,6 +44,9 @@ export default function TransportPlanner() {
         canEdit={canEdit}
         loadingPermission={subscription.loading}
         permissionError={!!subscription.error}
+        refreshAccess={() => {
+          void Promise.allSettled([workspace.refresh(), subscription.refresh()]);
+        }}
       />
     </div>
   );
@@ -64,12 +69,14 @@ function Planner({
   canEdit: permissionCanEdit,
   loadingPermission,
   permissionError,
+  refreshAccess,
 }: {
   eventId: string;
   eventName: string;
   canEdit: boolean;
   loadingPermission: boolean;
   permissionError: boolean;
+  refreshAccess: () => void;
 }) {
   const guests = useGuests(eventId, true);
   const [plan, setPlan] = useState<TransportPlan>(EMPTY_PLAN);
@@ -81,10 +88,17 @@ function Planner({
   const mountedRef = useRef(true);
   const loadPendingRef = useRef(false);
   const savePendingRef = useRef(false);
+  const unverifiedSave = useRef(false);
   const [loaded, setLoaded] = useState(false);
   const [loadingPlan, setLoadingPlan] = useState(true);
   const [refreshingPlan, setRefreshingPlan] = useState(false);
   const [savingPlan, setSavingPlan] = useState(false);
+  const [writeDenied, setWriteDenied] = useState(false);
+  // Hold the server refusal until the permission cache sees the revocation.
+  // A later grant can then re-enable edits without a new login.
+  useEffect(() => {
+    if (!permissionCanEdit) setWriteDenied(false);
+  }, [permissionCanEdit]);
   const [dirty, setDirty] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
   const [planConflict, setPlanConflict] = useState(false);
@@ -96,24 +110,43 @@ function Planner({
   const [sourceRefreshFailed, setSourceRefreshFailed] = useState(false);
   const sourceRefreshPendingRef = useRef(false);
   const loadPlan = useCallback(
-    async (discardLocal = false) => {
-      if (loadPendingRef.current || savePendingRef.current) return false;
+    async (mode: "refresh" | "replace" | "verify" = "refresh") => {
+      if (loadPendingRef.current || (savePendingRef.current && mode !== "verify")) return false;
       if (!mountedRef.current) return false;
+      const atStart = planRef.current;
       loadPendingRef.current = true;
       setLoadingPlan(!loadedRef.current);
       setRefreshingPlan(loadedRef.current);
       try {
-        const { data, error: readError } = await supabase
-          .rpc("get_workspace_transport_plan", { _event_id: eventId })
-          .maybeSingle();
+        const { data, error: readError } = await withRequestDeadline((signal) =>
+          supabase
+            .rpc("get_workspace_transport_plan", { _event_id: eventId })
+            .abortSignal(signal)
+            .maybeSingle(),
+        );
         if (readError) throw readError;
         const decoded = data ? decodeTransportPlan(data.plan) : EMPTY_PLAN;
         if (!decoded || (data && (!Number.isSafeInteger(data.version) || data.version < 1))) {
           throw new Error("Invalid saved transport plan");
         }
         if (!mountedRef.current) return false;
-        if (dirtyRef.current && !discardLocal) {
-          if ((data?.version ?? null) !== savedVersionRef.current) setPlanConflict(true);
+        // Discard consent covers only the draft present when refresh started.
+        const replace = mode === "replace" && planRef.current === atStart;
+        const changed = (data?.version ?? null) !== savedVersionRef.current;
+        const confirmed =
+          unverifiedSave.current &&
+          changed &&
+          !!data &&
+          sameTransportPlan(planRef.current, decoded);
+        if (dirtyRef.current && !replace && !confirmed) {
+          if (changed) {
+            setPlanConflict(true);
+            setError(null);
+          } else if (unverifiedSave.current) {
+            setError(
+              "השמירה לא אומתה. הגרסה בשרת לא השתנתה. הטיוטה נשארה במסך ואפשר לנסות לשמור שוב.",
+            );
+          }
         } else {
           planRef.current = decoded;
           savedPlanRef.current = decoded;
@@ -123,7 +156,9 @@ function Planner({
           setDirty(false);
           setPlanConflict(false);
           setSavedAt(data?.updated_at ?? null);
+          setError(null);
         }
+        unverifiedSave.current = false;
         loadedRef.current = true;
         setLoaded(true);
         setPlanError(null);
@@ -134,12 +169,17 @@ function Planner({
             planRef.current = EMPTY_PLAN;
             savedPlanRef.current = EMPTY_PLAN;
             savedVersionRef.current = null;
+            unverifiedSave.current = false;
             dirtyRef.current = false;
             loadedRef.current = false;
             setPlan(EMPTY_PLAN);
             setDirty(false);
             setLoaded(false);
             setPlanError("ההרשאה לצפות בתוכנית ההסעות אינה זמינה כעת.");
+          } else if (unverifiedSave.current) {
+            setPlanError(
+              "השמירה לא אומתה. לחצו על ״רענון תוכנית״ כדי לבדוק מה נשמר בלי לשלוח שוב.",
+            );
           } else {
             setPlanError("לא הצלחנו לטעון את תוכנית ההסעות. בדקו חיבור והרשאות ונסו שוב.");
           }
@@ -236,7 +276,8 @@ function Planner({
     });
   }, [guestSourceReady, plan, transportGuests]);
   const summary = assessTransport(plan, transportGuests);
-  const canEdit = permissionCanEdit && loaded && !planError && !planConflict && !savingPlan;
+  const canEdit =
+    permissionCanEdit && !writeDenied && loaded && !planError && !planConflict && !savingPlan;
   const transportPeople = transportGuests.reduce((sum, guest) => sum + guest.groupSize, 0);
   const assignedPeople =
     transportPeople - summary.unassigned.reduce((sum, guest) => sum + guest.groupSize, 0);
@@ -253,7 +294,14 @@ function Planner({
   }
 
   async function savePlan() {
-    if (!canEdit || !dirtyRef.current || !guestSourceReady || savePendingRef.current) return;
+    if (
+      !canEdit ||
+      !dirtyRef.current ||
+      !guestSourceReady ||
+      savePendingRef.current ||
+      loadPendingRef.current
+    )
+      return;
     if (
       summary.staleAssignments.length ||
       summary.changedPickup.length ||
@@ -268,28 +316,42 @@ function Planner({
     setError(null);
     const snapshot = planRef.current;
     try {
-      const { data, error: saveError } = await supabase
-        .rpc("save_workspace_transport_plan", {
-          _event_id: eventId,
-          // Generated RPC types do not represent the nullable first-save version.
-          _expected_version: savedVersionRef.current as number,
-          _plan: {
-            vehicles: snapshot.vehicles.map((item) => ({ ...item })),
-            routes: snapshot.routes.map((item) => ({ ...item })),
-            assignments: snapshot.assignments.map((item) => ({ ...item })),
-          },
-        })
-        .single();
+      const { data, error: saveError } = await withRequestDeadline((signal) =>
+        supabase
+          .rpc("save_workspace_transport_plan", {
+            _event_id: eventId,
+            // Generated RPC types do not represent the nullable first-save version.
+            _expected_version: savedVersionRef.current as number,
+            _plan: {
+              vehicles: snapshot.vehicles.map((item) => ({ ...item })),
+              routes: snapshot.routes.map((item) => ({ ...item })),
+              assignments: snapshot.assignments.map((item) => ({ ...item })),
+            },
+          })
+          .abortSignal(signal)
+          .single(),
+      );
       if (!mountedRef.current) return;
-      if (saveError || !data || !Number.isSafeInteger(data.version) || data.version < 1) {
+      if (saveError?.code === "PT409") {
         setPlanConflict(true);
-        setError(
-          saveError?.code === "PT409"
-            ? "התוכנית שונתה במקביל. רעננו מהשרת ובדקו את השינויים לפני שמירה נוספת."
-            : "השמירה לא אומתה. הטיוטה נשארה במסך; רעננו מהשרת לפני ניסיון נוסף.",
-        );
         return;
       }
+      if (saveError?.code === "42501") {
+        setWriteDenied(true);
+        refreshAccess();
+        setError("השמירה נדחתה. אין כרגע הרשאה לעדכן את תוכנית ההסעות.");
+        await loadPlan("verify");
+        return;
+      }
+      if (saveError?.code === "22023") {
+        setError(
+          "התוכנית לא נשמרה. בדקו את הקיבולת, השיבוצים ונקודות האיסוף לפי רשימת המוזמנים העדכנית.",
+        );
+        await refreshGuests();
+        return;
+      }
+      if (saveError || !data || data.version !== (savedVersionRef.current ?? 0) + 1)
+        throw new Error("Unverified transport save");
       savedPlanRef.current = snapshot;
       savedVersionRef.current = data.version;
       dirtyRef.current = false;
@@ -298,8 +360,8 @@ function Planner({
       setPlanConflict(false);
     } catch {
       if (mountedRef.current) {
-        setPlanConflict(true);
-        setError("השמירה לא אומתה. הטיוטה נשארה במסך; רעננו מהשרת לפני ניסיון נוסף.");
+        unverifiedSave.current = true;
+        await loadPlan("verify");
       }
     } finally {
       savePendingRef.current = false;
@@ -308,12 +370,16 @@ function Planner({
   }
 
   async function refreshPlan() {
+    if (planError && !planConflict) {
+      await loadPlan();
+      return;
+    }
     if (
       dirtyRef.current &&
       !window.confirm("טעינה מחדש תחליף את שינויי ההסעות שטרם נשמרו. להמשיך?")
     )
       return;
-    await loadPlan(true);
+    await loadPlan("replace");
   }
 
   function addVehicle() {
@@ -396,7 +462,7 @@ function Planner({
         <button
           type="button"
           onClick={() => void savePlan()}
-          disabled={!canEdit || !dirty || !guestSourceReady}
+          disabled={!canEdit || !dirty || !guestSourceReady || refreshingPlan}
           className="min-h-10 rounded-lg bg-gold/20 px-3 font-medium ring-1 ring-gold/40 disabled:opacity-40"
         >
           {savingPlan ? "שומרים..." : "שמור תוכנית"}
@@ -417,7 +483,7 @@ function Planner({
       )}
       {planConflict && (
         <p role="alert" className="mb-4 rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
-          התוכנית השתנתה בשרת. הטיוטה המקומית נשמרה במסך; השתמשו ב״רענון תוכנית״ כדי לטעון את הגרסה
+          התוכנית השתנתה בשרת. הטיוטה המקומית נשמרה במסך. השתמשו ב״רענון תוכנית״ כדי לטעון את הגרסה
           העדכנית.
         </p>
       )}
@@ -437,7 +503,7 @@ function Planner({
           מרעננים קבוצות מוזמנים. יצירת מסלולים ושיבוץ קבוצות ממתינים לנתונים מעודכנים.
         </p>
       )}
-      {!canEdit && (
+      {(!permissionCanEdit || writeDenied) && (
         <p role="status" className="mb-4 rounded-xl bg-secondary p-3 text-sm">
           {loadingPermission
             ? "בודקים הרשאות עריכה..."

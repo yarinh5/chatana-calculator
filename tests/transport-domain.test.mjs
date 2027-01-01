@@ -7,6 +7,7 @@ import {
   availableTransportGuestsForRoute,
   routeOccupancy,
   routesForPickupLocations,
+  sameTransportPlan,
   setRouteVehicle,
 } from "../src/lib/transport-domain.ts";
 
@@ -21,6 +22,42 @@ const plan = {
   routes: [{ ...routes[0], vehicleId: "bus" }],
   assignments: [],
 };
+
+test("a transport receipt must match every vehicle, route and assignment regardless of row order", () => {
+  const sent = {
+    vehicles: [...plan.vehicles, { id: "car", label: "רכב", capacity: 5 }],
+    routes: [
+      ...plan.routes,
+      { id: "north", label: "צפון", pickupLocation: "חיפה", vehicleId: "car" },
+    ],
+    assignments: [
+      { guestId: "g2", routeId: routes[0].id },
+      { guestId: "g3", routeId: "north" },
+    ],
+  };
+  const returned = {
+    vehicles: [...sent.vehicles].reverse(),
+    routes: [...sent.routes].reverse(),
+    assignments: [...sent.assignments].reverse(),
+  };
+  assert.ok(sameTransportPlan(sent, returned));
+  for (const [table, field, value] of [
+    ["vehicles", "capacity", 7],
+    ["vehicles", "label", "משאית"],
+    ["vehicles", "id", "other"],
+    ["routes", "pickupLocation", "אחר"],
+    ["routes", "vehicleId", null],
+    ["routes", "label", "איסוף"],
+    ["routes", "id", "different"],
+    ["assignments", "guestId", "g1"],
+    ["assignments", "routeId", routes[0].id],
+  ]) {
+    const altered = structuredClone(returned);
+    altered[table][0][field] = value;
+    assert.equal(sameTransportPlan(sent, altered), false, field);
+  }
+  assert.equal(sameTransportPlan(sent, { ...returned, assignments: [] }), false);
+});
 
 test("groups equivalent pickup locations and skips guests without location", () => {
   assert.equal(routes.length, 1);
