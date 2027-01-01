@@ -2106,11 +2106,11 @@ function Studio({
   }
 
   function seatingReviewStatus(focus: SeatingNoticeFocus, fromNotice: boolean) {
-    if (layoutLoading) return "טוענים את הסקיצה…";
+    if (layoutLoading) return { message: "טוענים את הסקיצה…" };
     if (fromNotice) {
-      if (!layoutState.activeId) return "אין כרגע סקיצה פעילה לאירוע.";
+      if (!layoutState.activeId) return { message: "אין כרגע סקיצה פעילה לאירוע." };
       if (currentDraft.id !== layoutState.activeId)
-        return "כדי לבדוק את ההתראה חזרו לסקיצה הפעילה בבחירת החלופות.";
+        return { message: "כדי לבדוק את ההתראה חזרו לסקיצה הפעילה בבחירת החלופות." };
     }
     const checkReplies = focus !== "unassigned" && canViewRsvp;
     if (guestDataReady && (!checkReplies || rsvpReady)) return null;
@@ -2119,10 +2119,17 @@ function Studio({
       sourceRefreshFailed ||
       (checkReplies && (rsvpSource.error || rsvpSource.rowsRefreshError))
     )
-      return fromNotice
-        ? "לא ניתן לבדוק את ההתראה כרגע. נסו לרענן את נתוני המוזמנים."
-        : "לא ניתן לבדוק את השיבוצים כרגע. נסו לרענן את נתוני המוזמנים.";
-    return "בודקים את השיבוצים מול נתוני המוזמנים…";
+      return {
+        message: fromNotice
+          ? "לא ניתן לבדוק את ההתראה כרגע. נסו לרענן את נתוני המוזמנים."
+          : "לא ניתן לבדוק את השיבוצים כרגע. נסו לרענן את נתוני המוזמנים.",
+      };
+    return {
+      message: "בודקים את השיבוצים מול נתוני המוזמנים…",
+      refreshing:
+        !guestSource.loading &&
+        (!checkReplies || (!rsvpSource.loading && rsvpSource.rowsLoadedHere)),
+    };
   }
 
   function seatingReview(focus: SeatingNoticeFocus, source: "notice" | "summary") {

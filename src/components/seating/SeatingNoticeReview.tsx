@@ -31,7 +31,7 @@ type Props = {
   conflictTargets: ReturnType<typeof seatingConflictTargets>;
   warnings: SeatingWarning[];
   canEdit: boolean;
-  status: string | null;
+  status: { message: string; refreshing?: boolean } | null;
   onInspect: (key: SeatingItemKey, assignmentId?: string) => void;
   onPrepare: (
     tableId: string,
@@ -96,13 +96,16 @@ export function SeatingNoticeReview(props: Props) {
         reconciliation.groupsWithUnknownCount > 0 ||
         responses.length !== guests.length));
   const message =
-    status ??
+    status?.message ??
     (incomplete
       ? "הרשימות והסקיצה אינן תואמות. רעננו את נתוני המוזמנים ואת חלופות ההושבה כדי לבדוק שוב."
       : null);
 
   function renderReview() {
-    if (message) return <p role="status">{message}</p>;
+    // Keep the local filters mounted during a background check. Only a verified
+    // response may populate the results or prepare a new assignment.
+    if (message && (!status?.refreshing || focus === "conflicts"))
+      return <p role="status">{message}</p>;
     const conflicts = reconciliation?.conflicts ?? [];
     const { shortage } = seatingConfirmationTotals(responses, summary.seatCapacity);
     const answers = focus === "confirmed" ? indexSeatingRsvps(responses ?? []) : undefined;
@@ -120,10 +123,14 @@ export function SeatingNoticeReview(props: Props) {
               ),
             }))
             .filter((row) => row.count > 0);
+    // During refresh, use the prior list only to decide if filters belong here.
+    if (message && missing.length === 0) return <p role="status">{message}</p>;
     const query = search.trim().toLocaleLowerCase("he-IL");
-    const matches = query
-      ? missing.filter((row) => row.guest.full_name.toLocaleLowerCase("he-IL").includes(query))
-      : missing;
+    const matches = message
+      ? []
+      : query
+        ? missing.filter((row) => row.guest.full_name.toLocaleLowerCase("he-IL").includes(query))
+        : missing;
     const size = focus === "conflicts" ? conflicts.length + warnings.length : matches.length;
     const lastPage = Math.max(0, Math.ceil(size / pageSize) - 1);
     const current = Math.min(page, lastPage);
@@ -193,10 +200,14 @@ export function SeatingNoticeReview(props: Props) {
           </p>
         ) : (
           <>
-            <p>
-              {inSummary ? "נותרו לשיבוץ בחלופה זו" : "נותרו לשיבוץ בסקיצה הפעילה"} ·{" "}
-              {missing.reduce((sum, row) => sum + row.count, 0)}
-            </p>
+            {message ? (
+              <p role="status">{message}</p>
+            ) : (
+              <p>
+                {inSummary ? "נותרו לשיבוץ בחלופה זו" : "נותרו לשיבוץ בסקיצה הפעילה"} ·{" "}
+                {missing.reduce((sum, row) => sum + row.count, 0)}
+              </p>
+            )}
             <div className="my-2 grid gap-3 sm:grid-cols-2">
               <label>
                 חיפוש לפי שם קבוצה
@@ -232,7 +243,7 @@ export function SeatingNoticeReview(props: Props) {
                   <p>אין כרגע שולחן פנוי שאפשר לערוך. אפשר להוסיף שולחן או לפנות מקומות בסקיצה.</p>
                 ))}
             </div>
-            {size === 0 ? (
+            {message ? null : size === 0 ? (
               <p role="status">אין קבוצה מתאימה לחיפוש.</p>
             ) : (
               <ul className="divide-y divide-border">

@@ -193,9 +193,34 @@ async function exercise(browser, mobile, viewer) {
     await summary.getByText("0 אישרו הגעה וטרם שובצו", { exact: true }).waitFor();
     assert.equal(await summary.getByRole("alert").count(), 0);
 
-    stage = "RSVP reduction preserves all seats and opens the affected assignments";
+    stage = "a verified empty waiting list stays free of assignment controls during refresh";
+    const empty = page
+      .getByRole("region", { name: "סיכום הושבה", exact: true })
+      .locator("details")
+      .filter({ hasText: "כל המוזמנים שטרם שובצו" });
+    await empty.locator("summary").click();
+    await empty.getByText("כל המוזמנים כבר שובצו.").waitFor();
     const answers = await data.reduce();
-    await button("רענון נתוני מוזמנים").click();
+    const releaseGuests = Promise.withResolvers();
+    await page.route(
+      API_URL + "/rest/v1/rpc/list_workspace_guests*",
+      async (route) => {
+        await releaseGuests.promise;
+        return route.continue();
+      },
+      { times: 1 },
+    );
+    try {
+      await button("רענון נתוני מוזמנים").click();
+      await empty.getByText(/בודקים את השיבוצים/).waitFor();
+      stage = "empty list must not offer search or a table while guests are pending";
+      assert.equal(await empty.getByRole("searchbox").count(), 0);
+      assert.equal(await empty.getByRole("combobox").count(), 0);
+    } finally {
+      releaseGuests.resolve();
+    }
+    await empty.getByText("כל המוזמנים כבר שובצו.").waitFor();
+    stage = "RSVP reduction preserves all seats and opens the affected assignments";
     await conflict.waitFor();
     await table(7, 5).waitFor();
     await data.untouched();

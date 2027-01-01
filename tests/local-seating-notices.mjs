@@ -142,6 +142,7 @@ async function exercise(browser, mobile, viewer) {
     stage = "ordinary seating summary separates confirmed from all unseated people";
     // Reloading the same URL preserves the notification's history state.
     await page.goto(app + "/dashboard");
+    if (!viewer) await page.clock.install();
     await page.goto(app + "/seating");
     await page.getByText("8 אישרו הגעה וטרם שובצו", { exact: true }).waitFor();
     assert.equal(await review.count(), 0, "ordinary visit should not carry a notice");
@@ -172,10 +173,85 @@ async function exercise(browser, mobile, viewer) {
       assert.equal(await destination.count(), 0);
       assert.equal(await button("מעבר לטופס השיבוץ", summary).count(), 0);
     } else {
-      stage = "unsaved alternative seats only the two remaining confirmed places";
       const layouts = page.getByRole("region", { name: "חלופות סקיצה" }).getByRole("combobox");
       const activeId = await layouts.inputValue();
       await destination.selectOption(tables[0].id);
+      stage = "public RSVP changes while the seating editor searches a family";
+      const [{ token }] = await owner.rpc("issue_guest_rsvp_link", { _guest_id: partial });
+      const guest = await browser.newPage({
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+        serviceWorkers: "block",
+      });
+      guest.setDefaultTimeout(10000);
+      try {
+        await guest.route("**/*", (route) => {
+          const { origin, pathname } = new URL(route.request().url());
+          return origin === app ||
+            (origin === API_URL &&
+              [
+                "/rest/v1/rpc/get_public_rsvp",
+                "/rest/v1/rpc/submit_public_rsvp_if_current",
+              ].includes(pathname))
+            ? route.continue()
+            : route.abort();
+        });
+        await guest.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:8097\/)/, (ws) => ws.close());
+        await guest.goto(app + "/rsvp/" + token);
+        const count = guest.getByRole("spinbutton");
+        assert.equal(await count.inputValue(), "3");
+        const reply = async (value) => {
+          await count.fill(String(value));
+          await button("שמירת אישור הגעה", guest).click();
+          await guest.getByText(new RegExp("^נשמר: אישרו חלקית .*" + value + " מגיעים")).waitFor();
+        };
+        await reply(2);
+        await search.focus();
+        const replies = API_URL + "/rest/v1/rpc/list_workspace_rsvps_with_link_id*";
+        const release = Promise.withResolvers();
+        await page.route(
+          replies,
+          async (route) => {
+            await release.promise;
+            return route.continue();
+          },
+          { times: 1 },
+        );
+        try {
+          await Promise.all([page.waitForRequest(replies), page.clock.fastForward(61000)]);
+          await confirmed.getByText(/בודקים את השיבוצים/).waitFor();
+          assert.equal(await confirmed.getByRole("listitem").count(), 0);
+          assert.equal(await button("מעבר לטופס השיבוץ", confirmed).count(), 0);
+          assert.equal(await destination.inputValue(), tables[0].id);
+          assert.equal(
+            await search.and(page.locator(":focus")).count(),
+            1,
+            "the automatic check removed the focused search field",
+          );
+          await page.keyboard.press("End");
+          await page.keyboard.insertText(" ");
+        } finally {
+          release.resolve();
+        }
+        await confirmed.getByText(/משפחת פז.*נותרו לשיבוץ 1/).waitFor();
+        await confirmed.getByText("נותרו לשיבוץ בחלופה זו · 7", { exact: true }).waitFor();
+        assert.equal(await search.inputValue(), "פז ");
+        assert.ok(await search.evaluate((el) => el === document.activeElement));
+        assert.equal(await destination.inputValue(), tables[0].id);
+        await button("מעבר לטופס השיבוץ", confirmed).click();
+        await page.locator("[data-seating-guest]:focus").waitFor();
+        assert.equal(await page.getByLabel("מספר אנשים מהקבוצה").inputValue(), "1");
+        await close();
+        await reply(3);
+        await page.clock.fastForward(61000);
+        await confirmed.getByText(/משפחת פז.*נותרו לשיבוץ 2/).waitFor();
+        assert.equal(saves, 0);
+        assert.deepEqual(await read(), before);
+      } finally {
+        await guest.close();
+      }
+      stage = "unsaved alternative seats only the updated confirmed places";
       await button("שכפל חלופה").click();
       assert.notEqual(await layouts.inputValue(), activeId);
       await show(confirmed, 8);
@@ -341,7 +417,10 @@ try {
           ") " +
           error.name +
           " " +
-          error.message.split("\n")[0].slice(0, 135),
+          error.message
+            .split("\n")[0]
+            .replace(/\/rsvp\/[^\s"]+/g, "/rsvp/[redacted]")
+            .slice(0, 135),
       );
     }
   }
