@@ -71,10 +71,14 @@ async function readVCard(file: File, isCurrent: () => boolean): Promise<RawConta
     EQUALS = 61;
   let headerStart = 0;
   let inQuotes = false;
+  let base64Photo = false;
   let lineStart = true;
   let field: "header" | "value" | "quoted" | "photo" | "photo-fold" = "header";
   let lastCR = false;
   const append = (byte: number) => {
+    // A full provisional line can only be discarded as photo data. If the
+    // line becomes a property instead, its delimiter must still fit below.
+    if (size === bytes.length && base64Photo && field === "header") return;
     if (size === bytes.length)
       throw new Error("נתוני ה־VCF ללא תמונות גדולים מ־5MB. פצלו את הרשימה לכמה קבצים.");
     bytes[size++] = byte;
@@ -87,9 +91,19 @@ async function readVCard(file: File, isCurrent: () => boolean): Promise<RawConta
       const crlf = lastCR && byte === LF;
       lastCR = byte === CR;
       if (crlf) continue;
+      // vCard 2.1 photo data may span unindented lines. Wait for a new logical
+      // line before discarding one: "NO" followed by " TE:..." is a NOTE.
+      const folded = byte === SPACE || byte === TAB;
+      if (lineStart && base64Photo && field === "header" && !folded) {
+        size = headerStart;
+        field = "photo-fold";
+      }
       if (lastCR || byte === LF) {
         if (field !== "photo-fold" || lineStart) append(LF);
-        if (lineStart) field = "value";
+        if (lineStart) {
+          field = "value";
+          base64Photo = false;
+        }
         lineStart = true;
         continue;
       }
@@ -98,7 +112,7 @@ async function readVCard(file: File, isCurrent: () => boolean): Promise<RawConta
         // A soft break keeps the next line inside a quoted-printable value,
         // even if it looks like a new PHOTO or TEL property.
         const soft = field === "quoted" && bytes[size - 2] === EQUALS;
-        if (byte === SPACE || byte === TAB) {
+        if (folded) {
           if (field === "photo") field = "photo-fold";
         } else if (!soft) {
           field = "header";
@@ -107,11 +121,22 @@ async function readVCard(file: File, isCurrent: () => boolean): Promise<RawConta
         }
       }
       if (field === "photo" || field === "photo-fold") continue;
+      if (base64Photo && field === "header" && !folded) {
+        // A colon, parameter or any other non-base64 character ends the block.
+        base64Photo =
+          (byte >= 65 && byte <= 90) ||
+          (byte >= 97 && byte <= 122) ||
+          (byte >= 48 && byte <= 57) ||
+          byte === 43 ||
+          byte === 47 ||
+          byte === EQUALS;
+      }
       append(byte);
       if (field === "header" && byte === QUOTE) inQuotes = !inQuotes;
       if (field === "header" && byte === COLON && !inQuotes) {
         const lines = decoder.decode(bytes.subarray(headerStart, size)).split("\n");
         const header = readVCardHeader(lines, 0);
+        base64Photo = header?.key === "PHOTO" && header.base64 && !header.quotedPrintable;
         if (header?.quotedPrintable) field = "quoted";
         else field = header?.key === "PHOTO" ? "photo" : "value";
       }

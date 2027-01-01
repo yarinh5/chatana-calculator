@@ -721,7 +721,7 @@ function contactColumns(header: readonly string[]) {
           const types = row[label].split(":::");
           return values.filter((_, i) => {
             const type = types.length === 1 ? types[0] : types[i];
-            return !/^(?:(?:(?:work|home|other)\s+)?fax|פקס(?: בבית| בעבודה)?)$/i.test(
+            return !/^(?:(?:(?:work|home|other)\s+)?(?:fax|pager)|(?:פקס|זימונית|ביפר)(?: בבית| בעבודה)?)$/i.test(
               type?.trim() ?? "",
             );
           });
@@ -888,7 +888,8 @@ function vCardNameFields(value: string) {
       i++;
     } else if (value[i] === ";") {
       fields.push(value.slice(start, i));
-      if (fields.length === 2) return fields;
+      // Keep the rest together so malformed bytes in unused fields still reject the card.
+      if (fields.length === 2) return [...fields, value.slice(i + 1)];
       start = i + 1;
     }
   }
@@ -916,7 +917,8 @@ export function readVCardHeader(lines: readonly string[], index: number) {
   let inQuotes = false;
   let key: string | undefined;
   let quotedPrintable = false;
-  let fax = false;
+  let base64 = false;
+  let nonPhone = false;
   let phone = false;
   const fragments: string[] = [];
   let start = 0;
@@ -932,20 +934,28 @@ export function readVCardHeader(lines: readonly string[], index: number) {
       if (key === undefined) key = part.replace(/^.*\./, "").toUpperCase();
       else if (/^ENCODING=(?:QUOTED-PRINTABLE|"QUOTED-PRINTABLE")$/i.test(part))
         quotedPrintable = true;
+      else if (/^ENCODING=(?:BASE64|"BASE64"|B|"B")$/i.test(part)) base64 = true;
       else if (key === "TEL" && (!part.includes("=") || /^TYPE=/i.test(part))) {
         // vCard 2.1 bare parameters and RFC 6350 §6.4.1 repeated or grouped types.
-        // A line may explicitly support both fax and phone service.
+        // An explicit phone type takes precedence on a shared line.
         const types = part
           .replace(/^TYPE=/i, "")
           .replaceAll('"', "")
           .split(",");
         for (const type of types) {
-          if (/^fax$/i.test(type.trim())) fax = true;
+          if (/^(fax|pager)$/i.test(type.trim())) nonPhone = true;
           if (/^(voice|cell|text|textphone)$/i.test(type.trim())) phone = true;
         }
       }
       if (char === ":")
-        return { key, quotedPrintable, faxOnly: fax && !phone, index, value: line.slice(i + 1) };
+        return {
+          key,
+          quotedPrintable,
+          base64,
+          nonPhoneOnly: nonPhone && !phone,
+          index,
+          value: line.slice(i + 1),
+        };
       start = i + 1;
     }
     if (!/^[ \t]/.test(lines[index + 1])) {
@@ -991,7 +1001,7 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
     if (!header) continue;
     index = header.index;
     const { key, quotedPrintable: quoted } = header;
-    const keep = key === "FN" || key === "N" || (key === "TEL" && !header.faxOnly);
+    const keep = key === "FN" || key === "N" || (key === "TEL" && !header.nonPhoneOnly);
     // Consume continuations even for ignored fields. A NOTE may contain text resembling TEL.
     const parts: string[] = [];
     let part = header.value;
@@ -1010,12 +1020,19 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
     }
     if (!keep) continue;
     parts.push(part);
-    const value = decodeVCardValue(parts.join(""), quoted);
-    if (value.includes("\uFFFD") || value.includes("\0")) throw new Error(VCARD_ENCODING_ERROR);
+    // Split the wire representation first. An encoded =3B is part of a name,
+    // and an encoded backslash must not consume the next field separator.
+    const raw = parts.join("");
+    const fields = key === "N" ? vCardNameFields(raw) : [raw];
+    const [value, given = ""] = fields.map((field) => {
+      const decoded = decodeVCardValue(field, quoted);
+      if (decoded.includes("\uFFFD") || decoded.includes("\0"))
+        throw new Error(VCARD_ENCODING_ERROR);
+      return decoded;
+    });
     if (key === "FN") card.fullName ||= contactName(unescapeVCard(value));
     if (key === "N" && !card.givenName && !familyName) {
-      const [family, given = ""] = vCardNameFields(value);
-      familyName = contactName(unescapeVCard(family));
+      familyName = contactName(unescapeVCard(value));
       const name = contactName(unescapeVCard(given));
       if (name) card.givenName = name;
     }

@@ -312,6 +312,71 @@ test("2,000 contacts with folded photos fit without reading the complete file in
   });
 });
 
+test("legacy base64 photo lines without indentation preserve adjacent contacts and numbers", async () => {
+  const image = ("A+/9".repeat(19) + "\r\n").repeat(72_000);
+  const text = [
+    "BEGIN:VCARD",
+    "VERSION:2.1",
+    "N:כהן;ליה;;;",
+    "TEL;CELL:0501234567",
+    'item1.PHOTO;ENCODING="BASE64";JPEG:',
+    image + "QQ==",
+    "",
+    "TEL;VOICE:030123458",
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "VERSION:2.1",
+    "PHOTO;ENCODING=BASE64:AAAA",
+    "YWJjZA==",
+    "FN:דנה",
+    "TEL;CELL:0521234567",
+    "END:VCARD",
+  ].join("\r\n");
+  const file = new File([text], "android.vcf");
+  assert.ok(file.size > limit);
+  const result = await readContactFiles([file]);
+  assert.deepEqual(result, [
+    { fullName: "ליה כהן", givenName: "ליה", phones: ["0501234567", "030123458"] },
+    { fullName: "דנה", phones: ["0521234567"] },
+  ]);
+  for (const next of ["NOTE:private\r\n", 'NOTE;X-LABEL="ENCODING=BASE64":\r\n', "\r\n"]) {
+    const oversized = new File(
+      ["BEGIN:VCARD\r\nPHOTO;ENCODING=BASE64:\r\n", next, image, "END:VCARD"],
+      "oversized.vcf",
+    );
+    await assert.rejects(readContactFiles([first, oversized]), /קובץ 2 מתוך 2.*5MB/);
+  }
+});
+
+test("a folded property after a photo keeps its name, number and private note boundaries", async () => {
+  for (const size of [16, limit + 12]) {
+    const text = [
+      "BEGIN:VCARD",
+      "VERSION:2.1",
+      "PHOTO;ENCODING=b:" + "A".repeat(size),
+      "NO",
+      " T",
+      "\tE;ENCODING=QUOTED-PRINTABLE:private=",
+      "TEL:0501111111",
+      "PHOTO;ENCODING=BASE64:",
+      "Y29udGFjdA==",
+      "N",
+      " :לוי;דנה;;;",
+      "PHOTO;ENCODING=b:AAAA",
+      "TE",
+      "\tL;CELL:0502222222",
+      "PHOTO;ENCODING=BASE64:",
+      "Y29udGFjdA==",
+      "item",
+      " 1.TEL:0503333333",
+      "END:VCARD",
+    ].join("\r\n");
+    assert.deepEqual(await readContactFiles([new File([text], "contacts.vcf")]), [
+      { fullName: "דנה לוי", givenName: "דנה", phones: ["0502222222", "0503333333"] },
+    ]);
+  }
+});
+
 test("oversized inline photos cannot merge properties, split UTF-8 or expose other fields", async () => {
   for (const eol of ["\n", "\r\n", "\r"]) {
     const contents = [

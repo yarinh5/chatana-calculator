@@ -1,6 +1,6 @@
 // Load supabase/pending/rsvp-campaign-queue.sql only on the disposable local 46321 stack,
 // then run tests/local-browser-qa.mjs with --campaign-review.
-// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--tables | --large | --draft-recovery | --reminder | --late-reply | --template | --sender]
+// node --experimental-strip-types tests/local-campaign-from-contacts.mjs <qa-dir> [playwright-root] [--webkit] [--tables | --legacy-vcf | --large | --draft-recovery | --reminder | --late-reply | --template | --sender]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -19,6 +19,7 @@ const [, , directory, packageRoot] = process.argv.filter(
     ![
       "--webkit",
       "--tables",
+      "--legacy-vcf",
       "--large",
       "--draft-recovery",
       "--reminder",
@@ -46,6 +47,7 @@ const lateReply = process.argv.includes("--late-reply");
 const templateMode = process.argv.includes("--template");
 const senderMode = process.argv.includes("--sender");
 const tables = process.argv.includes("--tables");
+const legacyVcf = process.argv.includes("--legacy-vcf");
 const registryMode = templateMode || senderMode;
 const reminderMessage = "היי $שם פרטי, נשמח לקבל את תשובתך כאן $קישור";
 const contacts = [
@@ -128,11 +130,23 @@ async function importContacts(page, credentials, readRows) {
     page.waitForEvent("filechooser"),
     dialog.getByText("בחרו קובץ אחד או כמה קובצי אנשי קשר", { exact: true }).click(),
   ]);
-  const vcf = contacts.flatMap(({ first, last, phone }) => [
+  const vcf = contacts.flatMap(({ first, last, phone }, index) => [
     "BEGIN:VCARD",
-    "VERSION:3.0",
-    "N:" + last + ";" + first + ";;;",
+    legacyVcf ? "VERSION:2.1" : "VERSION:3.0",
+    legacyVcf
+      ? "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:" + last + "=3Bכהן;" + first + ";;;"
+      : "N:" + last + ";" + first + ";;;",
     "FN:משפחת " + last,
+    ...(legacyVcf && !index
+      ? [
+          "PHOTO;ENCODING=BASE64;JPEG:",
+          ("A".repeat(76) + "\r\n").repeat(72000) + "QQ==",
+          "NO",
+          " TE;ENCODING=QUOTED-PRINTABLE:private=",
+          "TEL:0501111111",
+        ]
+      : []),
+    ...(legacyVcf ? ["TEL;PAGER:030123450"] : []),
     "TEL;TYPE=CELL:" + phone.replace("+972", "0"),
     "END:VCARD",
   ]);
@@ -1411,7 +1425,7 @@ async function run(browser, sender, large = false) {
   console.log(
     "PASS",
     sender,
-    tables ? "RTL CSV + XLSX," : "VCF,",
+    tables ? "RTL CSV + XLSX," : legacyVcf ? "VCF 2.1 with photos," : "VCF,",
     "one approval, two personal handoffs, public RSVP, seating, arrival and gift after reload",
   );
 }

@@ -658,6 +658,53 @@ test("fax-only vCard destinations never become invitations, matches or duplicate
   assert.deepEqual(reviewContactSelection(rows, {}, new Set(), "", "all").eligible, [1, 2]);
 });
 
+test("pager-only lines do not compete with a phone or match an existing guest", () => {
+  const vcf = [
+    "BEGIN:VCARD",
+    "VERSION:2.1",
+    "FN:דנה",
+    "TEL;PAGER:030123456",
+    "TEL;CELL:0501234567",
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "VERSION:3.0",
+    "FN:נועם",
+    'item1.TEL;TYPE="work,pa',
+    ' ger":030123456',
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "FN:רועי",
+    "TEL;TYPE=pager,voice:030123458",
+    'TEL;X-LABEL="pager":0501234568',
+    "END:VCARD",
+  ].join("\r\n");
+  const raw = parseVCardContacts(vcf);
+  assert.deepEqual(
+    raw.map((c) => c.phones),
+    [["0501234567"], [], ["030123458", "0501234568"]],
+  );
+  assert.deepEqual(parsePastedContacts(vcf), { ok: true, contacts: raw });
+  const rows = prepareContactPreview(raw, [{ id: "prior", phone: "030123456" }]);
+  assert.equal(rows[0].status, "ready");
+  assert.equal(rows[0].selectedPhone, "+972501234567");
+  assert.equal(rows[1].status, "missing_phone");
+});
+
+test("pager labels in exported and pasted tables exclude only their corresponding number", () => {
+  const csv = [
+    "Name,Phone 1 - Type,Phone 1 - Value,Phone 2 - Value",
+    "דנה,Work Pager ::: Mobile,030123456 ::: 0501234567,",
+    "רועי,זימונית,030123456,0501234568",
+    "נועם,Voice/Pager,030123457,",
+  ].join("\n");
+  const raw = parseContactCsv(csv);
+  assert.deepEqual(
+    raw.map((c) => c.phones),
+    [["0501234567"], ["0501234568"], ["030123457"]],
+  );
+  assert.deepEqual(parsePastedContacts(csv), { ok: true, contacts: raw });
+});
+
 test("a phone explicitly shared with fax remains usable irrespective of parameter order", () => {
   for (const type of [
     'TYPE="voice,fax"',
@@ -702,6 +749,30 @@ test("decodes Hebrew vCard 2.1 names across quoted-printable soft breaks", () =>
   const [preview] = prepareContactPreview(rows, []);
   assert.equal(preview.status, "ready");
   assert.equal(contactGreetingSuggestion(preview), "דנה");
+});
+
+test("encoded characters in a vCard 2.1 surname cannot become a recipient greeting", () => {
+  for (const [surname, expected] of [
+    ["לוי=3Bכהן", "לוי;כהן"],
+    ["לוי=3=\r\nbכהן", "לוי;כהן"],
+    ["לוי=5C", "לוי\\"],
+  ]) {
+    const vcf = [
+      "BEGIN:VCARD",
+      "VERSION:2.1",
+      "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:" + surname + ";=D7=93=D7=A0=D7=94;;;",
+      "TEL;CELL:0501234567",
+      "END:VCARD",
+    ].join("\r\n");
+    const imported = parseVCardContacts(vcf);
+    assert.deepEqual(imported, [
+      { fullName: "דנה " + expected, givenName: "דנה", phones: ["0501234567"] },
+    ]);
+    assert.deepEqual(parsePastedContacts(vcf), { ok: true, contacts: imported });
+    assert.equal(contactGreetingSuggestion(prepareContactPreview(imported, [])[0]), "דנה");
+  }
+  const invalid = "BEGIN:VCARD\nN;ENCODING=QUOTED-PRINTABLE:לוי;דנה;;;=FF\nEND:VCARD";
+  assert.throws(() => parseVCardContacts(invalid), /קידוד.*VCF/);
 });
 
 test("keeps vCard folding, escaping and empty FN fallback local to each contact", () => {
