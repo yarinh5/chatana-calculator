@@ -19,7 +19,7 @@ type NotificationState = {
 const CATEGORIES: ReadonlySet<string> = new Set(DEFAULT_ENABLED_NOTICE_CATEGORIES);
 const EMPTY_STATE: NotificationState = {
   readIds: new Set(),
-  enabledCategories: new Set(DEFAULT_ENABLED_NOTICE_CATEGORIES),
+  enabledCategories: new Set(),
 };
 
 async function loadNotificationState(eventId: string, userId: string): Promise<NotificationState> {
@@ -77,16 +77,19 @@ export function useNotificationState(
   canWrite: boolean,
 ) {
   const enabled = !!userId && !!eventId;
+  const [saving, setSaving] = useState(false);
   const query = useQuery<NotificationState, Error>({
     queryKey: ["notification-state", userId, eventId],
     enabled,
-    refetchOnWindowFocus: true,
+    // Writes verify their own readback. Don't expose an intermediate batch as final.
+    refetchInterval: enabled && !saving ? 60_000 : false,
+    refetchOnWindowFocus: !saving,
+    refetchOnReconnect: !saving,
     queryFn: () => {
       if (!userId || !eventId) throw new Error("Missing notification workspace");
       return loadNotificationState(eventId, userId);
     },
   });
-  const [saving, setSaving] = useState(false);
   const pending = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -96,7 +99,8 @@ export function useNotificationState(
     };
   }, []);
 
-  const ready = enabled && !!query.data && !query.error;
+  const snapshot = enabled ? query.data : undefined;
+  const ready = !!snapshot && !query.error;
   const writable = ready && canWrite && !query.isFetching && !pending.current;
   const mutateAndVerify = async (
     write: () => Promise<{ error: { message: string } | null }>,
@@ -176,8 +180,9 @@ export function useNotificationState(
   };
 
   return {
-    readIds: ready ? query.data.readIds : EMPTY_STATE.readIds,
-    enabledCategories: ready ? query.data.enabledCategories : EMPTY_STATE.enabledCategories,
+    readIds: snapshot?.readIds ?? EMPTY_STATE.readIds,
+    enabledCategories: snapshot?.enabledCategories ?? EMPTY_STATE.enabledCategories,
+    hasSnapshot: !!snapshot,
     ready,
     loading: enabled && query.isPending,
     refreshing: enabled && query.isFetching && !query.isPending,

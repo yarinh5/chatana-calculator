@@ -100,6 +100,34 @@ function NotificationList({
   const [actionError, setActionError] = useState<string | null>(null);
   const [filter, setFilter] = useState<NoticeCategory | "all">("all");
   const [showRead, setShowRead] = useState(true);
+  const heading = (
+    <h1 className="flex items-center gap-2 font-display text-3xl">
+      <Bell size={27} aria-hidden /> מרכז התראות
+    </h1>
+  );
+  if (!notificationState.hasSnapshot) {
+    return (
+      <main className="mx-auto max-w-5xl space-y-5 px-4 py-8 md:px-6">
+        {heading}
+        {notificationState.error && !notificationState.refreshing ? (
+          <div role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
+            לא הצלחנו לטעון את העדפות ההתראות ואת מצב הקריאה.
+            <button
+              type="button"
+              onClick={() => void notificationState.refresh()}
+              className="mr-3 min-h-11 underline"
+            >
+              נסו שוב
+            </button>
+          </div>
+        ) : (
+          <p role="status" className="text-sm text-muted-foreground">
+            טוענים את העדפות ההתראות ואת מצב הקריאה…
+          </p>
+        )}
+      </main>
+    );
+  }
   const activeFilter = filter !== "all" && availableCategories.includes(filter) ? filter : "all";
   const { enabled, visible, unreadCount } = projectNoticesForDisplay(
     notices,
@@ -113,9 +141,7 @@ function NotificationList({
     <main className="mx-auto max-w-5xl px-4 py-8 md:px-6">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="flex items-center gap-2 font-display text-3xl">
-            <Bell size={27} aria-hidden /> מרכז התראות
-          </h1>
+          {heading}
           <p className="mt-1 text-sm text-muted-foreground">
             {loadingSources
               ? "טוענים התראות ממקורות זמינים..."
@@ -156,10 +182,12 @@ function NotificationList({
           role="alert"
           className="mb-4 rounded-xl bg-destructive/10 p-3 text-sm text-destructive"
         >
-          {actionError ??
-            "לא הצלחנו לטעון את מצב ההתראות השמור. אפשר לצפות בהתראות הזמינות, אך שינוי העדפות וסימון נקרא חסומים עד לרענון מוצלח."}
+          {notificationState.error
+            ? "לא הצלחנו לרענן את ההתראות. מוצגים מצב הקריאה וההעדפות מהטעינה האחרונה, לצפייה בלבד."
+            : actionError}
           <button
             type="button"
+            disabled={notificationState.refreshing || notificationState.saving}
             onClick={() => {
               setActionError(null);
               void notificationState.refresh();
