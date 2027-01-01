@@ -20,19 +20,21 @@ export function useTaskNoticeSource(
 ) {
   const enabled = !!userId && !!eventId && canView;
   const query = useQuery({
-    queryKey: ["task-notices", userId, eventId],
+    // Detach from the old request (including retries) when the role loses task access.
+    queryKey: ["task-notices", userId, enabled ? eventId : null],
     enabled,
     refetchOnWindowFocus: true,
     refetchInterval: enabled ? 60_000 : false,
-    queryFn: async () => {
-      if (!eventId) throw new Error("Missing event");
+    queryFn: async ({ signal }) => {
+      if (!enabled || !eventId) throw new Error("Task access unavailable");
       const rows = await allOverviewRows<Omit<TaskNoticeRow, "status"> & { status: string }>(
         (from, to) =>
           supabase
             .rpc("list_workspace_tasks", { _event_id: eventId }, { count: "exact" })
             .select("id,event_id,title,due_date,status")
             .order("id", { ascending: true })
-            .range(from, to),
+            .range(from, to)
+            .abortSignal(signal),
       );
       if (
         !rows.every(

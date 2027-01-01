@@ -138,12 +138,13 @@ export function AppTopBar({
           {workspaces.length > 1 ? (
             <select
               aria-label="בחירת Workspace"
+              title={workspaceLabel ?? undefined}
               value={activeEventId ?? ""}
               onChange={(event) => {
                 if (event.target.value !== activeEventId && (!beforeLeave || beforeLeave()))
                   selectWorkspace(event.target.value);
               }}
-              className="order-last min-h-10 w-full min-w-0 rounded-full border border-border bg-card px-3 text-xs text-foreground sm:order-none sm:w-auto sm:max-w-[190px] lg:min-h-9"
+              className="order-last min-h-10 w-full min-w-0 rounded-full border border-border bg-card px-3 text-xs text-foreground contain-paint sm:order-none sm:w-auto sm:max-w-[190px] lg:min-h-9"
             >
               {workspaces.map((workspace) => (
                 <option key={workspace.event_id} value={workspace.event_id}>

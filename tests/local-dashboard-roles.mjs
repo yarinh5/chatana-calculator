@@ -1,76 +1,16 @@
 // Start tests/local-browser-qa.mjs first, then run:
-// node tests/local-dashboard-roles.mjs <wedding-os-qa directory> [Playwright package root]
+// node tests/local-dashboard-roles.mjs <wedding-os-qa directory> [Playwright root] [--realtime] [--webkit]
+// --realtime selects the isolated sync stack. Both stacks use the same local Auth fixture.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { resolve } from "node:path";
-import { createClient } from "@supabase/supabase-js";
+import { localAuthFixture } from "./local-auth-fixture.mjs";
 
-const [, , directory, packageRoot] = process.argv;
-if (
-  !directory ||
-  !/^project_id\s*=\s*"wedding-os-qa"\s*$/m.test(
-    readFileSync(resolve(directory, "supabase/config.toml"), "utf8"),
-  )
-)
-  throw Error("Select the isolated wedding-os-qa workspace");
-
-function localKeys() {
-  try {
-    return JSON.parse(
-      execFileSync("supabase", ["status", "--workdir", directory, "-o", "json"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    );
-  } catch {
-    throw Error("Unable to read local Supabase status");
-  }
-}
-const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = localKeys();
-if (API_URL !== "http://127.0.0.1:54321" || !ANON_KEY || !SERVICE_ROLE_KEY)
-  throw Error("Local keys required");
-
-const app = "http://127.0.0.1:8097";
-const options = {
-  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  global: { fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) },
-};
-const service = createClient(API_URL, SERVICE_ROLE_KEY, options);
-const require = createRequire(packageRoot ? resolve(packageRoot, "package.json") : import.meta.url);
-const { chromium } = require("playwright");
-
-const created = [];
+const { API_URL, app, service, checked, account, cleanupAccounts, chromium, webkit } =
+  localAuthFixture(false);
 const overdue = "משימת בדיקה סגולה";
 const expenseName = "הוצאה נסתרת מהמנהלים";
 const giftNote = "הקדשה נסתרת מהמנהלים";
-function checked({ error, data }, action) {
-  if (error)
-    throw Error("Local fixture failed at " + action + " (" + (error.code ?? "unknown") + ")");
-  return data;
-}
-async function account() {
-  const email = "qa-dashboard-" + randomUUID() + "@example.test";
-  const password = randomUUID() + randomUUID();
-  const { user } = checked(
-    await service.auth.admin.createUser({ email, password, email_confirm: true }),
-    "create user",
-  );
-  created.push(user.id);
-  const client = createClient(API_URL, ANON_KEY, options);
-  checked(await client.auth.signInWithPassword({ email, password }), "sign in");
-  return {
-    id: user.id,
-    email,
-    password,
-    client,
-    async rpc(name, args) {
-      return checked(await client.rpc(name, args), name);
-    },
-  };
-}
+const weddingName = "החתונה של נועה ועומר בגן האירועים ליד הים עם המשפחה והחברים הקרובים";
 
 async function seed(owner) {
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Jerusalem" }).format(new Date());
@@ -79,7 +19,7 @@ async function seed(owner) {
   const { id } = checked(
     await owner.client
       .from("events")
-      .update({ wedding_date: day(5) })
+      .update({ wedding_date: day(5), event_name: weddingName })
       .eq("owner_id", owner.id)
       .select("id")
       .single(),
@@ -299,6 +239,7 @@ async function checkOverview(page, withManagement) {
   ])
     assert.ok(!visible.includes(text), "Unexpected financial data in shared dashboard");
   for (const name of ["מתנות שנשמרו", "יועץ AI"]) assert.equal(await region(page, name).count(), 0);
+  assert.ok((await picker(page).getAttribute("title"))?.startsWith(weddingName));
   assert.ok(
     await panel.evaluate(
       (el) =>
@@ -394,7 +335,60 @@ async function checkDowngrade(page, owner, manager, eventId, seen) {
   checkSources(seen, false);
 }
 
-async function run(browser, owner, shared, manager, mobile, downgrade) {
+async function checkPlanChanges(page, admin, eventId, seen) {
+  const label = (name) => page.getByRole("link", { name });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const trial = label(/^ניסיון חינם ·/);
+  const premium = label(/^Premium · פעיל עד/);
+  const enter = button("מצב יום החתונה");
+  const back = button("חזרה לניהול");
+  const add = button("הוסף אורח");
+  const change = async (action, expected) => {
+    const updated = await admin.rpc("admin_set_subscription", {
+      _event_id: eventId,
+      _action: action,
+      ...(action === "grant_premium" ? { _months: 1 } : {}),
+    });
+    assert.equal(updated.plan, action === "reset_trial" ? "trial" : "premium");
+    assert.equal(updated.event_id, eventId);
+    // No reload, focus change or navigation between the external write and the new label.
+    seen.clear();
+    await page.clock.fastForward(61_000);
+    await expected.waitFor({ timeout: 6000 });
+    assert.ok(
+      seen.has("subscriptions"),
+      "Open manager tab missed the subscription refresh after " + action,
+    );
+    assert.equal(await picker(page).inputValue(), eventId);
+    assert.ok(
+      !seen.has("expenses") && !seen.has("expense_payments"),
+      "No financial reads for a guest manager",
+    );
+  };
+
+  await trial.waitFor();
+  await change("grant_premium", premium);
+  checkSources(seen, false);
+  await overview(page).locator('a[href="/guests"]').click();
+  await premium.waitFor();
+  await enter.click();
+  await back.waitFor();
+  await change("revoke_premium", label(/^פג תוקף$/));
+  await back.waitFor({ state: "detached" });
+  await page.getByText("תקופת ה-Premium הסתיימה", { exact: true }).waitFor();
+  await add.click();
+  await page.getByRole("dialog", { name: "תקופת ה-Premium הסתיימה" }).waitFor();
+  await page.keyboard.press("Escape");
+  await change("reset_trial", trial);
+  await enter.click();
+  await page.getByRole("dialog", { name: 'מצב "מי הגיע" זמין ב-Premium' }).waitFor();
+  await page.keyboard.press("Escape");
+  await add.click();
+  await page.getByRole("heading", { name: "הוסף אורח", exact: true }).waitFor();
+  console.log("PASS external grant, revoke in reception and Trial reset on same open tab");
+}
+
+async function run(browser, owner, shared, manager, mobile, admin) {
   const context = await browser.newContext({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
     isMobile: mobile,
@@ -407,7 +401,10 @@ async function run(browser, owner, shared, manager, mobile, downgrade) {
       const origin = new URL(route.request().url()).origin;
       return origin === app || origin === API_URL ? route.continue() : route.abort();
     });
-    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321)\/)/, (ws) => ws.close());
+    await context.routeWebSocket(/^wss?:\/\/(?!127\.0\.0\.1:(8097|54321|45321)\/)/, (ws) =>
+      ws.close(),
+    );
+    await context.clock.install();
     const page = await context.newPage();
     const seen = watchSharedRequests(page, shared);
     try {
@@ -431,38 +428,45 @@ async function run(browser, owner, shared, manager, mobile, downgrade) {
     await picker(page).selectOption(shared.id);
     await checkOverview(page, withManagement);
     checkSources(seen, withManagement);
+    const downgrade = withManagement && !mobile;
     if (downgrade) {
       await checkDowngrade(page, owner, manager, shared.id, seen);
       await checkNavigation(page, mobile, "guest_manager");
+    }
+    // Start as guest manager on mobile and use the downgraded account on desktop.
+    if (downgrade || (mobile && !withManagement)) {
+      await checkPlanChanges(page, admin, shared.id, seen);
     }
   } finally {
     await context.close();
   }
 }
 
-const browser = await chromium.launch();
+const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
+let admin;
 try {
   const owner = await account();
   const shared = await seed(owner);
+  admin = await account();
+  checked(
+    await service.from("user_roles").insert({ user_id: admin.id, role: "admin" }),
+    "local admin",
+  );
   for (const role of ["guest_manager", "event_manager"]) {
     const manager = await invite(owner, shared.id, role);
-    await run(browser, owner, shared, manager, true, false);
-    await run(browser, owner, shared, manager, false, role === "event_manager");
+    await run(browser, owner, shared, manager, true, admin);
+    await run(browser, owner, shared, manager, false, admin);
   }
 } finally {
   try {
     await browser.close();
   } finally {
-    // Removing collaborators first allows the event owner's cascade.
-    let failed = false;
-    for (const id of created.reverse()) {
-      try {
-        checked(await service.auth.admin.deleteUser(id), "cleanup");
-      } catch {
-        failed = true;
-      }
-    }
-    if (failed) throw Error("Local dashboard cleanup failed");
+    if (admin)
+      checked(
+        await service.from("user_roles").delete().eq("user_id", admin.id).eq("role", "admin"),
+        "admin cleanup",
+      );
+    await cleanupAccounts();
   }
 }
 console.log(

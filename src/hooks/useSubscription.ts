@@ -53,7 +53,8 @@ export function useSubscription(
     queryKey: subscriptionQueryKey(eventId, includeExpenseCount),
     enabled: !!eventId,
     refetchOnWindowFocus: true,
-    refetchInterval: includeExpenseCount ? 60_000 : false,
+    // An admin can change the plan while a collaborator is on a non-budget screen.
+    refetchInterval: 60_000,
     queryFn: async () => {
       if (!eventId) return { subscription: null, expenseCount: 0 };
 
