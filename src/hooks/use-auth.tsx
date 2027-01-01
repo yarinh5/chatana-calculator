@@ -35,6 +35,8 @@ type AuthState = {
 
 const AuthContext = createContext<AuthState | undefined>(undefined);
 
+const ACCOUNT_CHECK_TIMEOUT_MS = 15_000;
+
 // Keep the original login, invitation or recovery flow mounted but inert until
 // we know which account may continue. Escape cannot dismiss verification.
 function AccountCheck({
@@ -147,15 +149,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (target !== activeSession.current) return;
       const request = ++profileRequest.current;
       const userId = target.user.id;
+      const current = () => target === activeSession.current && request === profileRequest.current;
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), ACCOUNT_CHECK_TIMEOUT_MS);
       const [profileRead, roleRead] = await Promise.allSettled([
         supabase
           .from("profiles")
           .select("id,email,full_name,is_active,created_at")
           .eq("id", userId)
-          .maybeSingle(),
-        supabase.from("user_roles").select("role").eq("user_id", userId),
+          .abortSignal(controller.signal)
+          .maybeSingle()
+          .then((result) => {
+            // A suspended account can never continue, regardless of its role.
+            if (!result.error && result.data?.id === userId && result.data.is_active === false)
+              controller.abort();
+            return result;
+          }),
+        supabase
+          .from("user_roles")
+          .select("role")
+          .eq("user_id", userId)
+          .abortSignal(controller.signal)
+          .then((result) => {
+            // Remove admin access immediately. Granting access still needs both reads.
+            if (current() && !result.error && !result.data.some(({ role }) => role === "admin"))
+              setIsAdmin(false);
+            return result;
+          }),
       ]);
-      if (target !== activeSession.current || request !== profileRequest.current) return;
+      window.clearTimeout(timer);
+      if (!current()) return;
       const prof =
         profileRead.status === "fulfilled" && !profileRead.value.error
           ? profileRead.value.data
@@ -183,8 +206,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (!prof || !roles) {
         // On a transient background failure keep the verified same-account flow.
-        // A successful role read still takes effect if admin was removed.
-        if (roles && !roles.some(({ role }) => role === "admin")) setIsAdmin(false);
         setVerification((state) => (state === "ready" ? state : "failed"));
         return;
       }

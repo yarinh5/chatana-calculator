@@ -10,10 +10,11 @@ let stage;
 
 async function verify(person, scenario, invite, shared) {
   const restore = scenario === "restore";
+  const stalled = scenario === "stalled";
   const suspended = scenario === "suspended";
   const join = scenario === "invitation";
   const logout = scenario === "logout";
-  const mobile = join || logout;
+  const mobile = join || logout || stalled;
   const context = await browser.newContext({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 860 },
     hasTouch: mobile,
@@ -22,6 +23,7 @@ async function verify(person, scenario, invite, shared) {
     reducedMotion: "reduce",
   });
   context.setDefaultTimeout(8000);
+  if (stalled) await context.clock.install();
   const page = await context.newPage();
   const button = (name) => page.getByRole("button", { name, exact: true });
   const failed = page.getByText("לא הצלחנו לאמת את פרטי החשבון", { exact: true });
@@ -60,6 +62,7 @@ async function verify(person, scenario, invite, shared) {
           await release.promise;
         }
         if (reads === 1 || logout) {
+          if (stalled) await release.promise;
           if (restore || scenario === "missing-role")
             return route.fulfill({ status: 200, json: [] });
           return route.fulfill({ status: 403, json: { message: "private-test-diagnostic" } });
@@ -71,7 +74,18 @@ async function verify(person, scenario, invite, shared) {
     await page.goto(app + (join ? "/workspace/join/" + invite.token : "/login"));
     await page.locator("input[type=email]").fill(person.email);
     await page.locator("input[type=password]").fill(person.password);
+    const waiting = stalled
+      ? page.waitForRequest(
+          (r) => r.method() === "GET" && new URL(r.url()).pathname === "/rest/v1/" + target,
+        )
+      : null;
     await button("התחבר").click();
+    if (waiting) {
+      stage = "stalled initial verification";
+      await waiting;
+      await page.clock.fastForward(20_000);
+      await failed.waitFor();
+    }
     if (restore) {
       await page.waitForURL(app + "/dashboard");
       await page.getByLabel("בחירת Workspace").waitFor();
@@ -195,6 +209,7 @@ try {
     "suspend",
   );
   for (const scenario of [
+    "stalled",
     "invitation",
     "admin",
     "restore",

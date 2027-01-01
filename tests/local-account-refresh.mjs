@@ -31,6 +31,7 @@ async function run(actor, other, scenario) {
   const picker = page.getByLabel("בחירת Workspace");
   const heading = page.getByRole("heading", { name: "ניהול משתמשים", exact: true });
   const release = Promise.withResolvers();
+  const delayed = Promise.withResolvers();
   let selectedEvent;
   try {
     await context.routeWebSocket("**/*", (socket) => socket.close());
@@ -52,12 +53,14 @@ async function run(actor, other, scenario) {
         const mine = (key) => searchParams.get(key) === "eq." + actor.id;
         if (pathname === "/rest/v1/profiles" && mine("id")) {
           checks++;
+          if (mode === "revoked" && demote) await delayed.promise;
           if (mode === "offline") await release.promise;
           if (mode === "offline" || (demote && mode === "revoked"))
             return route.fulfill({ status: 500, json: { message: "profile offline" } });
         }
         if (pathname === "/rest/v1/user_roles" && mine("user_id")) {
           roles++;
+          if (mode === "revoked" && !demote) await delayed.promise;
           if (mode === "offline" || (!demote && mode === "revoked"))
             return route.fulfill({ status: 500, json: { message: "roles offline" } });
         }
@@ -130,7 +133,18 @@ async function run(actor, other, scenario) {
     stage = scenario + " active tab after server revocation";
     mode = "revoked";
     // Stay on the same tab, with the original token and no focus or input events.
+    const decisive = page.waitForResponse((response) => {
+      const { origin, pathname, searchParams } = new URL(response.url());
+      return (
+        response.ok() &&
+        response.request().method() === "GET" &&
+        origin === API_URL &&
+        pathname === "/rest/v1/" + (demote ? "user_roles" : "profiles") &&
+        searchParams.get(demote ? "user_id" : "id") === "eq." + actor.id
+      );
+    });
     await page.clock.fastForward(61_000);
+    await decisive;
     assert.ok(workspaceReads >= 2, "the visible tab reached a refresh cycle");
     if (demote) {
       await page.waitForURL(app + "/dashboard");
@@ -140,6 +154,10 @@ async function run(actor, other, scenario) {
       stage = "discard admin-only workspaces even with the list unavailable";
       assert.equal(await picker.count(), 0);
       await page.getByRole("heading", { name: "פירוט ההוצאות" }).waitFor();
+      delayed.resolve();
+      await page.waitForLoadState("networkidle");
+      assert.equal(page.url(), app + "/dashboard");
+      assert.equal(await picker.count(), 0);
       assert.equal(logouts, 0);
     } else {
       await page.waitForURL(app + "/login?reason=suspended");
@@ -149,6 +167,7 @@ async function run(actor, other, scenario) {
     assert.deepEqual({ checks, roles, logins }, { checks: 3, roles: 3, logins: 1 });
     console.log("PASS", scenario, "without token refresh", browser.browserType().name());
   } finally {
+    delayed.resolve();
     release.resolve();
     await context.close();
   }
