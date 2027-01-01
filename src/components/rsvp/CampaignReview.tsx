@@ -24,6 +24,7 @@ type Props = {
   draftVersion: number | null;
   senderSource: CampaignOffer["senderSource"];
   plannedInstant: number | null;
+  invalidSchedule: boolean;
   recipients: readonly RecipientPreview[];
   rows: ReadonlyMap<string, RsvpRow>;
   onRefreshRows: () => Promise<boolean>;
@@ -74,7 +75,9 @@ export function CampaignReview(props: Props) {
             מועד מתוכנן
           </dt>
           <dd className="mt-1 font-semibold">
-            {plannedInstant === null ? (
+            {props.invalidSchedule ? (
+              "מועד לא תקין"
+            ) : plannedInstant === null ? (
               "לא נקבע מועד"
             ) : (
               <>

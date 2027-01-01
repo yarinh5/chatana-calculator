@@ -252,10 +252,24 @@ export function RsvpCampaignDraft({
     setAcceptedDates(null);
   }, [dateChoice, canEdit]);
   const [plannedSendLocal, setPlannedSendLocal] = useState("");
+  const scheduleField = useRef<HTMLInputElement>(null);
+  const scheduleNoticeId = useId();
+  const [partialSchedule, setPartialSchedule] = useState(false);
   const plannedInstant = useMemo(
     () => plannedCampaignInstant(plannedSendLocal),
     [plannedSendLocal],
   );
+  const scheduleError = partialSchedule
+    ? "השלימו את התאריך והשעה של השליחה או נקו את המועד."
+    : plannedSendLocal && plannedInstant === null
+      ? "בדקו שהתאריך והשעה מלאים ותקינים. במעבר שעון בחרו שעה שמופיעה פעם אחת בשעון ישראל."
+      : null;
+  // An empty native field can have a partial segment without emitting input.
+  // Check it when typing and on blur, before actions outside the field.
+  const checkSchedule = (event: React.SyntheticEvent<HTMLInputElement>) =>
+    setPartialSchedule(event.currentTarget.validity.badInput);
+  const checkDate = (event: React.SyntheticEvent<HTMLInputElement>) =>
+    setPartialDate(event.currentTarget.validity.badInput);
   const [exampleGuestId, setExampleGuestId] = useState("");
   const [showLinkOptions, setShowLinkOptions] = useState(false);
   const [links, setLinks] = useState<Record<string, IssuedRsvpLink>>({});
@@ -379,6 +393,8 @@ export function RsvpCampaignDraft({
       setCoupleNames("");
       setVenueName("");
       setDate(weddingDate ?? "");
+      setPartialDate(false);
+      setPartialSchedule(false);
       setPlannedSendLocal("");
       setLinks({});
       setSavingNames(false);
@@ -477,6 +493,7 @@ export function RsvpCampaignDraft({
       setDate(draft.weddingDate);
       setPartialDate(false);
       setAcceptedDates(null);
+      setPartialSchedule(false);
       setPlannedSendLocal(draft.plannedSendLocal ?? "");
       setDraftVersion(saved?.version ?? null);
       setSavedDraftJson(stored ? serializeCampaignDraft(stored) : null);
@@ -511,14 +528,15 @@ export function RsvpCampaignDraft({
     plannedSendLocal,
   };
   const currentDraftJson = serializeCampaignDraft(draftToSave);
+  const partialInput = partialDate || partialSchedule;
+  const planSaved = !partialInput && savedDraftJson === currentDraftJson;
   const recipientNames = recipientNamesQuery.data ?? EMPTY_RECIPIENT_NAMES;
   const hasNameEdits = Object.entries(firstNames).some(
     ([id, edit]) => !matchesSavedName(recipientNames[id], edit),
   );
   const hasPlanEdits =
     initialDraftJson !== null &&
-    currentDraftJson !== initialDraftJson &&
-    currentDraftJson !== savedDraftJson;
+    (partialInput || (currentDraftJson !== initialDraftJson && !planSaved));
   const hasUnsavedEdits = editing && (hasPlanEdits || hasNameEdits);
 
   const draftWarning =
@@ -544,7 +562,7 @@ export function RsvpCampaignDraft({
 
   const reloadSavedDraft = () => {
     if (savingDraft || savingNames || issuingRef.current) return;
-    if (importedGuestIds || draftNotice || savedDraftJson !== currentDraftJson) {
+    if (importedGuestIds || draftNotice || !planSaved) {
       const warning = [
         "הגרסה השמורה תחליף את הנוסח, הנמענים והגדרות הטיוטה בחלון הזה.",
         importedGuestIds && "ייתכן שהיא כוללת קבוצות מחוץ לייבוא הנוכחי.",
@@ -771,10 +789,9 @@ export function RsvpCampaignDraft({
     ? dateBlock
     : containsPersonalRsvpLink(template, coupleNames, venueName, draftToSave.category)
       ? PERSONAL_LINK_ERROR
-      : plannedSendLocal && plannedInstant === null
-        ? "שעה זו חסרה או מופיעה פעמיים בשעון ישראל. בחרו שעה אחרת."
-        : (filterError ??
-          (metadataSelection && !metadataReady ? "יש לרענן את נתוני המסנן לפני השמירה." : null));
+      : (scheduleError ??
+        filterError ??
+        (metadataSelection && !metadataReady ? "יש לרענן את נתוני המסנן לפני השמירה." : null));
   const currentLinks = useMemo(() => {
     const nowMs = Math.max(linkClock, Date.now());
     return Object.fromEntries(
@@ -1039,7 +1056,7 @@ export function RsvpCampaignDraft({
           : needsFirstName &&
               (nameReview.changes.length || nameReview.conflicts.size || nameReview.invalid.size)
             ? "שמרו את שמות הפנייה שבחרתם לפני קבלת הצעה."
-            : savedDraftJson !== currentDraftJson || draftVersion === null
+            : !planSaved || draftVersion === null
               ? "שמרו את הטיוטה כדי לשמור את בחירת הנמענים ואת הנוסח."
               : null;
   const examples = result.preflight.filter((recipient) => recipient.problems.length === 0);
@@ -1276,7 +1293,7 @@ export function RsvpCampaignDraft({
               !previousReady ||
               !rowsSourceReady ||
               rowsRefreshing ||
-              (savedDraftJson !== null && savedDraftJson === currentDraftJson)
+              planSaved
             }
             onClick={() => void saveDraft()}
             className="rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50"
@@ -1315,18 +1332,18 @@ export function RsvpCampaignDraft({
         {!draftNotice &&
           (savedDraftJson === null
             ? "הטיוטה עדיין לא נשמרה."
-            : savedDraftJson === currentDraftJson
+            : planSaved
               ? "כל שינויי התכנון נשמרו."
               : "יש שינויי תכנון שלא נשמרו.")}
         {hasNameEdits && " עריכות לשמות פנייה נשמרות בנפרד. בדקו אותן לפני סגירה."}
       </p>
-      {reminderGuestIds && !draftRequest.savedOnly && savedDraftJson !== currentDraftJson && (
+      {reminderGuestIds && !draftRequest.savedOnly && !planSaved && (
         <p className="rounded-xl bg-secondary/60 p-3 text-sm">
           טיוטת תזכורת · הבחירה התחילה מהקבוצות שסוננו במעקב הקמפיין. בדקו את הנוסח ואת המספרים
           העדכניים לפני שמירה. שמירה תעדכן את הטיוטה המשותפת לאירוע.
         </p>
       )}
-      {importedGuestIds && savedDraftJson !== currentDraftJson && (
+      {importedGuestIds && !planSaved && (
         <p className="rounded-xl bg-secondary/60 p-3 text-sm">
           {selectionKind === "manual" &&
           effectiveManualIds.size === importedGuestIds.length &&
@@ -1409,13 +1426,37 @@ export function RsvpCampaignDraft({
           <label className="block text-sm font-medium">
             מועד שליחה מוצע לפי שעון ישראל (לא חובה)
             <input
+              ref={scheduleField}
               type="datetime-local"
               dir="ltr"
               className="mt-1 block min-h-11 min-w-0 w-full max-w-sm rounded-xl border border-input bg-background px-3"
               value={plannedSendLocal}
+              aria-invalid={!!scheduleError}
+              aria-describedby={scheduleError ? scheduleNoticeId : undefined}
+              onInput={checkSchedule}
+              onKeyUp={checkSchedule}
+              onBlur={checkSchedule}
               onChange={(event) => setPlannedSendLocal(event.target.value)}
             />
           </label>
+          {scheduleError && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <p id={scheduleNoticeId} role="alert" className="text-sm text-destructive">
+                {scheduleError}
+              </p>
+              <button
+                type="button"
+                className="min-h-11 rounded-lg border border-border bg-card px-3"
+                onClick={() => {
+                  if (scheduleField.current) scheduleField.current.value = "";
+                  setPartialSchedule(false);
+                  setPlannedSendLocal("");
+                }}
+              >
+                ניקוי מועד השליחה
+              </button>
+            </div>
+          )}
           <p className="mt-1 text-xs text-muted-foreground">
             {plannedInstant !== null && plannedInstant <= Date.now() ? "המועד המוצע עבר. " : ""}
             המועד נשמר בטיוטה בלבד. לא תופעל שליחה אוטומטית.
@@ -1537,11 +1578,14 @@ export function RsvpCampaignDraft({
           </button>
         </div>
       ) : null}
-      {!invalidDate && planningError && (!reviewAvailable || planningError !== result.error) && (
-        <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
-          {planningError}
-        </p>
-      )}
+      {!invalidDate &&
+        planningError &&
+        planningError !== scheduleError &&
+        (!reviewAvailable || planningError !== result.error) && (
+          <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
+            {planningError}
+          </p>
+        )}
       {canViewGuests && !metadataReady && !metadataQuery.error && (
         <p role="status" className="text-sm text-muted-foreground">
           מרעננים קטגוריות וצדדים של כל קבוצות ההזמנה...
@@ -1606,7 +1650,9 @@ export function RsvpCampaignDraft({
             value={invalidDate ? "" : date}
             aria-invalid={invalidDate}
             aria-describedby={dateNotice ? dateNoticeId : undefined}
-            onInput={(event) => setPartialDate(event.currentTarget.validity.badInput)}
+            onInput={checkDate}
+            onKeyUp={checkDate}
+            onBlur={checkDate}
             onChange={(event) => setDate(event.target.value)}
             className="mt-1 min-h-11 w-full rounded-xl border border-input bg-background px-3"
           />
@@ -1813,6 +1859,7 @@ export function RsvpCampaignDraft({
         draftVersion={draftVersion}
         senderSource={senderSource}
         plannedInstant={plannedInstant}
+        invalidSchedule={!!scheduleError}
         recipients={result.preflight}
         countAvailable={reviewAvailable && !result.error}
         refreshing={reviewAvailable && !selectionSourceReady}

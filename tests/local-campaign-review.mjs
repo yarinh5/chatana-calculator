@@ -1,6 +1,7 @@
 // Start tests/local-browser-qa.mjs with --campaign-review first, then run:
 // node --experimental-strip-types tests/local-campaign-review.mjs <wedding-os-qa directory> [Playwright package root]
 // To check the regular build path, omit the server switch and append --without-provider to this test.
+// With --campaign-review, --timing-only runs just the two timing and recipient-change scenarios.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -14,6 +15,8 @@ import { createCampaignStore } from "../supabase/functions/_shared/rsvp-campaign
 
 const [, , directory, packageRoot] = process.argv;
 const withoutProvider = process.argv.includes("--without-provider");
+const timingOnly = process.argv.includes("--timing-only");
+if (timingOnly && withoutProvider) throw Error("Timing checks require local review mode");
 const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, db } = localCampaignStack(directory);
 const app = "http://127.0.0.1:8097";
 const options = {
@@ -852,7 +855,7 @@ async function checkHistory(page, fixture, mobile) {
   assert.equal(await cancel.count(), 0);
 }
 
-async function exercise(page, credentials, mobile, fixture) {
+async function exercise(page, credentials, mobile, fixture, timingSeed) {
   try {
     await page.goto(app + "/login");
     await page.locator('input[type="email"]').fill(credentials.email);
@@ -900,6 +903,105 @@ async function exercise(page, credentials, mobile, fixture) {
     fixture.verifyQueue(false);
   };
   await quote();
+  if (timingSeed) {
+    const { owner, eventId, draft, version } = timingSeed;
+    const timing = page.locator('input[type="datetime-local"]');
+    const save = button(page, "שמור טיוטה");
+    const saved = page.getByText("כל שינויי התכנון נשמרו.", { exact: true });
+    const reload = button(page, "טען גרסה שמורה");
+    const clear = button(page, "ניקוי מועד השליחה");
+    const stored = async () => {
+      const [row] = checked(
+        await owner.rpc("get_workspace_rsvp_campaign_draft", { _event_id: eventId }),
+        "verify unchanged schedule",
+      );
+      assert.equal(row.version, version);
+      assert.equal(row.draft.plannedSendLocal, draft.plannedSendLocal);
+    };
+    const partial = async () => {
+      await timing.focus();
+      if (fixture.scheduled) await timing.press("End");
+      await timing.press(fixture.scheduled ? "Backspace" : "1");
+      assert.ok(
+        await timing.evaluate((el) => el.validity.badInput || (el.value && el.value.length < 16)),
+        "Expected an incomplete native timestamp",
+      );
+    };
+    await checkbox.check();
+    assert.ok(await confirm.isEnabled());
+    await partial();
+    const state = {
+      saved: await saved.isVisible(),
+      saveEnabled: await save.isEnabled(),
+      approved: (await confirm.isVisible()) && (await confirm.isEnabled()),
+    };
+    console.log(fixture.scheduled ? "Partial scheduled time" : "Partial new time", state);
+    assert.deepEqual(state, { saved: false, saveEnabled: false, approved: false });
+    assert.equal(await timing.getAttribute("aria-invalid"), "true");
+    await region.getByText("מועד לא תקין", { exact: true }).waitFor();
+    assert.ok(await price.isDisabled());
+    await stored();
+    let guarded = false;
+    page.once("dialog", async (d) => {
+      guarded = d.type() === "confirm";
+      await d.dismiss();
+    });
+    await reload.click();
+    assert.ok(guarded, "Reload must not silently clear the incomplete edit");
+    await clear.click();
+    assert.equal(await timing.inputValue(), "");
+    assert.equal(await timing.evaluate((el) => el.validity.badInput), false);
+    assert.equal(await timing.getAttribute("aria-invalid"), "false");
+    assert.equal(await save.isEnabled(), fixture.scheduled);
+    assert.equal(await price.isDisabled(), fixture.scheduled);
+    // A complete but nonexistent minute is also different from no schedule.
+    await timing.fill("2027-03-26T02:15");
+    await region.getByText("מועד לא תקין", { exact: true }).waitFor();
+    assert.ok((await save.isDisabled()) && (await price.isDisabled()));
+    page.once("dialog", (d) => d.accept());
+    await reload.click();
+    await saved.waitFor();
+    assert.equal(await timing.inputValue(), draft.plannedSendLocal);
+    assert.equal(await timing.getAttribute("aria-invalid"), "false");
+    if (!fixture.scheduled) {
+      const date = page.getByLabel("תאריך החתונה", { exact: true });
+      await date.press("1");
+      await date.blur();
+      assert.equal(await date.getAttribute("aria-invalid"), "true");
+      assert.ok(
+        !(await saved.isVisible()) && (await price.isDisabled()) && (await save.isDisabled()),
+      );
+      await button(page, "ניקוי תאריך החתונה").click();
+      await saved.waitFor();
+    }
+    await quote();
+    await checkbox.check();
+    await fixture.changePhone();
+    await button(page, "רענן נמענים וקטגוריות לפני בדיקת הקמפיין").click();
+    await confirm.waitFor({ state: "hidden" });
+    assert.ok(await price.isDisabled(), "No price until the new destination has a greeting");
+    assert.deepEqual(fixture.calls, ["quote", "quote"]);
+    await stored();
+    if (fixture.scheduled) {
+      await partial();
+      await clear.click();
+      await save.click();
+      await saved.waitFor();
+      const [cleared] = checked(
+        await owner.rpc("get_workspace_rsvp_campaign_draft", { _event_id: eventId }),
+        "read explicitly cleared schedule",
+      );
+      assert.equal(cleared.version, version + 1);
+      assert.equal(cleared.draft.plannedSendLocal, "");
+      assert.equal(cleared.draft.template, draft.template);
+    }
+    fixture.verifyQueue(false);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    console.log(
+      "PASS incomplete time, explicit clear, DST, restore, changed destination, no dispatch",
+    );
+    return;
+  }
   const expected = mobile || fixture.scheduled ? ["quote"] : ["quote", "quote"];
   if (mobile && !fixture.scheduled) {
     await checkbox.check();
@@ -1306,7 +1408,11 @@ async function reviewWeddingDate(page, credentials, seedData, fixture) {
     "PASS dated preview detects concurrent rescheduling before pricing or link replacement, one reviewed quote, missing date blocked",
   );
 }
-async function run(browser, mobile, scheduled = false, missingAck = false, dateReview = false) {
+async function run(
+  browser,
+  mobile,
+  { scheduled = false, missingAck = false, dateReview = false, timing = false } = {},
+) {
   const credentials = {
     email: "qa-review-" + randomUUID() + "@example.test",
     password: randomUUID() + randomUUID(),
@@ -1350,7 +1456,7 @@ async function run(browser, mobile, scheduled = false, missingAck = false, dateR
     });
     const check = dateReview
       ? reviewWeddingDate(page, credentials, seedData, fixture)
-      : exercise(page, credentials, mobile, fixture);
+      : exercise(page, credentials, mobile, fixture, timing ? seedData : null);
     await Promise.race([check, failedRoute.promise]);
   } finally {
     try {
@@ -1362,19 +1468,26 @@ async function run(browser, mobile, scheduled = false, missingAck = false, dateR
 }
 const browser = await (process.argv.includes("--webkit") ? webkit : chromium).launch();
 try {
-  if (!withoutProvider) await run(browser, true, false, false, true);
-  await run(browser, true);
-  await run(browser, false);
   if (!withoutProvider) {
-    await run(browser, true, true);
-    await run(browser, false, true);
-    await run(browser, true, false, true);
+    await run(browser, false, { scheduled: true, timing: true });
+    await run(browser, true, { timing: true });
+  }
+  if (!timingOnly) {
+    if (!withoutProvider) await run(browser, true, { dateReview: true });
+    await run(browser, true);
+    await run(browser, false);
+    if (!withoutProvider) {
+      await run(browser, true, { scheduled: true });
+      await run(browser, false, { scheduled: true });
+      await run(browser, true, { missingAck: true });
+    }
   }
 } finally {
   await browser.close();
 }
-console.log(
-  withoutProvider
-    ? "PASS mobile and desktop unavailable pricing without review requests"
-    : "PASS mobile and desktop saved campaign review, stale recipient, quote invalidation, explicit approval, dropped response, one claim, scheduled cancellation, receipt totals, per-group delivery, stale summary, missing provider ACK and lookup recovery",
-);
+if (!timingOnly)
+  console.log(
+    withoutProvider
+      ? "PASS mobile and desktop unavailable pricing without review requests"
+      : "PASS mobile and desktop saved campaign review, stale recipient, quote invalidation, explicit approval, dropped response, one claim, scheduled cancellation, receipt totals, per-group delivery, stale summary, missing provider ACK and lookup recovery",
+  );
