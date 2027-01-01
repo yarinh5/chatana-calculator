@@ -536,15 +536,6 @@ export default function GuestList({
     return ok;
   };
 
-  const handleAddGuest = async (...args: Parameters<typeof addGuest>) => {
-    if (blockStaleGuestList()) return false;
-    if (effectiveReadOnly) {
-      openBlocked(subscription.isExpired ? expiredReason : "generic");
-      return false;
-    }
-    return await addGuest(...args);
-  };
-
   const handleImportGuests = async (...args: Parameters<typeof importGuests>) => {
     if (blockStaleGuestList()) return { status: "denied" as const, savedCount: 0 };
     if (effectiveReadOnly) {
@@ -1083,13 +1074,21 @@ export default function GuestList({
         )}
       </main>
 
-      <AddGuestModal
-        open={showAdd}
-        onClose={() => setShowAdd(false)}
-        onAdd={handleAddGuest}
-        categories={guestCategories.categories}
-        categoriesAvailable={categoriesAvailable}
-      />
+      {showAdd && guestEventId && (
+        <AddGuestModal
+          key={guestEventId}
+          onClose={() => setShowAdd(false)}
+          onAdd={addGuest}
+          readOnly={effectiveReadOnly}
+          listUnavailable={!!guestsError}
+          guests={allGuests}
+          onRefresh={() => reloadGuests()}
+          categories={guestCategories.categories}
+          categoriesAvailable={
+            categoriesAvailable && !guestCategories.readFailed && !guestCategories.refreshing
+          }
+        />
+      )}
       <ImportGuestModal
         key={`import:${guestEventId ?? "no-event"}`}
         open={showImport}

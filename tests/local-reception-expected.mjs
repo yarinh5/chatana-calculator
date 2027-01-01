@@ -150,13 +150,10 @@ async function insertDuringReview(page, mobile, fixture) {
   const holdRead = async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     const response = await route.fetch({ timeout: 8000 });
-    snapshot.resolve();
+    snapshot.resolve(route.request());
     await release.promise;
     await route.fulfill({ response });
   };
-  const received = page.waitForResponse(
-    (r) => r.request().method() === "POST" && r.url().includes("/rpc/list_workspace_guests"),
-  );
   await page.route(list, holdRead);
   const timer = setTimeout(() => snapshot.reject(new Error("No guest list response")), 10000);
   try {
@@ -184,6 +181,8 @@ async function insertDuringReview(page, mobile, fixture) {
       await button(page, "הוסף אורח").click();
       await page.getByLabel("שם מלא *", { exact: true }).fill(newcomer);
       await button(page, "הוסף לרשימה").click();
+      // The dialog keeps keyboard focus until the write has been confirmed.
+      await page.getByRole("dialog", { name: "הוסף אורח" }).waitFor({ state: "hidden" });
     }
     await search.fill(newcomer);
     await page.getByText(newcomer, { exact: true }).filter({ visible: true }).first().waitFor();
@@ -191,7 +190,9 @@ async function insertDuringReview(page, mobile, fixture) {
     clearTimeout(timer);
     release.resolve();
   }
-  await (await received).finished();
+  const response = await (await snapshot.promise).response();
+  assert.ok(response?.ok());
+  await response.finished();
   await page.unroute(list, holdRead);
   stage = "superseded guest read leaves the conflict visible";
   await retry.waitFor();
