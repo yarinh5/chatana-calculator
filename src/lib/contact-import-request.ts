@@ -73,7 +73,10 @@ export function existingCampaignOptions(
   const savedIds = new Set(receipts.map((receipt) => receipt.guestId));
   const savedPhones = new Set(receipts.map((receipt) => normalizePhone(receipt.phone)));
   rows.forEach((row, index) => {
-    if (row.status !== "existing_guest" || !row.matchedPhone) return;
+    // A missing card name blocks creation, but a group already matched by ID
+    // and phone supplies its own name. A match with another local card cannot.
+    const unnamedMatch = row.status === "missing_name" && row.existingGuestId;
+    if (!row.matchedPhone || (row.status !== "existing_guest" && !unnamedMatch)) return;
     // If the server skipped a duplicate on save, only the submitted number
     // is known. Never attach the other numbers from an earlier draft to it.
     const matches = [

@@ -167,6 +167,43 @@ try {
     await dialog.getByRole("tab", { name: "סקירה ושמירה" }).tap();
   }
 
+  stage = "existing groups on phone-only cards";
+  const numbers = ["050-100-0801", "+972501000802", "0501000803", "0501000899"];
+  if (mobile) {
+    await reviewPicker(numbers.map((phone) => ({ tel: [phone] })));
+  } else {
+    await button(page, "ייבוא אנשי קשר מהטלפון").click();
+    await dialog.getByLabel("בחירת קובצי אנשי קשר", { exact: true }).setInputFiles({
+      name: "numbers.vcf",
+      mimeType: "text/vcard",
+      buffer: Buffer.from(
+        numbers
+          .map((phone) =>
+            ["BEGIN:VCARD", "VERSION:3.0", "FN:", "TEL:" + phone, "END:VCARD"].join("\r\n"),
+          )
+          .join("\r\n"),
+      ),
+    });
+    await dialog.getByRole("tab", { name: "סקירה ושמירה" }).click();
+  }
+  await dialog.getByText(/המספר משויך לקבוצה משפחת שקד/).waitFor();
+  await dialog.getByText("המספר משויך לכמה קבוצות באירוע.").waitFor();
+  assert.equal(await dialog.getByRole("checkbox", { name: /^צירוף לטיוטה/ }).count(), 2);
+  assert.equal(await check(first).isChecked(), false);
+  assert.equal(await check(second).isChecked(), false);
+  assert.ok(await selected.isDisabled());
+  await button(dialog, "בחירת כל הקבוצות הקיימות (2)").click();
+  await selected.click();
+  await verifyRecipients({ [first.id]: "נועה", [second.id]: "אורי" });
+  await close.click();
+  assert.deepEqual(writes, []);
+  assert.deepEqual(await guests(), initialGroups);
+  assert.deepEqual(await names(), initialNames);
+  console.log(
+    "PASS phone-only cards offer just the two unique existing groups with saved greetings and no writes",
+  );
+  await page.reload();
+
   stage = "searching a rejected line must not bulk select an unrelated destination";
   if (mobile) {
     await reviewPicker([

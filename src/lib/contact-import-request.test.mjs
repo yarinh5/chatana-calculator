@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseContactCsv, prepareContactPreview, sharedContactPhones } from "./contact-import.ts";
+import {
+  fromPickedContacts,
+  parseContactCsv,
+  parseVCardContacts,
+  prepareContactPreview,
+  sharedContactPhones,
+} from "./contact-import.ts";
 import {
   newContactImportRequestId,
   contactImportPayload,
@@ -152,6 +158,36 @@ test("existing groups require a unique current match and never replace receipts 
     existingCampaignOptions(contacts, current, [{ guestId: "different", phone }]).has(0),
     false,
   );
+});
+
+test("a phone-only card can offer its unique existing group without suggesting a greeting", () => {
+  const phone = "+972500000000";
+  const group = { id: "original", phone, full_name: "משפחת לוי" };
+  const current = new Map([[phone, group]]);
+  const option = { guestId: group.id, phone, existing: true };
+  const selected = new Map([[group.id, option]]);
+  const results = [
+    fromPickedContacts([{ tel: ["050-000-0000"] }]),
+    parseVCardContacts("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:\r\nTEL:0500000000\r\nEND:VCARD"),
+  ].map((contacts) => {
+    const rows = prepareContactPreview(contacts, [group]);
+    const unmatched = prepareContactPreview(
+      [{ fullName: "דנה", phones: [phone] }, ...contacts],
+      [],
+    );
+    assert.equal(unmatched[1].matchedPhone, phone);
+    assert.equal(unmatched[1].existingGuestId, undefined);
+    assert.equal(rows[0].status, "missing_name");
+    assert.equal(existingCampaignOptions(unmatched, current, []).size, 0);
+    assert.equal(existingCampaignOptions(rows, current, [option]).size, 0);
+    assert.equal(existingCampaignOptions(rows, new Map(), []).size, 0);
+    assert.equal(existingCampaignOptions(rows, new Map([[phone, null]]), []).size, 0);
+    const reassigned = new Map([[phone, { id: "replacement" }]]);
+    assert.equal(existingCampaignOptions(rows, reassigned, []).size, 0);
+    assert.equal(existingCampaignGreetings(rows, selected, sharedContactPhones(rows)).size, 0);
+    return existingCampaignOptions(rows, current, []).get(0)?.get(phone);
+  });
+  assert.deepEqual(results, [option, option]);
 });
 
 test("each distinct number on a family card must still point to its original group", () => {
