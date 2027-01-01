@@ -3,6 +3,8 @@ import { SIDES, type GuestSide } from "./guest-domain.ts";
 export type RawContact = {
   fullName: string;
   phones: string[];
+  /** Unique preferred destination on a multi-number vCard, never a decision to invite. */
+  preferredPhone?: string;
   /** Structured or reviewed. Empty suppresses first-name guesses, including surname-only cards. */
   givenName?: string;
   photo?: Blob;
@@ -237,6 +239,7 @@ export function separateContactNumbers(
       phones: [phone],
       normalizedPhones: [phone],
       selectedPhone: phone,
+      preferredPhone: undefined,
       matchedPhone: undefined,
       sharedPhoneIndexes: shared.has(phone) ? [0] : undefined,
       givenName: changed ? "" : row.givenName,
@@ -956,6 +959,7 @@ export function readVCardHeader(lines: readonly string[], index: number) {
   let base64 = false;
   let nonPhone = false;
   let phone = false;
+  const preferences: number[] = [];
   const fragments: string[] = [];
   let start = 0;
   for (;;) {
@@ -974,7 +978,10 @@ export function readVCardHeader(lines: readonly string[], index: number) {
       } else if (/^ENCODING=(?:QUOTED-PRINTABLE|"QUOTED-PRINTABLE")$/i.test(part))
         quotedPrintable = true;
       else if (/^ENCODING=(?:BASE64|"BASE64"|B|"B")$/i.test(part)) base64 = true;
-      else if (key === "TEL" && (!part.includes("=") || /^TYPE=/i.test(part))) {
+      else if (key === "TEL" && /^PREF=/i.test(part)) {
+        const rank = part.slice(5);
+        preferences.push(/^(?:[1-9]\d?|100)$/.test(rank) ? Number(rank) : 0);
+      } else if (key === "TEL" && (!part.includes("=") || /^TYPE=/i.test(part))) {
         // vCard 2.1 bare parameters and RFC 6350 §6.4.1 repeated or grouped types.
         // An explicit phone type takes precedence on a shared line.
         const types = part
@@ -982,6 +989,7 @@ export function readVCardHeader(lines: readonly string[], index: number) {
           .replaceAll('"', "")
           .split(",");
         for (const type of types) {
+          if (/^pref$/i.test(type.trim())) preferences.push(1);
           if (/^(fax|pager)$/i.test(type.trim())) nonPhone = true;
           if (/^(voice|cell|text|textphone)$/i.test(type.trim())) phone = true;
         }
@@ -991,6 +999,7 @@ export function readVCardHeader(lines: readonly string[], index: number) {
           key,
           group,
           hasPhoneType: phone,
+          preference: preferences.length === 1 && preferences[0] ? preferences[0] : undefined,
           quotedPrintable,
           base64,
           nonPhoneOnly: nonPhone && !phone,
@@ -1009,6 +1018,28 @@ export function readVCardHeader(lines: readonly string[], index: number) {
   }
 }
 
+type VCardPhone = { value: string; group: string; preference?: number };
+
+function preferredVCardPhone(phones: VCardPhone[]) {
+  if (phones.length < 2 || !phones.some((field) => field.preference)) return;
+  const valid = new Set<string>();
+  let best = Infinity;
+  let preferred: string | undefined;
+  for (const { value, preference } of phones) {
+    const number = normalizePhone(value);
+    if (!number) continue;
+    valid.add(number);
+    if (preference === undefined) continue;
+    if (preference < best) {
+      best = preference;
+      preferred = number;
+    } else if (preference === best && number !== preferred) {
+      preferred = undefined;
+    }
+  }
+  return valid.size > 1 ? preferred : undefined;
+}
+
 /** Read only names and telephones from UTF-8 vCards, including 2.1 quoted-printable exports. */
 export function parseVCardContacts(text: string, { strictPaste = false } = {}): RawContact[] {
   const lines = text.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/);
@@ -1016,7 +1047,7 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
   let card: RawContact | null = null;
   let familyName = "";
   // A grouped X-ABLabel can follow its TEL. Match by field, never by phone value.
-  const phoneGroups: string[] = [];
+  const phoneFields: VCardPhone[] = [];
   const nonPhoneGroups = new Set<string>();
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
@@ -1024,14 +1055,16 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
       if (card) throw new Error(VCARD_BOUNDARY_ERROR);
       card = { fullName: "", phones: [] };
       familyName = "";
-      phoneGroups.length = 0;
+      phoneFields.length = 0;
       nonPhoneGroups.clear();
       continue;
     }
     if (/^END:VCARD$/i.test(line)) {
       if (!card) throw new Error(VCARD_BOUNDARY_ERROR);
-      if (nonPhoneGroups.size)
-        card.phones = card.phones.filter((_, i) => !nonPhoneGroups.has(phoneGroups[i]));
+      const phones = phoneFields.filter(({ group }) => !nonPhoneGroups.has(group));
+      card.phones = phones.map(({ value }) => value);
+      const preferred = preferredVCardPhone(phones);
+      if (preferred) card.preferredPhone = preferred;
       card.fullName ||= [card.givenName, familyName].filter(Boolean).join(" ");
       if (!card.givenName && startsWithFamilyName(card.fullName, familyName)) card.givenName = "";
       if (strictPaste && !card.fullName && !card.phones.some(Boolean))
@@ -1088,8 +1121,11 @@ export function parseVCardContacts(text: string, { strictPaste = false } = {}): 
     }
     if (groupedLabel && isNonPhoneLabel(value)) nonPhoneGroups.add(header.group);
     if (key === "TEL") {
-      phoneGroups.push(header.hasPhoneType ? "" : header.group);
-      card.phones.push(value.replace(/^tel:/i, "").trim());
+      phoneFields.push({
+        group: header.hasPhoneType ? "" : header.group,
+        preference: header.preference,
+        value: value.replace(/^tel:/i, "").trim(),
+      });
     }
   }
   if (card) throw new Error(VCARD_BOUNDARY_ERROR);
@@ -1141,7 +1177,13 @@ export function prepareContactPreview(
       ...contact,
       fullName,
       normalizedPhones,
-      selectedPhone: normalizedPhones[0] ?? null,
+      selectedPhone:
+        source === "new" &&
+        status === "ready" &&
+        contact.preferredPhone &&
+        normalizedPhones.includes(contact.preferredPhone)
+          ? contact.preferredPhone
+          : (normalizedPhones[0] ?? null),
       status,
       ...(matchedPhone ? { matchedPhone } : {}),
       ...(existingGuestId ? { existingGuestId } : {}),
@@ -1183,6 +1225,9 @@ export function correctContactPreview(
       {
         fullName,
         phones: keepPhones ? original.phones : [input.phone.trim()],
+        ...(keepPhones && original.preferredPhone
+          ? { preferredPhone: original.preferredPhone }
+          : {}),
         // Dropping a known greeting must not enable a new guess from the display name.
         ...(original.givenName !== undefined
           ? { givenName: keepPhones ? original.givenName : "" }

@@ -5,6 +5,7 @@ import {
   buildInvitedContactDraft,
   classifyContactSwipe,
   contactGreetingSuggestion,
+  correctContactPreview,
   fromPickedContacts,
   getPendingInvitedContactIndexes,
   getContactReviewWindow,
@@ -20,6 +21,74 @@ import {
   summarizeContactDecisions,
   summarizeInvitedByCategory,
 } from "./contact-import.ts";
+
+test("vCard preference suggests a number without changing order or permitting bulk selection", () => {
+  for (const line of [
+    'TEL;TYPE="cell,PrEf":0501112222',
+    "TEL;TYPE=CELL;type=pref:0501112222",
+    "TEL;CELL;PREF:0501112222",
+    "TEL;TYPE=cell;pr\r\n ef=1:tel:+972501112222",
+  ]) {
+    const cards = parseVCardContacts(
+      ["BEGIN:VCARD", "FN:דנה", "TEL;TYPE=home:031112222", line, "END:VCARD"].join("\r\n"),
+    );
+    const [row] = prepareContactPreview(cards, []);
+    assert.deepEqual(row.normalizedPhones, ["+97231112222", "+972501112222"]);
+    assert.equal(row.preferredPhone, "+972501112222");
+    assert.equal(row.selectedPhone, row.preferredPhone);
+    assert.deepEqual(reviewContactSelection([row], {}, new Set(), "", "all").eligible, []);
+    assert.equal(buildInvitedContactDraft(row, row.selectedPhone, 1, null).phone, "+972501112222");
+    assert.equal(
+      buildInvitedContactDraft(row, row.normalizedPhones[0], 1, null).phone,
+      "+97231112222",
+    );
+    const [existing] = prepareContactPreview(cards, [{ id: "original", phone: "031112222" }]);
+    assert.equal(existing.status, "existing_guest");
+    assert.equal(existing.matchedPhone, "+97231112222");
+    assert.equal(existing.selectedPhone, existing.matchedPhone);
+    const [, duplicate] = prepareContactPreview([...cards, ...cards], []);
+    assert.equal(duplicate.status, "duplicate_import");
+    assert.equal(duplicate.matchedPhone, "+97231112222");
+    const missing = prepareContactPreview([{ ...cards[0], fullName: "" }], []);
+    const corrected = correctContactPreview(missing, 0, { fullName: "דנה", phone: "" }, []);
+    assert.ok(corrected.ok);
+    assert.equal(corrected.row.selectedPhone, row.preferredPhone);
+  }
+});
+
+test("rank only distinct valid telephone numbers after exclusions, requiring an unambiguous preference", () => {
+  const preview = (...fields) =>
+    prepareContactPreview(
+      parseVCardContacts(
+        ["BEGIN:VCARD", "FN:דנה", "TEL:031112222", ...fields, "END:VCARD"].join("\n"),
+      ),
+      [],
+    )[0];
+  const row = preview(
+    "TEL;PREF=100:0521112222",
+    "TEL;PREF=10:0501112222",
+    "TEL;PREF=2:0541112222",
+    "TEL;PREF=2:tel:+972541112222",
+    "TEL;PREF=1:00",
+    "TEL;TYPE=pager;PREF=1:0521113333",
+    "item1.TEL;PREF=1:031113333",
+    "item1.X-ABLabel:fax",
+  );
+  assert.equal(row.selectedPhone, "+972541112222");
+  assert.equal(row.normalizedPhones.length, 4);
+  assert.equal(preview("TEL;PREF=100:0521112222").selectedPhone, "+972521112222");
+  for (const fields of [
+    ["TEL;PREF=1:0541112222", "TEL;PREF=1:0501112222"],
+    ["TEL;TYPE=PREF:0541112222", "TEL;TYPE=PREF:0501112222"],
+    ...["PREF=0", "PREF=101", "PREF=-1", "PREF=1x", "PREF=1;PREF=2", 'X-NOTE="x;PREF=1"'].map(
+      (param) => ["TEL;" + param + ":0501112222"],
+    ),
+  ]) {
+    const fallback = preview(...fields);
+    assert.equal(fallback.preferredPhone, undefined);
+    assert.equal(fallback.selectedPhone, "+97231112222");
+  }
+});
 
 test("reviewing the latest import preserves draft indices and detects earlier numbers", () => {
   const rows = prepareContactPreview(

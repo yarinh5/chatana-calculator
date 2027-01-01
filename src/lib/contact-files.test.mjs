@@ -175,6 +175,26 @@ test("a broken card boundary never returns a partial phone export or leaks field
 
 const limit = 5 * 1024 * 1024;
 
+test("vCard preferences survive photo removal and late fax labels in both file readers", async () => {
+  for (const size of [24, limit]) {
+    const card = [
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:דנה",
+      "TEL:031112222",
+      "item1.TEL;PREF=1:031113333",
+      "PHOTO;ENCODING=b:" + "A".repeat(size),
+      "TEL;TYPE=cell;PREF=2:tel:+972501112222",
+      "item1.X-ABLabel:fax",
+      "END:VCARD",
+    ].join("\r\n");
+    const raw = await readContactFiles([new File([card], "contacts.vcf")]);
+    const [row] = prepareContactPreview(raw, []);
+    assert.deepEqual(row.normalizedPhones, ["+97231112222", "+972501112222"]);
+    assert.equal(row.selectedPhone, "+972501112222");
+  }
+});
+
 test("a labeled fax is excluded on both sides of the photo streaming threshold", async () => {
   for (const size of [24, limit]) {
     const card = [

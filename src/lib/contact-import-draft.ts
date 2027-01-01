@@ -21,6 +21,7 @@ export type ContactDraftRow = {
   givenName?: string;
   decision?: ContactDecision;
   selectedPhone?: string;
+  preferredPhoneIndex?: number;
   groupSize?: string;
   categoryId?: string;
   side?: GuestSide;
@@ -98,13 +99,20 @@ export function makeContactDraft(
     const sharedPhoneIndexes = row.normalizedPhones.flatMap((phone, i) =>
       shared.has(phone) ? [i] : [],
     );
+    const preferredPhoneIndex = row.preferredPhone
+      ? row.normalizedPhones.indexOf(row.preferredPhone)
+      : -1;
+    const selectedPhone =
+      input.phones[index] ??
+      (row.selectedPhone !== row.normalizedPhones[0] ? row.selectedPhone : null);
     rows.push({
       fullName: row.fullName,
       phones: [...row.normalizedPhones],
       ...(sharedPhoneIndexes.length ? { sharedPhoneIndexes } : {}),
       ...(givenName === undefined ? {} : { givenName }),
       ...(input.choices[index] ? { decision: input.choices[index] } : {}),
-      ...(input.phones[index] ? { selectedPhone: input.phones[index] } : {}),
+      ...(selectedPhone ? { selectedPhone } : {}),
+      ...(preferredPhoneIndex >= 0 ? { preferredPhoneIndex } : {}),
       ...(input.groupSizes[index] !== undefined ? { groupSize: input.groupSizes[index] } : {}),
       ...(input.categoryIds[index] ? { categoryId: input.categoryIds[index] } : {}),
       ...(input.sides[index] ? { side: input.sides[index] } : {}),
@@ -171,6 +179,10 @@ export function readContactDraft(
           ))) ||
       (row.decision !== undefined && !decisions.has(row.decision)) ||
       (row.selectedPhone !== undefined && !row.phones.includes(row.selectedPhone)) ||
+      (row.preferredPhoneIndex !== undefined &&
+        (!Number.isSafeInteger(row.preferredPhoneIndex) ||
+          row.preferredPhoneIndex < 0 ||
+          row.preferredPhoneIndex >= row.phones.length)) ||
       // A number field can be empty or between edits. Import still requires a positive integer.
       (row.groupSize !== undefined &&
         (typeof row.groupSize !== "string" ||

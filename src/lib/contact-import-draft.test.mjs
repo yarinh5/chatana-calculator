@@ -20,6 +20,41 @@ import {
 } from "./contact-import-draft.ts";
 
 const scope = { userId: "user-a", eventId: "event-a" };
+
+test("an opted-in draft keeps the vCard suggestion separate from the chosen destination", () => {
+  const cards = parseVCardContacts(
+    "BEGIN:VCARD\nFN:דנה\nTEL:031112222\nTEL;TYPE=CELL,PREF:0501112222\nEND:VCARD",
+  );
+  const rows = prepareContactPreview(cards, []);
+  for (const selected of [undefined, "+97231112222"]) {
+    const draft = makeContactDraft({
+      ...scope,
+      now: 1000,
+      rows,
+      phones: selected ? { 0: selected } : {},
+      choices: { 0: "invite" },
+      groupSizes: {},
+      categoryIds: {},
+      sides: {},
+      requests: new Map(),
+      saved: new Set(),
+    });
+    const [restored] = readContactDraft(draft, scope, 1001).rows;
+    assert.equal(restored.selectedPhone, selected ?? "+972501112222");
+    assert.equal(restored.preferredPhoneIndex, 1);
+    for (const invalid of [-1, 2, 0.5, "1"]) {
+      assert.equal(
+        readContactDraft(
+          { ...draft, rows: [{ ...restored, preferredPhoneIndex: invalid }] },
+          scope,
+          1001,
+        ),
+        null,
+      );
+    }
+  }
+  assert.equal(prepareContactPreview(cards, [], "saved")[0].selectedPhone, "+97231112222");
+});
 const request = {
   _event_id: "event-a",
   _request_id: "d77288a2-1f2e-4aa2-8b4f-6a3c229adfed",

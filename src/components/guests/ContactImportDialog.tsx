@@ -266,11 +266,13 @@ function ContactDialogFrame({
 
 type ContactCorrection = { fullName: string; phone: string };
 
-function phoneOption(phone: string, matchesSearch = false) {
+function phoneOption(phone: string, preferredPhone?: string, matchesSearch = false) {
   const valid = !!normalizePhone(phone);
   return (
     <option key={phone} value={phone} disabled={!valid}>
-      {valid ? (matchesSearch ? `${phone} · תואם לחיפוש` : phone) : `${phone} (מספר לא תקין)`}
+      {valid ? phone : `${phone} (מספר לא תקין)`}
+      {valid && phone === preferredPhone && " · מועדף בכרטיס"}
+      {valid && matchesSearch && " · תואם לחיפוש"}
     </option>
   );
 }
@@ -799,6 +801,9 @@ export function ContactImportDialog({
       availableDraft.rows.map((row) => ({
         fullName: row.fullName,
         phones: row.phones,
+        ...(row.preferredPhoneIndex !== undefined
+          ? { preferredPhone: row.phones[row.preferredPhoneIndex] }
+          : {}),
         sharedPhoneIndexes: row.sharedPhoneIndexes,
         ...(row.givenName !== undefined ? { givenName: row.givenName } : {}),
       })),
@@ -2457,7 +2462,9 @@ export function ContactImportDialog({
                               className="mt-1 min-h-10 w-full rounded-xl border border-border bg-card px-3"
                               dir="ltr"
                             >
-                              {current.normalizedPhones.map((phone) => phoneOption(phone))}
+                              {current.normalizedPhones.map((phone) =>
+                                phoneOption(phone, current.preferredPhone),
+                              )}
                             </select>
                           </label>
                         )}
@@ -2909,7 +2916,11 @@ export function ContactImportDialog({
                                 בחרו מספר
                               </option>
                               {row.normalizedPhones.map((phone) =>
-                                phoneOption(phone, !!mismatchId && !!phoneQuery?.("", [phone])),
+                                phoneOption(
+                                  phone,
+                                  row.preferredPhone,
+                                  !!mismatchId && !!phoneQuery?.("", [phone]),
+                                ),
                               )}
                             </select>
                           </label>
